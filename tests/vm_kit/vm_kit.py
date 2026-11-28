@@ -61,6 +61,8 @@ PACKAGES = ("python", "postgresql", "tmux", "git", "curl", "python-pillow", "pyt
 USER = "operator"
 HOST_KEY = "host_ed25519"  # the guest's ssh host key, made on the host and seeded, so it can be pinned
 NAME_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
+SOCKET_PATH_MAX = 107  # a UNIX socket path fills sun_path's 108 bytes with its terminating NUL
+DOWN_ASKED = "down.asked"  # `down` signals the supervisor: the directory stays, for down to prove and report
 
 
 class KitError(SystemExit):
@@ -242,6 +244,10 @@ def boot(root: Path, name: str, *, image: str | None, cpus: int, mem: int, lifet
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise KitError("/dev/kvm is not usable by this account")
     directory = vm_dir(root, name)
+    socket_path = directory / "qmp.sock"
+    if len(os.fsencode(str(socket_path))) > SOCKET_PATH_MAX:  # qemu would refuse it, saying only that it ended
+        raise KitError(f"{name}: its QMP socket would be {socket_path}, {len(os.fsencode(str(socket_path)))} bytes, "
+                       f"and a UNIX socket path may be at most {SOCKET_PATH_MAX} bytes: use a shorter --state-dir")
     taken = NameTaken(f"{name} already exists at {directory}: `down {name}` first, or pick another name")
     if directory.exists():
         raise taken
@@ -303,12 +309,15 @@ def supervise(directory: Path) -> int:
     """Run qemu until it ends or the lifetime passes, then remove what only this VM used. Runs detached."""
     info = json.loads((directory / "vm.json").read_text())
     ended = {"reason": "", "at": 0.0, "qemu_exit": None}
-    stop = {"asked": False}
+    stop = {"signal": 0}
 
-    def asked(_signum, _frame):
-        stop["asked"] = True
+    def asked(signum, _frame):
+        stop["signal"] = stop["signal"] or signum
 
+    # SIGTERM from `down`, or either from a wrapper ending: switchyard-bounded sends SIGINT, SIGTERM and SIGKILL to
+    # every process it started, five seconds apart. Either one ends the VM at once, while there is time to clean up.
     signal.signal(signal.SIGTERM, asked)
+    signal.signal(signal.SIGINT, asked)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
     def die_with_supervisor() -> None:  # qemu never outlives its supervisor
@@ -318,10 +327,18 @@ def supervise(directory: Path) -> int:
     qemu = subprocess.Popen(qemu_argv(directory, info), stdin=subprocess.DEVNULL, preexec_fn=die_with_supervisor)
     (directory / "qemu.pid").write_text(f"{qemu.pid}\n")
     print(f"{time.ctime()} qemu {qemu.pid} started", flush=True)
-    while qemu.poll() is None and not stop["asked"] and time.time() < info["deadline"]:
-        time.sleep(1)
-    if qemu.poll() is None:
-        ended["reason"] = "stopped by request" if stop["asked"] else "lifetime reached"
+    while qemu.poll() is None and not stop["signal"] and time.time() < info["deadline"]:
+        time.sleep(0.2)
+    by_down = (directory / DOWN_ASKED).exists()
+    if qemu.poll() is None and stop["signal"]:
+        # Asked to stop: `down` has already given the guest its chance to power off, and a wrapper may follow with
+        # SIGKILL within seconds. qemu is stopped now; the overlay is thrown away either way.
+        ended["reason"] = "stopped by request" if by_down else f"stopped by {signal.Signals(stop['signal']).name}"
+        print(f"{time.ctime()} {ended['reason']}: stopping qemu", flush=True)
+        qemu.kill()
+        qemu.wait()
+    elif qemu.poll() is None:
+        ended["reason"] = "lifetime reached"
         print(f"{time.ctime()} {ended['reason']}: powering off", flush=True)
         try:
             # A guest asked to power off gets 90 seconds; with nobody to ask (no monitor), it is stopped at once.
@@ -341,6 +358,8 @@ def supervise(directory: Path) -> int:
     ended["at"] = time.time()
     (directory / "ended.json").write_text(json.dumps(ended) + "\n")
     print(f"{time.ctime()} qemu exited {qemu.returncode}; overlay, seed and keys removed ({ended['reason']})", flush=True)
+    if stop["signal"] and not by_down:  # nobody is coming to `down` it: leave nothing for `list` to show
+        shutil.rmtree(directory, ignore_errors=True)
     return 0
 
 
@@ -612,13 +631,19 @@ def down(root: Path, name: str, *, wait: int = 150) -> None:
                 pressed = qmp(directory, "system_powerdown") or True
             time.sleep(0.5)
         if pid_runs(supervisor, str(directory)):
-            os.kill(supervisor, signal.SIGTERM)  # it powers off, then terminates qemu
+            (directory / DOWN_ASKED).write_text(f"{os.getpid()}\n")  # so it leaves the directory for us to prove
+            os.kill(supervisor, signal.SIGTERM)  # it kills qemu, then removes the overlay, seed and keys
             deadline = time.monotonic() + 120
             while pid_runs(supervisor, str(directory)) and time.monotonic() < deadline:
                 time.sleep(1)
         if pid_runs(supervisor, str(directory)):
             os.kill(supervisor, signal.SIGKILL)  # qemu dies with it (PR_SET_PDEATHSIG)
             time.sleep(2)
+    if not directory.exists():
+        # Someone else signalled its supervisor meanwhile (a wrapper ending). The supervisor has ended -- the wait
+        # above saw to that -- and it removes the directory only after its qemu has ended.
+        say(f"{name}: gone (its supervisor and qemu have ended, and its supervisor removed everything)")
+        return
     running = survivors(directory)
     if running:
         raise KitError(f"{name}: still running as {running}; nothing removed")
@@ -765,7 +790,8 @@ class HelpFormat(argparse.RawDescriptionHelpFormatter, argparse.ArgumentDefaults
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vm_kit.py", description=__doc__, formatter_class=HelpFormat)
-    parser.add_argument("--state-dir", help="the kit's directory (default $XDG_CACHE_HOME/switchyard-test-vm)")
+    parser.add_argument("--state-dir", help="the kit's directory (default $XDG_CACHE_HOME/switchyard-test-vm); keep "
+                        f"it short: each VM's QMP socket path in it may be at most {SOCKET_PATH_MAX} bytes")
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def command(name: str, text: str, **extra) -> argparse.ArgumentParser:

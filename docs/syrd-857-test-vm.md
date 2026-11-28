@@ -50,6 +50,18 @@ against the mirror's published SHA-256 (`fetch-image` does just that).
   button, gives the guest 90 seconds, then stops qemu.
 - **Cleanup does not depend on how qemu ended.** Either way, the supervisor
   removes the overlay, the seed and the VM's keys.
+- **A signal ends the VM at once.** SIGINT or SIGTERM to the supervisor kills
+  qemu straight away, and the supervisor cleans up in well under a second. That
+  matters when a wrapper ends: `switchyard-bounded` sends SIGINT, SIGTERM and
+  then SIGKILL to everything its command left running, five seconds apart. A
+  VM booted under it is gone by the SIGKILL, directory and all, so `list` shows
+  nothing. Only when `down` is the one signalling does the supervisor leave the
+  directory, for `down` to prove the VM gone and report it.
+- **The state directory must be short.** Each VM's QMP socket sits in it, and
+  a UNIX socket path may be at most 107 bytes. `boot` refuses a longer one up
+  front, naming the path, its length and the limit, before anything is made or
+  started. Note that `--state-dir` resolves symlinks, so a short link to a long
+  directory does not help.
 - **`down` proves the VM is gone.** It powers the guest off, presses the button
   if that fails, and then stops the supervisor. Then it checks that neither
   process it started (the supervisor and qemu) still runs, each confirmed by
@@ -177,6 +189,13 @@ the release layout. The VM is the check of the whole install.
     `list` handle a directory that recorded nothing;
   - with a fake qemu: a supervisor powers its VM off at its lifetime, `down`
     stops a running VM and proves it gone, and a supervisor killed outright
-    takes its qemu with it.
+    takes its qemu with it;
+  - a supervisor sent SIGINT or SIGTERM ends within the wrapper's five
+    seconds, leaving no qemu, no directory and nothing in `list`. Replaying
+    `switchyard-bounded`'s own signal sequence against a supervisor that a
+    boot-like command left behind takes only the SIGINT. `down` still ends
+    cleanly when such a signal removes the VM while it is waiting;
+  - `boot` refuses a 108-byte QMP socket path before starting qemu or making
+    anything, and accepts a 107-byte one.
 - **`tests/vm_kit_test.py`** (`sweep_requirements`: KVM and the network): the
   whole `check` on the tree's HEAD in a real VM, and nothing left behind.

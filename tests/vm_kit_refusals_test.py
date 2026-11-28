@@ -7,7 +7,10 @@ No KVM is needed here (tests/vm_kit_test.py boots a real VM):
   hooks Switchyard installed around every line, and runs a `!` line as its own child;
 - the design artifact and workflow the kit writes load through the product's own validators;
 - a VM's supervisor powers it off at its lifetime, and `down` stops a running one, then proves it gone, with a fake
-  qemu standing in for the real one. A supervisor killed outright takes its qemu with it.
+  qemu standing in for the real one. A supervisor killed outright takes its qemu with it;
+- a supervisor signalled by a wrapper ending (switchyard-bounded: SIGINT, SIGTERM, SIGKILL five seconds apart) stops
+  its qemu and leaves nothing, before the SIGKILL; `boot` refuses a state directory whose QMP socket path qemu could
+  not bind (SYRD-903).
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(KIT))
 sys.dont_write_bytecode = True  # importing the kit, or the stand-in as a module, leaves nothing in the kit
 import vm_kit  # noqa: E402
+from scripts.ticket_board import bounded_exec  # noqa: E402
 
 CHECKS = 0
 
@@ -617,6 +621,162 @@ def test_a_killed_supervisor_takes_its_qemu() -> None:
         with redirect_stdout(out):
             vm_kit.down(root, "orphan", wait=1)
         check("orphan: gone" in out.getvalue() and not directory.exists(), "and down still clears what it left")
+
+
+def listed(root: Path) -> str:
+    out = io.StringIO()
+    with redirect_stdout(out):
+        vm_kit.list_vms(root)
+    return out.getvalue()
+
+
+def test_a_signalled_supervisor_stops_its_vm_and_leaves_nothing() -> None:
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory, _ = fake_vm(root, "signalled", lifetime=3600)
+            supervisor = start_supervisor(directory, fake_bin(root))
+            qemu = qemu_pid(directory)
+            check(qemu and vm_kit.pid_runs(qemu, str(directory / "overlay.qcow2")), f"{sig.name}: qemu runs")
+            sent = time.monotonic()
+            os.kill(supervisor.pid, sig)
+            try:
+                supervisor.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                supervisor.kill()
+            took = time.monotonic() - sent
+            survived = alive(qemu)
+            if survived:  # a mutant's orphan: never leave it running
+                os.kill(qemu, signal.SIGKILL)
+            check(supervisor.returncode == 0 and took < 5,
+                  f"{sig.name}: the supervisor ends cleanly within the 5 s a wrapper gives before its next signal "
+                  f"(rc {supervisor.returncode}, {took:.1f}s)")
+            check(not survived, f"{sig.name}: and its qemu has been stopped")
+            check(not directory.exists(), f"{sig.name}: nothing of the VM is left: no overlay, no keys, no directory")
+            check(listed(root) == "", f"{sig.name}: and `list` shows nothing: {listed(root)!r}")
+
+
+HELPER = """import json, subprocess, sys, time
+from pathlib import Path
+kit, directory, path = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+supervisor = subprocess.Popen([sys.executable, "-B", kit, "_supervise", str(directory)], env={"PATH": path},
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              start_new_session=True)  # as boot starts it
+info = json.loads((directory / "vm.json").read_text()); info["supervisor"] = supervisor.pid
+(directory / "vm.json").write_text(json.dumps(info))
+deadline = time.monotonic() + 30
+while not (directory / "qemu.pid").exists() and time.monotonic() < deadline:
+    time.sleep(0.1)
+print(supervisor.pid, (directory / "qemu.pid").read_text().strip())  # and returns, as boot does, leaving it running
+"""
+
+
+def test_a_wrapper_ending_stops_the_vm_before_its_sigkill() -> None:
+    """The case SYRD-901 met: `boot` returned under switchyard-bounded, and when the wrapper ended it stopped what its
+    command left running -- SIGINT, SIGTERM, SIGKILL, five seconds apart (ticket_board/bounded_exec.py STOP_SIGNALS,
+    DEFAULT_GRACE_SECONDS). The wrapper itself scans every process on the host, which this suite's guard refuses, so
+    its sequence is replayed here against a supervisor left behind as boot leaves it."""
+    check(bounded_exec.STOP_SIGNALS == (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
+          and bounded_exec.DEFAULT_GRACE_SECONDS == 5.0, "the sequence replayed is the wrapper's own")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        directory, _ = fake_vm(root, "wrapped", lifetime=3600)
+        bin_dir = fake_bin(root)
+        helper = root / "boot_like.py"
+        helper.write_text(HELPER)
+        done = subprocess.run([sys.executable, "-B", str(helper), str(KIT / "vm_kit.py"), str(directory),
+                               f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        pids = [int(word) for word in done.stdout.split()[:2] if word.isdigit()]
+        check(len(pids) == 2, f"a boot-like command started a supervised VM and returned: {done.stdout}{done.stderr}")
+        supervisor, qemu = pids
+        needed = []
+        for sig in bounded_exec.STOP_SIGNALS:
+            if not alive(supervisor):
+                break
+            needed.append(sig.name)
+            os.kill(supervisor, sig)
+            until = time.monotonic() + bounded_exec.DEFAULT_GRACE_SECONDS
+            while alive(supervisor) and time.monotonic() < until:
+                time.sleep(0.02)
+        deadline = time.monotonic() + 5
+        while alive(qemu) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if alive(qemu):  # a mutant's orphan: never leave it running
+            os.kill(qemu, signal.SIGKILL)
+            check(False, "the VM's qemu outlived the wrapper's signals")
+        check(needed == ["SIGINT"], f"the wrapper's SIGINT was enough; it never came to SIGKILL: sent {needed}")
+        check(not directory.exists() and listed(root) == "",
+              f"and nothing is left: no overlay, no keys, no directory, and `list` shows nothing: {listed(root)!r}")
+
+
+def test_down_copes_when_a_wrapper_stops_the_vm_meanwhile() -> None:
+    """`down` asks the guest to power off over ssh; meanwhile a wrapper ending signals the supervisor, which kills qemu
+    and removes the whole directory. down still ends cleanly, and says the VM is gone."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        directory, _ = fake_vm(root, "raced", lifetime=3600)
+        bin_dir = fake_bin(root)
+        supervisor = start_supervisor(directory, bin_dir)
+        qemu = qemu_pid(directory)
+        (root / "supervisor.pid").write_text(str(supervisor.pid))
+        (bin_dir / "ssh").write_text(f'#!/bin/sh\nkill -INT "$(cat {root / "supervisor.pid"})"\nsleep 1\nexit 255\n')
+        saved = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{bin_dir}:{saved}"
+        out, error = io.StringIO(), ""
+        try:
+            with redirect_stdout(out):
+                vm_kit.down(root, "raced", wait=30)
+        except BaseException as exc:  # noqa: BLE001 -- a crash here is the defect this case is about
+            error = repr(exc)
+        finally:
+            os.environ["PATH"] = saved
+            supervisor.wait(timeout=30)
+        check(not error and "raced: gone" in out.getvalue(),
+              f"down ends cleanly and says the VM is gone: {error or out.getvalue()}")
+        check(not alive(qemu) and not directory.exists(), "and nothing of it runs or is left")
+
+
+def run_boot(root: Path, bin_dir: Path, name: str) -> str:
+    image = bin_dir.parent / "base.qcow2"
+    if not image.exists():
+        image.write_text("not an image")
+    saved_path, saved_access = os.environ.get("PATH", ""), vm_kit.os.access
+    os.environ["PATH"] = f"{bin_dir}:{saved_path}"
+    vm_kit.os.access = lambda path, mode: True if str(path) == "/dev/kvm" else saved_access(path, mode)
+    try:
+        with redirect_stdout(io.StringIO()):
+            vm_kit.boot(root, name, image=str(image), cpus=1, mem=64, lifetime=60, wait=5)
+    except SystemExit as exc:
+        return str(exc)
+    finally:
+        os.environ["PATH"], vm_kit.os.access = saved_path, saved_access
+    return ""
+
+
+def test_boot_refuses_a_state_dir_whose_socket_path_is_too_long() -> None:
+    # The probe pads its state directory out to the limit, so it starts from a short one.
+    with tempfile.TemporaryDirectory(dir="/tmp" if len(tempfile.gettempdir()) > 60 else None) as tmp:
+        base = Path(tmp)
+        ran = base / "qemu-ran"
+        bin_dir = boot_stand_ins(base, qemu=f"#!/bin/sh\n: > {ran}\nexit 1\n")
+        name = "sock"
+        bare = len(os.fsencode(str(base / "vms" / name / "qmp.sock")))
+        for length in (vm_kit.SOCKET_PATH_MAX + 1, vm_kit.SOCKET_PATH_MAX):
+            root = base / ("d" * (length - bare - 1))  # "/" + the padding makes the socket path `length` bytes
+            socket_path = root / "vms" / name / "qmp.sock"
+            check(len(os.fsencode(str(socket_path))) == length, f"the probe's socket path is {length} bytes")
+            error = run_boot(root, bin_dir, name)
+            if length > vm_kit.SOCKET_PATH_MAX:
+                check(str(socket_path) in error and f"{length} bytes" in error and "at most 107 bytes" in error,
+                      f"a {length}-byte socket path is refused, naming the path, its length and the limit: {error}")
+                check(not ran.exists() and not (root / "vms" / name).exists(),
+                      "before anything: no qemu started, no VM directory made")
+            else:
+                check("socket" not in error and "qemu ended during boot" in error and ran.exists(),
+                      f"a {length}-byte socket path is not refused: boot goes on to start qemu: {error}")
+                with redirect_stdout(io.StringIO()):
+                    vm_kit.down(root, name, wait=1)
 
 
 def main() -> int:

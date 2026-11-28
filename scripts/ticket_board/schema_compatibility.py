@@ -99,6 +99,11 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1063_syrd891_tool_denial_alerts.sql": OlderCode(
         True, "adds the tool-denial record and the listener-only note_tool_denials that writes it and queues a "
         "Director notice; older code never calls it, and an older listener drops a notice it already queued as stale"),
+    "pgu1064_syrd902_registration_wakes_held_notices.sql": OlderCode(
+        True, "adds an AFTER INSERT OR UPDATE trigger on role_runtime_assignments that only makes the registering "
+        "role's unclaimed notices held for want of a runtime (role_runtime_unassigned) due now, traced, and wakes the "
+        "listener; register_role_runtime keeps its signature and result, and an older listener delivers those notices "
+        "on its next pass as it would have at their deadline"),
 }
 
 

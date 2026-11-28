@@ -49,7 +49,7 @@ from .pane_activity_gate import (
 )
 from .idle_nudges import IdleNudges
 from . import reminder_snooze
-from . import background_authorization, board_stall, blocked_pane, capacity_retry, commit_refresh, delivery_proof, execution_lease_pass, handoff_children, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, research_finding, review_balance, stall_episode, tool_denials, work_pause
+from . import background_authorization, board_stall, blocked_pane, capacity_retry, commit_refresh, delivery_proof, execution_lease_pass, handoff_children, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, stall_episode, tool_denials, work_pause
 from .notification_ledger import NotificationLedger
 from .notification_activity_hold import (
     NotificationActivityHold, ActivityTrace, SELF_REMINDER_KINDS,
@@ -783,9 +783,7 @@ WHERE (r.definition->>'active')::boolean
                     )
                 )
                 if active_role:
-                    self.logger.info("Requeueing notification %s: active role %s has no live runtime assignment",
-                                     notification_id, target_role)
-                    self.ledger.requeue(conn, notification_id, attempts, "role_runtime_unassigned")
+                    registration_wake.requeue_unassigned(self, conn, notification_id, attempts, target_role)  # SYRD-902
                     continue
                 self.logger.warning("Acking notification %s with unknown target role %s", notification_id, target_role)
                 self.ledger.trace(

@@ -85,9 +85,12 @@ looks for a planted token, a message, the paths and the write token.
     process's `--model`.
 - That function is listener-only, and it keeps only booleans and a plain model name, for roles the board declares.
 - `ticket_board.board_diagnostics()` assembles the answer. Only the board service may call it.
-- `scripts/ticket_board/board_diagnostics.py` serves it and adds the board's build and start time. Both are taken
-  once, when the board starts, with the same `board_build_id` as `/api/build`, so a request opens no file and starts
-  no process. A test watches the request path through Python's audit hooks to prove it.
+- `scripts/ticket_board/board_diagnostics.py` serves it and adds the board's build and start time. The build is the
+  one the server resolved as it started, the same one `/api/build` answers: the server hands it to the app. So a
+  request opens no file and starts no process, and importing the board's code runs nothing either (SYRD-916). A test
+  watches both through Python's audit hooks.
+- **The listener never stops delivering because of this.** A publish that fails (a missing grant, a database older
+  than the migration) is logged as `listener health not published: …`, and the pass goes on to deliver.
 
 **The migration:** `pgu1065_syrd904_board_diagnostics.sql` (schema.sql carries the same). It adds:
 - the one-row `listener_health` table;

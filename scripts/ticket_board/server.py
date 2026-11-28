@@ -1190,7 +1190,7 @@ class TicketBoardServer(ThreadingHTTPServer):
         self.director_notifier = director_notifier or DirectorNotifier(project=getattr(app, "project", None))
         self._owns_director_notifier = director_notifier is None
         self.role_authority = role_authority
-        self.build_id = board_build_id()
+        self.build_id = app.build_id = board_build_id()  # SYRD-916: /api/diagnostics answers this build, not its own
         self.write_token = write_token or secrets.token_urlsafe(32)
         self.report_token, self.report_binding_key = report_follow_up.server_credentials(report_token, report_binding_key)
         super().__init__(address, TicketBoardHandler)
@@ -1229,7 +1229,7 @@ class TicketBoardUnixServer(ThreadingUnixHTTPServer):
             if os.environ.get("TICKET_BOARD_PROCESS_AUTHORITY", "").strip() == "1"
             else LocalRoleAuthority.from_environ()
         )
-        self.build_id = board_build_id()
+        self.build_id = app.build_id = board_build_id()  # SYRD-916: /api/diagnostics answers this build, not its own
         self.write_token = ""
         # The same report credentials as the HTTP server: both answer GET /api/runtime-assignments (SYRD-684).
         self.report_token, self.report_binding_key = report_follow_up.server_credentials(report_token, report_binding_key)

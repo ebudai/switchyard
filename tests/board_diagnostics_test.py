@@ -14,11 +14,17 @@ notify listener with an injected pane check:
 * only the listener writes its health and only the board service reads the answer;
 * the board service's request path opens no file and starts no process (it answers from the database alone);
 * a listener that has been silent for a minute reads as not running, and its pane reports are no longer believed;
-* schema.sql's copies are the migration's.
+* schema.sql's copies are the migration's;
+* SYRD-916: a listener that cannot publish its health (its grant gone) still completes its pass and delivers, and says
+  why; a publish is gated by its interval; a pane check that fails leaves that pane unknown and publishes the rest;
+  silence is believed at 50 s and not at 70 s; a dead letter older than a day is not counted; `seen_at` is only for
+  panes the listener looked at; the build reported is the one the server started with; and importing the board's
+  code starts no process.
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -48,6 +54,7 @@ from temporary_cluster import temporary_cluster  # noqa: E402
 CHECKS = 0
 SECRET = "syrdr1.pgu.0123456789abcdefSECRET"
 MODEL = "claude-test-5-5"
+BUILD = "syrd916-build-0123"
 
 
 def check(condition: object, detail: str) -> None:
@@ -112,7 +119,11 @@ def no_secret(answer: dict, board: Board, label: str) -> None:
 
 
 def test_board(cluster) -> None:
-    board = Board(cluster, "diagnostics", example(router=False))
+    os.environ["TICKET_BOARD_BUILD_ID"] = BUILD  # the server resolves its build from this as it starts
+    try:
+        board = Board(cluster, "diagnostics", example(router=False))
+    finally:
+        os.environ.pop("TICKET_BOARD_BUILD_ID", None)
     base = roles(get(board, board_diagnostics.PATH))
     first = get(board, board_diagnostics.PATH)
     check(first["available"] and first["listener"]["running"] is False and first["listener"]["pid"] is None,
@@ -129,6 +140,45 @@ def test_board(cluster) -> None:
     check(after_pass["listener"]["running"] and after_pass["listener"]["pid"] == os.getpid()
           and after_pass["listener"]["connected_at"] and after_pass["listener"]["build_id"],
           f"the listener's own pass published its health: {after_pass['listener']}")
+
+    # A publish is gated: a second pass inside the interval writes nothing; one past it writes again (SYRD-916).
+    # (One connection throughout: a new connection publishes at once, by design.)
+    with psycopg.connect(board.listener_url, autocommit=True) as conn:
+        board.listener.__dict__.pop("_listener_health", None)
+        check(listener_health.run(board.listener, conn, now=1000.0), "the first pass on a connection publishes")
+        check(listener_health.run(board.listener, conn, now=1001.0) is False,
+              "a pass inside the interval publishes nothing")
+        check(listener_health.run(board.listener, conn, now=1000.0 + listener_health.INTERVAL + 1),
+              "a pass past the interval publishes again")
+
+    # A listener that cannot publish its health keeps delivering (SYRD-916): here its grant is gone.
+    board.sql("REVOKE EXECUTE ON FUNCTION ticket_board.note_listener_health(integer, timestamptz, timestamptz, text, "
+              "jsonb) FROM ticket_board_listener;")
+    published_before = board.sql("SELECT published_at::text FROM ticket_board.listener_health;")
+    fixture.seed_postgres_ticket(board.admin, "PGU-950", title="route me", state="analysis", assignee="director")
+    routed = board.act("PGU-950", "route", "director", state="in_progress", assignee="main")
+    check("ok" in routed, f"PGU-950 routed to main: {routed}")
+    warnings: list[str] = []
+    handler = logging.Handler()
+    handler.emit = lambda record: warnings.append(record.getMessage())
+    board.listener.logger.addHandler(handler)
+    board.busy.clear()
+    board.listener.__dict__.pop("_listener_health", None)  # due at once
+    before, error = len(board.sent), ""
+    try:
+        board.listener.listen_once(max_notifications=board.listener.delivered_count + 1)
+    except Exception as exc:  # noqa: BLE001 -- a pass that ends on the publish is the defect this case is about
+        error = repr(exc)
+    finally:
+        board.listener.logger.removeHandler(handler)
+    delivered = [target for target, message in board.sent[before:] if "PGU-950" in message]
+    check(not error and delivered == ["pgu-main:0.0"],
+          f"a listener that cannot publish its health still completes its pass and delivers: {error or board.sent[before:]}")
+    check(any("listener health not published" in line and "permission denied" in line for line in warnings)
+          and board.sql("SELECT published_at::text FROM ticket_board.listener_health;") == published_before,
+          f"and it says why, publishing nothing: {warnings}")
+    board.sql("GRANT EXECUTE ON FUNCTION ticket_board.note_listener_health(integer, timestamptz, timestamptz, text, "
+              "jsonb) TO ticket_board_listener;")
 
     # Roles: app's pane is up but never registered; audit's pane is missing and unregistered; ops's registered process
     # is gone; main's registered process was started with --model.
@@ -169,6 +219,12 @@ def test_board(cluster) -> None:
               "dedupe_key, attempts, dead_lettered_at, terminal_reason, last_error) VALUES ('PGU-912', 'transition', "
               "'main', 'PGU-912 is yours', '{}'::jsonb, 'syrd904:dead', 9, clock_timestamp() - interval '1 hour', "
               "'tmux_target_missing', 'tmux_target_missing');")
+    fixture.seed_postgres_ticket(board.admin, "PGU-913", title="old dead", state="in_progress", assignee="main")
+    board.sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-913';")
+    board.sql("INSERT INTO ticket_board.ticket_notification_queue (ticket_id, kind, target_role, message, payload, "
+              "dedupe_key, attempts, dead_lettered_at, terminal_reason, last_error) VALUES ('PGU-913', 'transition', "
+              "'main', 'PGU-913 is yours', '{}'::jsonb, 'syrd916:old-dead', 9, clock_timestamp() - interval '2 days', "
+              "'tmux_target_missing', 'tmux_target_missing');")  # outside the day: not counted (SYRD-916)
     board.sql("DELETE FROM ticket_board.notification_trace WHERE event IN ('send', 'send_unconfirmed');")
     board.sql("INSERT INTO ticket_board.notification_trace (ts, ticket_id, target_role, kind, event) "
               "VALUES (clock_timestamp() - interval '30 minutes', 'PGU-902', 'ops', 'nudge', 'send_unconfirmed');")
@@ -201,6 +257,9 @@ def test_board(cluster) -> None:
     check(by_role["director"]["state"] == "registered" and by_role["director"]["model"] is None,
           f"a process started with no --model runs its runtime's default: model null: {by_role['director']}")
 
+    check(by_role["app"]["pane"]["seen_at"] == answer["listener"]["published_at"]
+          and by_role["user"]["pane"]["seen_at"] is None,
+          "a pane is seen when the listener last published; a role it does not look at was never seen")
     pending = {entry["reason"]: entry for entry in answer["deliveries"]["pending"]}
     check(set(pending) == {"role_runtime_unassigned", "work_paused", "provider_quota_hold", "other", "queued"},
           f"pending notices by why they wait, from the listener's own reasons: {sorted(pending)}")
@@ -233,7 +292,7 @@ def test_board(cluster) -> None:
           f"the standing pause: {answer['work_pause']}")
     build = get(board, "/api/build")["build_id"]
     newest = board.sql("SELECT name FROM ticket_board.schema_migrations ORDER BY seq DESC LIMIT 1;")
-    check(answer["release"]["build_id"] == build and answer["release"]["started_at"]
+    check(answer["release"]["build_id"] == build == BUILD and answer["release"]["started_at"]
           and answer["release"]["schema"] == newest and newest.startswith("pgu1065"),
           f"the release: the board's build as /api/build says it, its start, the newest migration: {answer['release']}")
     no_secret(answer, board, "with every case")
@@ -288,18 +347,55 @@ def test_board(cluster) -> None:
     check(not events, f"the board service read no file and ran nothing to answer: {events}")
 
     # A listener silent for a minute is not running, and its pane reports are no longer believed.
-    publish(board)  # a real report again (app's pane up, main's model), then a minute and more of silence
+    # A pane check that cannot be made says "unknown" for that pane, and the rest is still published (SYRD-916).
+    def pane_check(target: str) -> bool:
+        if target == "pgu-audit:0.0":
+            raise RuntimeError("tmux cannot be asked")
+        return target != "pgu-inspector-2:0.0"
+
+    board.listener.target_exists = pane_check
+    publish(board)
+    unsure = roles(get(board, board_diagnostics.PATH))
+    check(unsure["audit"]["state"] == "not registered, pane unknown" and unsure["audit"]["pane"]["up"] is None
+          and unsure["app"]["state"] == "pane up, not registered",
+          f"one pane check that fails leaves that pane unknown and publishes the rest: {unsure['audit']}")
+    publish(board)  # a real report again (app's pane up, main's model), then silence either side of a minute
     fresh = roles(get(board, board_diagnostics.PATH))
     check(fresh["app"]["state"] == "pane up, not registered" and fresh["main"]["model"] == MODEL, "republished")
-    board.sql("UPDATE ticket_board.listener_health SET published_at = clock_timestamp() - interval '2 minutes';")
+    board.sql("UPDATE ticket_board.listener_health SET published_at = clock_timestamp() - interval '50 seconds';")
+    quiet = get(board, board_diagnostics.PATH)
+    check(quiet["listener"]["running"] is True and roles(quiet)["app"]["state"] == "pane up, not registered"
+          and roles(quiet)["main"]["model"] == MODEL,
+          f"50 s of silence is still a running listener, believed: {quiet['listener']}")
+    board.sql("UPDATE ticket_board.listener_health SET published_at = clock_timestamp() - interval '70 seconds';")
     stale = get(board, board_diagnostics.PATH)
-    check(stale["listener"]["running"] is False and stale["listener"]["seconds_since_published"] >= 119
+    check(stale["listener"]["running"] is False and stale["listener"]["seconds_since_published"] >= 69
           and roles(stale)["app"]["state"] == "not registered, pane unknown"
           and roles(stale)["main"]["model"] is None,
           f"a silent listener: not running, and no pane, process or model is reported from it: {stale['listener']}")
     for sleeper in board.sleepers:
         sleeper.kill()
         sleeper.wait()
+
+
+IMPORT_PROBE = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+spawned = []
+sys.addaudithook(lambda event, args: spawned.append([event, repr(args[0])[:120] if args else ""])
+                 if event in ("subprocess.Popen", "os.posix_spawn", "os.exec", "os.system", "os.fork") else None)
+import scripts.ticket_board.app, scripts.ticket_board.server, scripts.ticket_board.cli  # noqa: E401,F401
+print(json.dumps(spawned))
+"""
+
+
+def test_importing_the_board_spawns_nothing() -> None:
+    """SYRD-916: the build is the server's, resolved as it starts; importing the board's code runs no git."""
+    done = subprocess.run([sys.executable, "-B", "-c", IMPORT_PROBE, str(ROOT)], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=120)
+    lines = done.stdout.strip().splitlines()
+    spawned = json.loads(lines[-1]) if done.returncode == 0 and lines else None
+    check(spawned == [], f"importing ticket_board.app, .server and .cli starts no process: {spawned} {done.stderr[-400:]}")
 
 
 def test_model_of(tmp: Path) -> None:
@@ -317,6 +413,7 @@ def main() -> int:
     global CHECKS
     CHECKS += 1
     import tempfile
+    test_importing_the_board_spawns_nothing()
     with tempfile.TemporaryDirectory() as tmp:
         test_model_of(Path(tmp))
     with temporary_cluster(prefix="syrd904-", shutdown="immediate") as cluster:

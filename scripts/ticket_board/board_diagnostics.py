@@ -17,8 +17,8 @@ and the board said only `pending, role_runtime_unassigned`:
 **What the board service reads to answer: the database, nothing else.** The listener, which runs as the tenant's
 owner, writes what only it can see -- the panes, its own process -- into the board (`listener_health.py`,
 `ticket_board.note_listener_health`), and `ticket_board.board_diagnostics()` assembles the answer. This module's
-request path opens no file and starts no process: the build and start time are taken once, when the board starts,
-by the same `board_build_id` the server's `/api/build` uses. The shared `boardsvc` account never reads an owner's
+request path opens no file and starts no process: the build is the one the server resolved as it started, the same
+`/api/build` answers (the server hands it to the app), and importing this module runs nothing (SYRD-916). The shared `boardsvc` account never reads an owner's
 file (SYRD-872's boundary), and the answer reads the same on a board in a VM.
 
 **Nothing secret.** No token, no notice message or payload, no path into the owner's home, no transcript: every value
@@ -31,14 +31,10 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from .build_identity import board_build_id
-
 PATH = "/api/diagnostics"
 
 #: When this board process loaded its code: the server imports this module as it starts.
 STARTED_AT = datetime.fromtimestamp(time.time(), tz=timezone.utc)
-#: The board's build, as `/api/build` answers it, resolved once here at start, so no request runs git.
-BUILD_ID = board_build_id()
 
 
 def _plain(value: Any) -> Any:
@@ -51,7 +47,8 @@ def _plain(value: Any) -> Any:
 
 def serve(app: Any, _query: Any = None) -> dict[str, Any]:
     """The board's diagnostics, from its database; a board whose database predates pgu1065 says so."""
-    release = {"build_id": BUILD_ID, "started_at": STARTED_AT.isoformat()}
+    # The server's own build, which it gives the app as it starts; an app no server owns has none to tell.
+    release = {"build_id": str(getattr(app, "build_id", "") or "unknown"), "started_at": STARTED_AT.isoformat()}
     with app._pg_connect() as conn:
         present = conn.execute("SELECT to_regprocedure('ticket_board.board_diagnostics()') IS NOT NULL AS present").fetchone()
         if not (present["present"] if isinstance(present, dict) else present[0]):

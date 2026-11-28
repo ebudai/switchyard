@@ -1216,6 +1216,26 @@ Two things to know after a stop:
 - Hermes keeps the pause notice in the running conversation, but its saved conversation does not: after a restart
   it resumes with the interrupted prompt and the reply, not the notice.
 
+## Seeing how another tenant is doing: `/api/diagnostics`
+
+Every board answers `GET /api/diagnostics`, read-only, to any account on the host. It is your window into a tenant
+whose account and logs you cannot read, and into a tenant in a VM. It shows:
+- each role's state in words (`pane up, not registered`, `registered, process gone` ...), with its registration and
+  `--model`;
+- whether the listener is running, and its last delivery;
+- pending notices by why they wait (`role_runtime_unassigned`, `work_paused`, `pane busy` ...), with counts, oldest
+  age and next attempt;
+- the standing pause;
+- the board's build and start.
+
+```bash
+port=$(grep -o -- '--port [0-9]*' /etc/systemd/system/<slug>-ticket-board.service | cut -d' ' -f2)
+curl -s "http://127.0.0.1:$port/api/diagnostics" | python3 -m json.tool
+```
+
+When a tenant's notices stall, read this first, before asking anyone to look inside the tenant. A board older than
+the feature answers `available: false`. Details: `docs/syrd-904-board-diagnostics.md`.
+
 ## Host health the board depends on
 
 Every board on a host shares one PostgreSQL cluster, one filesystem and one journal. When

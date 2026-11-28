@@ -764,4 +764,9 @@ GRANT EXECUTE ON FUNCTION ticket_board.publication_documentation_pair(text) TO t
 REVOKE ALL ON ticket_board.tool_denial_alerts FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.note_tool_denials(jsonb) TO ticket_board_listener;
 
+-- SYRD-904: the listener publishes its health and what it sees of each pane; the board service reads the answer.
+REVOKE ALL ON ticket_board.listener_health FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.note_listener_health(integer, timestamptz, timestamptz, text, jsonb) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.board_diagnostics() TO ticket_board_service;
+
 COMMIT;

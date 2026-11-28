@@ -104,6 +104,10 @@ DECLARED: dict[str, OlderCode] = {
         "role's unclaimed notices held for want of a runtime (role_runtime_unassigned) due now, traced, and wakes the "
         "listener; register_role_runtime keeps its signature and result, and an older listener delivers those notices "
         "on its next pass as it would have at their deadline"),
+    "pgu1065_syrd904_board_diagnostics.sql": OlderCode(
+        True, "adds the one-row listener-health table, the listener-only note_listener_health that writes it, and two "
+        "reads (notification_wait_reason, board_diagnostics) that write nothing; older code calls none of them, and "
+        "the table is read only by board_diagnostics"),
 }
 
 

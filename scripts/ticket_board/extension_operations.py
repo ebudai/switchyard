@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import (audit_return, break_glass, blocker_explanation, blocker_review, cohort_ops, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, pull_queue, reminder_snooze,
+from . import (audit_return, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, pull_queue, reminder_snooze,
                plan_candidate, plan_view, recovery_packet, reopen_restore, report_intake, research_finding, router_role, size_review, uat_instructions, ui_delegation,
                user_events, user_wait, work_pause_ops)
 
@@ -170,6 +170,7 @@ READ_ROUTES = {
     recovery_packet.PATH: recovery_packet.serve,  # SYRD-737: a safety hold's recovery packet, read-only
     break_glass.PATH: break_glass.status,  # SYRD-739: the newest break-glass grants, never a token
     plan_view.PATH: plan_view.status,  # SYRD-850: the plan gate's plan, read-only; none without the gate
+    board_diagnostics.PATH: board_diagnostics.serve,  # SYRD-904: roles, listener, pending deliveries; nothing secret
 }
 
 

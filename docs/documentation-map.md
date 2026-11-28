@@ -48,6 +48,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Change a role's agent or model | [Role runtime](role-runtime.md) | `switchyard set-role-runtime --help`; `switchyard reconcile-role-models --help` |
 | Install, qualify or stop the host's local model service, or see what holds the GPU | [Local model service](local-model-service.md) | `switchyard local-model --help`; `switchyard local-model status` |
 | Run or add tests | [Testing](testing.md) and [contributing](../CONTRIBUTING.md) | the repository's current test entry points |
+| See how another tenant's board is doing: roles, listener, stalled deliveries | [Director guide: `/api/diagnostics`](onboarding/switchyard-director-guide.md#seeing-how-another-tenant-is-doing-apidiagnostics), then [SYRD-904 diagnostics](syrd-904-board-diagnostics.md) | `curl http://127.0.0.1:<port>/api/diagnostics` |
 | Review a candidate release in a disposable VM | [Board guide: test evidence](onboarding/switchyard-board-guide.md#test-evidence-reuse-what-is-exact-rerun-for-a-reason), then [the review VM](syrd-857-test-vm.md) | `tests/vm_kit/vm_kit.py --help` |
 
 For a low-context route through authority, evidence and failure handling, use

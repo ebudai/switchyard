@@ -1,0 +1,115 @@
+#!/bin/bash
+# SYRD-905 host setup for project VMs. The User runs it once, as root; nothing else in the runner needs root.
+#
+#   SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup [--account NAME] [--memlock-gib N]
+#   SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup [--account NAME] --undo
+#
+# Options are arguments, never environment variables: pkexec gives the script a fresh, minimal environment.
+#
+# It makes, host-wide:
+#   - passt, the guests' network (the host package, with pacman, if it is missing): a guest reaches the internet, never
+#     the host's loopback or tailnet services (docs/project-vm-runner.md);
+#   - the dedicated VM account (default switchyard-vm; --account to choose), home /var/lib/<account>, mode 0700,
+#     a member of the kvm group. It alone runs project VMs (decision 4), never switchyard-agent, whose roles share a uid;
+#   - lingering for it, so its user manager starts at boot (and with it every project VM it has enabled) and stops
+#     at shutdown (and with it every VM, each guest asked to power off first);
+#   - a drop-in for its user manager, user@<uid>.service: LimitMEMLOCK (--memlock-gib, default 32) so qemu may lock a
+#     passthrough guest's memory, and a stop timeout long enough for every guest to power off;
+#   - /var/lib/switchyard-vm-status, the account's, mode 0755: the host-side status records any account reads.
+#
+# --undo disables lingering (which stops the account's VMs, each guest asked to power off) and removes the drop-in.
+# It keeps the account, its home (the VMs' disks) and the status records, and says how to remove them.
+set -euo pipefail
+
+ACCOUNT=switchyard-vm
+MEMLOCK_GIB=32
+UNDO=0
+STATUS_DIR=/var/lib/switchyard-vm-status
+STOP_TIMEOUT=240  # the user manager's: every VM's own stop (120 s) with room to spare
+
+die() { echo "switchyard-project-vm-host-setup: $*" >&2; exit 1; }
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --account) [[ $# -ge 2 ]] || die "--account needs a name"; ACCOUNT=$2; shift 2 ;;
+        --memlock-gib) [[ $# -ge 2 ]] || die "--memlock-gib needs a number"; MEMLOCK_GIB=$2; shift 2 ;;
+        --undo) UNDO=1; shift ;;
+        *) die "unknown argument: $1 (--account NAME, --memlock-gib N, --undo)" ;;
+    esac
+done
+[[ $ACCOUNT =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--account must be a plain account name: $ACCOUNT"
+[[ $MEMLOCK_GIB =~ ^[0-9]{1,4}$ && $MEMLOCK_GIB -ge 1 ]] || die "--memlock-gib must be a whole number of GiB: $MEMLOCK_GIB"
+HOME_DIR=/var/lib/$ACCOUNT
+[[ $(id -u) == 0 ]] || die "run it as root: SHELL=/bin/bash pkexec $0"
+
+dropin_for() { echo "/etc/systemd/system/user@$1.service.d/50-switchyard-project-vm.conf"; }
+
+if [[ $UNDO == 1 ]]; then
+    if uid=$(id -u "$ACCOUNT" 2>/dev/null); then
+        loginctl disable-linger "$ACCOUNT"
+        rm -fv "$(dropin_for "$uid")"
+        rmdir --ignore-fail-on-non-empty "/etc/systemd/system/user@$uid.service.d"
+        systemctl daemon-reload
+    fi
+    echo "undone: $ACCOUNT no longer lingers, so its project VMs stopped and no longer start at boot."
+    echo "kept: the account $ACCOUNT, $HOME_DIR (the VMs' disks) and $STATUS_DIR. To remove them too:"
+    echo "  userdel -r $ACCOUNT && rm -rf $STATUS_DIR   (passt, a host package, stays: pacman -R passt)"
+    exit 0
+fi
+if ! command -v passt >/dev/null; then
+    command -v pacman >/dev/null || die "passt is not installed, and there is no pacman to install it with"
+    pacman -S --needed --noconfirm passt
+fi
+echo "passt: $(passt --version 2>/dev/null | head -1)"
+
+if id -u "$ACCOUNT" >/dev/null 2>&1; then
+    home=$(getent passwd "$ACCOUNT" | cut -d: -f6)
+    [[ $home == "$HOME_DIR" ]] || die "$ACCOUNT exists with home $home, not $HOME_DIR; refusing to reuse it"
+    echo "using the existing account $ACCOUNT"
+else
+    useradd --create-home --home-dir "$HOME_DIR" --user-group --shell "$(command -v nologin || echo /usr/bin/nologin)" \
+        --comment "Switchyard project VMs (SYRD-905)" "$ACCOUNT"
+    echo "made the account $ACCOUNT ($HOME_DIR)"
+fi
+uid=$(id -u "$ACCOUNT")
+chown "$ACCOUNT:" "$HOME_DIR"
+chmod 0700 "$HOME_DIR"
+if getent group kvm >/dev/null; then usermod -aG kvm "$ACCOUNT"; fi
+
+install -d -o "$ACCOUNT" -g "$(id -gn "$ACCOUNT")" -m 0755 "$STATUS_DIR"
+
+dropin=$(dropin_for "$uid")
+install -d -m 0755 "${dropin%/*}"
+new=$(printf '%s\n' \
+    "# SYRD-905: the project VM account's user manager, and so every VM it runs." \
+    "[Service]" \
+    "LimitMEMLOCK=$((MEMLOCK_GIB << 30))" \
+    "TimeoutStopSec=$STOP_TIMEOUT")
+changed=0
+if [[ ! -e $dropin || $(cat "$dropin") != "$new" ]]; then
+    printf '%s\n' "$new" >"$dropin"
+    chmod 0644 "$dropin"
+    changed=1
+fi
+systemctl daemon-reload
+
+was_running=0
+systemctl is-active --quiet "user@$uid.service" && was_running=1
+loginctl enable-linger "$ACCOUNT"
+for _ in $(seq 1 50); do
+    systemctl is-active --quiet "user@$uid.service" && break
+    sleep 0.2
+done
+systemctl is-active --quiet "user@$uid.service" || die "user@$uid.service did not start after enable-linger"
+
+echo
+echo "Done. $ACCOUNT (uid $uid) lingers; its user manager runs with:"
+systemctl show "user@$uid.service" -p LimitMEMLOCK -p TimeoutStopUSec | sed 's/^/  /'
+if [[ $was_running == 1 && $changed == 1 ]]; then
+    echo "Note: its user manager was already running, so the new limits apply from its next start (the next boot)."
+fi
+echo
+echo "Make a project's VM as that account (no root needed from here on):"
+echo "  sudo -u $ACCOUNT /opt/switchyard/current/scripts/switchyard-project-vm create <slug> --start"
+echo "Any account reads the VMs' status:"
+echo "  /opt/switchyard/current/scripts/switchyard-project-vm status"

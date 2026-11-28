@@ -1,0 +1,163 @@
+# Project VM runner
+
+A project can run inside its own KVM VM on the host instead of as a Unix account on it. This is **opt-in per
+project, never the default**. The runner (`scripts/switchyard-project-vm`, SYRD-905) makes, starts and stops a
+project's VM, and reports its status to the host. It needs no root once the User has run the one-time host setup.
+The research behind it, with measurements, is [SYRD-901](syrd-901-vm-placement.md).
+
+What lives where:
+- **In the VM:** the whole tenant: its board, its own Postgres, its listener and its role panes. The VM is the
+  security boundary: nothing in it gets write access to the host, the host's credentials or other tenants.
+- **On the host:** the dedicated VM account, `switchyard-vm`. It owns every project VM's disk and keys and runs each
+  VM as one of its user services. It is not `switchyard-agent`, whose roles all share one uid.
+- **Visible from the host, read-only:** the project's board at its own port on `127.0.0.1`, and the runner's status
+  records. syrd reads both without root and never connects to a tenant's database.
+- **Not visible from the VM:** the host. The guest's network reaches the internet, and the LAN as any machine on it
+  would, but never the host's loopback, where every board listens, or its tailnet services (see
+  [the guest's network](#the-guests-network)).
+
+## Host setup (the User, once)
+
+```
+SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup [--account NAME] [--memlock-gib N]
+```
+
+Its options are arguments, not environment variables, because pkexec gives the script a fresh environment. It makes
+everything host-wide the runner needs, and nothing else:
+- **passt**, the guests' network, installed with pacman if it is missing.
+- **The VM account** `switchyard-vm`: home `/var/lib/switchyard-vm`, mode 0700, in the `kvm` group, with no login
+  shell.
+- **Lingering** for that account, so its user manager starts at boot and starts every VM it has enabled. At
+  shutdown the user manager stops every VM, and each guest is asked to power off first.
+- **A drop-in for its user manager** (`/etc/systemd/system/user@<uid>.service.d/50-switchyard-project-vm.conf`):
+  - `LimitMEMLOCK`, 32 GiB by default (`--memlock-gib`), so qemu may lock a passthrough guest's memory;
+  - a stop timeout of 240 s, long enough for every guest to power off.
+- **`/var/lib/switchyard-vm-status`:** the account's, mode 0755, holding the status records.
+
+`--account` picks another account name. To reverse it, run the same script with `--undo`. That stops lingering,
+which stops the account's VMs (each guest asked to power off), and removes the drop-in. It keeps the account, its
+home (the VMs' disks) and the status records, and prints the commands that would remove them.
+
+## Making and running a project's VM
+
+Every command except `status` runs as the VM account:
+
+```
+sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm create sapi --cpus 16 --mem-mib 49152 --disk-gib 300 --forward-port 9418 --start
+sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm stop sapi
+sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm start sapi
+sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm ssh sapi [-- COMMAND...]
+sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm remove sapi --confirm sapi
+```
+
+**`create`** makes the VM under `/var/lib/switchyard-vm/vms/<slug>/`:
+- **Its own disk:** a copy of the verified Arch cloud image (or `--image`), resized to `--disk-gib`. It is not an
+  overlay, so it stays whatever becomes of the image.
+- **A first-boot seed** with the guest's admin account `switchyard-vm`. That account has this VM's ssh key and
+  passwordless sudo (the VM is the boundary).
+- **An ssh host key** made on the host and given to the guest, pinned in the VM's own `known_hosts`. ssh to the
+  guest believes that key and no other.
+- **The user unit** `switchyard-project-vm-<slug>.service`. `create` enables it, so the VM starts at every boot.
+  `--start` also starts it now.
+
+`create` writes no tenant into the guest. Installing Switchyard and the project there is done separately.
+
+**`stop`** stops the unit. The supervisor asks the guest to power off (ACPI), waits up to 90 s, and only then stops
+qemu. The status record says which of the two ended it. A host shutdown goes the same way. **`remove`** deletes a
+stopped VM's disk, keys and unit, and only when it is given the slug again with `--confirm`.
+
+## Sizing and storage
+
+Each VM is sized when it is made: `--cpus`, `--mem-mib` and `--disk-gib`. sapi, for example, asks for about 16
+vCPUs, 32–64 GB of memory and at least 250 GB of disk (SYRD-917). The disk is a sparse qcow2 file, so it takes host
+space only as the guest writes. The cgroup's limits follow the size given.
+
+The guest's root filesystem is the Arch cloud image's **btrfs**, grown to the disk's size at first boot. It takes
+reflink copies (`cp --reflink=always`), which a store such as sapi's runner AssetStore requires, and POSIX ACLs
+(`setfacl`). Both were checked in a project VM made by the runner. No separate data disk is needed for either.
+
+## What each VM runs with
+
+The unit's supervisor (`scripts/project_vm_supervisor.py`) starts qemu with:
+- **Memory that returns to the host.** The VM has `virtio-balloon-pci,free-page-reporting=on`, so host memory falls
+  back when the guest frees it. SYRD-901 measured qemu's RSS at 829 → 3,887 → 797 MiB around a 3 GiB file written
+  and deleted.
+- **Limits set explicitly:**
+  - `RLIMIT_MEMLOCK` is the guest's memory plus 1 GiB by default (`--memlock-mib`). A value above what the account
+    may lock is refused before qemu starts, and the reason goes in the status record.
+  - No real-time priority and no negative nice (SYRD-895).
+  - The cgroup's `MemoryMax`: the guest's memory plus an eighth, at least 1 GiB.
+  - `CPUQuota`: one thread per vCPU.
+
+  Check the limits where they really apply: in `/proc/<qemu>/limits` and in qemu's cgroup, not in a login shell. The
+  status record carries both.
+- **The guest's network through passt** (below), and the guest's ssh as passt's one inbound forward, on the host's
+  `127.0.0.1` only, at a port `create` picked.
+- **The board's port forwarded at the same number.** The board listens on the guest's loopback, at the port the
+  launcher gives its slug. The supervisor forwards the host's `127.0.0.1:<port>` there over ssh and restarts the
+  forward whenever it ends. The port has to be the same on both sides because the board's UI confirmations require
+  `Host: 127.0.0.1:<its own port>` (`ui_delegation._same_origin`). If a host tenant already listens on that port, the
+  forward fails and the status record says why.
+- **Other forwarded services** (`create --forward-port PORT`, repeatable), carried the same way: from the host's
+  `127.0.0.1` into the guest's loopback at the same number, for example sapi's git remote for host projects to clone
+  from. A forward gives the guest nothing on the host. It gives every account on the host the guest's service, so
+  forward only services that are read-only themselves, such as `git daemon` without `receive-pack`. The runner forwards
+  TCP and cannot tell a read-only protocol from a writable one.
+
+## The guest's network
+
+A project's tenant is root in its VM by design (decision 6), and the VM is the boundary: nothing in it may reach the
+host. QEMU's usual user networking (slirp) breaks that, because it hands the guest the host's `127.0.0.1` as
+`10.0.2.2`, and every board on the host listens there. A board takes a request that looks local as the User's, so a
+guest could file tickets and comment as the User on syrd's board and every other one (Audit found and reproduced this
+in round 1).
+
+So the guest's network is passt, never slirp, with:
+- `--map-host-loopback none`: no guest address leads to the host's loopback;
+- `--outbound-if4/--outbound-if6 <interface>`: every connection passt makes for the guest is bound to the interface
+  of the host's default route. The host's own stack would otherwise carry a guest's connection to any address of the
+  host's, its tailnet address included, where the tailnet proxy in front of the boards listens. Measured on this host:
+  a socket bound to the outside interface got no answer from `127.0.0.1` and `ENETUNREACH` from the tailnet address,
+  where an unbound socket reached both. It still reaches the internet and the host's LAN address, as any machine on
+  the LAN can;
+- `--dns <server>`: the host's upstream DNS servers (resolved's list), never its stub on `127.0.0.53` or the
+  tailnet's resolver;
+- `-t 127.0.0.1/<ssh port>:22`: the guest's ssh, and nothing else, forwarded in.
+
+The supervisor refuses to start a VM, with the reason in its status record, when the host's default route goes
+through `lo` or a tailnet interface, or when no upstream DNS server is named. The outside interface is read when the
+VM starts, so a VM started on one network and left running after the host moves to another (Wi-Fi to Ethernet, say)
+has no network until it restarts. If passt ends, the guest is asked to power off and the unit restarts the VM.
+
+## Status, for any account
+
+```
+/opt/switchyard/current/scripts/switchyard-project-vm status [SLUG] [--json]
+```
+
+Each VM's supervisor rewrites `/var/lib/switchyard-vm-status/<slug>.json` (mode 0644) every 5 s. A record holds:
+- the state;
+- qemu's RSS against the guest's size and the cgroup limit;
+- qemu's CPU use;
+- the last start, and the last stop with how it ended;
+- whether the board answered `GET /api/build` through the forward, and its build id;
+- the forward's state;
+- how the guest is networked (passt, its outside interface, its DNS servers);
+- the limits from `/proc/<qemu>/limits` and the cgroup.
+
+`status` reports a VM as up only when its record is current. A record from before the host's last boot, one whose
+supervisor has stopped updating it, or one whose supervisor no longer runs is reported as down, with the reason and
+the last start. `status` reads only these records: it never reaches into a VM or its database.
+
+## Not part of the runner
+
+These come in later tickets:
+- host panes for a VM project;
+- the board page and tailnet from the host;
+- reports across the boundary;
+- Ctrl-V;
+- sign-in;
+- migrating a tenant in and back;
+- the GPU lease.
+
+All of them are in [SYRD-901's ticket list](syrd-901-vm-placement.md#proposed-implementation-tickets).

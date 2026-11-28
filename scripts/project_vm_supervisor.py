@@ -1,0 +1,459 @@
+"""One project VM, run for as long as its user service runs (SYRD-905).
+
+`project_vm.py _supervise SLUG` is the ExecStart of the VM account's `switchyard-project-vm-<slug>.service`. It:
+- sets the limits qemu runs with before starting it: RLIMIT_MEMLOCK as the VM records (for a later passthrough
+  guest, whose memory vfio pins), and no real-time priority or negative nice (SYRD-895). Its cgroup's memory and
+  CPU limits are the unit's (`MemoryMax=`, `CPUQuota=`);
+- runs qemu with virtio-balloon free-page reporting, so host memory falls back when the guest frees it (SYRD-901
+  section 3);
+- gives the guest its network through passt, never slirp, so the guest is a machine on the outside network and
+  nothing more (decision 6: nothing in the VM reaches the host). Under slirp a guest reaches the host's 127.0.0.1
+  as 10.0.2.2, and every board on the host takes a request that says it is local as the User's (Audit, SYRD-905
+  round 1). passt maps nothing to the host's loopback (`--map-host-loopback none`), and every connection it makes
+  for the guest is bound to the interface of the host's default route (`--outbound-if4/6`), which cannot reach the
+  host's loopback or its tailnet addresses either (measured: ENETUNREACH and no answer, where an unbound socket
+  reached both). The guest's DNS is the host's upstream servers, since the host's own stub is on its loopback. The
+  guest's ssh is passt's inbound forward on the host's 127.0.0.1;
+- forwards the board's port to the host's 127.0.0.1 at the same number, through ssh to the guest's own loopback
+  (where the board listens), because the board's UI confirmations require `Host: 127.0.0.1:<its own port>`
+  (`ui_delegation._same_origin`). The forward is restarted whenever it ends;
+- rewrites the host-side status record every few seconds (`project_vm_status`);
+- on SIGTERM (the unit stopping, at a host shutdown too) asks the guest to power off, waits, and only then stops
+  qemu, and records which of the two ended it.
+
+qemu, passt and the board's forward die with the supervisor (PR_SET_PDEATHSIG), and the unit's KillMode=mixed sends
+SIGTERM to the supervisor alone, so the guest is always asked first.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import resource
+import signal
+import socket
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+import project_vm_status as status
+import tenant_limits
+
+GUEST_USER = "switchyard-vm"  # the guest's admin account, made by the VM's first-boot seed
+HOST_KEY = "host_ed25519"
+#: How long the guest has to power off after it is asked, before qemu is stopped (the unit allows longer).
+POWERDOWN_WAIT = 90
+BOARD_PROBE_EVERY = 30.0
+FORWARD_BACKOFF_MAX = 10.0
+
+
+def ssh_options(directory: Path, slug: str) -> list[str]:
+    """For every ssh to the guest: only this VM's key, and only the host key its seed gave the guest, pinned in its
+    own known_hosts. No ssh config is read, so nothing there can loosen these."""
+    return ["-F", "/dev/null", "-i", str(directory / "key"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={directory / 'known_hosts'}",
+            "-o", f"HostKeyAlias=switchyard-project-vm-{slug}", "-o", "HostKeyAlgorithms=ssh-ed25519",
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
+
+
+def qemu_argv(directory: Path, info: dict) -> list[str]:
+    return ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", str(info["cpus"]),
+            "-m", str(info["mem_mib"]), "-name", f"switchyard-project-vm-{info['slug']}",
+            "-drive", f"file={directory / 'disk.qcow2'},if=virtio,discard=unmap",
+            "-drive", f"file={directory / 'seed.iso'},media=cdrom,readonly=on",
+            "-netdev", f"stream,id=n0,server=off,addr.type=unix,addr.path={directory / 'passt.sock'}",
+            "-device", "virtio-net-pci,netdev=n0",
+            # Host memory follows the guest's: pages the guest frees go back to the host (SYRD-901 section 3).
+            "-device", "virtio-balloon-pci,free-page-reporting=on",
+            "-display", "none", "-serial", f"file:{directory / 'serial.log'}",
+            "-qmp", f"unix:{directory / 'qmp.sock'},server=on,wait=off"]
+
+
+#: Where the host's default route and upstream DNS servers are read from (tests point them at files of their own).
+ROUTE_TABLE = Path("/proc/net/route")
+RESOLV_FILES = (Path("/run/systemd/resolve/resolv.conf"), Path("/etc/resolv.conf"))
+#: Interfaces the guest's connections are never bound to: from them the host's own services are in reach.
+REFUSED_INTERFACES = ("lo", "tailscale")
+
+
+class NetworkRefusal(Exception):
+    """Why the guest cannot be given a network that keeps it off the host."""
+
+
+def outbound_interface() -> str:
+    """The interface of the host's IPv4 default route (the lowest metric)."""
+    routes = []
+    try:
+        lines = ROUTE_TABLE.read_text().splitlines()[1:]
+    except OSError as error:
+        raise NetworkRefusal(f"cannot read the host's routes ({error})") from None
+    for line in lines:
+        fields = line.split()
+        if len(fields) >= 8 and fields[1] == "00000000" and fields[7] == "00000000":
+            routes.append((int(fields[6]), fields[0]))
+    if not routes:
+        raise NetworkRefusal("the host has no IPv4 default route, so there is no outside network to give the guest")
+    interface = min(routes)[1]
+    if interface.startswith(REFUSED_INTERFACES):
+        raise NetworkRefusal(f"the host's default route is through {interface}, from which the guest would reach "
+                             "the host's own services")
+    return interface
+
+
+def upstream_dns() -> list[str]:
+    """The host's upstream DNS servers: never one on its loopback (the stub) or the tailnet's (100.64.0.0/10)."""
+    import ipaddress
+    for path in RESOLV_FILES:
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            continue
+        found = []
+        for line in lines:
+            words = line.split()
+            if len(words) >= 2 and words[0] == "nameserver":
+                try:
+                    address = ipaddress.ip_address(words[1].split("%")[0])
+                except ValueError:
+                    continue
+                if not (address.is_loopback or address.is_link_local
+                        or address in ipaddress.ip_network("100.64.0.0/10")):
+                    found.append(str(address))
+        if found:
+            return found[:3]
+    raise NetworkRefusal("the host names no upstream DNS server off its loopback "
+                         f"({', '.join(map(str, RESOLV_FILES))})")
+
+
+def passt_argv(directory: Path, info: dict, interface: str, dns: list[str]) -> list[str]:
+    return ["passt", "--foreground", "--quiet", "--socket", str(directory / "passt.sock"),
+            "--map-host-loopback", "none", "--outbound-if4", interface, "--outbound-if6", interface,
+            *(word for server in dns for word in ("--dns", server)),
+            "-t", f"127.0.0.1/{info['ssh_port']}:22"]
+
+
+def forwarded_ports(info: dict) -> list[int]:
+    """The board's port, then any other the VM forwards (`create --forward-port`): each from the host's 127.0.0.1
+    into the guest's loopback at the same number. Only into the guest: nothing here gives the guest the host."""
+    return [int(info["board_port"]), *(int(p) for p in info.get("forward_ports", []))]
+
+
+def forward_argv(directory: Path, info: dict) -> list[str]:
+    tunnels = [word for port in forwarded_ports(info) for word in ("-L", f"127.0.0.1:{port}:127.0.0.1:{port}")]
+    return ["ssh", *ssh_options(directory, info["slug"]), "-o", "ExitOnForwardFailure=yes", "-N", *tunnels,
+            "-p", str(info["ssh_port"]), f"{GUEST_USER}@127.0.0.1"]
+
+
+def qmp(directory: Path, command: str) -> bool:
+    try:
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(5)
+            conn.connect(str(directory / "qmp.sock"))
+            conn.recv(4096)
+            for message in ({"execute": "qmp_capabilities"}, {"execute": command}):
+                conn.sendall(json.dumps(message).encode() + b"\n")
+                conn.recv(4096)
+        return True
+    except OSError:
+        return False
+
+
+# --- what the host sees of qemu ----------------------------------------------------------------------------------
+
+
+def proc_limits(pid: int) -> dict:
+    """`/proc/<pid>/limits` as {name: [soft, hard]}, the limits the process really runs with."""
+    found = {}
+    try:
+        lines = Path(f"/proc/{pid}/limits").read_text().splitlines()[1:]
+    except OSError:
+        return found
+    for line in lines:
+        name, values = line[:26].strip(), line[26:].split()
+        if name and len(values) >= 2:
+            found[name] = values[:2]
+    return found
+
+
+def cgroup_dir(pid: int) -> Path | None:
+    try:
+        for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
+            if line.startswith("0::"):
+                return Path("/sys/fs/cgroup") / line[3:].lstrip("/")
+    except OSError:
+        pass
+    return None
+
+
+def cgroup_values(pid: int) -> dict:
+    found = {}
+    directory = cgroup_dir(pid)
+    for name in ("memory.max", "memory.current", "cpu.max"):
+        try:
+            found[name] = (directory / name).read_text().strip() if directory else ""
+        except OSError:
+            found[name] = ""
+    return found
+
+
+def rss_mib(pid: int) -> int | None:
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def cpu_seconds(pid: int) -> float | None:
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def mib(value: str) -> int | str:
+    return int(value) // (1 << 20) if value.isdigit() else value
+
+
+def probe_board(port: int) -> dict:
+    """The board's cheapest read, through the forward: `GET /api/build`."""
+    checked = {"checked_at": time.time()}
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/build", timeout=5) as response:
+            body = json.loads(response.read(65536) or b"{}")
+        return {**checked, "answers": True, "status": response.status,
+                "build_id": str(body.get("build_id", ""))[:80] if isinstance(body, dict) else ""}
+    except Exception as error:  # noqa: BLE001 - any failure is "does not answer", said in its own words
+        return {**checked, "answers": False, "error": f"{type(error).__name__}: {error}"[:200]}
+
+
+#: This process, the supervisor: the parent every child it starts must still have once it has asked to die with it.
+SUPERVISOR = os.getpid()
+
+
+def die_with_supervisor() -> None:
+    """In a child, before exec: die when the supervisor does. qemu and the board's forward never outlive it, even
+    when it is killed outright, so neither keeps the VM or the board's port with nobody tending them."""
+    import ctypes
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    if os.getppid() != SUPERVISOR:  # it died between the fork and the line above, so no signal will come
+        os._exit(1)
+
+
+# --- the run -----------------------------------------------------------------------------------------------------
+
+
+class Supervisor:
+    def __init__(self, directory: Path, status_dir: Path) -> None:
+        self.directory = directory
+        self.status_dir = status_dir
+        self.info = json.loads((directory / "vm.json").read_text())
+        self.slug = self.info["slug"]
+        previous = status.read(status_dir, self.slug)
+        self.record = {"slug": self.slug, "state": "starting", "boot_id": status.boot_id(),
+                       "supervisor_pid": os.getpid(), "qemu_pid": 0, "cpus": self.info["cpus"],
+                       "mem_mib": self.info["mem_mib"], "board_port": self.info["board_port"],
+                       "ssh_port": self.info["ssh_port"], "last_start": previous.get("last_start", 0),
+                       "last_stop": previous.get("last_stop", {}), "forward": {"state": "waiting"},
+                       "board": {}, "memory": {}, "cpu": {}, "limits": {}, "cgroup": {}}
+        self.stop_signal = 0
+        self.qemu: subprocess.Popen | None = None
+        self.forward: subprocess.Popen | None = None
+        self.passt: subprocess.Popen | None = None
+        self.forward_started = 0.0
+        self.forward_next = 0.0
+        self.forward_failures = 0
+        self.last_cpu: tuple[float, float] | None = None
+        self.next_probe = 0.0
+
+    def write(self) -> None:
+        status.write(self.status_dir, self.slug, self.record)
+
+    def asked(self, signum, _frame) -> None:
+        self.stop_signal = self.stop_signal or signum
+
+    def set_limits(self) -> str:
+        """The limits qemu inherits. Returns why they cannot be set, or ''."""
+        tenant_limits.drop_inherited_scheduling()
+        memlock = int(self.info["memlock_mib"]) << 20
+        try:
+            resource.setrlimit(resource.RLIMIT_MEMLOCK, (memlock, memlock))
+        except (ValueError, OSError) as error:
+            hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)[1]
+            granted = "unlimited" if hard == resource.RLIM_INFINITY else f"{hard >> 20} MiB"
+            return (f"RLIMIT_MEMLOCK {self.info['memlock_mib']} MiB is above the {granted} this account may lock "
+                    f"(the host setup script grants it): {error}")
+        return ""
+
+    def start_network(self) -> str:
+        """passt, the guest's network, up and listening. Returns why it cannot be, or ''."""
+        try:
+            interface, dns = outbound_interface(), upstream_dns()
+        except NetworkRefusal as refusal:
+            return f"no network for the guest: {refusal}"
+        sock = self.directory / "passt.sock"
+        sock.unlink(missing_ok=True)
+        self.passt = subprocess.Popen(passt_argv(self.directory, self.info, interface, dns), stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=die_with_supervisor)
+        deadline = time.monotonic() + 15
+        while not sock.exists() and self.passt.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if not sock.exists():
+            if self.passt.poll() is None:
+                self.passt.kill()
+            self.passt.wait()
+            said = (self.passt.stderr.read() or b"").decode("utf-8", "replace").strip()[-300:]
+            return f"passt, the guest's network, did not start (exit {self.passt.returncode}): {said}"
+        self.record["network"] = {"via": "passt", "outbound": interface, "dns": dns, "host_loopback": "none"}
+        return ""
+
+    def stop_network(self) -> None:
+        if self.passt is not None and self.passt.poll() is None:
+            self.passt.terminate()
+            try:
+                self.passt.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.passt.kill()
+                self.passt.wait()
+        (self.directory / "passt.sock").unlink(missing_ok=True)
+
+    def start_qemu(self) -> None:
+        serial = self.directory / "serial.log"
+        if serial.exists():
+            serial.replace(self.directory / "serial.log.1")
+        (self.directory / "qmp.sock").unlink(missing_ok=True)
+        self.qemu = subprocess.Popen(qemu_argv(self.directory, self.info), stdin=subprocess.DEVNULL,
+                                     preexec_fn=die_with_supervisor)
+        now = time.time()
+        self.record.update(state="running", qemu_pid=self.qemu.pid, last_start=now)
+        print(f"{time.ctime(now)} qemu {self.qemu.pid} started", flush=True)
+
+    def tend_forward(self, now: float) -> None:
+        """Keep the board's forward running, restarting it with a growing pause while it keeps failing."""
+        if self.forward is not None and self.forward.poll() is None:
+            if self.record["forward"].get("state") != "up" and now - self.forward_started > 5:
+                self.record["forward"] = {"state": "up", "since": self.forward_started}
+            if now - self.forward_started > 60:
+                self.forward_failures = 0
+            return
+        if self.forward is not None:
+            error = (self.forward.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
+            self.forward_failures += 1
+            pause = min(FORWARD_BACKOFF_MAX, 2.0 ** self.forward_failures)
+            self.record["forward"] = {"state": "retrying", "exit": self.forward.returncode,
+                                      "error": (error[-1] if error else "")[:200], "retry_in": pause}
+            self.forward, self.forward_next = None, now + pause
+        if now < self.forward_next:
+            return
+        self.forward = subprocess.Popen(forward_argv(self.directory, self.info), stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                        preexec_fn=die_with_supervisor)
+        self.forward_started = now
+        if self.record["forward"].get("state") != "retrying":
+            self.record["forward"] = {"state": "starting"}
+
+    def stop_forward(self) -> None:
+        if self.forward is not None and self.forward.poll() is None:
+            self.forward.terminate()
+            try:
+                self.forward.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.forward.kill()
+                self.forward.wait()
+        self.forward = None
+
+    def observe(self, now: float) -> None:
+        pid = self.qemu.pid
+        seconds = cpu_seconds(pid)
+        percent = None
+        if seconds is not None and self.last_cpu is not None and now > self.last_cpu[0]:
+            percent = round(100 * (seconds - self.last_cpu[1]) / (now - self.last_cpu[0]), 1)
+        if seconds is not None:
+            self.last_cpu = (now, seconds)
+        groups = cgroup_values(pid)
+        self.record["memory"] = {"rss_mib": rss_mib(pid), "guest_mib": self.info["mem_mib"],
+                                 "cgroup_max_mib": mib(groups["memory.max"]),
+                                 "cgroup_current_mib": mib(groups["memory.current"])}
+        self.record["cpu"] = {"cpus": self.info["cpus"], "percent": percent,
+                              "seconds": round(seconds, 1) if seconds is not None else None}
+        self.record["cgroup"] = groups
+        self.record["limits"] = {name: values for name, values in proc_limits(pid).items()
+                                 if name in ("Max locked memory", "Max realtime priority", "Max nice priority",
+                                             "Max address space", "Max cpu time")}
+        if now >= self.next_probe:
+            self.record["board"] = probe_board(int(self.info["board_port"]))
+            self.next_probe = now + BOARD_PROBE_EVERY
+
+    def power_off(self) -> str:
+        """Ask the guest to power off, wait for it, and stop qemu only if it does not. Returns how it ended."""
+        self.record["state"] = "stopping"
+        self.write()
+        self.stop_forward()
+        if not qmp(self.directory, "system_powerdown"):
+            how = "stopped at once: its monitor did not answer the power-off request"
+        else:
+            try:
+                self.qemu.wait(timeout=POWERDOWN_WAIT)
+                return "the guest powered off when asked"
+            except subprocess.TimeoutExpired:
+                how = f"stopped: the guest had not powered off {POWERDOWN_WAIT}s after it was asked"
+        self.qemu.terminate()
+        try:
+            self.qemu.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.qemu.kill()
+            self.qemu.wait()
+        return how
+
+    def run(self) -> int:
+        signal.signal(signal.SIGTERM, self.asked)
+        signal.signal(signal.SIGINT, self.asked)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        refusal = self.set_limits() or self.start_network()
+        if refusal:
+            self.record.update(state="failed", why=refusal)
+            self.write()
+            print(refusal, flush=True)
+            return 1
+        self.start_qemu()
+        self.write()
+        next_write = 0.0
+        while self.qemu.poll() is None and not self.stop_signal and self.passt.poll() is None:
+            now = time.time()
+            self.tend_forward(now)
+            if now >= next_write:
+                self.observe(now)
+                self.write()
+                next_write = now + status.INTERVAL
+            time.sleep(0.5)
+        network_ended = self.passt.poll() is not None and not self.stop_signal
+        if self.qemu.poll() is None and network_ended:  # the guest has lost its network: stop it, as a failure
+            how = f"its network (passt) ended with status {self.passt.returncode}; {self.power_off()}"
+            clean = False
+        elif self.qemu.poll() is None:  # asked to stop
+            how = self.power_off()
+            clean = how.startswith("the guest powered off")
+        else:
+            self.stop_forward()
+            code = self.qemu.returncode
+            clean = code == 0
+            how = "the guest powered off by itself" if clean else f"qemu ended with status {code}"
+        self.stop_network()
+        self.record.update(state="stopped" if clean or self.stop_signal else "failed", qemu_pid=0,
+                           forward={"state": "down"}, board={},
+                           last_stop={"at": time.time(), "how": how, "clean": clean,
+                                      "qemu_exit": self.qemu.returncode})
+        self.write()
+        (self.directory / "qmp.sock").unlink(missing_ok=True)
+        print(f"{time.ctime()} {how} (qemu exit {self.qemu.returncode})", flush=True)
+        # A guest that powered off, or a stop that was asked for, is not a failure for systemd to restart.
+        return 0 if clean or self.stop_signal else 1
+
+
+def supervise(directory: Path, status_dir: Path) -> int:
+    return Supervisor(directory, status_dir).run()

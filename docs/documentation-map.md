@@ -50,6 +50,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Run or add tests | [Testing](testing.md) and [contributing](../CONTRIBUTING.md) | the repository's current test entry points |
 | See how another tenant's board is doing: roles, listener, stalled deliveries | [Director guide: `/api/diagnostics`](onboarding/switchyard-director-guide.md#seeing-how-another-tenant-is-doing-apidiagnostics), then [SYRD-904 diagnostics](syrd-904-board-diagnostics.md) | `curl http://127.0.0.1:<port>/api/diagnostics` |
 | Review a candidate release in a disposable VM | [Board guide: test evidence](onboarding/switchyard-board-guide.md#test-evidence-reuse-what-is-exact-rerun-for-a-reason), then [the review VM](syrd-857-test-vm.md) | `tests/vm_kit/vm_kit.py --help` |
+| Run a project in its own VM (opt-in): the host setup, making, starting and stopping it, and its status | [Project VM runner](project-vm-runner.md) | `scripts/switchyard-project-vm --help`; `switchyard-project-vm status` |
 
 For a low-context route through authority, evidence and failure handling, use
 the [LLM operations reference](llm-operations.md).
@@ -99,6 +100,7 @@ changes.
 | [User notifications](user-notifications.md) | User phone notification setup and operation |
 | [Local model service](local-model-service.md) | The opt-in host-wide local model service: approval, installation, GPU memory, idle stop, qualification and removal |
 | [SYRD-727 Hermes ticket boundary](syrd-727-hermes-ticket-boundary.md) | What "fresh" means for a Hermes role: no memory or session search, the board's check and `/new now`, continuation, recovery, rollback |
+| [Project VM runner](project-vm-runner.md) | The opt-in project VM: the User's one-time host setup, the VM account, the runner's commands, the limits qemu runs with, the board forward and the status any account reads |
 | [SYRD-857 review VM](syrd-857-test-vm.md) | Installing a candidate in a disposable VM for review: the kit's commands, how every VM is bounded, the stand-in CLIs and why they cannot reach a real tenant |
 | [SYRD-693 local-Qwen canary](syrd-693-local-qwen-canary.md) | The live canary's evidence and what it decides: which roles may run local Qwen, one role per host, attended windows |
 | [Git update hook](git-update-hook.md), [testing](testing.md), and [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Repository policy and contribution checks |

@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""The project VM runner (SYRD-905): make, start, stop and report a project's VM, with no root.
+
+    switchyard-project-vm create SLUG [--cpus N] [--mem-mib MIB] [--disk-gib GIB] [--memlock-mib MIB]
+                                      [--board-port PORT] [--image QCOW2] [--start]
+    switchyard-project-vm start SLUG | stop SLUG
+    switchyard-project-vm status [SLUG] [--json]
+    switchyard-project-vm ssh SLUG [-- COMMAND...]
+    switchyard-project-vm remove SLUG --confirm SLUG
+    switchyard-project-vm fetch-image
+
+Placing a project in a VM is opt-in, never the default (docs/project-vm-runner.md). Every command but `status` runs
+as the dedicated VM account the host setup script makes (`switchyard-project-vm-host-setup`, run once by the
+User): it owns the VMs' disks and keys under its home, and its user manager, lingering, starts each enabled VM at
+boot and stops it at shutdown. Nothing here needs root, and nothing else on the host is changed.
+
+Each VM is the user service `switchyard-project-vm-<slug>.service`, whose supervisor (`project_vm_supervisor.py`):
+- runs qemu with virtio-balloon free-page reporting, and the memlock, CPU and memory limits the VM records;
+- forwards the board's port to the host's 127.0.0.1 at the same number;
+- asks the guest to power off when the service stops, and stops qemu only if it does not;
+- writes the host-side status record any account reads with `status` (`project_vm_status.py`).
+
+`status` is for any account, syrd's included: it reads only those records, never the VM or its database.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pwd
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+import project_vm_status as status  # noqa: E402
+import project_vm_supervisor as supervisor  # noqa: E402
+
+IMAGE_URL = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
+IMAGE_NAME = "Arch-Linux-x86_64-cloudimg.qcow2"
+INSTALLED_RUNNER = Path("/opt/switchyard/current/scripts/project_vm.py")
+SLUG_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789_")
+# The longest socket path a VM may use, in bytes: its QMP and passt sockets. qemu (11.1.3, measured) binds up to 108,
+# sun_path's full size, but the supervisor's QMP client is Python's socket module, which refuses a path with no room
+# left for the NUL ("AF_UNIX path too long" from 108 on), as tests/vm_kit's SOCKET_PATH_MAX says (SYRD-914).
+SOCKET_PATH_MAX = 107
+KVM_DEVICE = "/dev/kvm"
+#: The unit's stop timeout: the supervisor's own wait for the guest, and time to stop qemu after it.
+STOP_TIMEOUT = supervisor.POWERDOWN_WAIT + 30
+
+
+class RunnerError(SystemExit):
+    def __init__(self, message: str) -> None:
+        super().__init__(f"switchyard-project-vm: {message}")
+
+
+def say(message: str) -> None:
+    print(f"switchyard-project-vm: {message}", flush=True)
+
+
+# --- where things live -------------------------------------------------------------------------------------------
+
+
+def account_home() -> Path:
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def state_root(explicit: str | None) -> Path:
+    return Path(explicit).resolve() if explicit else account_home()
+
+
+def check_slug(slug: str) -> str:
+    """A project slug, as `switchyard new` allows (`^[a-z0-9][a-z0-9_]{0,39}$`)."""
+    if not slug or not set(slug) <= SLUG_CHARS or slug.startswith("_") or len(slug) > 40:
+        raise RunnerError(f"a project slug is 1-40 of a-z, 0-9 and '_', not starting with '_': {slug!r}")
+    return slug
+
+
+def vm_dir(root: Path, slug: str) -> Path:
+    return root / "vms" / check_slug(slug)
+
+
+def unit_name(slug: str) -> str:
+    return f"switchyard-project-vm-{slug}.service"
+
+
+def unit_path(root: Path, slug: str) -> Path:
+    return root / ".config" / "systemd" / "user" / unit_name(slug)
+
+
+def read_info(directory: Path) -> dict:
+    try:
+        return json.loads((directory / "vm.json").read_text())
+    except (OSError, ValueError):
+        raise RunnerError(f"no project VM at {directory}") from None
+
+
+def allocated_board_port(slug: str, *, base: int = 18_770, span: int = 10_000) -> int:
+    """The port a project's board listens on, as the launcher allocates it (`team_launcher._allocated_board_port`),
+    so the same slug's board is at the same port in its VM and, forwarded, on the host."""
+    if slug == "pgu":
+        return 8770
+    digest = hashlib.blake2s(slug.encode("utf-8"), digest_size=2).digest()
+    return base + (int.from_bytes(digest, "big") % span)
+
+
+def runner_path() -> Path:
+    """What the unit runs: the installed release's runner by its `current` path when that is this file, so a new
+    release takes effect at the VM's next start; otherwise this file."""
+    here = Path(__file__).resolve()
+    try:
+        if INSTALLED_RUNNER.resolve() == here:
+            return INSTALLED_RUNNER
+    except OSError:
+        pass
+    return here
+
+
+# --- preflight ---------------------------------------------------------------------------------------------------
+
+
+def refuse_root() -> None:
+    if os.geteuid() == 0:
+        raise RunnerError("refusing to run as root: project VMs are the VM account's, and need nothing of root")
+
+
+def owned_status_dir(status_dir: Path) -> None:
+    """The host setup script makes the status directory for the VM account; anyone else is not the runner."""
+    try:
+        st = status_dir.stat()
+    except OSError:
+        raise RunnerError(f"{status_dir} does not exist: the User runs switchyard-project-vm-host-setup first") \
+            from None
+    if st.st_uid != os.getuid():
+        raise RunnerError(f"{status_dir} is not this account's: run the runner as the VM account the host setup "
+                          "made (sudo -u switchyard-vm switchyard-project-vm ...)")
+
+
+def user_env() -> dict:
+    """systemctl --user as this account, also from `sudo -u`, which clears the session's variables."""
+    uid = os.getuid()
+    env = dict(os.environ)
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+    if not Path(env["XDG_RUNTIME_DIR"]).is_dir():
+        raise RunnerError(f"{env['XDG_RUNTIME_DIR']} does not exist: this account's user manager is not running "
+                          "(the host setup script enables lingering for it)")
+    return env
+
+
+def systemctl(*words: str, check: bool = True) -> subprocess.CompletedProcess:
+    done = subprocess.run(["systemctl", "--user", *words], env=user_env(), stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True)
+    if check and done.returncode != 0:
+        raise RunnerError(f"systemctl --user {' '.join(words)} exited {done.returncode}: "
+                          f"{(done.stderr or done.stdout).strip()[-800:]}")
+    return done
+
+
+def tool(argv: list[str], what: str) -> None:
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RunnerError(f"{what}: `{argv[0]}` exited {done.returncode}: {(done.stderr or done.stdout).strip()[-1500:]}")
+
+
+# --- the image ---------------------------------------------------------------------------------------------------
+
+
+def fetch_image(root: Path, *, url: str = IMAGE_URL) -> Path:
+    """The Arch cloud image, verified against the mirror's published SHA-256, downloaded once."""
+    images = root / "images"
+    images.mkdir(parents=True, exist_ok=True)
+    target = images / IMAGE_NAME
+    if target.exists() and (images / f"{IMAGE_NAME}.verified").exists():
+        return target
+    with urllib.request.urlopen(url + ".SHA256", timeout=60) as response:
+        expected = response.read().decode().split()[0].lower()
+    partial = images / f"{IMAGE_NAME}.part"
+    digest = hashlib.sha256()
+    say(f"downloading {url}")
+    with urllib.request.urlopen(url, timeout=60) as response, partial.open("wb") as out:
+        while chunk := response.read(1 << 20):
+            digest.update(chunk)
+            out.write(chunk)
+    if digest.hexdigest() != expected:
+        partial.unlink(missing_ok=True)
+        raise RunnerError(f"{url}: SHA-256 {digest.hexdigest()} is not the published {expected}")
+    partial.rename(target)
+    (images / f"{IMAGE_NAME}.verified").write_text(expected + "\n")
+    say(f"verified {target} ({expected})")
+    return target
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+# --- create ------------------------------------------------------------------------------------------------------
+
+
+def cloud_config(directory: Path, slug: str, public_key: str) -> dict:
+    """The first boot's cloud-config: the guest's admin account with this VM's key and passwordless sudo (the VM is
+    the boundary, decision 6), and the guest's ssh host key and no other, made on the host so the host pins it."""
+    return {
+        "hostname": f"{slug}-vm",
+        "users": [{"name": supervisor.GUEST_USER, "groups": ["wheel"], "sudo": "ALL=(ALL) NOPASSWD:ALL",
+                   "shell": "/bin/bash", "lock_passwd": True, "ssh_authorized_keys": [public_key]}],
+        "growpart": {"mode": "auto", "devices": ["/"]},
+        "ssh_deletekeys": True,
+        "ssh_genkeytypes": [],
+        "ssh_keys": {"ed25519_private": (directory / supervisor.HOST_KEY).read_text(),
+                     "ed25519_public": (directory / f"{supervisor.HOST_KEY}.pub").read_text().strip()},
+    }
+
+
+def seed_iso(directory: Path, slug: str) -> None:
+    seed = directory / "seed"
+    seed.mkdir()
+    (seed / "meta-data").write_text(f"instance-id: {slug}-{int(time.time())}\nlocal-hostname: {slug}-vm\n")
+    config = cloud_config(directory, slug, (directory / "key.pub").read_text().strip())
+    (seed / "user-data").write_text("#cloud-config\n" + json.dumps(config, indent=1) + "\n")
+    maker = next((t for t in ("xorriso", "mkisofs", "genisoimage") if shutil.which(t)), None)
+    if maker is None:
+        raise RunnerError("building the first-boot seed needs xorriso, mkisofs or genisoimage")
+    tool([maker, *(["-as", "mkisofs"] if maker == "xorriso" else []), "-quiet", "-V", "cidata", "-J", "-r",
+          "-o", str(directory / "seed.iso"), str(seed)], f"{slug}: building its first-boot seed")
+    shutil.rmtree(seed)
+
+
+def pin_host_key(directory: Path, slug: str) -> None:
+    kind, key = (directory / f"{supervisor.HOST_KEY}.pub").read_text().split()[:2]
+    (directory / "known_hosts").write_text(f"switchyard-project-vm-{slug} {kind} {key}\n")
+
+
+def memory_max_mib(mem_mib: int) -> int:
+    """The cgroup's memory limit: the guest's memory, and room for qemu itself and its I/O (an eighth, at least
+    a GiB). Pages the guest frees go back to the host, so this bounds the VM's worst case, not its usual use."""
+    return mem_mib + max(1024, mem_mib // 8)
+
+
+def unit_text(root: Path, status_dir: Path, info: dict) -> str:
+    runner = runner_path()
+    start = [sys.executable, "-s", "-B", str(runner), "--state-dir", str(root), "--status-dir", str(status_dir),
+             "_supervise", info["slug"]]
+    return f"""# Made by switchyard-project-vm create (SYRD-905). Remade by `create`; edit the VM with the runner, not here.
+[Unit]
+Description=Switchyard project VM {info['slug']}
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart={shlex.join(start)}
+# SIGTERM to the supervisor alone: it asks the guest to power off before anything stops qemu.
+KillMode=mixed
+TimeoutStopSec={STOP_TIMEOUT}
+Restart=on-failure
+RestartSec=15
+MemoryMax={memory_max_mib(int(info['mem_mib']))}M
+CPUQuota={int(info['cpus']) * 100}%
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def free_port(avoid: set[int]) -> int:
+    for _ in range(50):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        if port not in avoid:
+            return port
+    raise RunnerError("could not find a free local port for the VM's ssh")
+
+
+def ports_in_use(root: Path) -> set[int]:
+    used = set()
+    for config in (root / "vms").glob("*/vm.json"):
+        try:
+            info = json.loads(config.read_text())
+            used |= {int(info["board_port"]), int(info["ssh_port"]), *map(int, info.get("forward_ports", []))}
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return used
+
+
+def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, disk_gib: int,
+           memlock_mib: int | None, board_port: int | None, image: str | None, start: bool,
+           forward_ports: list[int] = ()) -> dict:
+    refuse_root()
+    owned_status_dir(status_dir)
+    if cpus < 1 or mem_mib < 1024 or disk_gib < 8:
+        raise RunnerError("a project VM needs at least 1 CPU, 1024 MiB of memory and 8 GiB of disk")
+    if not os.access(KVM_DEVICE, os.R_OK | os.W_OK):
+        raise RunnerError(f"{KVM_DEVICE} is not usable by this account")
+    directory = vm_dir(root, slug)
+    for socket_path in (directory / "qmp.sock", directory / "passt.sock"):
+        if len(os.fsencode(str(socket_path))) > SOCKET_PATH_MAX:
+            raise RunnerError(f"{slug}: its socket would be {socket_path}, over {SOCKET_PATH_MAX} bytes")
+    if directory.exists() or unit_path(root, slug).exists():
+        raise RunnerError(f"{slug} already has a project VM ({directory}): `remove` it first, or use another slug")
+    port = allocated_board_port(slug) if board_port is None else board_port
+    used = ports_in_use(root)
+    if port in used:
+        raise RunnerError(f"{slug}: board port {port} is already another project VM's")
+    extra = list(forward_ports)
+    for other in extra:
+        if not 1 <= other <= 65535 or other == port or extra.count(other) > 1 or other in used:
+            raise RunnerError(f"{slug}: --forward-port {other} is not a port of its own (1-65535, not the board's "
+                              f"{port}, not given twice, not another project VM's)")
+    backing = Path(image).resolve() if image else fetch_image(root)
+    if not backing.is_file():
+        raise RunnerError(f"no image at {backing}")
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    directory.parent.chmod(0o700)
+    directory.mkdir(mode=0o700)  # atomically ours
+    try:
+        for key, comment in (("key", f"switchyard-project-vm-{slug}"),
+                             (supervisor.HOST_KEY, f"switchyard-project-vm-{slug}-host")):
+            tool(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(directory / key)],
+                 f"{slug}: making its ssh keys")
+        pin_host_key(directory, slug)
+        seed_iso(directory, slug)
+        # A disk of its own, not an overlay: the VM keeps it for as long as the project lives in it, whatever
+        # becomes of the downloaded image.
+        tool(["qemu-img", "convert", "-q", "-O", "qcow2", str(backing), str(directory / "disk.qcow2")],
+             f"{slug}: copying {backing} to its disk")
+        tool(["qemu-img", "resize", "-q", str(directory / "disk.qcow2"), f"{disk_gib}G"], f"{slug}: sizing its disk")
+        info = {"slug": slug, "cpus": cpus, "mem_mib": mem_mib, "disk_gib": disk_gib,
+                "memlock_mib": mem_mib + 1024 if memlock_mib is None else memlock_mib,
+                "board_port": port, "forward_ports": extra, "ssh_port": free_port(used | {port, *extra}),
+                "image": str(backing),
+                "image_sha256": file_sha256(backing), "created_at": time.time()}
+        (directory / "vm.json").write_text(json.dumps(info, indent=1) + "\n")
+        unit = unit_path(root, slug)
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text(unit_text(root, status_dir, info))
+        status.write(status_dir, slug, {"slug": slug, "state": "stopped", "board_port": port,
+                                        "ssh_port": info["ssh_port"], "cpus": cpus, "mem_mib": mem_mib,
+                                        "last_start": 0, "last_stop": {}})
+        systemctl("daemon-reload")
+        systemctl("enable", unit_name(slug))
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        unit_path(root, slug).unlink(missing_ok=True)
+        status.record_path(status_dir, slug).unlink(missing_ok=True)
+        raise
+    say(f"{slug}: made ({cpus} vCPUs, {mem_mib} MiB, {disk_gib} GiB disk; board 127.0.0.1:{port}, ssh "
+        f"127.0.0.1:{info['ssh_port']}); {unit_name(slug)} is enabled, so it starts at boot")
+    if start:
+        start_vm(root, slug)
+    return info
+
+
+# --- start, stop, remove, ssh ------------------------------------------------------------------------------------
+
+
+def start_vm(root: Path, slug: str) -> None:
+    refuse_root()
+    read_info(vm_dir(root, slug))
+    systemctl("start", unit_name(slug))
+    say(f"{slug}: started ({unit_name(slug)}); `status {slug}` shows when its board answers")
+
+
+def stop_vm(root: Path, slug: str) -> None:
+    """Stop the service: the supervisor asks the guest to power off, and waits for it."""
+    refuse_root()
+    read_info(vm_dir(root, slug))
+    systemctl("stop", unit_name(slug))
+    say(f"{slug}: stopped")
+
+
+def remove(root: Path, status_dir: Path, slug: str, *, confirm: str) -> None:
+    refuse_root()
+    directory = vm_dir(root, slug)
+    read_info(directory)
+    if confirm != slug:
+        raise RunnerError(f"remove deletes {slug}'s disk: say --confirm {slug}")
+    if systemctl("is-active", "--quiet", unit_name(slug), check=False).returncode == 0:
+        raise RunnerError(f"{slug} is running: `stop {slug}` first")
+    systemctl("disable", unit_name(slug), check=False)
+    unit_path(root, slug).unlink(missing_ok=True)
+    systemctl("daemon-reload")
+    shutil.rmtree(directory)
+    status.record_path(status_dir, slug).unlink(missing_ok=True)
+    say(f"{slug}: removed (its disk, keys and unit)")
+
+
+def ssh_vm(root: Path, slug: str, words: list[str]) -> int:
+    refuse_root()
+    directory = vm_dir(root, slug)
+    info = read_info(directory)
+    argv = ["ssh", *supervisor.ssh_options(directory, slug), "-o", "ObscureKeystrokeTiming=no",
+            *(["-t"] if sys.stdin.isatty() else []), "-p", str(info["ssh_port"]),
+            f"{supervisor.GUEST_USER}@127.0.0.1", *([shlex.join(words)] if words else [])]
+    return subprocess.run(argv).returncode
+
+
+# --- status ------------------------------------------------------------------------------------------------------
+
+
+def show_status(status_dir: Path, slug: str | None, *, as_json: bool) -> int:
+    names = [check_slug(slug)] if slug else status.slugs(status_dir)
+    shown = []
+    for name in names:
+        record = status.read(status_dir, name)
+        shown.append({"slug": name, "record": record, "verdict": status.judge(record)})
+    if as_json:
+        print(json.dumps(shown, indent=1, sort_keys=True))
+    elif not shown:
+        print(f"no project VMs recorded in {status_dir}")
+    else:
+        print("\n".join(status.describe(item["record"] or {"slug": item["slug"]}, item["verdict"]) for item in shown))
+    return 0 if all(item["record"] for item in shown) else 1
+
+
+# --- the command -------------------------------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="switchyard-project-vm", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--state-dir", help="where the VMs' disks and keys live (default: this account's home)")
+    parser.add_argument("--status-dir", default=str(status.DEFAULT_STATUS_DIR),
+                        help="the host-side status records (default %(default)s)")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    p = sub.add_parser("create", help="make a project VM and enable it to start at boot")
+    p.add_argument("slug", help="the project's slug")
+    p.add_argument("--cpus", type=int, default=4, help="virtual CPUs, and the cgroup's CPU quota (default 4)")
+    p.add_argument("--mem-mib", type=int, default=8192, help="guest memory in MiB (default 8192)")
+    p.add_argument("--disk-gib", type=int, default=64, help="the VM's disk in GiB (default 64)")
+    p.add_argument("--memlock-mib", type=int, help="RLIMIT_MEMLOCK for qemu in MiB (default: guest memory + 1024)")
+    p.add_argument("--board-port", type=int, help="the board's port (default: the launcher's port for the slug)")
+    p.add_argument("--image", help="a qcow2 image to copy instead of the verified Arch cloud image")
+    p.add_argument("--forward-port", type=int, action="append", default=[], metavar="PORT",
+                   help="another guest service to forward from the host's 127.0.0.1 at the same number, as the board "
+                        "is (repeatable). Forward only read-only services, e.g. a git daemon without receive-pack: "
+                        "every account on the host can reach it")
+    p.add_argument("--start", action="store_true", help="start it now too")
+    for name, text in (("start", "start a project VM's service"),
+                       ("stop", "stop it: the guest is asked to power off first")):
+        sub.add_parser(name, help=text).add_argument("slug")
+    p = sub.add_parser("status", help="the host-side status records, for any account")
+    p.add_argument("slug", nargs="?")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("ssh", help="a shell, or the command after --, in the VM as its admin account")
+    p.add_argument("slug")
+    p = sub.add_parser("remove", help="delete a stopped project VM: its disk, keys and unit")
+    p.add_argument("slug")
+    p.add_argument("--confirm", default="", help="the slug again")
+    sub.add_parser("fetch-image", help="download and verify the Arch cloud image once")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    words = argv[argv.index("--") + 1:] if "--" in argv else []
+    head = argv[:argv.index("--")] if "--" in argv else argv
+    if "_supervise" in head:  # the unit's own command: not for people
+        at = head.index("_supervise")
+        options = parser.parse_args([*head[:at], "status"])
+        refuse_root()
+        directory = vm_dir(state_root(options.state_dir), head[at + 1])
+        return supervisor.supervise(directory, Path(options.status_dir))
+    args = parser.parse_args(head)
+    root, status_dir = state_root(args.state_dir), Path(args.status_dir)
+    if args.command == "status":
+        return show_status(status_dir, args.slug, as_json=args.json)
+    refuse_root()
+    if args.command == "create":
+        create(root, status_dir, check_slug(args.slug), cpus=args.cpus, mem_mib=args.mem_mib,
+               disk_gib=args.disk_gib, memlock_mib=args.memlock_mib, board_port=args.board_port, image=args.image,
+               start=args.start, forward_ports=args.forward_port)
+    elif args.command == "start":
+        start_vm(root, args.slug)
+    elif args.command == "stop":
+        stop_vm(root, args.slug)
+    elif args.command == "remove":
+        remove(root, status_dir, args.slug, confirm=args.confirm)
+    elif args.command == "ssh":
+        return ssh_vm(root, args.slug, words)
+    elif args.command == "fetch-image":
+        fetch_image(root)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

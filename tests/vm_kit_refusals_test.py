@@ -20,6 +20,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -737,6 +738,129 @@ def test_down_copes_when_a_wrapper_stops_the_vm_meanwhile() -> None:
         check(not alive(qemu) and not directory.exists(), "and nothing of it runs or is left")
 
 
+QMP_QEMU = """#!{python}
+import json, os, signal, socket, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a guest that will not go
+path = next(a for a in sys.argv if a.startswith("unix:"))[5:].split(",")[0]
+server = socket.socket(socket.AF_UNIX); server.bind(path); server.listen(4)
+while True:
+    conn, _ = server.accept()
+    conn.sendall(json.dumps({{"QMP": {{}}}}).encode() + b"\\n")
+    for line in conn.makefile():
+        if "system_powerdown" in line:
+            open({log!r}, "a").write("system_powerdown\\n")  # the button is pressed, and nothing happens
+        conn.sendall(json.dumps({{"return": {{}}}}).encode() + b"\\n")
+    conn.close()
+"""
+
+
+def test_a_signal_in_the_lifetime_powerdown_cuts_it_short() -> None:
+    """A wrapper ending while the guest has its 90 seconds to power off: the wait is cut short, before the SIGKILL."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        directory, _ = fake_vm(root, "button", lifetime=1)
+        bin_dir = fake_bin(root)
+        log = root / "qmp.log"
+        (bin_dir / "qemu-system-x86_64").write_text(QMP_QEMU.format(python=sys.executable, log=str(log)))
+        supervisor = start_supervisor(directory, bin_dir)
+        qemu = qemu_pid(directory)
+        deadline = time.monotonic() + 30
+        while not log.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        check(log.exists() and alive(supervisor.pid), "at its lifetime the supervisor pressed the power button, and waits")
+        sent = time.monotonic()
+        os.kill(supervisor.pid, signal.SIGINT)
+        try:
+            supervisor.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            supervisor.kill()
+        took = time.monotonic() - sent
+        if alive(qemu):  # a mutant's orphan: never leave it running
+            os.kill(qemu, signal.SIGKILL)
+        check(took < 5 and supervisor.returncode == 0,
+              f"a signal in the powerdown wait ends it within the wrapper's 5 s (rc {supervisor.returncode}, {took:.1f}s)")
+        check(not directory.exists() and listed(root) == "", "and nothing of the VM is left, nor in `list`")
+
+
+def test_down_during_the_lifetime_powerdown_still_reports_it() -> None:
+    """`down` comes while the guest has its 90 seconds: its SIGTERM cuts the wait short, and the supervisor, seeing
+    down's mark, leaves the directory for down to prove the VM gone and say why."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        directory, _ = fake_vm(root, "late", lifetime=1)
+        bin_dir = fake_bin(root)
+        log = root / "qmp.log"
+        (bin_dir / "qemu-system-x86_64").write_text(QMP_QEMU.format(python=sys.executable, log=str(log)))
+        supervisor = start_supervisor(directory, bin_dir)
+        qemu = qemu_pid(directory)
+        deadline = time.monotonic() + 30
+        while not log.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        saved = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{bin_dir}:{saved}"
+        out = io.StringIO()
+        try:
+            with redirect_stdout(out):
+                vm_kit.down(root, "late", wait=1)
+        finally:
+            os.environ["PATH"] = saved
+            try:
+                supervisor.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                supervisor.kill()
+            if alive(qemu):
+                os.kill(qemu, signal.SIGKILL)
+        check("late: gone" in out.getvalue() and "lifetime reached, then stopped by SIGTERM" in out.getvalue(),
+              f"down proves it gone and says why, the directory left to it: {out.getvalue()}")
+        check(not directory.exists() and not alive(qemu), "and nothing of it is left")
+
+
+FADING_SUPERVISOR = """import os, signal, sys, time
+directory, record = sys.argv[1], sys.argv[2]
+signal.signal(signal.SIGTERM, lambda *_: open(record, "a").write("SIGTERM\\n"))
+while os.path.exists(directory):
+    time.sleep(0.05)
+time.sleep(3)  # still finishing its cleanup when `down` looks again
+"""
+
+
+def test_down_waits_when_the_directory_goes_just_before_its_mark() -> None:
+    """A wrapper's signal ends the VM while `down` waits; its supervisor removes the directory and is still finishing
+    when `down` would mark its own request. `down` signals nothing more, waits, and says it is gone."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        directory, info = fake_vm(root, "fading", lifetime=3600)
+        bin_dir = fake_bin(root)
+        record = root / "signals"
+        fading = subprocess.Popen([sys.executable, "-c", FADING_SUPERVISOR, str(directory), str(record)],
+                                  stdin=subprocess.DEVNULL)
+        info["supervisor"] = fading.pid
+        (directory / "vm.json").write_text(json.dumps(info))
+        deadline = time.monotonic() + 15
+        while not vm_kit.pid_runs(fading.pid, str(directory)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        saved_path, saved_qmp = os.environ.get("PATH", ""), vm_kit.qmp
+        os.environ["PATH"] = f"{bin_dir}:{saved_path}"
+        # The wrapper's signal lands as down presses the button: the supervisor kills qemu and removes the directory.
+        vm_kit.qmp = lambda folder, _command: shutil.rmtree(folder, ignore_errors=True) or False
+        out, error = io.StringIO(), ""
+        try:
+            with redirect_stdout(out):
+                vm_kit.down(root, "fading", wait=1)
+        except BaseException as exc:  # noqa: BLE001 -- a crash here is the defect this case is about
+            error = repr(exc)
+        finally:
+            os.environ["PATH"], vm_kit.qmp = saved_path, saved_qmp
+            try:
+                fading.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                fading.kill()
+                fading.wait()
+        check(not error and "fading: gone" in out.getvalue(),
+              f"down ends cleanly and says the VM is gone: {error or out.getvalue()}")
+        check(not record.exists(), "and it signalled nothing to a supervisor already finishing on its own")
+
+
 def run_boot(root: Path, bin_dir: Path, name: str) -> str:
     image = bin_dir.parent / "base.qcow2"
     if not image.exists():
@@ -775,6 +899,26 @@ def test_boot_refuses_a_state_dir_whose_socket_path_is_too_long() -> None:
             else:
                 check("socket" not in error and "qemu ended during boot" in error and ran.exists(),
                       f"a {length}-byte socket path is not refused: boot goes on to start qemu: {error}")
+                with redirect_stdout(io.StringIO()):
+                    vm_kit.down(root, name, wait=1)
+        # Bytes, not characters: an `é` in the state dir is one character and two bytes (SYRD-914).
+        bare_chars = len(str(base / "vms" / name / "qmp.sock"))
+        for chars in (vm_kit.SOCKET_PATH_MAX, vm_kit.SOCKET_PATH_MAX - 1):
+            ran.unlink(missing_ok=True)
+            root = base / ("\u00e9" + "d" * (chars - bare_chars - 2))  # "/" + "é" + padding: `chars` characters
+            socket_path = root / "vms" / name / "qmp.sock"
+            length = len(os.fsencode(str(socket_path)))
+            check(len(str(socket_path)) == chars and length == chars + 1,
+                  f"the probe's socket path is {chars} characters and {chars + 1} bytes")
+            error = run_boot(root, bin_dir, name)
+            if length > vm_kit.SOCKET_PATH_MAX:
+                check(f"{length} bytes" in error and "at most 107 bytes" in error and str(socket_path) in error,
+                      f"{chars} characters but {length} bytes is refused, by its byte length: {error}")
+                check(not ran.exists() and not (root / "vms" / name).exists(),
+                      "before anything: no qemu started, no VM directory made")
+            else:
+                check("socket" not in error and "qemu ended during boot" in error and ran.exists(),
+                      f"{chars} characters and {length} bytes is not refused: boot goes on to start qemu: {error}")
                 with redirect_stdout(io.StringIO()):
                     vm_kit.down(root, name, wait=1)
 

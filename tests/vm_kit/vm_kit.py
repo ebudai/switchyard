@@ -61,7 +61,10 @@ PACKAGES = ("python", "postgresql", "tmux", "git", "curl", "python-pillow", "pyt
 USER = "operator"
 HOST_KEY = "host_ed25519"  # the guest's ssh host key, made on the host and seeded, so it can be pinned
 NAME_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
-SOCKET_PATH_MAX = 107  # a UNIX socket path fills sun_path's 108 bytes with its terminating NUL
+# The longest QMP socket path the whole kit can use, in bytes. qemu (11.1.3, measured) binds up to 108, sun_path's
+# full size; the kit's own QMP client is Python's socket module, which refuses a path with no room left for the NUL
+# ("AF_UNIX path too long" from 108 on). So a VM whose socket path the kit could not reach is refused before boot.
+SOCKET_PATH_MAX = 107
 DOWN_ASKED = "down.asked"  # `down` signals the supervisor: the directory stays, for down to prove and report
 
 
@@ -340,16 +343,23 @@ def supervise(directory: Path) -> int:
     elif qemu.poll() is None:
         ended["reason"] = "lifetime reached"
         print(f"{time.ctime()} {ended['reason']}: powering off", flush=True)
-        try:
-            # A guest asked to power off gets 90 seconds; with nobody to ask (no monitor), it is stopped at once.
-            qemu.wait(timeout=90 if qmp(directory, "system_powerdown") else 0.1)
-        except subprocess.TimeoutExpired:
+        # A guest asked to power off gets 90 seconds; with nobody to ask (no monitor), it is stopped at once. A signal
+        # in that wait (a wrapper ending, which may SIGKILL within seconds) cuts it short, as it does above.
+        until = time.monotonic() + (90 if qmp(directory, "system_powerdown") else 0.1)
+        while qemu.poll() is None and not stop["signal"] and time.monotonic() < until:
+            time.sleep(0.2)
+        if qemu.poll() is None and stop["signal"]:
+            ended["reason"] = f"lifetime reached, then stopped by {signal.Signals(stop['signal']).name}"
+            qemu.kill()
+            qemu.wait()
+        elif qemu.poll() is None:
             qemu.terminate()
             try:
                 qemu.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 qemu.kill()
                 qemu.wait()
+        by_down = by_down or (directory / DOWN_ASKED).exists()
     else:
         ended["reason"] = "the guest powered off"
     ended["qemu_exit"] = qemu.returncode
@@ -631,8 +641,12 @@ def down(root: Path, name: str, *, wait: int = 150) -> None:
                 pressed = qmp(directory, "system_powerdown") or True
             time.sleep(0.5)
         if pid_runs(supervisor, str(directory)):
-            (directory / DOWN_ASKED).write_text(f"{os.getpid()}\n")  # so it leaves the directory for us to prove
-            os.kill(supervisor, signal.SIGTERM)  # it kills qemu, then removes the overlay, seed and keys
+            try:
+                (directory / DOWN_ASKED).write_text(f"{os.getpid()}\n")  # so it leaves the directory for us to prove
+            except FileNotFoundError:
+                pass  # a wrapper's signal ended it meanwhile and its supervisor removed the directory: just wait
+            else:
+                os.kill(supervisor, signal.SIGTERM)  # it kills qemu, then removes the overlay, seed and keys
             deadline = time.monotonic() + 120
             while pid_runs(supervisor, str(directory)) and time.monotonic() < deadline:
                 time.sleep(1)

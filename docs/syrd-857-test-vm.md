@@ -55,12 +55,19 @@ against the mirror's published SHA-256 (`fetch-image` does just that).
   matters when a wrapper ends: `switchyard-bounded` sends SIGINT, SIGTERM and
   then SIGKILL to everything its command left running, five seconds apart. A
   VM booted under it is gone by the SIGKILL, directory and all, so `list` shows
-  nothing. Only when `down` is the one signalling does the supervisor leave the
-  directory, for `down` to prove the VM gone and report it.
-- **The state directory must be short.** Each VM's QMP socket sits in it, and
-  a UNIX socket path may be at most 107 bytes. `boot` refuses a longer one up
-  front, naming the path, its length and the limit, before anything is made or
-  started. Note that `--state-dir` resolves symlinks, so a short link to a long
+  nothing. A signal during the lifetime powerdown, while the guest has its 90
+  seconds, cuts that wait short the same way. Only when `down` is the one
+  signalling does the supervisor leave the directory, for `down` to prove the
+  VM gone and report it. If a wrapper's signal removes the directory just as
+  `down` is about to mark its own request, `down` sends nothing, waits for the
+  supervisor to finish, and says the VM is gone.
+- **The state directory must be short.** Each VM's QMP socket sits in it.
+  qemu (11.1.3, measured) binds a path of up to 108 bytes, but the kit's own
+  QMP client is Python's socket module, which refuses a path with no room left
+  for the terminating NUL ("AF_UNIX path too long" from 108 bytes on). So
+  `boot` refuses a path over 107 bytes, counted in bytes, not characters (an
+  `é` is two). It does so up front, naming the path, its byte length and the
+  limit, before anything is made or started. Note that `--state-dir` resolves symlinks, so a short link to a long
   directory does not help.
 - **`down` proves the VM is gone.** It powers the guest off, presses the button
   if that fails, and then stops the supervisor. Then it checks that neither
@@ -196,6 +203,12 @@ the release layout. The VM is the check of the whole install.
     boot-like command left behind takes only the SIGINT. `down` still ends
     cleanly when such a signal removes the VM while it is waiting;
   - `boot` refuses a 108-byte QMP socket path before starting qemu or making
-    anything, and accepts a 107-byte one.
+    anything, and accepts a 107-byte one. With an `é` in the state directory,
+    a path of 107 characters but 108 bytes is refused, and one of 106
+    characters and 107 bytes is accepted;
+  - a signal during the lifetime powerdown (a fake qemu that answers QMP and
+    ignores the power button) ends the VM within the wrapper's five seconds,
+    leaving nothing; `down` still ends cleanly when the directory goes just
+    before it marks its request.
 - **`tests/vm_kit_test.py`** (`sweep_requirements`: KVM and the network): the
   whole `check` on the tree's HEAD in a real VM, and nothing left behind.

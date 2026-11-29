@@ -213,53 +213,25 @@ def new_project_command(
         include_audit=include_audit,
         audit_roles=audit_roles,
     )
-    # Every new tenant declares a workflow (SYRD-860): the one its plan describes, composed as adopt-workflow composes
-    # one for an older tenant, so the composers -- research stage, plan gate, Router, documentation gate, Publisher --
-    # work on it at once. `--workflow-config`, or a workflow an artifact carries, is used instead; the options below
-    # compose onto whichever it is. The legacy table seed stays only for tenants provisioned before.
+    # Every new tenant declares a workflow (SYRD-860), with each option the design chose composed onto it -- Router,
+    # the documentation gate, the research stage, the plan gate and the ephemeral benches -- by the same chain
+    # `switchyard new` ran before "Proceed?" on the same choices (SYRD-934). `--workflow-config`, or a workflow an
+    # artifact carries, is used instead of the one the plan describes. The legacy table seed stays only for tenants
+    # provisioned before.
+    from scripts import new_project_workflow
     from scripts import router_onboarding
+    from scripts import documentation_onboarding
+    from scripts import research_onboarding
 
-    plan = router_onboarding.declared_by_default(plan, role_clis=role_clis, repository=effective_repository,
-                                                 print_func=print_func)
-    # Router, when the design chose it, is declared before anything is rendered,
-    # so the packet, root's record and the launcher config all carry it (SYRD-599).
     router = design_artifact.router if design_artifact is not None else ()
-    if router:
-        plan = router_onboarding.plan_with_router(
-            plan, router=router, role_clis=role_clis, repository=effective_repository, print_func=print_func
-        )
-    # The documentation gate the same way, after Router so both are in one document (SYRD-624).
     documentation = design_artifact.documentation if design_artifact is not None else ()
-    if documentation:
-        from scripts import documentation_onboarding
-
-        plan = documentation_onboarding.plan_with_documentation_gate(
-            plan, documentation=documentation, role_clis=role_clis, repository=effective_repository,
-            print_func=print_func,
-        )
-    # And the research stage, after both (SYRD-842).
     research = getattr(design_artifact, "research", ()) if design_artifact is not None else ()
-    if research:
-        from scripts import research_onboarding
-
-        plan = research_onboarding.plan_with_research_stage(
-            plan, research=research, role_clis=role_clis, repository=effective_repository, print_func=print_func)
-    # And the plan gate, after them all (SYRD-843).
-    plan_gate = getattr(design_artifact, "plan", ()) if design_artifact is not None else ()
-    if plan_gate:
-        from scripts import plan_onboarding
-
-        plan = plan_onboarding.plan_with_plan_gate(
-            plan, gate=plan_gate, role_clis=role_clis, repository=effective_repository, print_func=print_func)
-    # And the ephemeral benches, last: they replace the persistent implementer and auditor every stage above may
-    # name (SYRD-915). Their record goes to the launcher config beside the projection.
-    benches = getattr(design_artifact, "benches", ()) if design_artifact is not None else ()
-    bench_record: dict = {}
-    if benches:
-        from scripts import benches_onboarding
-
-        plan, bench_record = benches_onboarding.plan_with_benches(
-            plan, benches=benches, role_clis=role_clis, repository=effective_repository, print_func=print_func)
+    plan, bench_record = new_project_workflow.compose(
+        plan, router=router, documentation=documentation, research=research,
+        plan_gate=getattr(design_artifact, "plan", ()) if design_artifact is not None else (),
+        benches=getattr(design_artifact, "benches", ()) if design_artifact is not None else (),
+        role_clis=role_clis, repository=effective_repository, print_func=print_func,
+    )
     launcher.precheck_new_project(
         plan,
         source_repo=effective_source_repo,

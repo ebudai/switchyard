@@ -48,6 +48,7 @@ if str(ROOT) not in sys.path:
 from scripts import team_launcher as t  # noqa: E402
 from scripts import new_project_phases as m  # noqa: E402
 from scripts import desktop_access  # noqa: E402
+from scripts import new_project_workflow  # noqa: E402
 
 from launcher_main_view import launcher_body  # noqa: E402
 
@@ -69,7 +70,8 @@ INPUTS = ("slug", "agent_name", "project_name", "project_path", "from_artifact",
           "agy_credential_source", "no_agy_credential", "agy_credential_settings_path", "home_base", "euid_getter",
           "runner", "config_dir", "registry_dir", "input_func", "print_func",
           "upstream_report_url", "upstream_report_board", "no_upstream_report",  # SYRD-674 added the report choice
-          "benches")  # SYRD-915 the ephemeral benches' flags
+          "benches",  # SYRD-915 the ephemeral benches' flags
+          "workflow_config")  # SYRD-934: the workflow the preflight composes onto, as phase 3 will
 OUTPUTS = ("agy_source_origin", "artifact_path", "design_document", "director_onboarding", "first_run_runner",
            "include_audit", "include_designer", "owner_shell", "owner_user", "project_dir",
            "resolved_agy_credential_source", "resolved_project_name", "resolved_slug", "runner",
@@ -197,6 +199,9 @@ class World:
         self.step("validate", raw, project, tenant)
         return self.validated
 
+    def preflight(self, **kw):  # SYRD-934: the workflow composed before the confirmation, recorded
+        self.step("preflight", kw)
+
     def names(self) -> list:
         return [entry[0] for entry in self.log]
 
@@ -209,13 +214,15 @@ def inputs(tmp: Path, **overrides: object) -> dict:
                   no_agy_credential=False, agy_credential_settings_path=None, home_base=tmp / "homes",
                   euid_getter=lambda: 0, runner=t.NO_RUNNER_INJECTED, config_dir=tmp / "config",
                   registry_dir=tmp / "registry", input_func=refuse("the terminal"), print_func=said.append,
-                  upstream_report_url="", upstream_report_board="", no_upstream_report=False, benches=None)
+                  upstream_report_url="", upstream_report_board="", no_upstream_report=False, benches=None,
+                  workflow_config=None)
     values.update(overrides)
     return values
 
 
 def run(world: World, values: dict) -> object:
-    with patched(t, **world.seams()), patched(desktop_access, validate_policy=world.validate):
+    with patched(t, **world.seams()), patched(desktop_access, validate_policy=world.validate), \
+            patched(new_project_workflow, preflight=world.preflight):
         return judged(m._resolve_new_project_choices, **values)
 
 
@@ -335,6 +342,8 @@ def test_the_seams_and_nothing_bound_read_through_the_launcher() -> None:
     plan_summary = [i for i, s in enumerate(fn.body) if "plan_onboarding.summary_line(" in ast.unparse(s)]
     # SYRD-915: and the ephemeral benches'.
     benches_summary = [i for i, s in enumerate(fn.body) if "benches_onboarding.summary_line(" in ast.unparse(s)]
+    # SYRD-934: and the workflow these choices make, composed by its own module right before the confirmation.
+    preflight = [i for i, s in enumerate(fn.body) if "new_project_workflow.preflight(" in ast.unparse(s)]
     # SYRD-674: and where its reports go, decided by its own module, imported right where it is used -- since
     # SYRD-742 before the role questions, so ahead of Router's and the gate's summaries. SYRD-778: with the module
     # that asks it, when no single declared board decides it.
@@ -349,7 +358,8 @@ def test_the_seams_and_nothing_bound_read_through_the_launcher() -> None:
                     (gate_summary[0] - 1, "from scripts import documentation_onboarding"),
                     (research_summary[0] - 1, "from scripts import research_onboarding"),
                     (plan_summary[0] - 1, "from scripts import plan_onboarding"),
-                    (benches_summary[0] - 1, "from scripts import benches_onboarding")]
+                    (benches_summary[0] - 1, "from scripts import benches_onboarding"),
+                    (preflight[0] - 1, "from scripts import new_project_workflow")]
           and "validate_policy(" in ast.unparse(fn.body[decided[0] + 2]),
           f"the desktop validation is imported inside the phase, right after the policy is decided, then used: {local}")
 
@@ -430,6 +440,14 @@ def test_the_asked_for_path() -> None:
         check(("project-dir", tmp / "homes", OWNER, "Syrd Three") in world.log, "the default path under the home base")
         check(got.project_dir == tmp / "chosen" and got.resolved_slug == "syrd369", "and the answers kept")
         check(got.owner_shell == str(t.PROJECT_DESIGN_DEFAULT_CAPABILITY_GRANTS["shell"]), "the default shell")
+        # SYRD-934: the workflow these choices make is composed right before the confirmation, from the phase's own values.
+        names = world.names()
+        flight = next(e[1] for e in world.log if e[0] == "preflight")
+        check(names.index("preflight") == names.index("confirm") - 1
+              and flight["project"] == "syrd369" and flight["owner_user"] == OWNER
+              and flight["repository"] == tmp / "chosen" and flight["role_clis"] == got.selected_role_clis
+              and flight["implementer_roles"] == got.selected_implementer_roles and flight["workflow_config"] is None,
+              f"composed just before the confirmation, from the phase's choices: {names} {flight}")
 
 
 def test_what_the_caller_supplied_is_not_asked_for() -> None:
@@ -718,7 +736,8 @@ def test_the_runner_across_the_boundary_for_real() -> None:
                            role_clis=(("main", "codex"),))
             if given is not None:
                 options["runner"] = given
-            with patched(t, **seams), patched(desktop_access, validate_policy=world.validate):
+            with patched(t, **seams), patched(desktop_access, validate_policy=world.validate), \
+            patched(new_project_workflow, preflight=world.preflight):
                 got = judged(t.switchyard_new_command, **options)
             check(isinstance(got, Fence), f"stopped at the second phase: {got!r}")
             local = command_locals(got)

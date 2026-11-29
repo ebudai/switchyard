@@ -321,6 +321,17 @@ def test_provisioning_from_the_record(state: dict) -> None:
           f"the default team with Router: designer and audit kept, the unused seeded stage named for removal: {code}")
     state.update(full_sql=(tmp_path / "out-full" / "cerulean-workflow.sql").read_text())
 
+    # SYRD-934: implementers of the project's own naming, as rlg's -- described from ops, the shipped one it runs.
+    custom_artifact = tmp_path / "custom" / ".switchyard" / "cerulean.project.json"
+    write_artifact(custom_artifact, tmp_path / "custom", router=ROUTER, roles=("gameplay", "graphics", "generalist", "ops"))
+    code, printed = provision(custom_artifact, tmp_path / "out-custom")
+    custom_plan = json.loads((tmp_path / "out-custom" / "plan.json").read_text()) if code == 0 else {"workflow": {}}
+    declared = {r["name"]: r for r in custom_plan["workflow"].get("roles", [])}
+    check(code == 0 and all(declared.get(n, {}).get("kind") == "implementer" and declared[n].get("template_role") == "ops"
+                            for n in ("gameplay", "graphics", "generalist")) and "router" in declared,
+          f"a Router project with implementers of its own is provisioned, each described from ops: {code} {printed[-400:]}")
+    state.update(custom_sql=(tmp_path / "out-custom" / "cerulean-workflow.sql").read_text() if code == 0 else "")
+
     bare_artifact = tmp_path / "bare" / ".switchyard" / "cerulean.project.json"
     write_artifact(bare_artifact, tmp_path / "bare", router=(("runtime", "claude"),), role_models={"main": "gpt-5.5"})
     code, _ = provision(bare_artifact, tmp_path / "out-bare")
@@ -444,6 +455,44 @@ def exercise_boards(cluster, state: dict) -> None:
         check(role(stored, "router")["active"] and role(stored, "audit")["active"] and role(stored, "designer")["active"]
               and "inspection" not in {s["name"] for s in stored["stages"]},
               "a fresh board takes the default team's Router workflow too")
+    finally:
+        board.close()
+    board = rc.Board(cluster, "onboarded_custom", migrate=True)  # SYRD-934
+    try:
+        said = apply(board, state["custom_sql"])
+        check(said == "", f"a fresh board takes the workflow with implementers of the project's own: {said}")
+        stored = board.document()
+        check(all(role(stored, n)["kind"] == "implementer" and role(stored, n)["active"]
+                  for n in ("gameplay", "graphics", "generalist")),
+              "the board declares each of them an active implementer")
+        rc.t.TEST_WRITE_TOKEN = board.server.write_token
+        from scripts.ticket_board.peer_identity import read_process
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "TICKET_BOARD_URL": board.base,
+               "TICKET_BOARD_WRITE_TOKEN": board.server.write_token}
+
+        def custom_cli(*args: str, caller: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([str(ROOT / "scripts" / args[0]), *args[1:]], capture_output=True, text=True,
+                                  timeout=60, env={**env, "TICKET_BOARD_CALLER_ROLE": caller}, stdin=subprocess.DEVNULL)
+
+        t.seed_postgres_ticket(board.admin, "PGU-952", title="custom", state="analysis", assignee="director",
+                               commit_exempt=True)
+        sleeper = subprocess.Popen(["sleep", "3600"])
+        try:
+            t.psql(board.admin, "INSERT INTO ticket_board.role_runtime_assignments (role, runtime, actual_target, "
+                                "worktree, session_dir, process_pid, process_start_time, process_uid) VALUES ('router', "
+                                f"'claude', 'cerulean-router:0.0', '/w/router', '/s/router', {sleeper.pid}, "
+                                f"{read_process(sleeper.pid).start_time}, {os.getuid()});")
+            routed = custom_cli("ticket-board-write", "route", "PGU-952", "--state", "in_progress", caller="director")
+            revision = json.loads(custom_cli("ticket-board-read", "ticket", "PGU-952", "--json", caller="router").stdout)[
+                "routing"]["revision"]
+            done = custom_cli("ticket-board-write", "router-assign", "PGU-952", "--assignee", "gameplay", "--revision",
+                              revision, caller="router")
+            placed = t.psql(board.admin, "SELECT state || '/' || assignee FROM ticket_board.tickets WHERE id = 'PGU-952';")
+            check(routed.returncode == 0 and done.returncode == 0 and placed == "in_progress/gameplay",
+                  f"and Router assigns to one of them: {routed.stderr[-200:]} {done.stderr[-300:]} {placed}")
+        finally:
+            sleeper.kill()
+            sleeper.wait()
     finally:
         board.close()
     board = rc.Board(cluster, "onboarded_off", migrate=True)

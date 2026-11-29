@@ -151,6 +151,7 @@ def _resolve_new_project_choices(
     upstream_report_board: str,
     no_upstream_report: bool,
     benches: tuple[tuple[str, str], ...] | None,
+    workflow_config: Path | None,
 ) -> NewProjectChoices:
     from scripts import team_launcher as launcher
 
@@ -368,6 +369,16 @@ def _resolve_new_project_choices(
     benches_onboarding.require_audit(selected_benches, include_audit=include_audit)
     # Where its reports go, said before the confirmation (SYRD-674).
     print_func(upstream_report_sinks.choice_summary(resolved_slug, upstream_report, registry_dir=registry_dir))
+    # The workflow these choices make, composed before the question, so a plan that cannot be declared is refused
+    # with nothing created rather than in phase 3, after the account, repository and docs exist (SYRD-934).
+    from scripts import new_project_workflow
+
+    new_project_workflow.preflight(
+        project=resolved_slug, project_name=resolved_project_name, owner_user=owner_user, repository=project_dir,
+        implementer_roles=selected_implementer_roles, include_designer=include_designer, include_audit=include_audit,
+        audit_roles=selected_audit_roles, role_clis=selected_role_clis, router=selected_router,
+        documentation=selected_documentation, research=selected_research, plan_gate=selected_plan,
+        benches=selected_benches, workflow_config=workflow_config)
     # The one confirmation, and it comes last: after every choice -- Router,
     # the final one, included -- and the whole review, and before P1, the
     # first step that can install or change anything. It used to come before

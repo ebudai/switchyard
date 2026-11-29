@@ -404,6 +404,29 @@ def compose_legacy_workflow(
     referenced |= {owner for s in stages for owner in s["owners"]}
     referenced |= set(getattr(plan, "roles_in_use", ()) or ())
     roles = [copy.deepcopy(r) for r in shipped["roles"] if r["name"] in referenced | {"unassigned"}]
+    # An implementer role of the project's own naming -- `switchyard new` has offered them since SYRD-115 -- is
+    # described as a named copy of a shipped implementer this project also runs: the same kind and capabilities, its
+    # stages and transitions already the seed's, and `template_role` saying which one (SYRD-934). Nothing is invented,
+    # and only the plan's implementers are copied this way; any other undescribed role is still refused below.
+    shipped_names = {r["name"] for r in shipped["roles"]}
+    implementers = tuple(getattr(plan, "implementer_roles", ()) or ())
+    own = [name for name in implementers if name in referenced and name not in shipped_names]
+    if own:
+        template = next((r for r in roles if r.get("kind") == "implementer" and r["name"] in implementers), None)
+        if template is None:
+            raise LegacyWorkflowRefused(
+                f"implementer roles {own} are this project's own; such a role is described as a copy of a shipped "
+                f"implementer the project also runs "
+                f"({', '.join(r['name'] for r in shipped['roles'] if r.get('kind') == 'implementer')}), and it runs "
+                "none, so their description would have to be invented"
+            )
+        at = roles.index(template)
+        for offset, name in enumerate(own, start=1):
+            role = copy.deepcopy(template)
+            role.pop("presentation_label", None)
+            role.update(name=name, label=name[:1].upper() + name[1:], template_role=template["name"])
+            roles.insert(at + offset, role)
+            additions.append(f"role {name}: this project's own implementer, described as a copy of {template['name']}")
     # Whether a role is ACTIVE is authority, so it is read from the tenant: a
     # role that owns one of its stages or acts in one of its transitions is a
     # role this tenant runs. The shipped document marks `designer` inactive --

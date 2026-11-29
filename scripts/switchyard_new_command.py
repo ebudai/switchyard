@@ -119,6 +119,7 @@ def switchyard_new_command(
         upstream_report_board=upstream_report_board,
         no_upstream_report=no_upstream_report,
         benches=benches,
+        workflow_config=workflow_config,  # SYRD-934: the preflight composes onto it, as phase 3 will
     )
     agy_source_origin = new_project_choices.agy_source_origin
     artifact_path = new_project_choices.artifact_path

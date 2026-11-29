@@ -295,7 +295,10 @@ background command an end, and finish it before you move the ticket on.
   process group at the deadline (SIGINT, then SIGTERM, then SIGKILL) and exits
   124, never 0; `--run NAME --total 45m` gives a run of commands one shared
   budget. A command that may legitimately run longer than 15 minutes and must
-  not be stopped declares it: `--expect 2h`.
+  not be stopped declares it: `--expect 2h`. An output that is not a terminal
+  (a file or a pipe) passes through byte for byte and whole. A terminal's is
+  cut at 1 MiB, head and tail; the cut is named on stderr, and a command that
+  exited 0 then exits 123. Redirect to a file to keep everything.
 - **Declare what a long run's own guards allow, so a healthy one never pages
   the director.** `tests/sweep.py` declares its own budget, scaled to its
   suites, `--jobs` and `--timeout`, so run it as it is. Run a mutation plan

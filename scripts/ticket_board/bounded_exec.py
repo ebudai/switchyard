@@ -25,9 +25,18 @@ a test, a mutation plan, a comparison.
   group the same way and exits 130, saying who asked when the board left a
   marker.
 
-The command's output goes to files, not pipes, as in SYRD-403: a child that
-never reads its input cannot block it, and nothing left behind can hold its
-output open. At most `--output-limit` bytes of each are printed, head and tail.
+An output the caller redirected -- to a file or a pipe, as a role's tool
+does -- is the command's own (SYRD-926): the command writes there directly,
+byte for byte, unlimited, while it runs. Before, every output was cut to
+64 KiB, head and tail, and decoded as UTF-8 with replacement, so a tar
+redirected to a file arrived cut and altered, and the run still exited 0.
+An output that is a terminal goes to a file, not a pipe, as in SYRD-403: a
+child that never reads its input cannot block it, and nothing left behind can
+hold its output open. At most `--output-limit` bytes of it (1 MiB) are printed,
+head and tail, as the bytes the command wrote, never decoded. `--output-limit`
+given explicitly bounds both outputs, redirected or not. Wherever an output is
+cut, a line on stderr names it and the bytes omitted, and a command that exited
+0 exits 123 instead.
 The command runs in a process group of its own inside the caller's session,
 so the board sees one session for one tool command, and nothing outside that
 group -- the provider, the caller's shell, another role -- is ever signalled.
@@ -41,6 +50,7 @@ on it.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import signal
 import subprocess
@@ -54,12 +64,23 @@ from typing import Sequence
 from . import execution_lease as lease
 
 DEFAULT_GRACE_SECONDS = 5.0
-DEFAULT_OUTPUT_LIMIT = 64 * 1024
+DEFAULT_OUTPUT_LIMIT = 1024 * 1024  # a terminal's; an output the caller redirected is never cut (SYRD-926)
+EXIT_TRUNCATED = 123
 EXIT_TIMEOUT = 124
 EXIT_LEFTOVER = 125
 EXIT_INTERRUPTED = 130
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
 PR_SET_CHILD_SUBREAPER = 36
+
+
+@dataclass
+class Output:
+    """What is printed of one of the command's outputs: all of it, or its head and tail around a marker. Bytes, never
+    decoded."""
+    data: bytes
+    size: int
+    limit: int
+    omitted: int = 0
 
 
 @dataclass
@@ -70,13 +91,23 @@ class Result:
     reason: str = ""
     signals: list[str] = field(default_factory=list)
     leftover: list[int] = field(default_factory=list)
-    stdout: str = ""
-    stderr: str = ""
+    stdout: Output | None = None  # None: passed straight through to the caller's own
+    stderr: Output | None = None
+
+    @property
+    def cut(self) -> list[tuple[str, Output]]:
+        """Each output that was cut, by name."""
+        return [(name, output) for name, output in (("stdout", self.stdout), ("stderr", self.stderr))
+                if output is not None and output.omitted]
 
     @property
     def exit_code(self) -> int:
         if self.status == "completed":
-            return EXIT_LEFTOVER if self.leftover and self.returncode == 0 else int(self.returncode or 0)
+            if self.returncode == 0 and self.leftover:
+                return EXIT_LEFTOVER
+            if self.returncode == 0 and self.cut:
+                return EXIT_TRUNCATED
+            return int(self.returncode or 0)
         return EXIT_INTERRUPTED if self.status == "interrupted" else EXIT_TIMEOUT
 
 
@@ -131,17 +162,22 @@ def _reap(pids: set[int]) -> None:
             pass
 
 
-def _read_bounded(handle, limit: int) -> str:
+def _read_bounded(handle, limit: int) -> Output:
     size = os.fstat(handle.fileno()).st_size
     handle.seek(0)
     if size <= limit:
-        return handle.read(size).decode("utf-8", errors="replace")
+        return Output(handle.read(size), size, limit)
     half = limit // 2
     head = handle.read(half)
     handle.seek(size - half)
     tail = handle.read(half)
-    return (head.decode("utf-8", errors="replace") + f"\n[... {size - 2 * half} bytes omitted ...]\n"
-            + tail.decode("utf-8", errors="replace"))
+    omitted = size - 2 * half
+    return Output(head + f"\n[... {omitted} bytes omitted ...]\n".encode() + tail, size, limit, omitted)
+
+
+def _captured(limit: int | None):
+    """A file for an output that is bounded; nothing for one passed straight through."""
+    return tempfile.TemporaryFile() if limit is not None else contextlib.nullcontext(None)
 
 
 def stop(pgid: int, gained, *, grace: float) -> tuple[list[str], list[int]]:
@@ -187,9 +223,12 @@ def _run_budget(directory: Path, name: str, total: float, now: float) -> float:
 
 
 def run(argv: Sequence[str], *, deadline: float | None = None, expect: float | None = None, grace: float = DEFAULT_GRACE_SECONDS,
-        output_limit: int = DEFAULT_OUTPUT_LIMIT, label: str = "", run_name: str = "", total: float | None = None,
+        stdout_limit: int | None = DEFAULT_OUTPUT_LIMIT, stderr_limit: int | None = DEFAULT_OUTPUT_LIMIT,
+        label: str = "", run_name: str = "", total: float | None = None,
         directory: Path | None = None, cwd: str | None = None) -> Result:
-    """Run `argv` under its deadline; see the module docstring."""
+    """Run `argv` under its deadline; see the module docstring.
+
+    An output whose limit is None is this process's own, which the command inherits and writes to directly."""
     started, wall = time.monotonic(), time.time()
     directory = lease.lease_dir() if directory is None else directory
     limit = deadline
@@ -208,7 +247,7 @@ def run(argv: Sequence[str], *, deadline: float | None = None, expect: float | N
         requested.append(signum)
 
     previous = {sig: signal.signal(sig, ask_to_stop) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    with _captured(stdout_limit) as out, _captured(stderr_limit) as err:
         proc = subprocess.Popen(list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, process_group=0)
         budget = limit if hard else expect
         if budget is not None:
@@ -248,7 +287,15 @@ def run(argv: Sequence[str], *, deadline: float | None = None, expect: float | N
         if left:
             reason = (reason + "; " if reason else "") + f"still present after cleanup: {left}"
         return Result(status, proc.returncode if status == "completed" else None, round(time.monotonic() - started, 3),
-                      reason, sent, left, _read_bounded(out, output_limit), _read_bounded(err, output_limit))
+                      reason, sent, left, None if out is None else _read_bounded(out, stdout_limit),
+                      None if err is None else _read_bounded(err, stderr_limit))
+
+
+def _byte_count(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"{text} is not a byte count")
+    return value
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -260,7 +307,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--run", default="", help="a name shared by every command of one run")
     parser.add_argument("--total", type=lease.parse_duration, help="the run's whole-run deadline (with --run)")
     parser.add_argument("--grace", type=float, default=DEFAULT_GRACE_SECONDS, help="seconds between stop signals")
-    parser.add_argument("--output-limit", type=int, default=DEFAULT_OUTPUT_LIMIT, help="bytes of each output kept")
+    parser.add_argument("--output-limit", type=_byte_count, default=None,
+                        help=f"bytes of each output kept, head and tail (default: {DEFAULT_OUTPUT_LIMIT} for an output "
+                             f"that is a terminal; a redirected output is passed through whole)")
     parser.add_argument("--mutants", type=int, help="a mutation plan of this many mutants: declare its scaled budget")
     parser.add_argument("--clean", type=lease.parse_duration, help="the plan's measured clean run (with --mutants)")
     parser.add_argument("--factor", type=float, default=10.0, help="each mutant's bound, times the clean run (default 10)")
@@ -284,14 +333,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("give --deadline, --expect, --mutants with --clean, or --run with --total")
     if (args.total is None) != (not args.run):
         parser.error("--run and --total go together")
-    result = run(command, deadline=args.deadline, expect=args.expect, grace=args.grace, output_limit=args.output_limit,
-                 label=args.label, run_name=args.run, total=args.total)
-    sys.stdout.write(result.stdout)
-    sys.stdout.flush()
-    sys.stderr.write(result.stderr)
+
+    def limit(fd: int) -> int | None:
+        # A redirected output protects the pane's context already, so it is never cut unless the caller asked.
+        if args.output_limit is not None:
+            return args.output_limit
+        return DEFAULT_OUTPUT_LIMIT if os.isatty(fd) else None
+
+    result = run(command, deadline=args.deadline, expect=args.expect, grace=args.grace, stdout_limit=limit(1),
+                 stderr_limit=limit(2), label=args.label, run_name=args.run, total=args.total)
+    for output, stream in ((result.stdout, sys.stdout), (result.stderr, sys.stderr)):
+        if output is not None:
+            stream.flush()
+            stream.buffer.write(output.data)
+            stream.buffer.flush()
+    for name, output in result.cut:
+        print(f"switchyard-bounded: {name} was cut: {output.omitted} of its {output.size} bytes omitted from the middle, "
+              f"at the output limit of {output.limit} bytes"
+              + ("" if args.output_limit is not None else f"; redirect {name} to keep all of it"), file=sys.stderr)
     verdict = {"completed": f"exit {result.returncode}", "timeout": "timeout", "interrupted": "interrupted",
                "refused": "not started"}[result.status]
-    print(f"switchyard-bounded: {verdict} after {result.seconds:g}s" + (f"; {result.reason}" if result.reason else ""),
+    print(f"switchyard-bounded: {verdict} after {result.seconds:g}s" + (f"; {result.reason}" if result.reason else "")
+          + (f"; output was cut, so this exits {EXIT_TRUNCATED}" if result.exit_code == EXIT_TRUNCATED else ""),
           file=sys.stderr)
     return result.exit_code
 

@@ -142,7 +142,12 @@ def resume_tenant(
     and a report of success over them is worse than the failure.
     """
     from scripts import team_launcher as launcher
+    from scripts import tenant_placement
 
+    # A copy archived after a move never starts: the other side runs (SYRD-912).
+    archived = tenant_placement.archived_refusal(config.project)
+    if archived:
+        return [archived]
     # The staged bundle first, because it is what every pane this resume leads
     # to will run. This can be reached as root (`sudo switchyard start`) or as
     # the project owner (the control bridge crossed to it), so it repairs only

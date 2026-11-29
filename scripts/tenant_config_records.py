@@ -292,6 +292,11 @@ def tenant_config_conflicts(
             conflicts.append(f"{what}: the configuration points at {resolved}, which names '..'; root does not "
                              "normalise it past a link")
             continue
+        # The repository root itself provisioned counts as well: `switchyard new` puts a project's repository at
+        # /srv/<slug>, outside the owner's home, and records it here, in root's own plan (SYRD-912).
+        provisioned = str(getattr(plan, "project_repository", "") or "") if what == "repository" else ""
+        if provisioned and (resolved == Path(provisioned) or resolved.is_relative_to(Path(provisioned))):
+            continue
         if not (resolved == owner_home or resolved.is_relative_to(owner_home)):
             conflicts.append(
                 f"{what}: the configuration points at {resolved}, which is outside "

@@ -151,7 +151,9 @@ def mint(slug: str, parent: str, account: str, *, root: Path | None = None, regi
     from scripts import team_launcher as launcher
 
     directory = registry_dir or launcher.switchyard_registry_dir()
-    if os.path.lexists(directory / f"{slug}.json"):
+    from scripts import tenant_placement
+
+    if os.path.lexists(directory / f"{slug}.json") and tenant_placement.moved_to(slug, directory) != "vm":
         raise MintRefusal(f"{slug} is a tenant on this host: a credential bound to {slug} would speak for it")
     holder = vm_status_holder(slug)
     if holder != entry.pw_uid:

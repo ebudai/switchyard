@@ -307,6 +307,10 @@ def pane_handoff_offered(project: str, *, uid: int | None = None, home: Path | N
     project that runs as this account has none naming another tenant, so their tabs leave Ctrl-V alone. Only the file
     names are read here: whether the policy holds is `pane_image`'s question, and a refusal is reported in the tab.
     """
+    from scripts import tenant_placement
+
+    if tenant_placement.moved_to(project) == "vm":
+        return False  # moved into its VM (SYRD-912): the archived host copy's policy hands nothing to anyone
     uid = os.geteuid() if uid is None else uid
     home = Path(pwd.getpwuid(uid).pw_dir) if home is None else home
     pattern = re.compile(rf"switchyard-desktop-{uid}-(\d+)-{re.escape(project)}\.json")

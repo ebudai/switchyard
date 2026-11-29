@@ -211,6 +211,17 @@ def _launch_separate(
             f"switchyard: {config.project}'s presentation window is already open ({len(showing)} terminal "
             f"{'tab is' if len(showing) == 1 else 'tabs are'} showing its slots); not opening another")
         return
+    # In a project's own VM nobody sits at this machine: its window is the host's, whose tabs reach these slots over
+    # ssh (SYRD-908, `project_vm_panes`). An ordinary launch there, with no desktop, builds the slots and opens
+    # nothing -- a Konsole asked for found no compositor and failed every `switchyard start` in the VM (SYRD-912).
+    if shown is not None and not team_launcher.detected_invoking_desktop(runner=runner):
+        from scripts import vm_placement
+
+        if vm_placement.declared_project():
+            (print_func or print)(
+                f"switchyard: {config.project} runs in its own VM; its window opens on the host "
+                f"(`switchyard {config.project}` there)")
+            return
     # After the handoff: a caller that reached this process through the
     # tenant-control bridge was admitted by the very grant the tabs need, and
     # opens its own window. This is the path where this process opens it.

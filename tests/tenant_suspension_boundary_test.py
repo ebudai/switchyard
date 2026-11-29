@@ -392,6 +392,10 @@ def test_either_import_order_gives_one_set_of_objects_and_the_defaults() -> None
     check(m.os is os and m.subprocess is subprocess and m.Path is Path, "the standard-library names are the module's own")
 
 
+#: Imports a moved function gained after the move, after the launcher's: SYRD-912's placement note, a leaf.
+LATER_IMPORTS = {"resume_tenant": ["from scripts import tenant_placement"]}
+
+
 def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
     tree = ast.parse((ROOT / "scripts" / "tenant_suspension.py").read_text(encoding="utf-8"))
     for name in MOVED:
@@ -404,7 +408,8 @@ def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
         check(through == expected, f"{name}: each launcher name read through it exactly as often as before: {through}")
         imports = [ast.unparse(x) for x in ast.walk(node) if isinstance(x, (ast.Import, ast.ImportFrom))]
         first = 1 if ast.get_docstring(node) is not None else 0
-        check(imports == ["from scripts import team_launcher as launcher"] and ast.unparse(node.body[first]) == imports[0],
+        check(imports == ["from scripts import team_launcher as launcher", *LATER_IMPORTS.get(name, [])]
+              and ast.unparse(node.body[first]) == imports[0],
               f"{name}: the launcher imported once, first thing when it runs: {imports}")
         skip = {id(y) for part in [node.returns, *(a.annotation for a in node.args.args + node.args.kwonlyargs), *node.args.defaults,
                                    *[d for d in node.args.kw_defaults if d],

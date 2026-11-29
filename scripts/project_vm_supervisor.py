@@ -49,6 +49,7 @@ import project_vm_lanes as lanes
 import project_vm_reports as reports
 import project_vm_status as status
 import tenant_limits
+import tenant_placement
 
 GUEST_USER = "switchyard-vm"  # the guest's admin account, made by the VM's first-boot seed
 HOST_KEY = "host_ed25519"
@@ -452,7 +453,13 @@ class Supervisor:
 
     def tend_forward(self, now: float) -> None:
         """The host's listener and every lane: the admin lane always, the others once the guest has taken them."""
-        if self.listener.server is None and now >= self.listen_next:
+        if now >= self.listen_next and tenant_placement.runs_here(self.slug):
+            # The host's own copy of this tenant runs (before a move into the VM, or after one back): the port is its
+            # board's, so this VM's listener steps aside (SYRD-912).
+            self.listener.close()
+            self.listen_next = now + 1
+            self.record["listen"] = {"state": "yielded", "error": f"{self.slug} runs on the host; its board has the port"}
+        elif self.listener.server is None and now >= self.listen_next:
             why = self.listener.bind()
             self.listen_next = now + 5
             self.record["listen"] = {"state": "up"} if not why else {"state": "retrying", "error": why[:200]}

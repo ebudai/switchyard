@@ -1,0 +1,933 @@
+#!/usr/bin/env python3
+"""Move a tenant into its project VM and back (SYRD-912, decision 5). The User runs it, as root, on the host.
+
+    SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-migrate check   SLUG
+    SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-migrate to-vm   SLUG
+    SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-migrate to-host SLUG
+    (any of them with --origin-port PORT when its VM forwards more than one port)
+
+It carries the tenant's accounts and groups (same uids, gids and home paths), its home, its repository (`/srv/<slug>`),
+its board, and its repository's origin when that is a bare repository on this host -- and nothing else: no other
+account's home, and no CLI or toolchain, which the tenant installs in its VM itself, as root there (decision 6).
+`check` lists the ones its roles use that the VM lacks.
+
+The VM is the slug's project VM (`switchyard-project-vm create SLUG --board-port <the tenant's>`, and a
+`--forward-port` for an origin), reached as its admin over the VM's own pinned ssh, with sudo there.
+
+**Into the VM** (the host copy is live): the accounts; the first time, host root's own provision record
+(`/etc/switchyard/provision/<slug>/`, its controller set to the VM's admin), root's packet and `switchyard
+resume-provision` there, which build every root artifact from it; a live copy of the home, the repository and the
+origin (`rsync -aHAX`, owners and ACL entries by name); `switchyard stop` here; the final copy; the board's rows; the
+checks; only then the VM's copy unlocked, lingering and started, its origin served read-only on the forwarded port
+and the host's git sent there for the origin's path (so clones on the host go on fetching); the host copy archived.
+
+**Back to the host**, only onto a host copy archived by a move: root's own records and artifacts are still here. The
+guest is not trusted on the way back -- every role in it may be root -- so what comes back cannot raise anything:
+files with no ACLs or other extended attributes (no file capabilities), no devices, no setuid or setgid bit, every
+owner or group outside the tenant's own folded onto its owner (the origin's onto its own owner here), nothing at a
+path the host holds under another owner, and the origin's own config and hooks kept; and the board as rows only, read
+from the guest with `COPY ... TO STDOUT` and loaded here into tables, columns and statements this side builds from its
+own catalog. Nothing the guest sends is run. The host's own ACLs are put back after the copy. The board's port goes
+back to the host's board: the VM's listener steps aside once the host's copy runs (`tenant_placement.runs_here`).
+
+**The checks**, before anything starts: the sorted `owner group mode type path -> target` list and every file's
+content hash of the home and the repository, the origin's refs, and each board table's row count, the same on both
+sides; the `schema_migrations` names equal before the rows move.
+
+**Archived** (the copy left behind): `switchyard stop`ped, its board units disabled, linger off, its accounts locked
+(`usermod -L -e 1`), and root's registry record marked (`tenant_placement`), so nothing starts it by mistake while
+the other copy runs. Its home, repository, origin and database stay: they are the rollback.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import pwd
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]  # python3 -I leaves the script's own directory off the path
+sys.dont_write_bytecode = True
+
+SLUG = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
+ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+GUEST_ADMIN = "switchyard-vm"
+VM_ACCOUNT_DEFAULT = "switchyard-vm"
+CURRENT = Path("/opt/switchyard/current")
+#: The release's own launcher, by its path: pkexec gives a PATH of its own.
+LAUNCHER = CURRENT / "switchyard"
+PROVISION_ROOT = Path("/etc/switchyard/provision")
+STAGING = Path("/var/tmp")
+SYSTEM_SCHEMAS = ("pg_catalog", "information_schema")
+
+
+class MigrationRefusal(Exception):
+    """Why nothing more is done."""
+
+
+# --- the two sides -----------------------------------------------------------------------------------------------
+
+
+class Side:
+    name = "?"
+
+    def sh(self, script: str, *, input: bytes | None = None, check: bool = True, timeout: float | None = None) -> str:
+        done = self.run(script, input=input, timeout=timeout)
+        out = done.stdout.decode("utf-8", "replace")
+        if check and done.returncode != 0:
+            said = (done.stderr.decode("utf-8", "replace").strip().splitlines() or [f"status {done.returncode}"])[-1]
+            raise MigrationRefusal(f"on the {self.name}: {said}")
+        return out
+
+    def run(self, script: str, *, input: bytes | None = None, timeout: float | None = None):
+        raise NotImplementedError
+
+
+class Host(Side):
+    name = "host"
+
+    def run(self, script, *, input=None, timeout=None):
+        return subprocess.run(["bash", "-c", script], input=input, capture_output=True, timeout=timeout)
+
+
+class Guest(Side):
+    name = "VM"
+
+    def __init__(self, ssh: list[str]) -> None:
+        self.ssh = ssh
+
+    def run(self, script, *, input=None, timeout=None):
+        return subprocess.run([*self.ssh, f"sudo -n bash -c {shlex.quote(script)}"], input=input, capture_output=True,
+                              timeout=timeout)
+
+
+# --- what is carried ---------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Tenant:
+    slug: str
+    owner: str
+    home: str
+    repository: str
+    database: str
+    port: int
+    units: list[str]
+    #: Where its configuration is, as root's registry record points: what `resume-provision` registers in the VM.
+    config_path: str = ""
+    #: (name, uid, gid, home, shell, supplementary groups)
+    accounts: list[tuple[str, int, int, str, str, list[str]]] = field(default_factory=list)
+    #: (name, gid)
+    groups: list[tuple[str, int]] = field(default_factory=list)
+    clis: list[str] = field(default_factory=list)
+    #: Its repository's origin, when that is a bare repository on this host outside what is carried (`origin`).
+    origin: "Origin | None" = None
+    #: The VM's forwarded port its origin is served on, read-only, while it runs there.
+    origin_port: int = 0
+
+    @property
+    def uids(self) -> list[int]:
+        return [entry[1] for entry in self.accounts]
+
+    @property
+    def gids(self) -> list[int]:
+        return sorted({entry[2] for entry in self.accounts} | {gid for _name, gid in self.groups})
+
+    @property
+    def paths(self) -> list[str]:
+        return [self.home, self.repository]
+
+
+def tenant(slug: str) -> Tenant:
+    """The tenant as root's own records on the host say: its plan, its registry record, and the kernel's accounts."""
+    from scripts import team_launcher as launcher
+
+    plan, problem = launcher.read_plan_no_follow(launcher.privileged_baseline_plan_path(slug), require_root_owned=True)
+    if plan is None:
+        raise MigrationRefusal(f"root holds no provision record for {slug} on this host: {problem}")
+    data = plan.data
+    if data.get("project") != slug:
+        raise MigrationRefusal(f"root's provision record names {data.get('project')!r}, not {slug}")
+    entry = next((e for e in launcher._registry_project_entries() if e.slug == slug), None)
+    if entry is None:
+        raise MigrationRefusal(f"{slug} is not a tenant registered on this host")
+    recorded, problem = launcher.root_recorded_owner(slug, entry.config_path)
+    if recorded is None or problem:
+        raise MigrationRefusal(problem or f"root holds no record of whose project {slug} is")
+    config = launcher.load_project_config(slug, entry.config_path)
+    owner = str(data.get("owner_user") or "")
+    if owner != recorded or owner != str(config.run_as_user or ""):
+        raise MigrationRefusal(f"{slug}'s owner is {owner!r} in root's plan, {recorded!r} in its records and "
+                               f"{config.run_as_user!r} in its configuration")
+    names = [owner, *sorted({str(getattr(role, "run_as_user", "") or "") for role in config.roles} - {"", owner})]
+    accounts = []
+    for name in names:
+        info = pwd.getpwnam(name)
+        groups = subprocess.run(["id", "-Gn", name], capture_output=True, text=True).stdout.split()
+        accounts.append((name, info.pw_uid, info.pw_gid, info.pw_dir, info.pw_shell, groups))
+    import grp
+
+    groups = sorted({(grp.getgrgid(entry[2]).gr_name, entry[2]) for entry in accounts})
+    try:
+        roles_group = grp.getgrnam(f"{slug}-roles")
+        groups = sorted(set(groups) | {(roles_group.gr_name, roles_group.gr_gid)})
+    except KeyError:
+        pass
+    repository = str(Path(str(config.repository or f"/srv/{slug}")).resolve())
+    if not repository.startswith("/srv/"):
+        raise MigrationRefusal(f"{slug}'s repository {repository} is not under /srv: what this carries is /srv/<slug>")
+    units = [str(data[key]) for key in ("board_unit", "canary_unit") if data.get(key)]
+    clis = sorted({launcher._role_cli_name(role) for role in config.roles} - {""})
+    return Tenant(slug=slug, owner=owner, home=str(data.get("owner_home") or accounts[0][3]), repository=repository,
+                  database=str(data.get("database") or f"{slug}_ticket_board"), port=int(data["port"]), units=units,
+                  config_path=str(entry.config_path), accounts=accounts, groups=groups, clis=clis)
+
+
+# --- its origin --------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Origin:
+    """A bare repository on this host that the tenant's repository fetches from and pushes to (sapi's
+    /data/git/<name>.git). It moves with the tenant: into the VM at the same path, owned there by the tenant; served
+    from the VM, read-only, on one of the ports the VM forwards to the host's 127.0.0.1, and the host's git sent there
+    for its path (`url.<git://...>.insteadOf`), so a clone on the host (MEFP's) goes on fetching after the move. The
+    host's own copy stays where it was, as the rollback. Back on the host, it is brought up to date from the VM and
+    the redirection removed."""
+    path: str
+    #: Its owner and group on the host: what a copy back folds every file onto.
+    uid: int
+    gid: int
+
+    @property
+    def name(self) -> str:
+        return Path(self.path).name
+
+    def url(self, port: int) -> str:
+        return f"git://127.0.0.1:{port}/{self.name}"
+
+    def reader(self, on_host: bool, t: "Tenant") -> str:
+        """Who reads it on a side: on the host its own owner; in the VM the tenant's owner, whose it is there."""
+        if not on_host:
+            return t.owner
+        try:
+            return pwd.getpwuid(self.uid).pw_name
+        except KeyError:
+            raise MigrationRefusal(f"the origin {self.path}'s owner {self.uid} has no account here") from None
+
+
+def origin(t: Tenant, config_file: Path | None = None) -> Origin | None:
+    """The tenant's origin to move, from its repository's own config file (read as text: nothing of the tenant's runs
+    as root here), when it is a path to a bare repository outside the carried paths; None for no origin, a network
+    one (it stays where it is), or one inside what is carried anyway."""
+    path = config_file or Path(t.repository) / ".git" / "config"
+    try:
+        url = subprocess.run(["git", "config", "--file", str(path), "--get", "remote.origin.url"], capture_output=True,
+                             text=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    url = url.removeprefix("file://")
+    if not url.startswith("/"):
+        return None
+    resolved = os.path.realpath(url)
+    if any(resolved == p or resolved.startswith(p.rstrip("/") + "/") for p in t.paths):
+        return None
+    bare = Path(resolved)
+    if not ((bare / "HEAD").is_file() and (bare / "objects").is_dir() and (bare / "refs").is_dir()
+            and not (bare / ".git").exists()):
+        raise MigrationRefusal(f"{t.slug}'s origin {url} is not a bare repository on this host; what moves with a "
+                               "tenant is a bare origin (a clone elsewhere stays where it is)")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", bare.name) or bare.name.startswith("."):
+        raise MigrationRefusal(f"{t.slug}'s origin {resolved} has a name the VM cannot serve it by")
+    info = bare.stat()
+    return Origin(path=resolved, uid=info.st_uid, gid=info.st_gid)
+
+
+def origin_port(t: Tenant, info: dict, chosen: int = 0) -> int:
+    """The forwarded port the VM serves `t.origin` on: the one named, or the VM's only one."""
+    ports = [int(port) for port in info.get("forward_ports", [])]
+    if chosen:
+        if chosen not in ports:
+            raise MigrationRefusal(f"{chosen} is not a port {t.slug}'s VM forwards ({ports or 'none'})")
+        return chosen
+    if len(ports) == 1:
+        return ports[0]
+    raise MigrationRefusal(
+        f"{t.slug}'s origin {t.origin.path} moves into its VM and is served from there to the host, read-only, on a "
+        f"port the VM forwards; it forwards {ports or 'none'}: "
+        + ("name the one with --origin-port" if ports else
+           f"make the VM with one (`switchyard-project-vm create {t.slug} --forward-port N ...`)"))
+
+
+ORIGIN_UNIT = "switchyard-origin-{slug}.service"
+
+
+def origin_unit(t: Tenant) -> str:
+    """The VM's read-only `git daemon` for the origin: only that repository, only on the guest's loopback (the VM's
+    forward carries it to the host's), as the tenant's owner, no pushes (git daemon serves none unless asked)."""
+    parent = str(Path(t.origin.path).parent)
+    return (f"[Unit]\nDescription={t.slug}'s origin, read-only to the host (switchyard-project-vm-migrate)\n"
+            "After=network.target\n\n[Service]\n"
+            f"User={t.owner}\n"
+            f"ExecStart=/usr/bin/git daemon --reuseaddr --listen=127.0.0.1 --port={t.origin_port} --export-all "
+            f"--base-path={parent} {t.origin.path}\n"
+            "Restart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n")
+
+
+def copy_origin(guest: Side, t: Tenant, *, inbound: bool, run: Callable = subprocess.run) -> None:
+    """The origin's files, one way. Out: as they are, then the tenant's in the VM. Back: sanitized like the rest, every
+    file folded onto the host copy's own owner, and its own config, hooks and description kept (nothing the guest
+    wrote is ever run here, by root or by whoever pushes)."""
+    if t.origin is None:
+        return
+    if not inbound:
+        guest.sh(f"install -d -m 0755 {shlex.quote(str(Path(t.origin.path).parent))}")
+    argv = rsync_argv(guest.ssh, t.origin.path, inbound=inbound, delete=True, t=t,
+                      fold=(t.origin.uid, t.origin.gid) if inbound else None)
+    if inbound:
+        # Kept as the host has them (normally absent): what git would follow out of the repository to other config
+        # or objects -- `commondir`, the alternates -- does not come back either.
+        argv[1:1] = ["--exclude=/config", "--exclude=/hooks/", "--exclude=/description", "--exclude=/commondir",
+                     "--exclude=/objects/info/alternates", "--exclude=/objects/info/http-alternates"]
+    done = run(argv, capture_output=True)
+    if done.returncode not in (0, 24):
+        said = (done.stderr.decode("utf-8", "replace").strip().splitlines() or [f"status {done.returncode}"])[-1]
+        raise MigrationRefusal(f"copying the origin {t.origin.path} failed: {said}")
+    if not inbound:
+        primary = t.accounts[0][2]
+        guest.sh(f"chown -R {t.uids[0]}:{primary} {shlex.quote(t.origin.path)}")
+
+
+def origin_refs(side: Side, t: Tenant, account: str) -> str:
+    """The origin's refs, read as `account` (its owner on that side) with no system or global git config: on the host
+    the copy has just come from the guest, and root reads no config a guest chose."""
+    return side.sh(f"cd / && runuser -u {account} -- env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "
+                   f"git --git-dir={shlex.quote(t.origin.path)} for-each-ref --format='%(objectname) %(refname)'",
+                   check=False)
+
+
+def serve_origin(host: Side, guest: Side, t: Tenant) -> None:
+    """The origin served from the VM and the host's git sent there: once the VM's copy is checked, before it runs."""
+    if t.origin is None:
+        return
+    unit = ORIGIN_UNIT.format(slug=t.slug)
+    guest.sh(f"cat > /etc/systemd/system/{unit} && systemctl daemon-reload && systemctl enable --now {unit}",
+             input=origin_unit(t).encode())
+    key = f"url.{t.origin.url(t.origin_port)}.insteadOf"
+    host.sh(f"git config --system --unset-all {shlex.quote(key)} >/dev/null 2>&1; "
+            f"git config --system --add {shlex.quote(key)} {shlex.quote(t.origin.path)} && "
+            f"git config --system --add {shlex.quote(key)} {shlex.quote('file://' + t.origin.path)}")
+
+
+def unserve_origin(host: Side, guest: Side, t: Tenant) -> None:
+    """The other way: the VM's daemon stopped and off, and the host's redirection gone."""
+    if t.origin is None:
+        return
+    unit = ORIGIN_UNIT.format(slug=t.slug)
+    guest.sh(f"systemctl disable --now {unit} >/dev/null 2>&1; true", check=False)
+    key = f"url.{t.origin.url(t.origin_port)}.insteadOf"
+    host.sh(f"git config --system --unset-all {shlex.quote(key)} >/dev/null 2>&1; true", check=False)
+
+
+def vm(slug: str) -> tuple[Path, dict]:
+    """The slug's project VM: its directory under the VM account's home, and its record."""
+    from scripts.ticket_board import board_identity
+
+    try:
+        account = pwd.getpwuid(os.stat(board_identity.VM_STATUS_DIR).st_uid).pw_name
+    except (OSError, KeyError):
+        account = VM_ACCOUNT_DEFAULT
+    directory = Path(pwd.getpwnam(account).pw_dir) / "vms" / slug
+    try:
+        info = json.loads((directory / "vm.json").read_text())
+    except (OSError, ValueError):
+        raise MigrationRefusal(f"{slug} has no project VM here ({directory}): `switchyard-project-vm create {slug} "
+                               "--board-port <the tenant's port>` first") from None
+    return directory, info
+
+
+def guest_ssh(directory: Path, info: dict) -> list[str]:
+    import project_vm_supervisor as supervisor
+
+    return ["ssh", *supervisor.ssh_options(directory, info["slug"]), "-p", str(info["ssh_port"]),
+            f"{GUEST_ADMIN}@127.0.0.1"]
+
+
+# --- steps -------------------------------------------------------------------------------------------------------
+
+
+def release(side: Side) -> str:
+    return side.sh(f"readlink -f {CURRENT}", check=False).strip().rsplit("/", 1)[-1]
+
+
+def guest_state(guest: Side, slug: str) -> str:
+    """'none', 'live', or 'archived' (moved to the host), for the slug's tenant in the VM."""
+    out = guest.sh(f"python3 -I -B {CURRENT}/scripts/switchyard-project-vm-migrate _state {shlex.quote(slug)}",
+                   check=False).strip()
+    return out if out in ("none", "live", "archived") else "none"
+
+
+def local_state(slug: str) -> str:
+    from scripts import tenant_placement
+
+    if not (tenant_placement._registry(None) / f"{slug}.json").exists():
+        return "none"
+    return "archived" if tenant_placement.moved_to(slug) else "live"
+
+
+def missing_clis(guest: Side, t: Tenant) -> list[str]:
+    script = " ; ".join(f"runuser -u {shlex.quote(t.owner)} -- bash -lc {shlex.quote('command -v ' + cli)} >/dev/null "
+                        f"2>&1 || echo {shlex.quote(cli)}" for cli in t.clis)
+    return guest.sh(script, check=False).split() if t.clis else []
+
+
+def ensure_accounts(guest: Side, t: Tenant) -> None:
+    """The tenant's groups and accounts in the VM with the same ids and home paths; refused if one exists with other
+    ids. Not linger: that starts its owner's manager, and with it the notify listener of a copy being replaced (and
+    an archived account's manager fails, being expired). `unarchive` lingers it, once the copy is checked."""
+    lines = ["set -euo pipefail"]
+    for name, gid in t.groups:
+        lines.append(f"if g=$(getent group {name}); then [ \"$(echo \"$g\" | cut -d: -f3)\" = {gid} ] || "
+                     f"{{ echo 'group {name} exists in the VM with another gid' >&2; exit 3; }}; "
+                     f"else groupadd -g {gid} {name}; fi")
+    for name, uid, gid, home, shell, groups in t.accounts:
+        lines.append(f"if p=$(getent passwd {name}); then [ \"$(echo \"$p\" | cut -d: -f3,4,6)\" = {uid}:{gid}:{home} ] "
+                     f"|| {{ echo 'account {name} exists in the VM with other ids or home' >&2; exit 3; }}; "
+                     f"else useradd -u {uid} -g {gid} -d {shlex.quote(home)} -m -s {shlex.quote(shell)} {name}; fi")
+        extra = [g for g in groups if g in {group for group, _gid in t.groups} and g != groups[0]]
+        if extra:
+            lines.append(f"usermod -aG {','.join(extra)} {name}")
+    guest.sh("\n".join(lines))
+
+
+CONTROL_USER = """import json, os, sys
+path, account = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as handle:
+    plan = json.load(handle)
+plan["control_user"] = account
+with open(path + ".new", "w", encoding="utf-8") as handle:
+    json.dump(plan, handle, indent=2, sort_keys=True)
+os.chmod(path + ".new", 0o600)
+os.replace(path + ".new", path)
+"""
+
+
+def carry_provision_record(guest: Side, t: Tenant) -> None:
+    """Host root's own record, to the same root-owned path in the VM: what `resume-provision` builds from there.
+
+    One thing in it is the host's and not the VM's: who controls the tenant (`control_user`, the account its
+    tenant-control grant authorizes). In the VM that is its admin account -- the one the host's panes log in as
+    (SYRD-908), and the one a `switchyard new` there records -- so the VM's copy names it."""
+    archive = subprocess.run(["tar", "-C", str(PROVISION_ROOT), "-cf", "-", t.slug], capture_output=True, check=True)
+    guest.sh(f"install -d -m 0755 {PROVISION_ROOT} && tar -C {PROVISION_ROOT} -xpf - && chown -R root:root "
+             f"{PROVISION_ROOT}/{t.slug} && chmod 0700 {PROVISION_ROOT}/{t.slug}", input=archive.stdout)
+    admin = guest.ssh[-1].rpartition("@")[0]
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]*", admin):
+        raise MigrationRefusal(f"the VM's admin account is not a plain name: {admin!r}")
+    guest.sh(f"python3 -I -c {shlex.quote(CONTROL_USER)} {PROVISION_ROOT}/{t.slug}/plan.json {admin}")
+
+
+def rsync_argv(ssh: list[str], path: str, *, inbound: bool, delete: bool, t: Tenant,
+               keep: str = "", fold: tuple[int, int] | None = None) -> list[str]:
+    """One copy of `path`, run here as root (see the module's account).
+
+    Out to the VM: everything, owners and ACL entries mapped by name, so an entry for a service account the VM has
+    (boardsvc, say) names the VM's own uid; the tenant's accounts have the same names and ids on both sides.
+    In from the VM: nothing that could raise anything here -- no ACLs or other extended attributes, no devices, no
+    setuid or setgid, every id outside the tenant's folded onto its owner -- and nothing at a path this side holds
+    under another owner (`keep`, an exclude file this side wrote: root's copies in the tenant's tree stay root's)."""
+    remote = f"{ssh[-1]}:{path.rstrip('/')}/"
+    transport = ["-e", shlex.join(ssh[:-1]), "--rsync-path=sudo -n rsync"]
+    if inbound:
+        usermap = ",".join([*(f"{uid}:{uid}" for uid in t.uids), f"*:{t.uids[0]}"])
+        groupmap = ",".join([*(f"{gid}:{gid}" for gid in t.gids), f"*:{t.accounts[0][2]}"])
+        if fold is not None:  # everything onto one owner and group: the origin's, on the host
+            usermap, groupmap = f"*:{fold[0]}", f"*:{fold[1]}"
+        options = ["-aH", "--no-D", "--numeric-ids", "--chmod=u-s,g-s", f"--usermap={usermap}",
+                   f"--groupmap={groupmap}", *([f"--exclude-from={keep}"] if keep else [])]
+        return ["rsync", *options, *(["--delete"] if delete else []), *transport, remote, f"{path.rstrip('/')}/"]
+    return ["rsync", "-aHAX", *(["--delete"] if delete else []), *transport, f"{path.rstrip('/')}/", remote]
+
+
+def foreign_paths(side: Side, t: Tenant) -> dict[str, list[str]]:
+    """Per carried path, what in it this side holds under an owner or group that is not the tenant's (root's copies
+    in its tree), relative to that path: what an inbound copy leaves as it is."""
+    found = {}
+    owners = " ".join(f"! -uid {uid}" for uid in t.uids) + " -o " + " ".join(f"! -gid {gid}" for gid in t.gids)
+    for path in t.paths:
+        out = side.sh(f"cd {shlex.quote(path)} && find . -mindepth 1 \\( {owners} \\) -printf '%P\\0'", check=False)
+        found[path] = sorted(p for p in out.split("\0") if p)
+    return found
+
+
+def copy_files(ssh: list[str], t: Tenant, *, inbound: bool, delete: bool, run: Callable = subprocess.run,
+               keep: dict[str, list[str]] | None = None) -> None:
+    for path in t.paths:
+        with tempfile.NamedTemporaryFile("w", prefix="switchyard-migrate-keep-", delete=True) as rules:
+            for relative in (keep or {}).get(path, []):
+                rules.write("/" + "".join(f"\\{c}" if c in "*?[\\" else c for c in relative) + "\n")
+            rules.flush()
+            done = run(rsync_argv(ssh, path, inbound=inbound, delete=delete, t=t,
+                                  keep=rules.name if inbound and keep else ""), capture_output=True)
+        if done.returncode not in (0, 24):  # 24: a file vanished while a live copy ran
+            said = done.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise MigrationRefusal(f"copying {path} failed: {said[-1] if said else done.returncode}")
+
+
+LISTING = "cd {path} && find . -printf '{owners} %m %y %P -> %l\\0'"
+CONTENT = "cd {path} && find . -type f -printf '%P\\0' | xargs -0 -r sha256sum --zero --"
+
+
+def normalized(entry: str, t: Tenant) -> str | None:
+    """A guest entry as the inbound copy leaves it here: an outside id folded onto the owner's, no setuid or setgid,
+    and no device, FIFO or socket at all (`rsync_argv`)."""
+    uid, gid, mode, kind, rest = entry.split(" ", 4)
+    if kind in ("b", "c", "p", "s"):
+        return None
+    uid = uid if int(uid) in t.uids else str(t.uids[0])
+    gid = gid if int(gid) in t.gids else str(t.accounts[0][2])
+    return f"{uid} {gid} {int(mode, 8) & ~0o6000:o} {kind} {rest}"
+
+
+def fingerprint(side: Side, path: str, *, t: Tenant | None = None, skip: list[str] = (), names: bool = False
+                ) -> list[str]:
+    """(identity hash, content hash) of `path`: every entry's `owner group mode type path -> target`, sorted, and
+    every regular file's content. Owners by name for a copy out (`names`); with `t`, the listing as it comes in from
+    the guest (`normalized`). Paths in `skip` (what an inbound copy leaves as it is) are not counted."""
+    skipped = set(skip)
+    listing = side.sh(LISTING.format(path=shlex.quote(path), owners="%u %g" if names else "%U %G"))
+    entries = [e for e in listing.split("\0") if e and e.split(" ", 4)[-1].split(" -> ")[0] not in skipped]
+    if t is not None:
+        entries = [n for n in (normalized(e, t) for e in entries) if n is not None]
+    identity = hashlib.sha256("\0".join(sorted(entries)).encode()).hexdigest()
+    sums = [line for line in side.sh(CONTENT.format(path=shlex.quote(path))).split("\0") if line]
+    kept = sorted(line for line in sums if line.split("  ", 1)[-1] not in skipped)
+    return [identity, hashlib.sha256("\0".join(kept).encode()).hexdigest()]
+
+
+ACL_BASE = re.compile(r"(?:default:)?(?:user|group|other)::")
+
+
+def acl_snapshot(side: Side, t: Tenant) -> str:
+    """This side's own ACLs on the carried paths, before an inbound copy replaces files and loses them."""
+    return side.sh("getfacl -R -P -p -n --skip-base " + " ".join(map(shlex.quote, t.paths)) + " 2>/dev/null",
+                   check=False)
+
+
+def acl_entries(dump: str) -> list[tuple[str, list[str], list[str]]]:
+    """(path, named access entries, named default entries) per file in a getfacl dump; base entries left out, so the
+    modes the copy brought stay as they are."""
+    found, path, access, default = [], None, [], []
+    for line in [*dump.splitlines(), ""]:
+        if line.startswith("# file: "):
+            path, access, default = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line[8:]), [], []
+        elif not line.strip():
+            if path and (access or default):
+                found.append((path, access, default))
+            path = None
+        elif not line.startswith("#"):
+            entry = line.split("\t")[0].strip()
+            if ACL_BASE.match(entry):
+                continue
+            (default if entry.startswith("default:") else access).append(entry.removeprefix("default:"))
+    return found
+
+
+def acl_restore(side: Side, dump: str, t: Tenant) -> list[str]:
+    """This side's own named ACL entries back on the paths that still exist, set as the tenant's own accounts and never
+    as root: the tree they are set in has just come from the guest, where every role may be root, and a directory
+    there swapped for a symlink (`.config -> /etc`) would send a grant root sets through it onto whatever it names
+    (Audit, SYRD-912). An account may set ACLs on its own files and nothing else, so through any link the setfacl is
+    refused, and nothing is reached that the tenant could not reach already. The owner goes first, so a grant on a
+    directory that lets a role account in is back before that account sets its own. Returns the paths whose entries
+    are not back (a link now, or gone), for the caller to say."""
+    entries = acl_entries(dump)
+    lines = []
+    for path, access, default in entries:
+        quoted = shlex.quote(path)
+        if access:
+            lines.append(f"[ -e {quoted} ] && setfacl -P -n -m {shlex.quote(','.join(access))} -- {quoted}")
+        if default:
+            lines.append(f"[ -d {quoted} ] && setfacl -P -n -d -m {shlex.quote(','.join(default))} -- {quoted}")
+    if not lines:
+        return []
+    script = "\n".join([*lines, "true", ""]).encode()  # on standard input: more paths than one argument may hold
+    for account in [entry[0] for entry in t.accounts]:
+        side.sh(f"cd / && runuser -u {account} -- bash -s", input=script, check=False)
+    after = {path: (access, default) for path, access, default in acl_entries(acl_snapshot(side, t))}
+    return [path for path, access, default in entries if after.get(path) != (access, default)]
+
+
+def psql(side: Side, database: str, sql: str, *, input: bytes | None = None) -> str:
+    return side.sh(f"cd / && runuser -u postgres -- psql -X -At -v ON_ERROR_STOP=1 -d {shlex.quote(database)} -c "
+                   f"{shlex.quote(sql)}", input=input)
+
+
+def ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+CATALOG_SQL = """SELECT n.nspname, c.relname, string_agg(a.attname, ',' ORDER BY a.attnum)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
+WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+GROUP BY n.nspname, c.relname ORDER BY 1, 2"""
+SEQUENCES_SQL = """SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'S' AND n.nspname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1, 2"""
+
+
+def catalog(side: Side, database: str) -> list[tuple[str, str, list[str]]]:
+    rows = []
+    for line in psql(side, database, CATALOG_SQL).splitlines():
+        schema, table, columns = line.split("|")
+        rows.append((schema, table, columns.split(",")))
+    return rows
+
+
+def sequences(side: Side, database: str) -> list[tuple[str, str]]:
+    return [tuple(line.split("|")) for line in psql(side, database, SEQUENCES_SQL).splitlines() if line]
+
+
+def migrations(side: Side, database: str) -> str:
+    """Which migrations the board holds, by name: when each was applied differs between two boards made apart."""
+    return hashlib.sha256(psql(side, database, "SELECT name FROM ticket_board.schema_migrations ORDER BY 1").encode()
+                          ).hexdigest()
+
+
+def counts(side: Side, database: str, tables: list[tuple[str, str, list[str]]]) -> dict[str, int]:
+    sql = " UNION ALL ".join(f"SELECT '{s}.{t}', count(*) FROM {ident(s)}.{ident(t)}" for s, t, _c in tables)
+    try:
+        return {line.split("|")[0]: int(line.split("|")[1]) for line in psql(side, database, sql).splitlines()}
+    except (IndexError, ValueError):
+        raise MigrationRefusal(f"the board's row counts on the {side.name} are not numbers") from None
+
+
+def carry_board(source: Side, destination: Side, t: Tenant, *, host: Side) -> dict[str, int]:
+    """The board's rows, from source to destination, in tables and statements built from the host's own catalog."""
+    if migrations(source, t.database) != migrations(destination, t.database):
+        raise MigrationRefusal(f"{t.slug}'s board schema differs between the host and the VM (schema_migrations); "
+                               "upgrade the older side to the same release first")
+    tables = catalog(host, t.database)
+    if catalog(source, t.database) != tables or catalog(destination, t.database) != tables:
+        raise MigrationRefusal(f"{t.slug}'s board tables differ between the host and the VM")
+    seqs = sequences(host, t.database)
+    with tempfile.TemporaryDirectory(dir=STAGING, prefix=f"switchyard-migrate-{t.slug}-") as staging:
+        folder = Path(staging)
+        for index, (schema, table, columns) in enumerate(tables):
+            rows = source.run(f"cd / && runuser -u postgres -- psql -X -v ON_ERROR_STOP=1 -d {shlex.quote(t.database)} "
+                              f"-c {shlex.quote(f'COPY {ident(schema)}.{ident(table)} ({", ".join(map(ident, columns))}) TO STDOUT WITH (FORMAT csv)')}")
+            if rows.returncode != 0:
+                raise MigrationRefusal(f"reading {schema}.{table} on the {source.name} failed")
+            (folder / f"{index}.csv").write_bytes(rows.stdout)
+        values = {}
+        for schema, name in seqs:
+            out = psql(source, t.database, f"SELECT last_value, is_called FROM {ident(schema)}.{ident(name)}").strip()
+            try:
+                last, called = out.split("|")
+                values[(schema, name)] = (int(last), called == "t")  # numbers, or a refusal: nothing else is taken
+            except ValueError:
+                raise MigrationRefusal(f"{schema}.{name} on the {source.name} has no sequence value: {out[:60]!r}") from None
+        # In postgres's own home, not a temporary directory: its unit may run with a private /tmp (Arch's does), and
+        # then the server cannot read a file under /var/tmp. Only postgres reads it there, and it goes when loaded.
+        target = destination.sh("getent passwd postgres | cut -d: -f6").strip().rstrip("/") + "/switchyard-migrate-load"
+        if not target.startswith("/") or "'" in target:
+            raise MigrationRefusal(f"postgres's home on the {destination.name} is not a plain path: {target!r}")
+        statements = ["SET session_replication_role = replica;",
+                      "TRUNCATE " + ", ".join(f"{ident(s)}.{ident(tb)}" for s, tb, _c in tables) + ";"]
+        for index, (schema, table, columns) in enumerate(tables):
+            statements.append(f"COPY {ident(schema)}.{ident(table)} ({', '.join(map(ident, columns))}) FROM "
+                              f"'{target}/{index}.csv' WITH (FORMAT csv);")
+        for (schema, name), (last, called) in values.items():
+            statements.append(f"SELECT setval('{ident(schema)}.{ident(name)}', {last}, {'true' if called else 'false'});")
+        archive = subprocess.run(["tar", "-C", staging, "-cf", "-", "."], capture_output=True, check=True).stdout
+        load = "\n".join(statements)
+        destination.sh(f"rm -rf {target} && install -d -m 0700 -o postgres -g postgres {target} && "
+                       f"tar -C {target} -xf - && chown -R postgres:postgres {target}", input=archive)
+        try:
+            destination.sh(f"cd / && runuser -u postgres -- psql -X -q -1 -v ON_ERROR_STOP=1 -d {shlex.quote(t.database)}",
+                           input=load.encode())
+        finally:
+            destination.sh(f"rm -rf {target}", check=False)
+    return counts(destination, t.database, tables)
+
+
+def verify(source: Side, destination: Side, t: Tenant, *, host: Side, keep: dict[str, list[str]] | None = None
+           ) -> list[str]:
+    """What differs between the two copies; [] when nothing does. Coming back, the guest's side is read as the copy
+    leaves it here, and what it leaves as it is (`keep`) is not compared."""
+    problems = []
+    inbound = destination is host
+    for path in t.paths:
+        skip = (keep or {}).get(path, []) if inbound else []
+        here = fingerprint(source, path, t=t if inbound else None, skip=skip, names=not inbound)
+        there = fingerprint(destination, path, skip=skip, names=not inbound)
+        if here != there:
+            problems.append(f"{path}: identity/content {here} on the {source.name}, {there} on the {destination.name}")
+    if t.origin is not None and (origin_refs(source, t, t.origin.reader(source is host, t))
+                                 != origin_refs(destination, t, t.origin.reader(destination is host, t))):
+        problems.append(f"the origin {t.origin.path}'s refs differ")
+    tables = catalog(host, t.database)
+    if counts(source, t.database, tables) != counts(destination, t.database, tables):
+        problems.append("the board's row counts differ")
+    if migrations(source, t.database) != migrations(destination, t.database):
+        problems.append("schema_migrations differ")
+    return problems
+
+
+def archive(side: Side, t: Tenant, destination: str) -> None:
+    """The copy left behind: stopped, its board units off, linger off, its accounts locked, and marked."""
+    names = " ".join(entry[0] for entry in t.accounts)
+    units = " ".join(t.units)
+    side.sh(f"set -uo pipefail\n{'systemctl disable --now ' + units + ' 2>/dev/null' if units else 'true'}\n"
+            f"loginctl disable-linger {t.owner}\nfor a in {names}; do usermod -L -e 1 \"$a\"; done\n"
+            f"python3 -I -B {CURRENT}/scripts/switchyard-project-vm-migrate _mark {t.slug} {destination}")
+
+
+def unarchive(side: Side, t: Tenant) -> None:
+    names = " ".join(entry[0] for entry in t.accounts)
+    units = " ".join(t.units)
+    side.sh(f"set -euo pipefail\nfor a in {names}; do usermod -U -e '' \"$a\" || usermod -e '' \"$a\"; done\n"
+            f"loginctl enable-linger {t.owner}\n"
+            # Lingering starts the owner's manager in the background; its notify listener is started through that
+            # manager's bus, so wait for it here (`start` returns once it is up).
+            f"systemctl start user@{t.uids[0]}.service\n"
+            f"{'systemctl enable ' + units if units else 'true'}")
+
+
+def provision_in_vm(guest: Side, t: Tenant, say: Callable[[str], None]) -> None:
+    """The VM's root artifacts from host root's record: `resume-provision` regenerates them, root's packet installs
+    them (in the VM that is root's own business, decision 6), and `resume-provision` again registers the tenant from
+    its configuration and starts it."""
+    resume = f"{LAUNCHER} resume-provision {t.slug} --config {shlex.quote(t.config_path)} </dev/null 2>&1 | tail -4"
+    say(guest.sh(resume, timeout=3600, check=False).strip())
+    packet = PROVISION_ROOT / t.slug / "operator-commands.sh"
+    guest.sh(f"bash {packet} </dev/null >/var/log/switchyard-migrate-{t.slug}-packet.log 2>&1", timeout=3600)
+    say(guest.sh(resume, timeout=3600, check=False).strip())
+    if guest_state(guest, t.slug) != "live":
+        raise MigrationRefusal(f"{t.slug} was not registered in the VM by resume-provision; see "
+                               f"/var/log/switchyard-migrate-{t.slug}-packet.log there")
+
+
+def stop(side: Side, slug: str) -> None:
+    side.sh(f"{LAUNCHER} stop {slug} </dev/null", timeout=600)
+
+
+def port_freed(port: int, *, attempts: int = 120, pause: float = 0.5, bind: Callable | None = None) -> None:
+    """Wait for the VM's supervisor to step aside from the host's 127.0.0.1:<port> once the host's copy runs again
+    (`tenant_placement.runs_here`; it looks about once a second)."""
+    def can_bind() -> bool:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+        finally:
+            probe.close()
+    for _ in range(attempts):
+        if (bind or can_bind)():
+            return
+        time.sleep(pause)
+    raise MigrationRefusal(f"127.0.0.1:{port} on the host is still held, so its board cannot start there; the VM's "
+                           "copy is stopped, not archived")
+
+
+def start(side: Side, slug: str) -> str:
+    """Start the copy that now runs; refused -- and so the other copy is not archived -- unless it really started."""
+    done = side.run(f"set -o pipefail; python3 -I -B {CURRENT}/scripts/switchyard-project-vm-migrate _clear {slug} && "
+                    f"{LAUNCHER} start {slug} </dev/null 2>&1 | tail -8", timeout=1800)
+    said = done.stdout.decode("utf-8", "replace").strip()
+    if done.returncode != 0:
+        raise MigrationRefusal(f"{slug} did not start on the {side.name}, so the other copy is left stopped, not "
+                               f"archived: {said[-600:]}")
+    return said
+
+
+# --- the three commands ------------------------------------------------------------------------------------------
+
+
+def preflight(slug: str, direction: str, say: Callable[[str], None], *, chosen_port: int = 0
+              ) -> tuple[Tenant, Host, Guest, list[str], str]:
+    host = Host()
+    t = tenant(slug)
+    directory, info = vm(slug)
+    t.origin = origin(t)
+    if t.origin is not None:
+        t.origin_port = origin_port(t, info, chosen_port)
+    if int(info.get("board_port", 0)) != t.port:
+        raise MigrationRefusal(f"{slug}'s VM serves its board on {info.get('board_port')}, the tenant on {t.port}: "
+                               f"they must be the same port (`create {slug} --board-port {t.port}`)")
+    ssh = guest_ssh(directory, info)
+    guest = Guest(ssh)
+    if guest.run("true", timeout=60).returncode != 0:
+        raise MigrationRefusal(f"{slug}'s VM does not answer (`switchyard-project-vm start {slug}`)")
+    mine, theirs = release(host), release(guest)
+    if not mine or mine != theirs:
+        raise MigrationRefusal(f"the release differs: {mine or 'none'} here, {theirs or 'none'} in the VM; install the "
+                               "same one in both first")
+    here, there = local_state(slug), guest_state(guest, slug)
+    # The copy that runs is the one whose other side is archived, which each move does last: so with the host copy
+    # still live, a tenant registered in the VM is an earlier move that did not finish, and this one takes it up.
+    if direction == "to-vm" and here != "live":
+        raise MigrationRefusal(f"to-vm takes a tenant live on the host; here it is {here}, in the VM {there}")
+    if direction == "to-host" and (here != "archived" or there != "live"):
+        raise MigrationRefusal(f"to-host takes a tenant live in the VM back onto its archived host copy; here it is "
+                               f"{here}, in the VM {there}. A tenant made in a VM is not moved onto a host: "
+                               "provision it there with `switchyard new`")
+    guest.sh("command -v rsync >/dev/null || pacman -S --needed --noconfirm rsync >/dev/null", timeout=900)
+    missing = missing_clis(guest, t) if there != "none" or direction == "to-host" else []
+    say(f"{slug}: carries the accounts {', '.join(f'{a[0]} ({a[1]}:{a[2]})' for a in t.accounts)}, "
+        f"{t.home}, {t.repository}"
+        + (f", its origin {t.origin.path} (served to the host from the VM on {t.origin_port}, read-only)"
+           if t.origin else "")
+        + f" and the board {t.database}; nothing else (no other account's home, no CLI)")
+    say(f"{slug}: release {mine} on both sides; the host copy is {here}, the VM's {there}")
+    return t, host, guest, missing, there
+
+
+def check(slug: str, say: Callable[[str], None] = print, *, chosen_port: int = 0) -> int:
+    t, _host, guest, missing, _there = preflight(slug, "to-vm" if local_state(slug) == "live" else "to-host", say,
+                                                 chosen_port=chosen_port)
+    say(f"{slug}: its roles use {', '.join(t.clis) or 'no CLI'}"
+        + (f"; the VM lacks {', '.join(missing)} for {t.owner} (the tenant installs them there, as root)"
+           if missing else ""))
+    free = guest.sh("df -BG --output=avail / | tail -1", check=False).strip()
+    carried = [*t.paths, *([t.origin.path] if t.origin else [])]
+    used = Host().sh(f"du -s --block-size=1G {' '.join(map(shlex.quote, carried))} | awk '{{s+=$1}} END {{print s}}'",
+                     check=False).strip()
+    say(f"{slug}: about {used} GiB to carry; the VM has {free} free")
+    return 0
+
+
+def to_vm(slug: str, say: Callable[[str], None] = print, *, chosen_port: int = 0) -> int:
+    t, host, guest, _missing, there = preflight(slug, "to-vm", say, chosen_port=chosen_port)
+    ensure_accounts(guest, t)
+    missing = missing_clis(guest, t)
+    if missing:
+        say(f"{slug}: the VM lacks {', '.join(missing)} for {t.owner}: its roles on those will not start until the "
+            "tenant installs them there, as root (decision 6); the move goes on")
+    if there == "none":
+        say(f"{slug}: first move: host root's provision record to the VM, a first copy, and its root artifacts built "
+            "there from that record (resume-provision)")
+        carry_provision_record(guest, t)
+        copy_files(guest.ssh, t, inbound=False, delete=True)
+        provision_in_vm(guest, t, say)
+        stop(guest, slug)
+    elif there == "archived":
+        say(f"{slug}: the VM's archived copy stays archived (nothing of it runs) until the copy is checked")
+    else:
+        say(f"{slug}: an earlier move to the VM did not finish; taking it up (the VM's copy stays stopped)")
+        stop(guest, slug)
+    say(f"{slug}: copying while it runs")
+    copy_files(guest.ssh, t, inbound=False, delete=True)
+    copy_origin(guest, t, inbound=False)
+    stop(host, slug)
+    say(f"{slug}: stopped on the host; the final copy and the board")
+    copy_files(guest.ssh, t, inbound=False, delete=True)
+    copy_origin(guest, t, inbound=False)
+    carry_board(host, guest, t, host=host)
+    problems = verify(host, guest, t, host=host)
+    if problems:
+        raise MigrationRefusal("the copies differ, so nothing was started and the host copy is stopped, not archived: "
+                               + "; ".join(problems))
+    say(f"{slug}: identical: {', '.join(t.paths)} (ids, modes, links and contents) and the board's rows")
+    unarchive(guest, t)  # whatever it was (new, archived, left by a move that did not finish): ready to run, idempotent
+    serve_origin(host, guest, t)
+    say(start(guest, slug))
+    archive(host, t, "vm")
+    say(f"{slug}: runs in its VM; the host copy is archived (stopped, units off, accounts locked)")
+    return 0
+
+
+def to_host(slug: str, say: Callable[[str], None] = print, *, chosen_port: int = 0) -> int:
+    t, host, guest, _missing, _there = preflight(slug, "to-host", say, chosen_port=chosen_port)
+    keep, acls = foreign_paths(host, t), acl_snapshot(host, t)
+    say(f"{slug}: kept as the host has them: {sum(map(len, keep.values()))} paths under owners not the tenant's; "
+        "the host's own ACLs are put back after the copy")
+    # Unarchived only once the copy is checked: linger alone starts its owner's notify listener, which writes to the
+    # board while its rows are being replaced.
+    say(f"{slug}: copying back while it runs (no ACLs, xattrs, devices, setuid or foreign owners come back)")
+    copy_files(guest.ssh, t, inbound=True, delete=True, keep=keep)
+    copy_origin(guest, t, inbound=True)
+    stop(guest, slug)
+    say(f"{slug}: stopped in the VM; the final copy and the board's rows")
+    copy_files(guest.ssh, t, inbound=True, delete=True, keep=keep)
+    copy_origin(guest, t, inbound=True)
+    missed = acl_restore(host, acls, t)
+    if missed:
+        say(f"{slug}: {len(missed)} of the host's own ACL'd paths are not back (in the VM they became links, or went): "
+            + ", ".join(missed[:5]) + (" ..." if len(missed) > 5 else ""))
+    carry_board(guest, host, t, host=host)
+    problems = verify(guest, host, t, host=host, keep=keep)
+    if problems:
+        raise MigrationRefusal("the copies differ, so nothing was started and the VM copy is stopped, not archived: "
+                               + "; ".join(problems))
+    say(f"{slug}: identical: {', '.join(t.paths)} and the board's rows")
+    unserve_origin(host, guest, t)
+    unarchive(host, t)
+    host.sh(f"python3 -I -B {CURRENT}/scripts/switchyard-project-vm-migrate _clear {slug}")
+    port_freed(t.port)
+    say(start(host, slug))
+    archive(guest, t, "host")
+    say(f"{slug}: runs on the host again; the VM's copy is archived")
+    return 0
+
+
+def local_verb(verb: str, slug: str) -> int:
+    """Run on either side as root: this side's own registry note."""
+    from scripts import tenant_placement
+
+    if verb == "_state":
+        print(local_state(slug))
+        return 0
+    if verb == "_clear":
+        problem = tenant_placement.clear(slug)
+    else:
+        raise MigrationRefusal(f"unknown {verb}")
+    if problem:
+        raise MigrationRefusal(problem)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[0] == "_mark":
+        from scripts import tenant_placement
+
+        problem = tenant_placement.mark(argv[1], argv[2], by="switchyard-project-vm-migrate")
+        if problem:
+            print(f"switchyard-project-vm-migrate: {problem}", file=sys.stderr)
+            return 1
+        return 0
+    chosen_port = 0
+    if len(argv) == 4 and argv[2] == "--origin-port" and argv[3].isdigit() and argv[0] in ("check", "to-vm", "to-host"):
+        chosen_port, argv = int(argv[3]), argv[:2]
+    if len(argv) != 2 or argv[0] not in ("check", "to-vm", "to-host", "_state", "_clear") or not SLUG.fullmatch(argv[1]):
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    if os.geteuid() != 0:
+        print("switchyard-project-vm-migrate: run it as root: SHELL=/bin/bash pkexec "
+              f"{CURRENT}/scripts/switchyard-project-vm-migrate {argv[0]} {argv[1]}", file=sys.stderr)
+        return 2
+    try:
+        if argv[0].startswith("_"):
+            return local_verb(argv[0], argv[1])
+        return {"check": check, "to-vm": to_vm, "to-host": to_host}[argv[0]](argv[1], chosen_port=chosen_port)
+    except (MigrationRefusal, subprocess.TimeoutExpired, OSError, KeyError) as refusal:
+        print(f"switchyard-project-vm-migrate: {refusal}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -130,6 +130,7 @@ def test_the_vms_listener_leaves_the_board_port_to_a_host_copy_that_runs() -> No
 
     held = supervisor.Supervisor.__new__(supervisor.Supervisor)
     held.slug, held.listener, held.listen_next, held.record = "mig", Listener(), 0.0, {}
+    held.board_port_owner = ""
     held.directory, held.info, held.guest_ready, held.tunnels = Path("/v"), {"slug": "mig"}, False, {}
     seen = []
     saved = os.environ.get("SWITCHYARD_PROJECT_REGISTRY_DIR")

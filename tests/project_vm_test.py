@@ -188,6 +188,9 @@ def drop():  # the effect is tenant_limits_test's; here, that the supervisor dro
 tenant_limits.drop_inherited_scheduling = drop
 project_vm_supervisor.BOARD_PROBE_EVERY = 1.0
 from pathlib import Path
+import os
+from ticket_board import board_identity  # the host's board units, as the case plants them (SYRD-919)
+board_identity.UNIT_DIR, board_identity.TRUSTED_OWNER_UID, board_identity.ANCHOR = Path({units!r}), os.getuid(), Path({anchor!r})
 project_vm_supervisor.ROUTE_TABLE = Path({routes!r})
 project_vm_supervisor.RESOLV_FILES = (Path({resolv!r}),)
 raise SystemExit(project_vm.main(sys.argv[1:]))
@@ -208,7 +211,8 @@ class Rig:
                  board_ui_users: list | None = None) -> None:
         self.tmp, self.slug = tmp, slug
         self.state, self.status_dir, self.bin = tmp / "s", tmp / "st", tmp / "bin"
-        for path in (self.state, self.status_dir, self.bin):
+        self.units, self.registry = tmp / "units", tmp / "registry"  # the host's tenants: none unless a case adds one
+        for path in (self.state, self.status_dir, self.bin, self.units, self.registry):
             path.mkdir()
         self.log = tmp / "log"
         self.log.write_text("")
@@ -229,9 +233,18 @@ class Rig:
         (self.bin / "systemctl").chmod(0o755)
         self.wrapper = tmp / "wrap.py"
         self.wrapper.write_text(WRAPPER.format(scripts=str(SCRIPTS), wait=wait, log=str(self.log),
-                                               routes=str(tmp / "route"), resolv=str(tmp / "resolv.conf")))
+                                               routes=str(tmp / "route"), resolv=str(tmp / "resolv.conf"),
+                                               units=str(self.units), anchor=str(tmp)))
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(self.log),
-                    "LANG": "C.UTF-8", "TMPDIR": str(tmp)}
+                    "LANG": "C.UTF-8", "TMPDIR": str(tmp), "SWITCHYARD_PROJECT_REGISTRY_DIR": str(self.registry)}
+
+    def host_tenant(self, slug: str, port: int) -> None:
+        """A host tenant's board, as root's unit names it (here owned by this account, which the case trusts)."""
+        unit = self.units / f"{slug}-ticket-board.service"
+        unit.write_text(f"[Service]\nUser=boardsvc\nEnvironment=TICKET_BOARD_TICKET_PREFIX={slug.upper()}\n"
+                        f"ExecStart=/usr/bin/python3 /opt/switchyard/releases/x/scripts/ticket-board.py --host 127.0.0.1 "
+                        f"--port {port} --unix-socket /run/{slug}-ticket-board/ticket-board.sock\n")
+        unit.chmod(0o644)
 
     def supervise(self, **env: str) -> subprocess.Popen:
         process = self._supervise(env)
@@ -745,7 +758,11 @@ CREATE_WRAPPER = r'''
 import sys
 sys.path.insert(0, {scripts!r})
 sys.dont_write_bytecode = True
+import os
+from pathlib import Path
 import project_vm
+from ticket_board import board_identity  # the host's board units, as the case plants them (SYRD-919)
+board_identity.UNIT_DIR, board_identity.TRUSTED_OWNER_UID, board_identity.ANCHOR = Path({units!r}), os.getuid(), Path({anchor!r})
 project_vm.KVM_DEVICE = {kvm!r}
 raise SystemExit(project_vm.main(sys.argv[1:]))
 '''
@@ -757,7 +774,8 @@ def runner(rig: Rig, *words: str, kvm: str = "", **env: str) -> subprocess.Compl
     device = rig.tmp / "kvm"
     device.touch()
     wrapper = rig.tmp / "create_wrap.py"
-    wrapper.write_text(CREATE_WRAPPER.format(scripts=str(SCRIPTS), kvm=kvm or str(device)))
+    wrapper.write_text(CREATE_WRAPPER.format(scripts=str(SCRIPTS), kvm=kvm or str(device), units=str(rig.units),
+                                             anchor=str(rig.tmp)))
     return subprocess.run([sys.executable, "-s", "-B", str(wrapper), "--state-dir",
                            str(rig.state), "--status-dir", str(rig.status_dir), *words],
                           env={**rig.env, "XDG_RUNTIME_DIR": str(runtime), **env}, capture_output=True, text=True)
@@ -883,6 +901,246 @@ def leftovers() -> list[int]:
             os.killpg(session, signal.SIGKILL)
     SESSIONS.clear()
     return left
+
+
+# --- SYRD-919: what the guest says, and the host tenants' ports -----------------------------------------------------
+
+
+def raw_control(text: str) -> list[str]:
+    """Every character a terminal would act on rather than show, apart from the newlines between lines."""
+    return [hex(ord(c)) for c in text if c != "\n" and status.CONTROLS.fullmatch(c)]
+
+
+def test_status_shows_no_terminal_control_the_guest_sent() -> None:
+    """A guest's board answers with an HTTP reason phrase of its choosing; it reached `status`, and so the terminal of
+    whoever ran it on the host (SYRD-905's audit). Escapes, a bell and a C1 CSI are written out, not sent."""
+    import threading
+    evil = b"\x1b]0;pwned\x07\x1b[2J\x9b31m \xc2\x9b2J\x0aforged line"
+    port, served = free_port(), threading.Event()
+
+    def board() -> None:
+        with socket.socket() as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", port))
+            server.listen(1)
+            served.set()
+            connection, _ = server.accept()
+            with connection:
+                connection.recv(4096)
+                connection.sendall(b"HTTP/1.1 503 " + evil + b"\r\nContent-Length: 0\r\n\r\n")
+
+    thread = threading.Thread(target=board, daemon=True)
+    thread.start()
+    served.wait(5)
+    probed = supervisor.probe_board(port)
+    thread.join(5)
+    check(probed["answers"] is False and not raw_control(probed["error"]) and "\\x1b" in probed["error"]
+          and "\\x9b" in probed["error"], f"the probe keeps the guest's words, printable: {probed['error']!r}")
+    record = {"slug": "vmp", "board_port": 21527, "board": {"answers": False, "error": evil.decode("latin-1")},
+              "forward": {"state": "up", "error": "\x1b[31mred"}, "memory": {}, "cpu": {}, "last_start": 0,
+              "refused_ports": {"8770": "pgu"}}
+    shown = status.describe(record, {"state": "running", "why": "", "up": True})
+    check(not raw_control(shown) and shown.count("\n") == 5 and "\\x0aforged line" in shown
+          and "not forwarded: 8770 (host tenant pgu's board port)" in shown,
+          f"a record written before (or around) that: every string printable, no forged line: {shown!r}")
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        rig = Rig(Path(tmp))
+        status.write(rig.status_dir, rig.slug, {"slug": rig.slug, "state": "stopped", "boot_id": status.boot_id(),
+                                                "last_stop": {"at": time.time(), "how": "\x1b[2Jby the \x9bguest\x07"}})
+        cli = subprocess.run([sys.executable, "-s", "-B", str(SCRIPTS / "switchyard-project-vm"), "--status-dir",
+                              str(rig.status_dir), "status"], env=rig.env, capture_output=True, text=True)
+        check(cli.returncode == 0 and "\\x1b[2Jby the \\x9bguest\\x07" in cli.stdout and not raw_control(cli.stdout),
+              f"`status` itself prints it written out: {cli.stdout!r}{cli.stderr}")
+
+
+def test_forwards_never_take_a_host_tenants_board_port() -> None:
+    """A VM's forward binds the host's 127.0.0.1 at its start, which at boot can come before a host tenant's board:
+    `create` and `start` refuse a host tenant's board port, naming the tenant (SYRD-905's audit)."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        rig = Rig(Path(tmp), slug="other")
+        image = tiny_image(Path(tmp))
+        held = free_port()
+        rig.host_tenant("hosty", held)
+        (rig.registry / "provi.json").write_text(json.dumps({"schema": "switchyard.project-registry.v1",
+                                                             "slug": "provi"}))
+        provi = project_vm.allocated_board_port("provi")
+        (rig.units / "hosty-ticket-board-canary.service").write_text("[Service]\nExecStart=x --host 127.0.0.1 --port 7\n")
+        for words, tenant in ((("--forward-port", str(held)), "hosty"), (("--forward-port", str(provi)), "provi"),
+                              (("--board-port", str(held)), "hosty")):
+            bad = runner(rig, "create", "vmz", "--image", str(image), *words)
+            check(bad.returncode != 0 and f"host tenant {tenant}'s board port" in bad.stderr
+                  and not (rig.state / "vms" / "vmz").exists(), f"{words} refused, naming {tenant}: {bad.stderr}")
+        own_forward = runner(rig, "create", "hosty", "--image", str(image), "--board-port", str(free_port()),
+                             "--forward-port", str(held))
+        check(own_forward.returncode != 0 and "host tenant hosty's board port" in own_forward.stderr,
+              f"its own slug's host board port is still no forward of its own: {own_forward.stderr}")
+        own = runner(rig, "create", "hosty", "--image", str(image), "--board-port", str(held))
+        check(own.returncode == 0, f"a tenant's own VM keeps its board port (moved into it, SYRD-912): {own.stderr}")
+        canary = runner(rig, "create", "vmc", "--image", str(image), "--forward-port", "7")
+        check(canary.returncode == 0, f"a canary unit holds no board port: {canary.stderr}")
+        later = free_port()
+        made = runner(rig, "create", "vmy", "--image", str(image), "--forward-port", str(later))
+        check(made.returncode == 0, f"a free port: {made.stderr}")
+        rig.host_tenant("newer", later)
+        rig.log.write_text("")
+        refused = runner(rig, "start", "vmy")
+        check(refused.returncode != 0 and f"its forwarded port {later} is host tenant newer's board port" in refused.stderr
+              and not rig.lines("systemctl --user start"),
+              f"a tenant made since `create`: `start` refuses, naming it, and starts nothing: {refused.stderr}")
+
+
+def test_the_host_tenants_this_account_can_see() -> None:
+    import project_vm_host_ports as host_ports
+    sys.path.insert(0, str(ROOT))
+    from scripts import team_launcher
+    for slug in ("pgu", "sapi", "mig", "vmq", "a-b", "ocstab"):
+        check(host_ports.allocated_board_port(slug) == project_vm.allocated_board_port(slug)
+              == team_launcher._allocated_board_port(slug), f"the launcher's port, in every copy: {slug}")
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        units, registry = Path(tmp) / "units", Path(tmp) / "registry"
+        units.mkdir()
+        registry.mkdir()
+        schema = "switchyard.project-registry.v1"
+        for name, record in (("good", {"schema": schema, "slug": "good"}), ("old", {"schema": "v0", "slug": "old"}),
+                             ("stem", {"schema": schema, "slug": "other"}), ("junk", "[1, 2]")):
+            (registry / f"{name}.json").write_text(record if isinstance(record, str) else json.dumps(record))
+        found = host_ports.host_board_ports(unit_dir=units, registry_dir=registry, owner_uid=os.getuid(),
+                                            anchor=Path(tmp))
+        check(found == {host_ports.allocated_board_port("good"): "good"},
+              f"a root registry record names a tenant only with its schema and its own file's slug: {found}")
+
+
+def test_the_supervisor_never_binds_a_host_tenants_port() -> None:
+    """A VM enabled at boot is started by its unit, not `start`: its supervisor leaves a host tenant's port alone,
+    and says so in its record."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        rig = Rig(Path(tmp), forward_ports=(1, 2))
+        taken, kept = rig.info["forward_ports"]
+        rig.host_tenant("hosty", taken)
+        process = rig.supervise()
+        try:
+            record = running(rig, process)
+            forwards = [json.loads(line[4:]) for line in rig.lines("ssh [")]
+            tunnels = {word for argv in forwards for word in argv if word.startswith("127.0.0.1:")}
+            check(record.get("refused_ports") == {str(taken): "hosty"}
+                  and f"127.0.0.1:{kept}:127.0.0.1:{kept}" in tunnels
+                  and not any(word.startswith(f"127.0.0.1:{taken}:") for word in tunnels),
+                  f"its other forward is up, the tenant's port is not bound, and the record says so: {record} {tunnels}")
+        finally:
+            process.send_signal(signal.SIGTERM)
+            finish(process)
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        # A tenant moved into its VM (SYRD-912): the archived host copy's unit stays, on the VM's own board port.
+        rig = Rig(Path(tmp))
+        rig.host_tenant(rig.slug, rig.info["board_port"])
+        process = rig.supervise()
+        try:
+            record = running(rig, process)
+            check(record.get("listen", {}).get("state") == "up" and record["board"].get("answers"),
+                  f"its own slug's host unit on its own board port: the listener is up and the board answers: {record}")
+        finally:
+            process.send_signal(signal.SIGTERM)
+            finish(process)
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        rig = Rig(Path(tmp))
+        rig.host_tenant("hosty", rig.info["board_port"])
+        process = rig.supervise()
+        try:
+            record = rig.wait_for(lambda r: r.get("listen", {}).get("state") == "yielded", "the board's port left alone")
+            check(record["listen"]["error"] == "host tenant hosty's board has the port", f"and why: {record['listen']}")
+        finally:
+            process.send_signal(signal.SIGTERM)
+            finish(process)
+
+
+REACH_PROBE = r'''
+set -e
+ip link set lo up
+ip link add d0 type dummy
+ip addr add 10.9.9.9/24 brd 10.9.9.255 dev d0
+ip -6 addr add fd99::9/128 dev d0 nodad
+ip link set d0 multicast on
+ip link set d0 up
+ip route add 224.0.0.0/4 dev d0
+nft -f "$1"
+python3 - <<'PROBE'
+import socket, threading, time
+for family, host in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+    server = socket.socket(family)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if family == socket.AF_INET6:
+        server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    server.bind((host, 47000))
+    server.listen(8)
+    threading.Thread(target=lambda s=server: [s.accept()[0].close() for _ in iter(int, 1)], daemon=True).start()
+time.sleep(0.2)
+for dest in ("10.9.9.9", "127.0.0.1", "fd99::9", "::1"):
+    try:
+        socket.create_connection((dest, 47000), 2).close()
+        print(dest, "reached")
+    except OSError as error:
+        print(dest, "refused", error.errno)
+heard = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+heard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+heard.bind(("0.0.0.0", 5355))
+heard.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton("224.0.0.252") + socket.inet_aton("10.9.9.9"))
+heard.settimeout(1)
+for dest in ("10.9.9.255", "224.0.0.252"):
+    sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sender.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("10.9.9.9"))
+    sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+    try:
+        sender.sendto(dest.encode(), (dest, 5355))
+    except OSError:
+        pass
+    try:
+        print("udp", heard.recv(100).decode(), "heard")
+    except OSError:
+        print("udp", dest, "unheard")
+PROBE
+'''
+
+
+def test_the_vm_account_reaches_no_address_of_the_hosts_own() -> None:
+    """A guest's root that renumbers itself reached the host's own LAN address through passt, the host's listener
+    seeing the host as the peer (measured in a kit VM, SYRD-919). The host setup's rule: no new connection of the VM
+    account's to an address of the host's own but loopback. Here in a network namespace of its own, where this
+    account is uid 0: a host address on a dummy link, and a listener on 0.0.0.0."""
+    script = SCRIPTS / "switchyard-project-vm-host-setup"
+    def rules(uid: int) -> str:
+        return subprocess.run(["bash", str(script), "--print-reach-rules", str(uid)], capture_output=True, text=True,
+                              check=True).stdout
+    text = rules(4242)
+    check("meta skuid 4242 ct state new fib daddr type local ip daddr != 127.0.0.0/8 counter reject" in text
+          and "meta skuid 4242 ct state new fib daddr type local ip6 daddr != ::1 counter reject" in text
+          and "meta skuid 4242 fib daddr type { broadcast, multicast } counter drop" in text
+          and "delete table inet switchyard_project_vm" in text,
+          f"the rule for the account's uid, both families, loopback apart, replacing any earlier copy: {text}")
+    if subprocess.run(["unshare", "-rn", "true"], capture_output=True).returncode != 0:
+        check(True, "no user namespaces here: the rule's effect is measured where there are")
+        return
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        seen = {}
+        for uid in (0, 4242):
+            ruleset = Path(tmp) / f"rules-{uid}.nft"
+            ruleset.write_text(rules(uid))
+            done = subprocess.run(["unshare", "-rn", "bash", "-c", REACH_PROBE, "probe", str(ruleset)],
+                                  capture_output=True, text=True, timeout=60)
+            seen[uid] = done.stdout + done.stderr
+        check("10.9.9.9 refused" in seen[0] and "127.0.0.1 reached" in seen[0]
+              and "fd99::9 refused" in seen[0] and "::1 reached" in seen[0],
+              f"the rule's account: the host's own addresses refused, IPv4 and IPv6, loopback still reached: {seen[0]}")
+        check("10.9.9.9 reached" in seen[4242] and "fd99::9 reached" in seen[4242],
+              f"any other account is not touched: {seen[4242]}")
+        check("udp 10.9.9.255 unheard" in seen[0] and "udp 224.0.0.252 unheard" in seen[0]
+              and "udp 10.9.9.255 heard" in seen[4242] and "udp 224.0.0.252 heard" in seen[4242],
+              f"broadcast and multicast from the rule's account: unheard by a 0.0.0.0 listener; another's heard: "
+              f"{seen[0]} | {seen[4242]}")
+    body = script.read_text()
+    undo = body[body.index("if [[ $UNDO == 1 ]]"):body.index("exit 0\nfi")]
+    check('systemctl disable --now "${REACH_UNIT##*/}"' in undo and 'rm -fv "$REACH_UNIT" "$REACH_RULES"' in undo
+          and 'nft delete table inet "$REACH_TABLE"' in undo, "--undo takes the unit, the rule file and the table away")
 
 
 def main() -> int:

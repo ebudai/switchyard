@@ -16,6 +16,13 @@
 #   - a drop-in for its user manager, user@<uid>.service: LimitMEMLOCK (--memlock-gib, default 32) so qemu may lock a
 #     passthrough guest's memory, and a stop timeout long enough for every guest to power off;
 #   - /var/lib/switchyard-vm-status, the account's, mode 0755: the host-side status records any account reads;
+#   - nftables (the host package, if missing), and a rule the VM account's connections never pass: none of them may open
+#     one to an address of the host's own other than loopback (SYRD-919). A guest's root that renumbers itself would
+#     otherwise reach the host's own LAN address through passt -- measured, and the listener saw the host itself as the
+#     peer -- and with it every service listening on 0.0.0.0 or [::]. The rule is loaded now and at every boot, before
+#     the account's user manager, by switchyard-project-vm-host-reach.service, from /etc/switchyard/project-vm-host-reach.nft,
+#     and again each time nftables.service starts or restarts (its ruleset may flush it): a oneshot that stays inactive,
+#     so every start of nftables.service pulls it in and runs it again. `--print-reach-rules UID` shows it;
 #   - with --desktop-user ACCOUNT (repeatable), /etc/sudoers.d/49-switchyard-project-vm-panes: each such account may
 #     run the runner's `pane` verb as the VM account, and nothing else, so `switchyard <slug>` on the host opens a VM
 #     project's window and each tab reaches its display in the VM (SYRD-908). The runner also admits only a User the
@@ -26,7 +33,7 @@
 #     account, `switchyard-project-vm report-parent SLUG PARENT`.
 #
 # --undo disables lingering (which stops the account's VMs, each guest asked to power off), removes the drop-in, the
-# panes rule and the report credentials.
+# panes rule, the report credentials and the host-reach rule.
 # It keeps the account, its home (the VMs' disks) and the status records, and says how to remove them.
 set -euo pipefail
 
@@ -41,8 +48,32 @@ PANES_RULE=/etc/sudoers.d/49-switchyard-project-vm-panes
 RUNNER=/opt/switchyard/current/scripts/switchyard-project-vm
 STATUS_DIR=/var/lib/switchyard-vm-status
 STOP_TIMEOUT=240  # the user manager's: every VM's own stop (120 s) with room to spare
+REACH_UNIT=/etc/systemd/system/switchyard-project-vm-host-reach.service
+REACH_RULES=/etc/switchyard/project-vm-host-reach.nft
+REACH_TABLE=switchyard_project_vm
 
 die() { echo "switchyard-project-vm-host-setup: $*" >&2; exit 1; }
+
+# The rule (SYRD-919): no new connection the VM account opens -- passt's for its guests among them -- may go to an
+# address of the host's own, loopback apart (its own ssh to each guest and the board probes go there); and nothing it
+# sends goes to a broadcast or multicast address, which the host's own listeners on 0.0.0.0 (LLMNR, KDE Connect's
+# discovery) would also hear as the host. The account needs neither.
+reach_rules() {
+    cat <<RULES
+# SYRD-919, written by switchyard-project-vm-host-setup: the VM account (uid $1) opens no connection to any address of
+# the host's own but loopback, so a guest's root that renumbers itself does not reach the host's listeners through passt.
+table inet $REACH_TABLE
+delete table inet $REACH_TABLE
+table inet $REACH_TABLE {
+    chain output {
+        type filter hook output priority filter; policy accept;
+        meta skuid $1 ct state new fib daddr type local ip daddr != 127.0.0.0/8 counter reject
+        meta skuid $1 ct state new fib daddr type local ip6 daddr != ::1 counter reject
+        meta skuid $1 fib daddr type { broadcast, multicast } counter drop
+    }
+}
+RULES
+}
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -51,6 +82,8 @@ while [[ $# -gt 0 ]]; do
         --desktop-user) [[ $# -ge 2 ]] || die "--desktop-user needs an account"; DESKTOP_USERS+=("$2"); shift 2 ;;
         --report-credential) [[ $# -ge 2 ]] || die "--report-credential needs SLUG:PARENT"; REPORT_CREDENTIALS+=("$2"); shift 2 ;;
         --undo) UNDO=1; shift ;;
+        --print-reach-rules) [[ $# -ge 2 && $2 =~ ^[0-9]{1,10}$ ]] || die "--print-reach-rules needs a uid"
+            reach_rules "$2"; exit 0 ;;
         *) die "unknown argument: $1 (--account NAME, --memlock-gib N, --desktop-user ACCOUNT, --report-credential SLUG:PARENT, --undo)" ;;
     esac
 done
@@ -76,6 +109,10 @@ if [[ $UNDO == 1 ]]; then
         systemctl daemon-reload
     fi
     rm -fv "$PANES_RULE"
+    if [[ -e $REACH_UNIT ]]; then systemctl disable --now "${REACH_UNIT##*/}" || true; fi
+    nft delete table inet "$REACH_TABLE" 2>/dev/null || true
+    rm -fv "$REACH_UNIT" "$REACH_RULES"
+    systemctl daemon-reload
     if [[ -d $CREDENTIAL_DIR && ! -L $CREDENTIAL_DIR ]]; then rm -rv -- "$CREDENTIAL_DIR"; fi
     echo "undone: $ACCOUNT no longer lingers, so its project VMs stopped and no longer start at boot."
     echo "kept: the account $ACCOUNT, $HOME_DIR (the VMs' disks) and $STATUS_DIR. To remove them too:"
@@ -103,6 +140,31 @@ chmod 0700 "$HOME_DIR"
 if getent group kvm >/dev/null; then usermod -aG kvm "$ACCOUNT"; fi
 
 install -d -o "$ACCOUNT" -g "$(id -gn "$ACCOUNT")" -m 0755 "$STATUS_DIR"
+
+# Before the account lingers, so no VM of it starts without the rule (SYRD-919).
+if ! command -v nft >/dev/null; then
+    command -v pacman >/dev/null || die "nft is not installed, and there is no pacman to install it with"
+    pacman -S --needed --noconfirm nftables
+fi
+install -d -m 0755 "${REACH_RULES%/*}"
+reach_rules "$uid" >"$REACH_RULES.new"
+chmod 0644 "$REACH_RULES.new"
+nft -c -f "$REACH_RULES.new" || { rm -f "$REACH_RULES.new"; die "nft refuses the host-reach rule"; }
+mv -f "$REACH_RULES.new" "$REACH_RULES"
+printf '%s\n' \
+    "# SYRD-919, written by switchyard-project-vm-host-setup: the project VM account reaches no host address but loopback." \
+    "[Unit]" \
+    "Description=Switchyard project VMs: their account opens no connection to the host's own addresses" \
+    "After=nftables.service" "Before=user@$uid.service" \
+    "[Service]" "Type=oneshot" \
+    "ExecStart=$(command -v nft) -f $REACH_RULES" \
+    "[Install]" "WantedBy=multi-user.target" "WantedBy=nftables.service" >"$REACH_UNIT"
+chmod 0644 "$REACH_UNIT"
+systemctl daemon-reload
+systemctl enable "${REACH_UNIT##*/}"
+systemctl restart "${REACH_UNIT##*/}"
+nft list table inet "$REACH_TABLE" >/dev/null || die "the host-reach rule did not load"
+echo "host-reach rule: loaded (uid $uid opens no connection to the host's own addresses but loopback)"
 
 dropin=$(dropin_for "$uid")
 install -d -m 0755 "${dropin%/*}"

@@ -129,8 +129,18 @@ So the guest's network is passt, never slirp, with:
   of the host's default route. The host's own stack would otherwise carry a guest's connection to any address of the
   host's, its tailnet address included, where the tailnet proxy in front of the boards listens. Measured on this host:
   a socket bound to the outside interface got no answer from `127.0.0.1` and `ENETUNREACH` from the tailnet address,
-  where an unbound socket reached both. It still reaches the internet and the host's LAN address, as any machine on
-  the LAN can;
+  where an unbound socket reached both. It still reaches the internet, and other machines on the LAN as any machine
+  there can;
+- **an nft rule for the VM account** (SYRD-919, the host setup's `switchyard-project-vm-host-reach.service`): passt runs
+  as that account, and none of its connections may go to an address of the host's own but loopback. Without it, a
+  bound socket still reaches the host's own LAN address: measured through passt in a kit VM, a guest's root that
+  renumbered itself off the host's address it is handed connected to the host's `0.0.0.0` listener, and the listener
+  saw the host itself as the peer -- so every service listening on `0.0.0.0` or `[::]` (ssh, LLMNR) was in reach. With
+  the rule the same connection is refused, and the guest still reaches the internet. It also drops whatever the account
+  sends to a broadcast or multicast address, which the host's own listeners on `0.0.0.0` (LLMNR, KDE Connect's
+  discovery) would hear as the host. The rule is applied again each time `nftables.service` starts or restarts, since a
+  ruleset that starts with `flush ruleset` would drop it; loading a ruleset by hand (`nft -f /etc/nftables.conf`) needs
+  `systemctl start switchyard-project-vm-host-reach.service` after it;
 - `--dns <server>`: the host's upstream DNS servers (resolved's list), never its stub on `127.0.0.53` or the
   tailnet's resolver;
 - `-t 127.0.0.1/<ssh port>:22`: the guest's ssh, and nothing else, forwarded in.

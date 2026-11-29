@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -112,8 +113,29 @@ def _when(stamp) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(stamp))) if stamp else "never"
 
 
+#: C0 controls, DEL and C1 controls: what a terminal acts on rather than shows -- ESC (and so every escape sequence),
+#: BEL, CSI as one byte (U+009B) -- and newlines, which would forge a line of their own.
+CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def printable(value: object) -> str:
+    """`value` as text that only shows on a terminal: every control character written out as `\\xNN` (SYRD-919: a
+    guest's HTTP reason phrase reached `status` and the terminal of whoever ran it)."""
+    return CONTROLS.sub(lambda match: f"\\x{ord(match.group()):02x}", str(value))
+
+
+def _printable_tree(value: object) -> object:
+    if isinstance(value, dict):
+        return {printable(key): _printable_tree(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_printable_tree(item) for item in value]
+    return printable(value) if isinstance(value, str) else value
+
+
 def describe(record: dict, verdict: dict) -> str:
-    """One VM's status in a few lines, for people."""
+    """One VM's status in a few lines, for people. Every string in it is made printable first: much of the record
+    comes from the guest (its board's errors and build, the lanes' and links' errors), and the guest may be anyone."""
+    record, verdict = _printable_tree(record), _printable_tree(verdict)
     slug = record.get("slug", "?")
     head = f"{slug}: {verdict['state']}" + (f" ({verdict['why']})" if verdict["why"] else "")
     lines = [head]
@@ -128,6 +150,10 @@ def describe(record: dict, verdict: dict) -> str:
                      + ("answers" if board.get("answers") else f"does not answer ({board.get('error') or 'not yet'})")
                      + f"; forward {forward.get('state', '?')}"
                      + (f" ({forward['error']})" if forward.get("error") else ""))
+    refused = record.get("refused_ports") or {}
+    if refused:
+        lines.append("  not forwarded: " + ", ".join(f"{port} (host tenant {tenant}'s board port)"
+                                                   for port, tenant in sorted(refused.items())))
     lines.append(f"  last start: {_when(record.get('last_start'))}")
     stop = record.get("last_stop") or {}
     if stop:

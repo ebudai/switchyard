@@ -49,6 +49,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import project_vm_attach as panes  # noqa: E402
+import project_vm_host_ports as host_ports  # noqa: E402
 import project_vm_lanes as lanes  # noqa: E402
 import project_vm_reports as reports  # noqa: E402
 import project_vm_status as status  # noqa: E402
@@ -424,6 +425,9 @@ def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, 
         if not 1 <= other <= 65535 or other == port or extra.count(other) > 1 or other in used:
             raise RunnerError(f"{slug}: --forward-port {other} is not a port of its own (1-65535, not the board's "
                               f"{port}, not given twice, not another project VM's)")
+    taken = host_ports.collision(slug, port, extra, host_ports.host_board_ports())  # SYRD-919
+    if taken:
+        raise RunnerError(f"{slug}: {taken}; a VM forwarding it could take that board's port at boot")
     parent = report_parent_record(slug, report_parent, {"slug": slug, "board_port": port, "forward_ports": extra}) \
         if report_parent else {}
     backing = Path(image).resolve() if image else fetch_image(root)
@@ -477,7 +481,12 @@ def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, 
 
 def start_vm(root: Path, slug: str) -> None:
     refuse_root()
-    read_info(vm_dir(root, slug))
+    info = read_info(vm_dir(root, slug))
+    # SYRD-919: a host tenant made since `create` may hold one of its ports now.
+    taken = host_ports.collision(slug, int(info["board_port"]), [int(p) for p in info.get("forward_ports", [])],
+                                 host_ports.host_board_ports())
+    if taken:
+        raise RunnerError(f"{slug}: not started: {taken}. `remove` it and `create` it again with other ports")
     systemctl("start", unit_name(slug))
     say(f"{slug}: started ({unit_name(slug)}); `status {slug}` shows when its board answers")
 

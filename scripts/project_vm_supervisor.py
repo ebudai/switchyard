@@ -45,6 +45,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import project_vm_host_ports as host_ports
 import project_vm_lanes as lanes
 import project_vm_reports as reports
 import project_vm_status as status
@@ -282,9 +283,10 @@ def probe_board(port: int, prefix: str = "") -> dict:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/build", timeout=5) as response:
             body = json.loads(response.read(65536) or b"{}")
         return {**checked, "answers": True, "status": response.status, "ticket_prefix": prefix or board_prefix(port),
-                "build_id": str(body.get("build_id", ""))[:80] if isinstance(body, dict) else ""}
+                "build_id": status.printable(str(body.get("build_id", ""))[:80]) if isinstance(body, dict) else ""}
     except Exception as error:  # noqa: BLE001 - any failure is "does not answer", said in its own words
-        return {**checked, "answers": False, "error": f"{type(error).__name__}: {error}"[:200],
+        # The guest's own words (an HTTP reason phrase) are in it: kept printable (SYRD-919).
+        return {**checked, "answers": False, "error": status.printable(f"{type(error).__name__}: {error}"[:200]),
                 **({"ticket_prefix": prefix} if prefix else {})}
 
 
@@ -310,13 +312,22 @@ class Supervisor:
         self.status_dir = status_dir
         self.info = json.loads((directory / "vm.json").read_text())
         self.slug = self.info["slug"]
+        # SYRD-919: no port a host tenant's board holds is bound here, though the record names it: a VM started at
+        # boot could take it before that board starts. `create` and `start` refuse it; a boot does not ask them.
+        held = host_ports.host_board_ports()
+        self.refused_ports = {port: held[port] for port in self.info.get("forward_ports", []) if port in held}
+        self.info["forward_ports"] = [port for port in self.info.get("forward_ports", []) if port not in held]
+        owner = held.get(int(self.info["board_port"]))
+        self.board_port_owner = owner if owner and owner != self.slug else ""
         previous = status.read(status_dir, self.slug)
         self.record = {"slug": self.slug, "state": "starting", "boot_id": status.boot_id(),
                        "supervisor_pid": os.getpid(), "qemu_pid": 0, "cpus": self.info["cpus"],
                        "mem_mib": self.info["mem_mib"], "board_port": self.info["board_port"],
                        "ssh_port": self.info["ssh_port"], "last_start": previous.get("last_start", 0),
                        "last_stop": previous.get("last_stop", {}), "forward": {"state": "waiting"},
-                       "board": {}, "memory": {}, "cpu": {}, "limits": {}, "cgroup": {}}
+                       "board": {}, "memory": {}, "cpu": {}, "limits": {}, "cgroup": {},
+                       **({"refused_ports": {str(port): tenant for port, tenant in self.refused_ports.items()}}
+                          if self.refused_ports else {})}
         self.stop_signal = 0
         self.qemu: subprocess.Popen | None = None
         self.passt: subprocess.Popen | None = None
@@ -434,8 +445,8 @@ class Supervisor:
             said = (self.setup.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
             self.guest_ready = self.setup.returncode == 0
             self.record["lanes_setup"] = ({"ok": True, "at": now} if self.guest_ready else
-                                          {"ok": False, "exit": self.setup.returncode, "error": (said[-1] if said
-                                                                                                 else "")[:200]})
+                                          {"ok": False, "exit": self.setup.returncode, "error": status.printable(
+                                              (said[-1] if said else "")[:200])})
             self.setup, self.setup_next = None, now + 30
             return
         if now < self.setup_next or self.tunnels.get(lanes.ADMIN, {}).get("state", {}).get("state") != "up":
@@ -453,12 +464,13 @@ class Supervisor:
 
     def tend_forward(self, now: float) -> None:
         """The host's listener and every lane: the admin lane always, the others once the guest has taken them."""
-        if now >= self.listen_next and tenant_placement.runs_here(self.slug):
+        if now >= self.listen_next and (tenant_placement.runs_here(self.slug) or self.board_port_owner):
             # The host's own copy of this tenant runs (before a move into the VM, or after one back): the port is its
             # board's, so this VM's listener steps aside (SYRD-912).
             self.listener.close()
             self.listen_next = now + 1
-            self.record["listen"] = {"state": "yielded", "error": f"{self.slug} runs on the host; its board has the port"}
+            self.record["listen"] = {"state": "yielded", "error": f"host tenant {self.board_port_owner}'s board has the port"
+                                     if self.board_port_owner else f"{self.slug} runs on the host; its board has the port"}
         elif self.listener.server is None and now >= self.listen_next:
             why = self.listener.bind()
             self.listen_next = now + 5
@@ -486,7 +498,8 @@ class Supervisor:
             said = (self.link.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
             self.linked = self.link.returncode == 0
             state["link"] = ({"ok": True, "at": now} if self.linked else
-                             {"ok": False, "exit": self.link.returncode, "error": (said[-1] if said else "")[:200]})
+                             {"ok": False, "exit": self.link.returncode,
+                              "error": status.printable((said[-1] if said else "")[:200])})
             self.link, self.link_next = None, now + 60
         if not self.linked and self.link is None and now >= self.link_next:
             try:

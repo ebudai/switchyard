@@ -36,7 +36,11 @@ hold its output open. At most `--output-limit` bytes of it (1 MiB) are printed,
 head and tail, as the bytes the command wrote, never decoded. `--output-limit`
 given explicitly bounds both outputs, redirected or not. Wherever an output is
 cut, a line on stderr names it and the bytes omitted, and a command that exited
-0 exits 123 instead.
+0 exits 123 instead (125 when processes were also left over; the verdict names
+both). When the command elevates (pkexec, sudo), redirect to a file, not a
+pipe: a descendant running as another user may be beyond the wrapper's signals
+and outlive it, and it holds a pipe's reader open, while a file never waits.
+The command's stdin is /dev/null.
 The command runs in a process group of its own inside the caller's session,
 so the board sees one session for one tool command, and nothing outside that
 group -- the provider, the caller's shell, another role -- is ever signalled.
@@ -353,9 +357,15 @@ def main(argv: Sequence[str] | None = None) -> int:
               + ("" if args.output_limit is not None else f"; redirect {name} to keep all of it"), file=sys.stderr)
     verdict = {"completed": f"exit {result.returncode}", "timeout": "timeout", "interrupted": "interrupted",
                "refused": "not started"}[result.status]
+    # Exit 0 becomes the more serious of what went wrong around it: processes left over (125), then a cut (123).
+    # Either way the verdict names everything that did (SYRD-938).
+    why = (["processes were left over"] if result.leftover else []) + (["output was cut"] if result.cut else [])
+    if result.status == "completed" and result.returncode == 0 and why:
+        why_said = f"; {' and '.join(why)}, so this exits {result.exit_code}"
+    else:
+        why_said = "; output was cut" if result.cut else ""
     print(f"switchyard-bounded: {verdict} after {result.seconds:g}s" + (f"; {result.reason}" if result.reason else "")
-          + (f"; output was cut, so this exits {EXIT_TRUNCATED}" if result.exit_code == EXIT_TRUNCATED else ""),
-          file=sys.stderr)
+          + why_said, file=sys.stderr)
     return result.exit_code
 
 

@@ -13,6 +13,14 @@ altered even under the limit, and nothing but the marker inside the output said 
 - **A cut is loud:** a stderr line names the stream and the bytes omitted, and a command that exited 0 exits 123.
   A command's own failure keeps its status. An explicit `--output-limit` bounds a redirected output too, loudly.
 
+SYRD-938 pins what SYRD-926's Audit found unpinned:
+- **An odd limit:** the omitted count is the size less the bytes kept (twice half the limit).
+- **A negative limit** is refused before anything runs.
+- **Exactly the limit** is complete and silent; one byte more is cut and loud.
+- **Cut with processes left over:** 125 wins (the more serious), and the verdict names both. The wrapper's own run is
+  stood in for here: no process an unprivileged test can start survives SIGKILL.
+- **stdin** is /dev/null, even when the caller's is a pipe with data in it.
+
 Main (BEFORE) runs first, from a git archive, and shows each defect; then this tree. Real processes throughout: the
 entry script with its output to a file, to a pipe, and to pseudo-terminals in raw mode, so the bytes read are the
 bytes written.
@@ -21,6 +29,7 @@ bytes written.
 from __future__ import annotations
 
 import io
+import json
 import os
 import random
 import re
@@ -92,6 +101,12 @@ class Runner:
             done = subprocess.run(self.argv(args), stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.PIPE,
                                   env=self.env, cwd=self.work, start_new_session=True, check=False)
         return done.returncode, target.read_bytes(), done.stderr
+
+    def with_stdin(self, args: list[str], data: bytes) -> tuple[int, bytes, bytes]:
+        """The caller's stdin a pipe holding `data`."""
+        done = subprocess.run(self.argv(args), input=data, capture_output=True, env=self.env, cwd=self.work,
+                              start_new_session=True, check=False)
+        return done.returncode, done.stdout, done.stderr
 
     def to_pipes(self, args: list[str]) -> tuple[int, bytes, bytes]:
         done = subprocess.run(self.argv(args), stdin=subprocess.DEVNULL, capture_output=True, env=self.env,
@@ -177,6 +192,85 @@ def probe(root: Path) -> dict:
         return {"payloads": payloads, **got}
 
 
+VERDICT_OF = r'''
+import json, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+from ticket_board import bounded_exec as b
+case = json.loads(sys.argv[2])
+cut = b.Output(b"head\n[... 5 bytes omitted ...]\ntail", 13, 8, 5) if case["cut"] else None
+b.run = lambda *_a, **_k: b.Result("completed", case["returncode"], 1.5,
+                                   "still present after cleanup: [4242]" if case["leftover"] else "",
+                                   leftover=[4242] if case["leftover"] else [], stdout=cut)
+raise SystemExit(b.main(["--deadline", "1m", "--", "true"]))
+'''
+
+
+def pins(root: Path) -> dict:
+    """SYRD-938's cases, on one tree."""
+    with tempfile.TemporaryDirectory(prefix="syrd938.") as tmp:
+        work = Path(tmp)
+        rng = random.Random(938)
+        payloads = {"200k": rng.randbytes(200_000), "1000": rng.randbytes(1000), "1001": rng.randbytes(1001)}
+        for name, data in payloads.items():
+            (work / name).write_bytes(data)
+        run = Runner(root, work)
+        cat = lambda name: ["--deadline", "1m", "--", "cat", name]  # noqa: E731
+        got = {
+            "odd": run.to_file(["--output-limit", "1001", *cat("200k")]),
+            "negative": run.to_file(["--output-limit", "-1", "--deadline", "1m", "--", "touch", "ran-938"]),
+            "exactly": run.to_file(["--output-limit", "1000", *cat("1000")]),
+            "one over": run.to_file(["--output-limit", "1000", *cat("1001")]),
+            "stdin": run.with_stdin(["--deadline", "1m", "--", "bash", "-c", "readlink /proc/self/fd/0; cat"],
+                                    b"caller-input-938\n"),
+        }
+        got["negative ran"] = (work / "ran-938").exists()
+        for label, case in {"cut and left over": {"cut": True, "leftover": True, "returncode": 0},
+                            "left over": {"cut": False, "leftover": True, "returncode": 0},
+                            "cut and left over, failed": {"cut": True, "leftover": True, "returncode": 3}}.items():
+            done = subprocess.run([sys.executable, "-c", VERDICT_OF, str(root), json.dumps(case)], capture_output=True,
+                                  env=run.env, cwd=work, stdin=subprocess.DEVNULL, check=False)
+            got[label] = (done.returncode, done.stdout, done.stderr)
+        return {"payloads": payloads, **got}
+
+
+def pinned(got: dict) -> None:
+    p = got["payloads"]
+    code, out, err = got["odd"]
+    counts = re.search(rb"\n\[\.\.\. (\d+) bytes omitted \.\.\.\]\n", out)
+    check(code == 123 and out == cut(p["200k"], 1001) and counts and int(counts[1]) == 200_000 - 1000
+          and err.startswith(b"switchyard-bounded: stdout was cut: 199000 of its 200000 bytes omitted from the middle, "
+                             b"at the output limit of 1001 bytes\n"),
+          f"an odd limit keeps twice half of it, and the marker and notice count the size less what was kept: "
+          f"{code} {counts and counts[0]!r} {err[:160]!r}")
+    code, out, err = got["negative"]
+    check(code == 2 and b"argument --output-limit: -1 is not a byte count" in err and not got["negative ran"]
+          and out == b"", f"a negative --output-limit is refused before anything runs: {code} {err[-200:]!r}")
+    code, out, err = got["exactly"]
+    check(code == 0 and out == p["1000"] and VERDICT.fullmatch(err),
+          f"output of exactly the limit is complete, with no marker, and nothing is said: {code} {len(out)} {err!r}")
+    code, out, err = got["one over"]
+    check(code == 123 and out == cut(p["1001"], 1000) and b"\n[... 1 bytes omitted ...]\n" in out
+          and err.startswith(b"switchyard-bounded: stdout was cut: 1 of its 1001 bytes omitted from the middle"),
+          f"one byte over the limit is cut and said: {code} {err[:160]!r}")
+    code, out, err = got["stdin"]
+    check(code == 0 and out == b"/dev/null\n",
+          f"the command's stdin is /dev/null, not the caller's pipe: {code} {out!r}")
+    code, out, err = got["cut and left over"]
+    check(code == 125 and out == b"head\n[... 5 bytes omitted ...]\ntail"
+          and b"switchyard-bounded: stdout was cut: 5 of its 13 bytes omitted from the middle" in err
+          and err.endswith(b"switchyard-bounded: exit 0 after 1.5s; still present after cleanup: [4242]; processes were "
+                           b"left over and output was cut, so this exits 125\n"),
+          f"cut with processes left over: 125 wins, and the verdict names both: {code} {err!r}")
+    code, out, err = got["left over"]
+    check(code == 125 and err == b"switchyard-bounded: exit 0 after 1.5s; still present after cleanup: [4242]; "
+                                 b"processes were left over, so this exits 125\n",
+          f"left over alone: 125, said: {code} {err!r}")
+    code, out, err = got["cut and left over, failed"]
+    check(code == 3 and err.endswith(b"switchyard-bounded: exit 3 after 1.5s; still present after cleanup: [4242]; "
+                                     b"output was cut\n"),
+          f"a command's own failure keeps its status, and the cut is still named: {code} {err!r}")
+
+
 def cut(data: bytes, limit: int) -> bytes:
     half = limit // 2
     return data[:half] + f"\n[... {len(data) - 2 * half} bytes omitted ...]\n".encode() + data[-half:]
@@ -259,6 +353,7 @@ def main() -> int:
         base = probe(tree_at(BEFORE, Path(tmp) / "before"))
     before(base)
     candidate(probe(ROOT))
+    pinned(pins(ROOT))
     print(f"bounded_exec_output_test: {CHECKS} checks ok")
     return 0
 

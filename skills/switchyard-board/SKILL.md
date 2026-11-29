@@ -298,7 +298,10 @@ background command an end, and finish it before you move the ticket on.
   not be stopped declares it: `--expect 2h`. An output that is not a terminal
   (a file or a pipe) passes through byte for byte and whole. A terminal's is
   cut at 1 MiB, head and tail; the cut is named on stderr, and a command that
-  exited 0 then exits 123. Redirect to a file to keep everything.
+  exited 0 then exits 123. Redirect to a file to keep everything. When the
+  command elevates (pkexec, sudo), redirect to a file, not a pipe: a
+  descendant running as another user can outlive the wrapper and hold a
+  pipe's reader open, while a file never waits.
 - **Declare what a long run's own guards allow, so a healthy one never pages
   the director.** `tests/sweep.py` declares its own budget, scaled to its
   suites, `--jobs` and `--timeout`, so run it as it is. Run a mutation plan

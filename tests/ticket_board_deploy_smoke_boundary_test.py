@@ -12,6 +12,23 @@ These cases run from this suite's own process, which on a Switchyard host is
 itself inside a role pane. That is the point: the condition that produced the
 false positive is the condition the tests run under, so a probe that claims
 from its own ancestry fails them.
+
+SYRD-932: a child subreaper above the deployment -- `switchyard-bounded`, a
+role CLI's tool runner -- adopts the orphan back inside the pane, and the
+check could never be made (sapi's deploy-release, attempt 0103). Run here
+under a subreaper of the test's own, the claim is made by the account's
+manager instead: a stand-in for it, outside every pane, runs what
+`systemd-run` is handed. When the manager cannot run it, runs it inside a
+pane, or prints a line and fails, the check fails and names both reasons.
+
+SYRD-939: the suite runs under `switchyard-bounded` too. Its stand-in manager
+is orphaned, and when a subreaper above the suite adopts it back inside the
+pane, it is started as a unit of the account's user manager instead; when
+neither is outside every pane, the suite stops with one line saying why. The
+plain-route cases run their probe from that stand-in, so no subreaper is
+above it wherever the suite runs: the orphan's answer is final (a 200 or a 500
+is never retried through the manager), and with no subreaper the orphan, not
+the manager, makes the claim.
 """
 
 from __future__ import annotations
@@ -58,8 +75,11 @@ class Board:
     question: the probe is supposed to be asking from somewhere no pane owns.
     """
 
-    def __init__(self, socket_path: Path, *, claim_status: bytes) -> None:
+    def __init__(self, socket_path: Path, *, claim_status: bytes, later_status: bytes | None = None) -> None:
         self.claim_status = claim_status
+        #: What every claim after the first is answered (SYRD-939): a retry that asks again gets a different answer.
+        self.later_status = claim_status if later_status is None else later_status
+        self.claims = 0
         self.claim_peer_pid: int | None = None
         self.claim_peer_pane = "not asked"
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -85,7 +105,8 @@ class Board:
                     # Resolved here, while the peer is still alive and still
                     # connected -- which is exactly when the real board asks.
                     self.claim_peer_pane = session_identity(self.claim_peer_pid)
-                    conn.sendall(self.claim_status)
+                    self.claims += 1
+                    conn.sendall(self.claim_status if self.claims == 1 else self.later_status)
                 else:
                     conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
 
@@ -111,32 +132,39 @@ SUBREAPER = ("import ctypes, os, sys\n"
              "assert ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0\n"
              "os.execv(sys.executable, [sys.executable] + sys.argv[1:])\n")
 
-#: A stand-in for the account's manager: started from this suite and orphaned, so it is outside every pane, as a
-#: user manager is. It runs each argv it is sent and answers its exit status and output. It ends itself when idle.
+#: A stand-in for the account's manager: outside every pane, as a user manager is. It runs each command it is sent,
+#: each in a thread of its own, and answers its exit status and output; it ends itself when idle. Started orphaned, or
+#: with `--foreground` as a unit of the real user manager when a subreaper above this suite adopts the orphan (SYRD-939).
 MANAGER = """
-import json, os, socket, subprocess, sys
+import json, os, socket, subprocess, sys, threading
 path = sys.argv[1]
-if os.fork():
-    os._exit(0)
-os.setsid()
-if os.fork():
-    os._exit(0)
+if sys.argv[2:] != ["--foreground"]:
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    if os.fork():
+        os._exit(0)
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(path)
-server.listen(4)
+server.listen(8)
 server.settimeout(300)  # a guard against a suite that never stops it, not a budget
 open(path + ".pid", "w").write(str(os.getpid()))
+
+def serve(conn):
+    with conn:
+        request = json.loads(conn.makefile("rb").readline())
+        argv, env = (request["argv"], request["env"]) if isinstance(request, dict) else (request, None)
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        conn.sendall(json.dumps([done.returncode, done.stdout, done.stderr]).encode() + b"\\n")
+
 while True:
     try:
         conn, _ = server.accept()
     except socket.timeout:
         break
-    with conn:
-        request = json.loads(conn.makefile("rb").readline())
-        if request == "stop":
-            break
-        done = subprocess.run(request, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        conn.sendall(json.dumps([done.returncode, done.stdout, done.stderr]).encode() + b"\\n")
+    if conn.recv(6, socket.MSG_PEEK | socket.MSG_WAITALL) == b'"stop"':
+        break
+    threading.Thread(target=serve, args=(conn,), daemon=True).start()
 """
 
 #: `systemd-run` as the probe finds it on PATH. It records its argv, then does what `mode` beside it says: hand the
@@ -150,6 +178,10 @@ mode = open(os.path.join(here, "mode")).read().strip()
 if mode == "fail":
     sys.stderr.write("Failed to connect to user scope bus via local transport: No such file or directory\\n")
     sys.exit(1)
+if mode == "printfail":  # a line on stdout, then a failure: the line is not the claim's answer (SYRD-939)
+    sys.stdout.write("HTTP/1.1 403 Forbidden\\n")
+    sys.stderr.write("Job for run-u7.service failed\\n")
+    sys.exit(1)
 if mode == "inside":
     os.execv(command[0], command)
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -162,8 +194,16 @@ sys.exit(code)
 """
 
 
+class CannotLeaveThePane(Exception):
+    """Neither an orphan nor the real user manager put the stand-in manager outside every pane."""
+
+
 class Manager:
-    """The stand-in manager and the `systemd-run` that reaches it, in `directory`."""
+    """The stand-in manager and the `systemd-run` that reaches it, in `directory`.
+
+    Outside every pane, wherever this suite runs. Orphaned first; under a child subreaper -- `switchyard-bounded`,
+    the wrapper roles are told to run tests in -- the orphan is adopted back inside the pane (this suite's own subject,
+    SYRD-939), and the stand-in is started as a unit of the account's real user manager instead."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
@@ -174,12 +214,40 @@ class Manager:
         tool.chmod(0o755)
         self.mode("manager")
         subprocess.run([sys.executable, str(directory / "manager.py"), str(self.socket)], check=True)
+        self.pid = self._started()
+        self.route = "orphaned"
+        if session_identity(self.pid) is not None:
+            self.stop()
+            for leftover in (self.socket, Path(str(self.socket) + ".pid")):
+                leftover.unlink(missing_ok=True)
+            runtime = f"/run/user/{os.getuid()}"
+            started = subprocess.run(
+                ["systemd-run", "--user", "--collect", "--quiet", "--service-type=exec",
+                 "--property=RuntimeMaxSec=900", "--", sys.executable, "-I", "-B", str(directory / "manager.py"),
+                 str(self.socket), "--foreground"],
+                env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": runtime,
+                     "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"},
+                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            if started.returncode != 0:
+                raise CannotLeaveThePane(
+                    "run this suite outside switchyard-bounded, or where the account's user manager answers: it needs "
+                    "a process outside every pane, a child subreaper above it adopts its orphans, and systemd-run "
+                    f"--user exited {started.returncode}: {(started.stderr or started.stdout).strip()[-300:]}")
+            self.pid = self._started()
+            self.route = "a unit of the user manager"
+            if session_identity(self.pid) is not None:
+                self.stop()
+                raise CannotLeaveThePane("the user manager's unit is inside a pane too, so nothing here is outside "
+                                         "every pane")
+        print(f"  ..  the stand-in manager {self.pid} is {self.route}")
+
+    def _started(self) -> int:
         pid_file = Path(str(self.socket) + ".pid")
-        for _ in range(500):
+        for _ in range(1000):
             if pid_file.exists() and pid_file.read_text():
                 break
             threading.Event().wait(0.01)
-        self.pid = int(pid_file.read_text())
+        return int(pid_file.read_text())
 
     def mode(self, mode: str) -> None:
         (self.directory / "mode").write_text(mode)
@@ -188,6 +256,21 @@ class Manager:
         import json
         path = self.directory / "argv.json"
         return json.loads(path.read_text()) if path.exists() else []
+
+    def forget(self) -> None:
+        """Forget the last `systemd-run` call, so the next run shows whether the manager was asked at all."""
+        (self.directory / "argv.json").unlink(missing_ok=True)
+
+    def run(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        """`argv` run by the stand-in, outside every pane, with the stand-in `systemd-run` first on PATH: a deployment
+        no subreaper is above, wherever this suite itself runs."""
+        import json
+        env = {"PATH": f"{self.directory}:/usr/bin:/bin", "LANG": "C.UTF-8"}
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(str(self.socket))
+            conn.sendall(json.dumps({"argv": argv, "env": env}).encode() + b"\n")
+            code, out, err = json.loads(conn.makefile("rb").readline())
+        return subprocess.CompletedProcess(argv, code, out, err)
 
     def stop(self) -> None:
         import json
@@ -251,11 +334,68 @@ def test_an_orphan_with_no_way_out_of_the_pane_still_fails_and_says_why() -> Non
                   "made" in result.stderr and "was adopted inside the pane (still-owned under" in result.stderr
                   and "did not run it" in result.stderr and "Failed to connect to user scope bus" in result.stderr,
                   f"and names both reasons, the manager's in its own words: {result.stderr.strip()}")
+            manager.mode("printfail")
+            result = run_probe_under_subreaper(path, ROOT, tools)
+            check(result.returncode != 0 and "could not reach a process outside every pane" in result.stderr
+                  and "exited 1 and said:" in result.stderr and "HTTP/1.1 403 Forbidden" in result.stderr,
+                  "a systemd-run that prints a line and exits 1 has not answered: the line is in the reason, never "
+                  f"judged (SYRD-939, Audit's NORC): {result.stderr.strip()}")
             manager.mode("inside")
             result = run_probe_under_subreaper(path, ROOT, tools)
             check(result.returncode != 0 and "ran it inside a pane too (still-owned under" in result.stderr,
                   f"a claim the manager runs inside a pane is refused there, not made: {result.stderr.strip()}")
             check(board.claim_peer_pid is None, "and no claim was made at all")
+        finally:
+            board.close()
+            manager.stop()
+
+
+def test_an_orphans_real_answer_is_final() -> None:
+    """SYRD-939 (the Director's MASK200): an answer the orphan got is the answer; the manager is never asked again.
+
+    The board grants the first claim and refuses every later one, so a check that retried through the manager would
+    turn a broken boundary into a pass. Run from the stand-in manager, so no subreaper is above the probe wherever
+    this suite runs."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as raw:
+        tools = Path(raw)
+        manager = Manager(tools)
+        try:
+            for first, says in ((b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", "was granted director"),
+                                (b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+                                 "neither a grant nor an authorization refusal")):
+                path = tools / f"board{len(says)}.sock"
+                board = Board(path, claim_status=first,
+                              later_status=b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                try:
+                    manager.forget()
+                    result = manager.run([sys.executable, str(PROBE), str(path), "10", str(ROOT)])
+                    check(result.returncode != 0 and says in result.stderr,
+                          f"the orphan's {first.split(b' ')[1].decode()} is final and fails the check ({says}): "
+                          f"{result.stderr.strip()} {result.stdout.strip()}")
+                    check(manager.argv() == [] and board.claims == 1,
+                          f"the manager was never asked, and the board saw one claim ({board.claims}): {manager.argv()}")
+                finally:
+                    board.close()
+        finally:
+            manager.stop()
+
+
+def test_with_no_subreaper_the_orphan_makes_the_claim() -> None:
+    """SYRD-939 (Audit's ORPHANSKIP): the plain route is the orphan; the manager is a way out, not a dependency."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as raw:
+        tools = Path(raw)
+        manager = Manager(tools)
+        path = tools / "board.sock"
+        board = Board(path, claim_status=b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+        try:
+            manager.forget()
+            result = manager.run([sys.executable, str(PROBE), str(path), "10", str(ROOT)])
+            check(result.returncode == 0
+                  and result.stdout.strip().endswith("every pane ancestry: an orphan of this process"),
+                  f"with no subreaper above, the pass names the orphan as the claimant: {result.stdout.strip()} "
+                  f"{result.stderr.strip()}")
+            check(manager.argv() == [] and board.claims == 1 and board.claim_peer_pane is None,
+                  f"and the manager was never asked: one claim, from no pane ({manager.argv()}, {board.claims})")
         finally:
             board.close()
             manager.stop()
@@ -439,7 +579,11 @@ def main() -> int:
              if name.startswith("test_") and callable(value)]
     for test in tests:
         print(test.__name__)
-        test()
+        try:
+            test()
+        except CannotLeaveThePane as exc:
+            print(f"ticket_board_deploy_smoke_boundary_test: STOPPED, not run to the end: {exc}")
+            return 2
     print(f"ticket_board_deploy_smoke_boundary_test: {CHECKS} checks ok")
     return 0
 

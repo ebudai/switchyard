@@ -51,6 +51,12 @@ check. A `deploy-restart` that succeeds has its output captured, not printed, wh
 - **A pass says which process made the claim:** "an orphan of this process", or "a transient unit of this account's
   own systemd manager, because an orphan of this process was adopted inside the pane (…)".
 
+**Only "still-owned" moves the claim to the manager (SYRD-939).** An answer the orphan got from the board is final.
+A 200 fails as "an unregistered process was granted director", and a 500 fails as neither a grant nor a refusal. A
+retry through the manager could turn a broken boundary into a pass, so there is none. With no subreaper above, the
+orphan makes the claim and the manager is never asked. A `systemd-run` that exits non-zero has not answered, even if
+it printed a line first: the line is kept in the reason and never judged.
+
 ## The preview predicts it
 
 The release smoke (`scripts/release_smoke.py`, [SYRD-854](syrd-854-release-smoke.md)) is run by preview-upgrade and
@@ -80,6 +86,17 @@ stops or the database migrates, instead of rolling back after the restart. On a 
   - **The account's own manager.** For an account it is `/run/user/UID`, even when the environment names root's.
     For root it is the system manager.
   - **The verdicts.** `still-owned under …` and `unreachable …` fail, with their reasons. A pass names its route.
+  - **An orphan's answer is final (SYRD-939).** The board grants or errors on the first claim and refuses every later
+    one. The probe runs from the stand-in manager, so no subreaper is above it. It fails on the 200 or the 500, the
+    manager is never asked, and the board sees one claim.
+  - **The plain route.** With no subreaper above, the pass names "an orphan of this process", the manager is never
+    asked, and the claim comes from no pane.
+  - **A failing `systemd-run`.** One that prints `HTTP/1.1 403 Forbidden` and exits 1 fails the check, with the line in
+    the reason.
+  - **Under `switchyard-bounded`.** The suite passes there too. A subreaper above the suite adopts its orphaned stand-in
+    back inside the pane, so the stand-in is then started as a unit of the account's user manager. When neither
+    route is outside every pane, the suite stops with one line ("run this suite outside switchyard-bounded, or where
+    the account's user manager answers: …", exit 2), not a failed check.
 - **`tests/release_smoke_test.py`:**
   - on HEAD, the smoke says the deploy's check passes from here, with the board's 403;
   - a release whose check cannot reach a stranger is NOT READY at that step, before any dry run.

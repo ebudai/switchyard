@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import io
 import json
 import os
@@ -213,11 +214,34 @@ def test_remove_stale_leaves_a_running_build_alone() -> None:
         current = {"guest": "aaaa", "outer": "cccc"}
         held = []
 
+        tried: list[str] = []
+        real_unlink = Path.unlink
+
+        def unlink_trying_outer(path, *args, **kwargs):
+            """Each removal step tries the free kind's build lock, as a build of it starting meanwhile would."""
+            with prepared.lock_path(cache, "outer").open("w") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    tried.append(f"taken while removing {path.name}")
+                except BlockingIOError:
+                    tried.append("refused")
+            return real_unlink(path, *args, **kwargs)
+
         def build_then_remove():
             with prepared.building(cache, "guest"):
-                held.append(prepared.remove(cache, [], stale=True, every=False, current=current))
+                labels.extend(prepared.describe(cache, current))
+                with patched(Path, unlink=unlink_trying_outer):
+                    held.append(prepared.remove(cache, [], stale=True, every=False, current=current))
 
+        labels: list[str] = []
         build_then_remove()
+        check(tried and set(tried) == {"refused"},
+              f"while removing, a build of a free kind cannot take its lock (SYRD-935): {tried}")
+        by_name = {line.split("\t")[0]: line.split("\t")[1] for line in labels}
+        check(by_name.get("guest-eeee.qcow2.part", "").startswith("being built")
+              and by_name.get("guest-eeee.qcow2.overlay", "").startswith("being built")
+              and by_name.get("outer-ffff.qcow2.part", "").startswith("incomplete: a build that never finished"),
+              f"images says a running build's files are being built, and a dead build's are incomplete: {by_name}")
         removed, skipped = held[0]
         left = sorted(p.name for p in prepared.image_dir(cache).iterdir() if not p.name.startswith("."))
         check(all(path.exists() for path in building) and "guest-bbbb.qcow2" in left,
@@ -225,6 +249,11 @@ def test_remove_stale_leaves_a_running_build_alone() -> None:
         check(removed == ["outer-dddd", "outer-ffff.qcow2.part"] and len(skipped) == 1
               and skipped[0].startswith("guest: a build of it is running"),
               f"the other kind is cleaned as asked, and the skip is said: {removed} {skipped}")
+        for path in building:
+            path.write_bytes(b"left over")
+        after = {line.split("\t")[0]: line.split("\t")[1] for line in prepared.describe(cache, current)}
+        check(after.get("guest-eeee.qcow2.part", "").startswith("incomplete: a build that never finished"),
+              f"once no build holds the lock, the same file is incomplete: {after}")
         removed, skipped = prepared.remove(cache, [], stale=True, every=False, current=current)
         check(skipped == [] and not any(path.exists() for path in building) and "guest-bbbb" in removed,
               f"with no build running, the same command removes them: {removed}")

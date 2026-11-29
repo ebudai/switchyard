@@ -216,6 +216,18 @@ def lock_path(cache: Path, kind: str) -> Path:
     return image_dir(cache) / f".{kind}.lock"
 
 
+def build_running(cache: Path, kind: str) -> bool:
+    """Whether a build of `kind` holds its lock now: tried without waiting, and let go at once."""
+    if not lock_path(cache, kind).exists():
+        return False
+    with lock_path(cache, kind).open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 @contextmanager
 def building(cache: Path, kind: str):
     """One build of a kind at a time; a second run waits, then finds the image the first one built."""
@@ -249,7 +261,10 @@ def describe(cache: Path, current: dict[str, str]) -> list[str]:
         lines.append(f"{kept['name']}\t{state}\t{kept['size'] / 2**30:.1f} GiB\tbuilt {built} ({age} days ago)"
                      f"\t{clis}")
     for leftover in sorted(image_dir(cache).glob("*.qcow2.*")):
-        lines.append(f"{leftover.name}\tincomplete: a build that never finished (remove-image --stale removes it)")
+        if build_running(cache, kind_of(leftover.name)):  # SYRD-935: a running build's own file, not a leftover
+            lines.append(f"{leftover.name}\tbeing built: a build of this kind is running")
+        else:
+            lines.append(f"{leftover.name}\tincomplete: a build that never finished (remove-image --stale removes it)")
     return lines
 
 

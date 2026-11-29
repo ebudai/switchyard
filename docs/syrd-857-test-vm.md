@@ -92,7 +92,9 @@ tests/vm_kit/vm_kit.py remove-image --stale # or by name, or --all
   to download. `prepare KIND --rebuild` builds it again from today's mirrors.
 - **Removing respects a build.** `remove-image` leaves a kind alone while a
   build of it is running, and says so. That build's `.part` and `.overlay` are
-  its own.
+  its own. It holds the other kinds' build locks while it removes, so no build
+  of theirs starts meanwhile. `images` lists a running build's files as
+  "being built", and a dead build's as "incomplete".
 - **Where they live.** They are kept in the kit's cache,
   `$XDG_CACHE_HOME/switchyard-test-vm/images/prepared`, whatever `--state-dir`
   a run uses, and never in the repository.
@@ -307,7 +309,9 @@ the release layout. The VM is the check of the whole install.
     runs asking at once build it once. `images` shows each image's age, and
     `remove-image --stale` leaves exactly the current image. While a build of
     a kind runs, it leaves that kind's images and the build's files alone,
-    says so, and still cleans the other kind;
+    says so, and still cleans the other kind, holding that kind's lock
+    throughout so no build of it can start. `images` says "being built" for
+    the running build's files and "incomplete" once no build holds the lock;
   - the build keeps only the disk of a VM that powered itself off after its
     clean-up. A failed recipe, a VM that did not power off and an image the
     check refused leave nothing, and the build VM is always taken down;

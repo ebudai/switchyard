@@ -12,7 +12,9 @@ workflow".
   transition right ops has, Implementation ownership, `template_role` naming the source, and its own runtime, target and
   slot. rlg's whole plan -- Router, Librarian and the plan gate included -- composes and validates.
 - **Nothing invented:** a plan whose own roles have no shipped implementer to copy is refused, naming them; a role
-  that is not one of the plan's implementers is still refused as undescribed.
+  that is not one of the plan's implementers -- its own auditors, say -- is still refused as undescribed, never copied
+  from ops, and named in sorted order. The candidate is checked under three fixed hash seeds and must answer the same
+  under each, so no check passes by a lucky set order (SYRD-936, after Audit's OWNANYKIND survived by hash order).
 - **Composed in order:** `new_project_workflow.compose` runs every chosen option, in order, and none that was not.
 - **Refused before "Proceed?":** `switchyard new` composes the workflow from its choices (`new_project_workflow.preflight`)
   just before the confirmation. An artifact naming only roles of its own is refused there, with the confirmation never
@@ -53,11 +55,12 @@ sys.path.append(tests)
 from team_launcher_test_helpers import FakeRunner
 assert str(Path(L.__file__).resolve()).startswith(str(Path(root).resolve())), L.__file__
 
-def compose(roles, *, router=(), documentation=(), plan_gate=()):
+def compose(roles, *, router=(), documentation=(), plan_gate=(), audit_roles=("audit",)):
     from scripts import router_onboarding as ro
     plan = L.build_plan(project="rlg", owner_user="rlg-agent", implementer_roles=roles, include_designer=True,
-                        include_audit=True, project_repository=Path("/srv/rlg"))
-    clis = (("designer", "claude"), ("director", "claude"), ("audit", "claude"), *((r, "codex") for r in roles))
+                        include_audit=True, audit_roles=audit_roles, project_repository=Path("/srv/rlg"))
+    clis = (("designer", "claude"), ("director", "claude"), *((a, "claude") for a in audit_roles),
+            *((r, "codex") for r in roles))
     try:
         try:
             from scripts import new_project_workflow as nw
@@ -198,6 +201,10 @@ print(json.dumps({
                    documentation=(("gate", "librarian"), ("runtime", "claude")), plan_gate=(("owner", "designer"),)),
     "rlg alone": compose(("gameplay", "graphics", "generalist", "ops")),
     "own only": compose(("gameplay", "graphics")),
+    # SYRD-936: roles the workflow names that are not the plan's implementers -- here its own auditors -- are never
+    # copied from ops; they are refused as undescribed, named in sorted order whatever the hash seed.
+    "own auditors": compose(("ops",), audit_roles=("qa", "bravo")),
+    "own auditor beside own implementers": compose(("gameplay", "ops"), audit_roles=("qa",)),
     "picker": new(answers={"Include designer role": ["n"], "Include audit role": ["n"],
                            "Other implementer roles": ["c", ""], "Your roles": ["gameplay graphics generalist"]}),
     "unusable artifact": new(artifact_roles=("gameplay",)),
@@ -214,9 +221,9 @@ def check(condition: object, detail: object) -> None:
     CHECKS += 1
 
 
-def probe(root: Path) -> dict:
+def probe(root: Path, seed: str | None = None) -> dict:
     env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/nonexistent"), "LANG": "C.UTF-8",
-           "PYTHONDONTWRITEBYTECODE": "1"}
+           "PYTHONDONTWRITEBYTECODE": "1", **({"PYTHONHASHSEED": seed} if seed is not None else {})}
     done = subprocess.run([sys.executable, "-c", PROBE, str(root), str(ROOT / "tests")], cwd=root, capture_output=True,
                           text=True, env=env, stdin=subprocess.DEVNULL, check=False)
     assert done.returncode == 0, f"the probe ran in {root}: {done.stderr[-3000:]}"
@@ -274,6 +281,15 @@ def candidate(got: dict) -> None:
     from scripts.ticket_board.workflow_config import validate
     check(validate(workflow, project="rlg")["project"] == "rlg", "and the document validates")
 
+    auditors = got["own auditors"]
+    check("roles ['bravo', 'qa'] act in this tenant's workflow but have no description" in auditors.get("refused", "")
+          and "workflow" not in auditors,
+          f"a role that is not one of the plan's implementers -- its own auditors -- is refused as undescribed, named "
+          f"in sorted order, never copied from ops: {auditors}")
+    beside = got["own auditor beside own implementers"]
+    check("roles ['qa'] act in this tenant's workflow but have no description" in beside.get("refused", "")
+          and "gameplay" not in beside.get("refused", "") and "workflow" not in beside,
+          f"beside the plan's own implementers, only the auditor is refused: {beside}")
     own = got["own only"].get("refused", "")
     check("implementer roles ['gameplay', 'graphics'] are this project's own" in own and "invented" in own,
           f"own roles with no shipped implementer to copy are refused, by name: {own}")
@@ -303,7 +319,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="syrd934-") as tmp:
         base = probe(tree_at(BEFORE, Path(tmp) / "before"))
     before(base)
-    candidate(probe(ROOT))
+    # SYRD-936: under three fixed hash seeds, each run checked, and the undescribed-role answers identical across them,
+    # so no check passes by a lucky set order.
+    seeded = {seed: probe(ROOT, seed) for seed in ("0", "1", "4242")}
+    for got in seeded.values():
+        candidate(got)
+    labels = ("own auditors", "own auditor beside own implementers", "own only")
+    check(all(seeded[seed][label] == seeded["0"][label] for seed in seeded for label in labels),
+          f"the refusals read the same under every hash seed: {[(s, seeded[s]['own auditors']) for s in seeded]}")
     print(f"new_project_custom_roles_test: {CHECKS} checks ok")
     return 0
 

@@ -735,7 +735,15 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         launcher._load_switchyard_project_config_for_command(entry, argv)
         return launcher.switchyard_validate_models_command(project)
     selection = " ".join(argv)
-    entry = launcher._resolve_switchyard_project(selection)
+    try:
+        entry = launcher._resolve_switchyard_project(selection)
+    except SystemExit as unknown:
+        # SYRD-908: no tenant of that name here; a project placed in its own VM opens its window here, its roles there.
+        from scripts import project_vm_panes
+
+        if str(unknown.code).startswith("switchyard: unknown project") and project_vm_panes.vm_project(selection):
+            return project_vm_panes.open_windows(selection)
+        raise
     config = launcher._load_switchyard_project_config_for_command(entry, argv)
     # Model validation intentionally runs only for `switchyard new` and the
     # explicit validate-models command. It performs provider API calls, so a

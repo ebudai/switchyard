@@ -19,7 +19,7 @@ What lives where:
 ## Host setup (the User, once)
 
 ```
-SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup [--account NAME] [--memlock-gib N]
+SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup [--account NAME] [--memlock-gib N] [--desktop-user ACCOUNT]...
 ```
 
 Its options are arguments, not environment variables, because pkexec gives the script a fresh environment. It makes
@@ -33,9 +33,13 @@ everything host-wide the runner needs, and nothing else:
   - `LimitMEMLOCK`, 32 GiB by default (`--memlock-gib`), so qemu may lock a passthrough guest's memory;
   - a stop timeout of 240 s, long enough for every guest to power off.
 - **`/var/lib/switchyard-vm-status`:** the account's, mode 0755, holding the status records.
+- **With `--desktop-user ACCOUNT`** (repeatable), `/etc/sudoers.d/49-switchyard-project-vm-panes`: that account may
+  run the runner's `pane` verb as the VM account, and nothing else, so its windows reach VM projects' panes (below).
+  The rule is checked by `visudo` before it is put in place. Run without `--desktop-user`, the script leaves an
+  existing rule as it is.
 
 `--account` picks another account name. To reverse it, run the same script with `--undo`. That stops lingering,
-which stops the account's VMs (each guest asked to power off), and removes the drop-in. It keeps the account, its
+which stops the account's VMs (each guest asked to power off), and removes the drop-in and the panes rule. It keeps the account, its
 home (the VMs' disks) and the status records, and prints the commands that would remove them.
 
 ## Making and running a project's VM
@@ -174,6 +178,43 @@ lanes are up and how many connections were handed over. The VM account itself is
 VM, the guest's own root can act as anyone on its board; the lanes keep what matters on the host, which host account
 reached the port.
 
+## Panes from the host
+
+`switchyard <slug>` on the host opens a VM project's window as it opens a host tenant's: the same Konsole windows,
+one tab per display slot, on the User's desktop. The roles and their display sessions are in the VM. It works for a
+slug the host has no tenant of, whose VM status record is believed, as for syrd's reads (above). A host tenant of the
+same slug always wins.
+
+**The User's one step.** The VM's ssh key is the VM account's alone, so the User's tabs reach the VM through one
+rule: run the host setup once with `--desktop-user eric`. The runner then admits only a User the VM itself records,
+`create --board-ui-user eric` or `board-ui-user <slug> eric`, which is the same record the board uses. Without
+either, `switchyard <slug>` says which is missing.
+
+**What happens.**
+1. **The launch, in the VM:** `sudo -n -u switchyard-vm switchyard-project-vm pane <slug> present`. In the guest, it
+   runs the tenant's own `switchyard-tenant-control <slug> start`, the launch a host tenant's window goes through,
+   which brings the roles and display sessions up. Only the window's facts come back: the layout, the slot count and
+   each slot's title.
+   Nobody sits at the VM, so its default layout is not decided by a desktop there: on a machine the declaration
+   `/etc/switchyard/project-vm.json` names a project VM (SYRD-906), `auto` with no desktop builds one display session
+   per tab, as `separate` does, because the window opens on the host.
+2. **The window, on the host:** those facts are checked again here, as the desktop half checks its own. The window is
+   the host's own, with the root-pinned `switchyard-pane-window` in every tab. The guest's pane program is never used.
+3. **Each tab:** `sudo -n -u switchyard-vm switchyard-project-vm pane <slug> attach <slot>`. It runs
+   `ssh -tt -e none -o ObscureKeystrokeTiming=no` into the guest, and there the tenant's own
+   `switchyard-display-attach`, which locks the client as it does on a host. OpenSSH 9.5 and later send keystrokes
+   on a fixed 20 ms cadence to hide typing rhythm. To a VM on the same machine there is no traffic to analyse, and
+   the option takes keystroke echo from about 15 ms to well under 1 ms (SYRD-901, section 2). `-e none` turns off
+   ssh's `~` escapes, so a line that starts with `~` (a Markdown `~~~` fence, `~.`, `~?`) reaches the role as typed
+   or pasted, as it does in a host tab, rather than being eaten or disconnecting the tab.
+
+**Recovery.** A tab ends only when its client detaches cleanly. If the VM goes away, the tab says so and waits for it.
+If the VM comes back without the display session (it restarted), one tab runs `present` again to bring the tenant
+up, under a lock in the VM's directory, so the window's other tabs don't all launch it. Every tab then reattaches. A
+window already open is not opened again: `switchyard <slug>` counts this account's attached tabs first.
+
+**Not yet:** Ctrl-V's image relay is not in these tabs (T5). Text paste is keystrokes, so it works.
+
 ## Status, for any account
 
 ```
@@ -197,7 +238,6 @@ the last start. `status` reads only these records: it never reaches into a VM or
 ## Not part of the runner
 
 These come in later tickets:
-- host panes for a VM project;
 - reports across the boundary;
 - Ctrl-V;
 - sign-in;

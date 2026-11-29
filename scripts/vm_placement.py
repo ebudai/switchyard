@@ -82,6 +82,12 @@ def hypervisor_present(cpuinfo: Path = CPUINFO) -> bool:
                for line in text.splitlines())
 
 
+def declared_project(*, marker: Path | None = None, cpuinfo: Path | None = None) -> str:
+    """The project this machine is the VM of, by the declaration above; '' on a host, or wherever it is not believed."""
+    slug = _marker_slug(marker or MARKER)
+    return slug if slug and hypervisor_present(cpuinfo or CPUINFO) else ""
+
+
 def vm_placed(slug: str, *, marker: Path = MARKER, cpuinfo: Path = CPUINFO) -> bool:
     """True only on the named project's own VM, by the declaration above; False everywhere else, a host included."""
     return bool(slug) and _marker_slug(marker) == slug and hypervisor_present(cpuinfo)

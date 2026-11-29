@@ -4,6 +4,7 @@
     switchyard-project-vm create SLUG [--cpus N] [--mem-mib MIB] [--disk-gib GIB] [--memlock-mib MIB]
                                       [--board-port PORT] [--image QCOW2] [--board-ui-user ACCOUNT] [--start]
     switchyard-project-vm board-ui-user SLUG [ACCOUNT...]
+    switchyard-project-vm pane SLUG present | pane SLUG attach SLOT   (the host window's tabs, through sudo)
     switchyard-project-vm start SLUG | stop SLUG
     switchyard-project-vm status [SLUG] [--json]
     switchyard-project-vm ssh SLUG [-- COMMAND...]
@@ -43,6 +44,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+import project_vm_attach as panes  # noqa: E402
 import project_vm_lanes as lanes  # noqa: E402
 import project_vm_status as status  # noqa: E402
 import vm_placement  # noqa: E402
@@ -512,9 +514,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("slug")
     p.add_argument("--confirm", default="", help="the slug again")
     sub.add_parser("fetch-image", help="download and verify the Arch cloud image once")
+    sub.add_parser("pane", help="SLUG present | SLUG attach SLOT: what the host window's tabs run, through the "
+                                "sudoers rule the host setup's --desktop-user installs (SYRD-908)")
     argv = list(sys.argv[1:] if argv is None else argv)
     words = argv[argv.index("--") + 1:] if "--" in argv else []
     head = argv[:argv.index("--")] if "--" in argv else argv
+    at = 0
+    while at < len(head) and head[at] in ("--state-dir", "--status-dir"):
+        at += 2  # the global options, each with its value; the command is the first word after them
+    if head[at:at + 1] == ["pane"]:  # a host window's tab, through root's sudoers rule (SYRD-908): its words alone
+        if at and os.environ.get("SUDO_UID"):
+            print("switchyard-project-vm: through sudo, a pane takes no options before `pane`", file=sys.stderr)
+            return 2
+        options = parser.parse_args([*head[:at], "status"])
+        refuse_root()
+        if len(head) < at + 3:
+            print("switchyard-project-vm: pane SLUG present | pane SLUG attach SLOT", file=sys.stderr)
+            return 2
+        directory = vm_dir(state_root(options.state_dir), head[at + 1])
+        try:
+            info = json.loads((directory / "vm.json").read_text())
+        except (OSError, ValueError):
+            print(f"switchyard-project-vm: {head[at + 1]} has no project VM here", file=sys.stderr)
+            return 2
+        return panes.main(directory, info, head[at + 2:])
     if "_supervise" in head:  # the unit's own command: not for people
         at = head.index("_supervise")
         options = parser.parse_args([*head[:at], "status"])

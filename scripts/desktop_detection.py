@@ -8,7 +8,9 @@
 - **The layout mode:** `detected_invoking_desktop` names the invoking human's
   desktop, from the environment or from `loginctl` through the runner it is
   given (`_desktop_from_loginctl_output`); `resolve_layout_mode` turns
-  `auto` into `separate` on KDE (`_desktop_is_kde`) and `viewer` elsewhere.
+  `auto` into `separate` on KDE (`_desktop_is_kde`) and `viewer` elsewhere -- but
+  with no desktop at all in a project's declared VM (`vm_placement`), `separate`:
+  that VM's window opens on the host (SYRD-908).
 
 The environment reader, the current user and the bridge's variable name stay
 in `scripts/team_launcher.py` and are read there when a function runs. The
@@ -191,5 +193,9 @@ def resolve_layout_mode(
         return requested
     desktop = launcher.detected_invoking_desktop(environ=environ, runner=runner)
     if not desktop:
-        return LAYOUT_MODE_VIEWER
+        # In a project's own VM nobody sits at this machine: its window opens on the host, one tab per display session
+        # (SYRD-908, `project_vm_panes`), so a launch there builds those rather than the one-session viewer.
+        from scripts import vm_placement
+
+        return LAYOUT_MODE_SEPARATE if vm_placement.declared_project() else LAYOUT_MODE_VIEWER
     return LAYOUT_MODE_SEPARATE if _desktop_is_kde(desktop) else LAYOUT_MODE_VIEWER

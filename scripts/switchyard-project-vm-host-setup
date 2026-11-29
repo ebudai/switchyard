@@ -1,7 +1,7 @@
 #!/bin/bash
 # SYRD-905 host setup for project VMs. The User runs it once, as root; nothing else in the runner needs root.
 #
-#   SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup [--account NAME] [--memlock-gib N]
+#   SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup [--account NAME] [--memlock-gib N] [--desktop-user ACCOUNT]...
 #   SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup [--account NAME] --undo
 #
 # Options are arguments, never environment variables: pkexec gives the script a fresh, minimal environment.
@@ -15,15 +15,23 @@
 #     at shutdown (and with it every VM, each guest asked to power off first);
 #   - a drop-in for its user manager, user@<uid>.service: LimitMEMLOCK (--memlock-gib, default 32) so qemu may lock a
 #     passthrough guest's memory, and a stop timeout long enough for every guest to power off;
-#   - /var/lib/switchyard-vm-status, the account's, mode 0755: the host-side status records any account reads.
+#   - /var/lib/switchyard-vm-status, the account's, mode 0755: the host-side status records any account reads;
+#   - with --desktop-user ACCOUNT (repeatable), /etc/sudoers.d/49-switchyard-project-vm-panes: each such account may
+#     run the runner's `pane` verb as the VM account, and nothing else, so `switchyard <slug>` on the host opens a VM
+#     project's window and each tab reaches its display in the VM (SYRD-908). The runner also admits only a User the
+#     VM records (`board-ui-user`). Given no --desktop-user, an existing rule is left as it is.
 #
-# --undo disables lingering (which stops the account's VMs, each guest asked to power off) and removes the drop-in.
+# --undo disables lingering (which stops the account's VMs, each guest asked to power off), removes the drop-in and
+# the panes rule.
 # It keeps the account, its home (the VMs' disks) and the status records, and says how to remove them.
 set -euo pipefail
 
 ACCOUNT=switchyard-vm
 MEMLOCK_GIB=32
 UNDO=0
+DESKTOP_USERS=()
+PANES_RULE=/etc/sudoers.d/49-switchyard-project-vm-panes
+RUNNER=/opt/switchyard/current/scripts/switchyard-project-vm
 STATUS_DIR=/var/lib/switchyard-vm-status
 STOP_TIMEOUT=240  # the user manager's: every VM's own stop (120 s) with room to spare
 
@@ -33,12 +41,17 @@ while [[ $# -gt 0 ]]; do
     case $1 in
         --account) [[ $# -ge 2 ]] || die "--account needs a name"; ACCOUNT=$2; shift 2 ;;
         --memlock-gib) [[ $# -ge 2 ]] || die "--memlock-gib needs a number"; MEMLOCK_GIB=$2; shift 2 ;;
+        --desktop-user) [[ $# -ge 2 ]] || die "--desktop-user needs an account"; DESKTOP_USERS+=("$2"); shift 2 ;;
         --undo) UNDO=1; shift ;;
-        *) die "unknown argument: $1 (--account NAME, --memlock-gib N, --undo)" ;;
+        *) die "unknown argument: $1 (--account NAME, --memlock-gib N, --desktop-user ACCOUNT, --undo)" ;;
     esac
 done
 [[ $ACCOUNT =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--account must be a plain account name: $ACCOUNT"
 [[ $MEMLOCK_GIB =~ ^[0-9]{1,4}$ && $MEMLOCK_GIB -ge 1 ]] || die "--memlock-gib must be a whole number of GiB: $MEMLOCK_GIB"
+for user in "${DESKTOP_USERS[@]}"; do
+    [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--desktop-user must be a plain account name: $user"
+    [[ $user != root && $user != "$ACCOUNT" ]] || die "--desktop-user cannot be root or the VM account: $user"
+done
 HOME_DIR=/var/lib/$ACCOUNT
 [[ $(id -u) == 0 ]] || die "run it as root: SHELL=/bin/bash pkexec $0"
 
@@ -51,6 +64,7 @@ if [[ $UNDO == 1 ]]; then
         rmdir --ignore-fail-on-non-empty "/etc/systemd/system/user@$uid.service.d"
         systemctl daemon-reload
     fi
+    rm -fv "$PANES_RULE"
     echo "undone: $ACCOUNT no longer lingers, so its project VMs stopped and no longer start at boot."
     echo "kept: the account $ACCOUNT, $HOME_DIR (the VMs' disks) and $STATUS_DIR. To remove them too:"
     echo "  userdel -r $ACCOUNT && rm -rf $STATUS_DIR   (passt, a host package, stays: pacman -R passt)"
@@ -101,6 +115,20 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 systemctl is-active --quiet "user@$uid.service" || die "user@$uid.service did not start after enable-linger"
+
+if [[ ${#DESKTOP_USERS[@]} -gt 0 ]]; then
+    for user in "${DESKTOP_USERS[@]}"; do id -u "$user" >/dev/null 2>&1 || die "--desktop-user $user: no such account"; done
+    staged=$(mktemp /etc/sudoers.d/.49-switchyard-project-vm-panes.XXXXXX)  # a dotted name sudo never reads
+    {
+        echo "# SYRD-908: these accounts' windows reach their project VMs' panes: the runner's pane verb, as $ACCOUNT,"
+        echo "# and nothing else. The runner admits only a User the VM itself records (board-ui-user)."
+        for user in "${DESKTOP_USERS[@]}"; do echo "$user ALL=($ACCOUNT) NOPASSWD: $RUNNER pane *"; done
+    } >"$staged"
+    chmod 0440 "$staged"
+    if ! visudo -cf "$staged" >/dev/null; then rm -f "$staged"; die "visudo refuses the panes rule"; fi
+    mv -f "$staged" "$PANES_RULE"
+    echo "panes: ${DESKTOP_USERS[*]} may open project VM windows ($PANES_RULE)"
+fi
 
 echo
 echo "Done. $ACCOUNT (uid $uid) lingers; its user manager runs with:"

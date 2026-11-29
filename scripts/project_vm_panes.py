@@ -1,0 +1,178 @@
+"""`switchyard <slug>` on the host for a project placed in its own VM: the usual window here, its roles there (SYRD-908).
+
+A host tenant's window opens in two halves: the owner's launch brings the roles and display sessions up and hands back
+the window's facts (`desktop_presentation`, schema v2), and the User's own process writes the Konsole layout and opens
+it, each tab attaching to one display session through `switchyard-display-attach`. For a VM project the same two halves
+meet across the VM boundary, and nothing of the tenant is on the host:
+
+- **Which projects:** a bare `switchyard <slug>` for which the host has no tenant at all, but has the slug's VM status
+  record, believed as SYRD-907 believes it (`board_identity._read_vm_record`: from root's /var/lib down, the record its
+  directory's holder's -- the VM account root's setup gave it to). A host tenant of the same slug always wins.
+- **The owner's half, in the VM:** `sudo -n -u <VM account> switchyard-project-vm pane <slug> present`, through the
+  rule the host setup's `--desktop-user` installs. In the guest, the tenant's own `switchyard-tenant-control <slug>
+  start` -- the launch a host window goes through -- brings everything up and publishes the window's facts, which come
+  back here.
+- **The User's half, here:** those facts are checked again (project, layout, slot count, every title as
+  `desktop_presentation` checks them; the guest's pane program is not this host's and is never used), and the window
+  is this host's own: its root-pinned `switchyard-pane-window` in every tab, running
+  `sudo -n -u <VM account> switchyard-project-vm pane <slug> attach <slot>`, which ssh-es into the VM with keystroke
+  timing obfuscation off and reattaches by itself after a VM restart (`project_vm_attach`).
+
+Ctrl-V's image relay is not in these tabs yet (T5): text paste is keystrokes and works.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pwd
+import subprocess
+from pathlib import Path
+from typing import Any, Callable
+
+from scripts.layout_modes import LAYOUT_MODE_SEPARATE, LAYOUT_MODE_VIEWER
+from scripts.ticket_board import board_identity
+from scripts.ticket_board.project_provision import SHARED_RELEASE_CURRENT
+
+RUNNER = Path(SHARED_RELEASE_CURRENT) / "scripts" / "switchyard-project-vm"
+PANE_PROGRAM = Path(SHARED_RELEASE_CURRENT) / "scripts" / "switchyard-pane-window"
+
+
+def vm_project(slug: str) -> str:
+    """The VM account holding this slug's VM status record, believed as syrd's readers believe it; '' for none."""
+    try:
+        board_identity.unit_name(slug)
+        path = board_identity.VM_STATUS_DIR / f"{slug}.json"
+        text = board_identity._read_vm_record(path, owner_uid=board_identity.TRUSTED_OWNER_UID,
+                                              anchor=board_identity.ANCHOR)
+        record = json.loads(text)
+        holder = os.stat(board_identity.VM_STATUS_DIR).st_uid
+    except (board_identity.BoardIdentityError, OSError, ValueError):
+        return ""
+    if not isinstance(record, dict) or record.get("schema") != board_identity.VM_STATUS_SCHEMA \
+            or record.get("slug") != slug:
+        return ""
+    try:
+        return pwd.getpwuid(holder).pw_name
+    except KeyError:
+        return ""
+
+
+def validated_handoff(text: str, slug: str) -> tuple[dict[str, Any], str]:
+    """The window's facts from the VM, or why they are refused: checked here, as the desktop half checks its own."""
+    from scripts import team_launcher as launcher
+
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return {}, "the VM handed back no window"
+    if not isinstance(payload, dict) or payload.get("schema") != launcher.PRESENTATION_HANDOFF_SCHEMA:
+        return {}, "the VM's hand-off does not carry this schema"
+    if payload.get("project") != slug:
+        return {}, f"the VM's hand-off names {payload.get('project')!r} rather than {slug}"
+    layout = payload.get("layout", LAYOUT_MODE_SEPARATE)
+    if layout not in (LAYOUT_MODE_SEPARATE, LAYOUT_MODE_VIEWER):
+        return {}, f"the VM's hand-off names an unknown layout {layout!r}"
+    count = payload.get("slot_count")
+    if type(count) is not int or not 1 <= count <= launcher.MAX_VISIBLE_PANES_PER_WINDOW:
+        return {}, f"the VM's hand-off slot count {count!r} is out of range"
+    titles = payload.get("slot_titles")
+    if not isinstance(titles, list) or len(titles) != count:
+        return {}, "the VM's hand-off does not title every slot"
+    for title in titles:
+        problem = launcher.presentation_title_problem(title)
+        if problem:
+            return {}, f"the VM's hand-off is refused: {problem}"
+    return {"layout": layout, "slot_count": count, "slot_titles": [str(t) for t in titles]}, ""
+
+
+def attach_argv(account: str, slug: str, slot: int | str) -> list[str]:
+    return [os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug, "attach",
+            str(slot)]
+
+
+def showing(slug: str, uid: int, proc: Path = Path("/proc")) -> int:
+    """How many of this account's tabs are attached to this VM project's panes now (SYRD-743: never a second window).
+
+    Each tab's `switchyard-pane-window` runs as this account with the whole attach on its command line until the attach
+    ends (then it execs an inert sleep); the sudo below it is root's in /proc, so each live tab counts once."""
+    wanted = [str(RUNNER), "pane", slug, "attach"]
+    found = 0
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            words = [w.decode("utf-8", "replace") for w in (entry / "cmdline").read_bytes().split(b"\0")]
+        except OSError:
+            continue
+        if any(words[i:i + 4] == wanted for i in range(len(words))):
+            found += 1
+    return found
+
+
+def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher: Callable | None = None,
+                 print_func: Callable[[str], None] = print) -> int:
+    from scripts import team_launcher as launcher
+
+    if os.geteuid() == 0:
+        print_func(f"switchyard: {slug} runs in its own VM; open its window as yourself, its User: `switchyard {slug}`")
+        return 1
+    account = vm_project(slug)
+    if not account:
+        print_func(f"switchyard: unknown project {slug!r}")
+        return 1
+    me = launcher.current_user_name()
+    for program in (RUNNER, PANE_PROGRAM):
+        # Through /opt/switchyard/current, root's link to the live release: the release's own file is what is pinned,
+        # and that walk requires /opt/switchyard, where the link lives, to be root's too. The tabs keep the link's
+        # name, so the panes rule matches it and a window outlives an upgrade.
+        reasons = launcher.untrusted_root_executable_reasons(Path(os.path.realpath(program)), owner_uid=0, runner=run)
+        if reasons:
+            print_func(f"switchyard: not opening {slug}'s window: {program} is not pinned to root: {reasons[0]}")
+            return 1
+    already = showing(slug, os.getuid())
+    if already:
+        print_func(f"switchyard: {slug}'s window is already open ({already} tab{'s' if already != 1 else ''} attached "
+                   "to its VM); not opening another")
+        return 0
+    print_func(f"switchyard: {slug} runs in its own VM; starting it there and opening its window here")
+    done = run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug,
+                "present"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    if done.returncode != 0:
+        print_func(f"switchyard: {slug}'s VM did not open its window (status {done.returncode}). If sudo asked for a "
+                   f"password, the host has no panes rule for {me}: the User runs the host setup once with "
+                   f"`--desktop-user {me}`, and records the account for the VM: `sudo -u {account} {RUNNER} "
+                   f"board-ui-user {slug} {me}`")
+        return 1
+    handoff, problem = validated_handoff(done.stdout or "", slug)
+    if problem:
+        print_func(f"switchyard: refusing {slug}'s window: {problem}")
+        return 1
+    if handoff["layout"] == LAYOUT_MODE_VIEWER:
+        terminal = launcher.available_presentation_terminal()
+        if terminal is None:
+            print_func(launcher.missing_terminal_refusal(slug))
+            return 1
+        args = launcher.terminal_launch_args(attach_argv(account, slug, "viewer"), terminal=terminal,
+                                             gui_user=me, window_title=slug)
+        return launcher.launch_presentation_terminal(args, project=slug, terminal=terminal,
+                                                     process_launcher=process_launcher, runner=run,
+                                                     print_func=print_func)
+    layout = launcher._new_project_layout_payload(handoff["slot_count"])
+    for slot, leaf in enumerate(launcher._layout_leaves(layout)):
+        title = handoff["slot_titles"][slot]
+        leaf["Command"] = launcher.inert_pane_command(PANE_PROGRAM, attach_argv(account, slug, slot), title=title,
+                                                      window_title=slug)
+        leaf["WorkingDirectory"] = str(Path.home())
+        leaf["Title"] = title
+    output = launcher.desktop_state_dir(slug, me) / f"{slug}-presentation-layout.json"
+    refusal = launcher.write_desktop_layout(output, layout, gui_user=me, runner=run, project=slug)
+    if refusal:
+        print_func(f"switchyard: cannot open {slug}'s window: {refusal}")
+        return 1
+    # This process is the User's own and never root (refused above): the window is for this account's desktop, named
+    # outright -- left to the default, a `sudo -u` hop's SUDO_USER would choose another account's Wayland socket.
+    return launcher.launch_konsole_window(output, project=slug, window_title=slug, gui_user=me, runner=run,
+                                          process_launcher=process_launcher, layout_owner=me)

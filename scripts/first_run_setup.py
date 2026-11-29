@@ -333,7 +333,7 @@ def build_first_run_setup_manifest(
             FirstRunAuthLoginStep(
                 cli=cli,
                 roles=tuple(names),
-                command=tuple(launcher.FIRST_RUN_AUTH_LOGIN_COMMANDS[cli]),
+                command=tuple(launcher.login_command(cli)),
             )
         )
 

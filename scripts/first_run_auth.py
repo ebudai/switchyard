@@ -247,12 +247,15 @@ def _provider_sign_in_instruction(cli: str, owner_user: str) -> str:
     one provider had finished and another had begun was the window title
     (SYRD-221 UAT).
     """
+    from scripts import team_launcher as launcher
+
+    note = launcher.vm_sign_in_note(cli)  # in a project's own VM (SYRD-911)
     return (
         f"switchyard: {cli} will now run in this terminal as {owner_user} to sign in. "
         "Complete what it asks. When it shows a sign-in page, Switchyard prints the link on one "
         "line below it: click it to open the page in your own browser, then paste back here any "
         "code the page shows. No browser opens by itself. The terminal comes back on its own once "
-        "the account is set up."
+        "the account is set up." + (f" {note}" if note else "")
     )
 
 

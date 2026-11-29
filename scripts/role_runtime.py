@@ -322,7 +322,7 @@ def _readiness_blockers(
     if status == "not_installed":
         blockers.append(f"{runtime} is not installed for {owner_user}")
     elif status not in {"authenticated", "unknown"} and getattr(role, "hermes_local", None) is None:
-        login = " ".join(team_launcher.FIRST_RUN_AUTH_LOGIN_COMMANDS.get(runtime, ()))
+        login = " ".join(team_launcher.login_command(runtime))  # in a project VM, its loopback-free login (SYRD-911)
         blockers.append(team_launcher.auth_blocker_text(runtime, status, owner_user, login))
     if runtime in team_launcher.FIRST_RUN_TRUST_CLIS and not owner_writes.holds_as_owner(  # as the owner (SYRD-612)
         owner_user, lambda: team_launcher._workdir_is_trusted(runtime, owner_home=owner_home, workdir=Path(role.workdir),

@@ -13,7 +13,9 @@ signed-in state that counts, not the operator's. This module covers:
   complete (`_provider_account_setup_complete`).
 
 Running logins and the interactive first run is the auth phase,
-`scripts/first_run_auth.py` (SYRD-300).
+`scripts/first_run_auth.py` (SYRD-300). Which login it runs is `login_command`: in a project's own VM, the browser is
+the User's, on the host, so each CLI's login that waits on the VM's own loopback for the browser to come back is
+replaced by that CLI's flow that needs none (SYRD-911).
 
 Moved out of `scripts/team_launcher.py` unchanged (SYRD-297). `team_launcher`
 imports this module at its top and still exports every name. Its facilities
@@ -47,9 +49,57 @@ FIRST_RUN_AUTH_STATUS_COMMANDS: dict[str, list[str]] = {
 }
 
 
+#: In a project's own VM (SYRD-911): each CLI's login that never waits on the VM's loopback. The User's browser is on
+#: the host, so a provider that sends it back to 127.0.0.1 sends it to the host, where nothing listens.
+#: - codex: `codex login` listens on 127.0.0.1:1455 (SYRD-901 section 2); `--device-auth` prints a page and a
+#:   one-time code (codex-cli 0.172.0).
+#: - copilot: `copilot login` takes "a web-based browser flow ... on a local loopback callback" on a desktop and the
+#:   device code only where it sees a remote or headless session, which the owner's sudo-cleaned environment may not
+#:   look like; `--device-code` says so (copilot login --help, 1.0.x).
+#: - hermes: `hermes model`'s xAI OAuth and Google Gemini OAuth bind 127.0.0.1 (Hermes 0.15.2 source); `--manual-paste`
+#:   (xAI) and HERMES_HEADLESS (Gemini) take a pasted callback URL or code instead. Its other providers take an API
+#:   key or a device code.
+#: Claude (a code to paste) and agy (its hosted callback page shows one) need nothing.
+VM_LOGIN_COMMANDS: dict[str, list[str]] = {
+    "codex": ["codex", "login", "--device-auth"],
+    "copilot": ["copilot", "login", "--device-code"],
+    "hermes": ["env", "HERMES_HEADLESS=1", "hermes", "model", "--manual-paste"],
+}
+#: What the User is told in a VM, for a login above.
+VM_SIGN_IN_NOTES: dict[str, str] = {
+    "codex": "This is the project's VM: open the link in your browser here on the host and enter the one-time code "
+             "codex shows in this terminal.",
+    "copilot": "This is the project's VM: open the link in your browser here on the host and enter the one-time code "
+               "copilot shows in this terminal.",
+    "hermes": "This is the project's VM: for a provider that sends your browser back to this machine, the page it "
+              "lands on will not load; paste that page's whole address, or the code the page shows, back here.",
+}
+
+
 #: Why a provider answered "access_denied", per CLI, from its own probe: the
 #: line Copilot printed for a model catalog its account is refused (SYRD-634).
 ACCESS_DENIALS: dict[str, str] = {}
+
+
+def _in_project_vm() -> bool:
+    from scripts import vm_placement
+
+    return bool(vm_placement.declared_project())
+
+
+def login_command(cli: str) -> list[str]:
+    """The login `cli` runs for the owner: in a project's own VM, its flow that needs nothing of the VM's loopback
+    (`VM_LOGIN_COMMANDS`); anywhere else, and for a CLI that needs nothing, the launcher's table. [] for none."""
+    from scripts import team_launcher as launcher
+
+    if cli in VM_LOGIN_COMMANDS and _in_project_vm():
+        return list(VM_LOGIN_COMMANDS[cli])
+    return list(launcher.FIRST_RUN_AUTH_LOGIN_COMMANDS.get(cli, ()))
+
+
+def vm_sign_in_note(cli: str) -> str:
+    """One more sentence for the sign-in instruction in a project's own VM; '' anywhere else."""
+    return VM_SIGN_IN_NOTES.get(cli, "") if cli in VM_SIGN_IN_NOTES and _in_project_vm() else ""
 
 
 def auth_blocker_text(cli: str, status: str, owner_user: str, login: str = "") -> str:

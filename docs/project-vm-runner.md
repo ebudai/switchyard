@@ -269,6 +269,23 @@ the next release notice to name, since ./install reads the board that closed it.
 read syrd's board, so a VM tenant's listener announces each close from its parent on the host as soon as it sees it,
 and says whether its own release contains the fix.
 
+## Sign-in in the VM
+
+`switchyard new`, run in the VM from a terminal on the host, signs each CLI in as it does on a host: the agent opens no
+browser, and Switchyard prints the sign-in link on one line for you to click, so the page opens in your browser on the
+host. What decides whether a sign-in can finish there is where the provider sends the browser back, so in a project's
+own VM (its root-owned declaration, `vm_placement`) each CLI uses a flow that never waits on the VM's own loopback:
+
+| CLI | Login in a VM | What you do |
+|---|---|---|
+| Claude Code | `claude auth login`, as on a host | paste the code the page shows |
+| agy | its own sign-in, as on a host (its hosted callback page shows a code) | paste that code |
+| Codex | `codex login --device-auth` (`codex login` listens on the VM's 127.0.0.1:1455, which your browser cannot reach) | enter the one-time code the terminal shows on the page |
+| Copilot | `copilot login --device-code` (its desktop default captures the browser on a loopback callback) | enter the one-time code the terminal shows on the page |
+| Hermes | `HERMES_HEADLESS=1 hermes model --manual-paste` (its xAI and Google Gemini OAuth bind 127.0.0.1) | for those providers, paste the address the browser could not load, or the code the page shows; others take an API key or a device code |
+
+A role whose CLI is not signed in names the same command. On a host nothing changes.
+
 ## Status, for any account
 
 ```
@@ -292,7 +309,6 @@ the last start. `status` reads only these records: it never reaches into a VM or
 ## Not part of the runner
 
 These come in later tickets:
-- sign-in;
 - migrating a tenant in and back;
 - the GPU lease.
 

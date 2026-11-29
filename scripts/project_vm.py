@@ -6,7 +6,7 @@
                                       [--report-parent PARENT] [--start]
     switchyard-project-vm board-ui-user SLUG [ACCOUNT...]
     switchyard-project-vm report-parent SLUG PARENT | report-parent SLUG --none
-    switchyard-project-vm pane SLUG present | pane SLUG attach SLOT   (the host window's tabs, through sudo)
+    switchyard-project-vm pane SLUG present | attach SLOT | image EXT [ROLE]   (the host's window and Ctrl-V, via sudo)
     switchyard-project-vm start SLUG | stop SLUG
     switchyard-project-vm status [SLUG] [--json]
     switchyard-project-vm ssh SLUG [-- COMMAND...]
@@ -584,8 +584,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("slug")
     p.add_argument("--confirm", default="", help="the slug again")
     sub.add_parser("fetch-image", help="download and verify the Arch cloud image once")
-    sub.add_parser("pane", help="SLUG present | SLUG attach SLOT: what the host window's tabs run, through the "
-                                "sudoers rule the host setup's --desktop-user installs (SYRD-908)")
+    sub.add_parser("pane", help="SLUG present | SLUG attach SLOT | SLUG image EXT [ROLE]: what the host window's tabs "
+                                "and its Ctrl-V run, through the sudoers rule the host setup's --desktop-user installs "
+                                "(SYRD-908, SYRD-910)")
     argv = list(sys.argv[1:] if argv is None else argv)
     words = argv[argv.index("--") + 1:] if "--" in argv else []
     head = argv[:argv.index("--")] if "--" in argv else argv
@@ -599,7 +600,7 @@ def main(argv: list[str] | None = None) -> int:
         options = parser.parse_args([*head[:at], "status"])
         refuse_root()
         if len(head) < at + 3:
-            print("switchyard-project-vm: pane SLUG present | pane SLUG attach SLOT", file=sys.stderr)
+            print("switchyard-project-vm: pane SLUG present | attach SLOT | image EXT [ROLE]", file=sys.stderr)
             return 2
         directory = vm_dir(state_root(options.state_dir), head[at + 1])
         try:

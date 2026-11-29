@@ -17,6 +17,15 @@ pass of its loop:
 * remembers what it delivered in its own runtime directory, so a restart does
   not deliver twice.
 
+In a project's own VM (SYRD-910) there is no desktop owner in the guest: the host's User hands an image over through
+the VM runner, which writes it and its manifest as the VM's admin account into `/var/lib/switchyard-paste/<project>/`
+(`vm_placement.PASTE_BASE`). On a declared project VM with no desktop policy, that is the directory, its files must be
+that admin's, and the role is told the image came from the manifest's `from`, the host account that handed it over.
+
+A listener whose handoffs are off looks again every `RETRY_SECONDS` (`attach`): one started while its project was
+still being made, before the registry record or the configuration existed, would otherwise have none until it was
+restarted -- a project VM's listener is started by `switchyard new` in the VM (SYRD-910).
+
 It never deletes anything; it cannot. The owner's access service removes each
 image `desktop_access.HANDOFF_TTL_SECONDS` after the copy. A handoff is
 delivered only inside `DELIVERY_WINDOW_SECONDS` of the copy, so the image a
@@ -56,6 +65,10 @@ MANIFEST_NAME = re.compile(r"(paste-[0-9a-f]{32})\.handoff\.json")
 MAX_MANIFEST_BYTES = 4096
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 SCHEMA = "switchyard.image-handoff.v1"
+#: How often the listener service, while it has no handoffs, asks again (SYRD-910).
+RETRY_SECONDS = 60.0
+#: A host account's name, as a manifest written in a project VM names its sender; anything else is not typed.
+ACCOUNT_NAME = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 #: What a role is told. directorctl types anything longer than 200 characters
 #: into a file and sends a pointer to it, so the shorter form is used when the
 #: path makes the first one too long.
@@ -123,6 +136,9 @@ class ImageHandoffs:
     #: Handoffs already read and checked, so a busy pane does not mean
     #: re-reading its image on every pass. Only the owner can write here.
     _verified: dict[str, Handoff] = field(default_factory=dict, init=False)
+    #: In a project's own VM: the role is told whose clipboard it was from the manifest, which the VM's admin wrote
+    #: for the host account that handed it over (SYRD-910); `owner` is that admin, whose files these must be.
+    sender_from_manifest: bool = False
 
     def __post_init__(self) -> None:
         try:
@@ -187,8 +203,10 @@ class ImageHandoffs:
         payload = _read_fd(fd, MAX_IMAGE_BYTES)
         if len(payload) != int(record["bytes"]) or hashlib.sha256(payload).hexdigest() != record["sha256"]:
             raise ValueError("its image does not match its manifest")
+        sender = str(record.get("from") or "")
+        owner = sender if self.sender_from_manifest and ACCOUNT_NAME.fullmatch(sender) else self.owner
         return Handoff(stem=stem, role=role, image=image, created_at=float(record["created_at"]),
-                       expires_at=float(record["expires_at"]), owner=self.owner)
+                       expires_at=float(record["expires_at"]), owner=owner)
 
     def _report(self, stem: str, log: Callable[[str], None], message: str) -> None:
         if stem not in self._reported:
@@ -251,7 +269,7 @@ def from_environment(
         config = json.loads(Path(entry["config_path"]).read_text(encoding="utf-8"))
         raw = config.get("desktop_access")
         if not isinstance(raw, dict) or raw.get("mode") != "wayland":
-            return None
+            return _vm_handoffs(project, environ=environ, log=log)
         policy = desktop.validate_policy(raw, project=project, tenant=str(raw.get("tenant_user", "")))
         me = pwd.getpwuid(os.geteuid()).pw_name
         if policy["tenant_user"] != me:
@@ -272,11 +290,54 @@ def from_environment(
     )
 
 
+def _vm_handoffs(project: str, *, environ: Mapping[str, str], log: Callable[[str], None]) -> ImageHandoffs | None:
+    """In `project`'s own VM, by its root-owned declaration (`vm_placement`), the handoffs the host's User sends
+    through the VM runner: written by the VM's admin account; None anywhere else (SYRD-910)."""
+    try:
+        from scripts import vm_placement
+    except ImportError:  # pragma: no cover - the listener's own entry point puts scripts/ on the path
+        import vm_placement  # type: ignore[no-redef]
+
+    if vm_placement.declared_project() != project:
+        return None
+    try:
+        admin = pwd.getpwnam(vm_placement.GUEST_ADMIN)
+    except KeyError:
+        log(f"image handoff off for {project}: its VM has no {vm_placement.GUEST_ADMIN} account")
+        return None
+    runtime = environ.get("XDG_RUNTIME_DIR", "").strip()
+    return ImageHandoffs(
+        project=project, owner=admin.pw_name, owner_uid=admin.pw_uid, locate=lambda: vm_placement.PASTE_BASE,
+        ledger_path=Path(runtime) / f"switchyard-image-handoffs-{project}.json" if runtime else None,
+        sender_from_manifest=True,
+    )
+
+
+_monotonic = time.monotonic
+
+
+def attach(listener: Any, *, environ: Mapping[str, str] = os.environ,
+           log: Callable[[str], None] = lambda _m: None) -> None:
+    """The listener service's handoffs, and its leave to look again while it has none; only `main` calls this, so a
+    listener a test builds reads no registry."""
+    listener.image_handoffs = from_environment(listener.project, environ=environ, log=log)
+    listener.image_handoffs_log = log
+    listener.image_handoffs_retry_at = _monotonic() + RETRY_SECONDS
+
+
 def run(listener: Any) -> list[str]:
-    """One pass, from the listener's loop. A listener with no handoffs does nothing."""
+    """One pass, from the listener's loop. A listener with no handoffs does nothing, but the service asks again."""
     handoffs = getattr(listener, "image_handoffs", None)
     if handoffs is None:
-        return []
+        log = getattr(listener, "image_handoffs_log", None)
+        if log is None or _monotonic() < getattr(listener, "image_handoffs_retry_at", 0.0):
+            return []
+        listener.image_handoffs_retry_at = _monotonic() + RETRY_SECONDS
+        handoffs = from_environment(listener.project, log=lambda _message: None)
+        if handoffs is None:
+            return []
+        listener.image_handoffs = handoffs
+        log(f"image handoff on for {listener.project}")
     try:
         return handoffs.deliver(
             targets=listener.role_targets,

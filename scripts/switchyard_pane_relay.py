@@ -19,6 +19,9 @@ session. It is a pty relay:
 * Only this tab's keys reach this relay, so "only when Switchyard has focus" needs no check: every other window's
   Ctrl-V never comes here. A 0x16 inside a paste, or inside an escape sequence the terminal sends, is data.
 
+For a project in its own VM (SYRD-910) the handover copies the image into the VM through the runner
+(`paste_image.to_vm`) and the guest path is what is typed: the role, in the VM, reads it there.
+
 Nothing here reads the clipboard but the handover, which runs as a child process so that a reader that hangs can be
 ended. A project with no approved desktop policy -- a headless one, or one that runs as this account -- gets no relay
 at all: the attach is executed in its place. When the attach ends, so does this, with its status, and the pane
@@ -501,7 +504,9 @@ def hand_over(project: str) -> dict[str, str | bool]:
     from scripts import desktop_access, paste_image
 
     try:
-        image = paste_image.pane_image(project)
+        # A tenant on this host, by its desktop policy; a project in its own VM, across into it (SYRD-910).
+        image = paste_image.pane_image(project) if paste_image.pane_handoff_offered(project) \
+            else paste_image.to_vm(project)
     except (paste_image.PasteImageError, desktop_access.DesktopAccessError) as exc:
         return {"error": str(exc)}
     except Exception as exc:  # whatever it was, the tab says so and the pane gets nothing
@@ -515,7 +520,7 @@ def relay_offered(project: str) -> bool:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from scripts import paste_image
 
-        return paste_image.pane_handoff_offered(project)
+        return paste_image.pane_handoff_offered(project) or paste_image.vm_handoff_offered(project)
     except Exception:
         return False
 

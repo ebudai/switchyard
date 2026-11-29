@@ -318,7 +318,8 @@ def test_the_window_is_this_hosts_with_each_tab_attaching_through_the_runner() -
 
     pinned = []
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp, \
-            Patched(panes, vm_project=lambda slug: "switchyard-vm", showing=lambda slug, uid: 0), \
+            Patched(panes, vm_project=lambda slug: "switchyard-vm", showing=lambda slug, uid: 0,
+                    PANE_PROGRAM=SCRIPTS / "switchyard-pane-window"), \
             Patched(team_launcher, untrusted_root_executable_reasons=lambda program, **k: pinned.append(program) or [],
                     write_desktop_layout=write,
                     launch_konsole_window=konsole, desktop_state_dir=lambda project, user: Path(tmp)):
@@ -332,8 +333,9 @@ def test_the_window_is_this_hosts_with_each_tab_attaching_through_the_runner() -
         for slot, leaf in enumerate(leaves):
             check(leaf["Command"].startswith(str(panes.PANE_PROGRAM)) and
                   f"sudo -n -u switchyard-vm {panes.RUNNER} pane vmp attach {slot}" in leaf["Command"]
-                  and "--paste-project" not in leaf["Command"],
-                  f"slot {slot}: this host's pane program, running the runner's attach for it: {leaf['Command']}")
+                  and "--paste-project vmp" in leaf["Command"],
+                  f"slot {slot}: this host's pane program, relaying Ctrl-V for vmp (SYRD-910), running the runner's "
+                  f"attach for it: {leaf['Command']}")
         check(pinned == [Path(os.path.realpath(panes.RUNNER)), Path(os.path.realpath(panes.PANE_PROGRAM))],
               f"what is pinned to root is the release's own file, the link resolved (a link always fails the walk): "
               f"{pinned}")

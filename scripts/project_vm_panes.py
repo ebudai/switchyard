@@ -18,7 +18,8 @@ meet across the VM boundary, and nothing of the tenant is on the host:
   `sudo -n -u <VM account> switchyard-project-vm pane <slug> attach <slot>`, which ssh-es into the VM with keystroke
   timing obfuscation off and reattaches by itself after a VM restart (`project_vm_attach`).
 
-Ctrl-V's image relay is not in these tabs yet (T5): text paste is keystrokes and works.
+Every tab names the project to its pane window, so Ctrl-V hands the clipboard's image across into the VM and types
+its guest path there (`switchyard_pane_relay`, `paste_image.to_vm`, SYRD-910); text paste is keystrokes.
 """
 
 from __future__ import annotations
@@ -164,7 +165,7 @@ def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher:
     for slot, leaf in enumerate(launcher._layout_leaves(layout)):
         title = handoff["slot_titles"][slot]
         leaf["Command"] = launcher.inert_pane_command(PANE_PROGRAM, attach_argv(account, slug, slot), title=title,
-                                                      window_title=slug)
+                                                      window_title=slug, paste_project=slug)
         leaf["WorkingDirectory"] = str(Path.home())
         leaf["Title"] = title
     output = launcher.desktop_state_dir(slug, me) / f"{slug}-presentation-layout.json"

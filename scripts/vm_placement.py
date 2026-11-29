@@ -34,6 +34,11 @@ CPUINFO = Path("/proc/cpuinfo")
 #: Root's ids: the only owner whose declaration is believed and whose grant files are written. A suite running as
 #: itself points these at its own ids to exercise the rest; nothing else changes them.
 ROOT_UID = ROOT_GID = 0
+#: The admin account a project VM's first-boot seed makes (`project_vm_supervisor.GUEST_USER`), and where images the
+#: host's User hands over land in the VM: `<PASTE_BASE>/switchyard-paste/<slug>`, the admin's, under a root-owned
+#: parent (SYRD-910).
+GUEST_ADMIN = "switchyard-vm"
+PASTE_BASE = Path("/var/lib")
 
 
 def marker_text(slug: str) -> str:

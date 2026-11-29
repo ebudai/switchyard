@@ -24,6 +24,13 @@ So the desktop owner hands over one image, never a capability:
 * The image first, then its manifest, renamed into place last, so the tenant's
   listener never sees a manifest for an image that is not complete.
 
+For a project in its own VM (SYRD-910) the same read crosses into the VM instead: the
+owner hands the bytes to the VM runner's `pane SLUG image EXT [ROLE]` through root's
+sudoers rule for the VM's User (`to_vm`), which writes them, and for a role the
+manifest, into the project's handoff directory in the VM, where the tenant's
+listener there tells the role. A presentation tab's Ctrl-V does the same with no
+role and types the guest path it gets back.
+
 Delivery is the tenant's listener's job (`scripts/ticket_board/image_handoff.py`):
 the owner holds no grant to type into a tenant's pane. Removal is the owner's
 access service's job (`desktop_access.sweep_handoffs`), 15 minutes after the
@@ -310,6 +317,63 @@ def pane_handoff_offered(project: str, *, uid: int | None = None, home: Path | N
     return any(match and int(match.group(1)) != uid for match in map(pattern.fullmatch, names))
 
 
+def vm_handoff_offered(project: str) -> bool:
+    """Whether `project` is in its own VM, as this host believes its VM status record: its tabs' Ctrl-V and
+    `paste-image` cross into the VM (SYRD-910). A tenant on this host keeps its desktop policy's path."""
+    from scripts import project_vm_panes
+
+    return bool(project_vm_panes.vm_project(project))
+
+
+#: The guest path the VM runner prints for a handed-over image (`project_vm_attach.hand_image`).
+VM_IMAGE_PATH = r"/var/lib/switchyard-paste/{project}/paste-[0-9a-f]{{32}}\.(?:png|jpg|gif|webp|bmp)"
+
+
+def to_vm(
+    project: str,
+    *,
+    role: str = "",
+    clipboard: Clipboard | None = None,
+    run: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+    max_bytes: int = MAX_IMAGE_BYTES,
+) -> str | None:
+    """The clipboard's image, copied into `project`'s VM; its path there. None, for a tab (no role), when the clipboard
+    holds no image: that Ctrl-V is the CLI's. With a role, the VM's listener tells that role, as on a host.
+
+    The caller is whoever runs this -- the User, in their own session, through their own Ctrl-V or command -- and the
+    VM takes it only through root's sudoers rule for its User and the runner's check that the VM records them
+    (`switchyard-project-vm-host-setup --desktop-user`, `board-ui-user`). Nothing in the VM reads this clipboard."""
+    from scripts import project_vm_panes
+
+    if not PROJECT_NAME.fullmatch(project):
+        raise PasteImageError(f"switchyard: {project!r} is not a project name.")
+    if role and not ROLE_NAME.fullmatch(role):
+        raise PasteImageError(f"switchyard: {role!r} is not a role name.")
+    account = project_vm_panes.vm_project(project)
+    if not account:
+        raise PasteImageError(f"switchyard: {project} has no project VM on this host.")
+    board = clipboard or Clipboard()
+    offered = board.types()
+    if not role and not any(entry in IMAGE_TYPES for entry in offered):
+        return None
+    mime = chosen_image_type(offered)
+    payload = _read_image(board, mime, max_bytes)
+    argv = [os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(project_vm_panes.RUNNER), "pane",
+            project, "image", IMAGE_TYPES[mime], *([role] if role else [])]
+    try:
+        done = run(argv, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PasteImageError(f"switchyard: the image could not be handed to {project}'s VM: {exc}") from None
+    said = (done.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+    if done.returncode != 0:
+        raise PasteImageError(f"switchyard: {project}'s VM did not take the image: "
+                              f"{said[-1] if said else f'status {done.returncode}'}")
+    path = (done.stdout or b"").decode("utf-8", "replace").strip()
+    if not re.fullmatch(VM_IMAGE_PATH.format(project=re.escape(project)), path):
+        raise PasteImageError(f"switchyard: {project}'s VM answered with no image path.")
+    return path
+
+
 def pane_image(
     project: str,
     *,
@@ -363,6 +427,14 @@ def main(argv: Sequence[str] | None = None, *, print_func: Callable[[str], None]
             "Copy an image first, then run this as the desktop owner. It hands that one image to "
             "the role, which is told where it is; it is deleted 15 minutes after this."
         )
+    if not pane_handoff_offered(args[0]) and vm_handoff_offered(args[0]):
+        try:
+            path = to_vm(args[0], role=args[1])
+        except PasteImageError as exc:
+            raise SystemExit(str(exc)) from None
+        print_func(f"switchyard: the image is in {args[0]}'s VM at {path}, waiting for {args[1]}. Its listener there "
+                   "tells the role where it is once the pane is idle; it is deleted from 15 minutes on.")
+        return 0
     try:
         result = deposit(args[0], args[1])
     except (PasteImageError, desktop.DesktopAccessError) as exc:

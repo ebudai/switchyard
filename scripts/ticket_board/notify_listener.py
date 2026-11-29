@@ -1226,7 +1226,7 @@ def main(argv: list[str] | None = None) -> int:
         poll_seconds=args.poll_seconds,
         pre_send_recheck_delay_seconds=args.pre_send_recheck_delay_seconds,
     )
-    listener.image_handoffs = image_handoff.from_environment(listener.project, log=LOGGER.info); listener.report_closures = True; commit_refresh.start(listener)  # SYRD-247; SYRD-827: the service alone asks upstream; SYRD-872: the cache's refresh is the owner's
+    image_handoff.attach(listener, log=LOGGER.info); listener.report_closures = True; commit_refresh.start(listener)  # SYRD-247; SYRD-827: the service alone asks upstream; SYRD-872: the cache's refresh is the owner's
     # Rediscovery on every start. A restarted listener re-reads whatever the
     # hooks have written since, and says out loud which directory that is --
     # so a disagreement appears in the log at startup instead of only as

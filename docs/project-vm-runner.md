@@ -216,7 +216,17 @@ If the VM comes back without the display session (it restarted), one tab runs `p
 up, under a lock in the VM's directory, so the window's other tabs don't all launch it. Every tab then reattaches. A
 window already open is not opened again: `switchyard <slug>` counts this account's attached tabs first.
 
-**Not yet:** Ctrl-V's image relay is not in these tabs (T5). Text paste is keystrokes, so it works.
+**Ctrl-V and `paste-image`.** Ctrl-V in a VM project's tab hands the clipboard's image to the role on screen, as it
+does in a host tenant's tab (SYRD-834): the tab's relay, running as the User in the User's session, reads one image
+and copies it into the VM, then types its path *there* into the pane as a paste, and the role's CLI attaches it. Text
+or nothing on the clipboard leaves the Ctrl-V to the CLI; a refusal shows in the split's header. `switchyard
+paste-image <slug> <role>` copies it the same way, and the tenant's listener in the VM tells that role where it is
+once its pane is idle. The copy goes through the same sudoers rule as the tabs, as the runner's
+`pane <slug> image <ext> [<role>]`, which takes only an image of a type a provider opens, at most 10 MiB, from a User the
+VM records. In the VM it lands in `/var/lib/switchyard-paste/<slug>/` (root makes the directory, the VM's admin owns
+it, every account there may read it), and each copy first removes the ones older than 15 minutes. Nothing in the VM
+reads the host's clipboard: an image crosses only when the User presses Ctrl-V in its tab or runs `paste-image`.
+Text paste is keystrokes, so it works as it always did.
 
 ## Reports to a board on the host
 
@@ -282,7 +292,6 @@ the last start. `status` reads only these records: it never reaches into a VM or
 ## Not part of the runner
 
 These come in later tickets:
-- Ctrl-V;
 - sign-in;
 - migrating a tenant in and back;
 - the GPU lease.

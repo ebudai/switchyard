@@ -22,14 +22,26 @@ account for this verb, and the VM's own record says whose panes these are.
   The attach is a loop: a clean detach ends it; a VM that went away is waited for, and a display session that is
   not there (a restarted VM) is brought back with one `present`, under a lock in the VM's directory so the window's
   other tabs do not all launch it, before the tab reattaches. So the window comes back by itself after a VM restart.
+- **image:** `pane SLUG image EXT [ROLE]`, the image on stdin (SYRD-910): the User's Ctrl-V in a tab, or
+  `switchyard paste-image`, handing one clipboard image to the VM. At most `IMAGE_LIMIT` bytes, of a type a provider
+  opens and starting as that type does. In the guest, as its admin: the project's handoff directory
+  (`vm_placement.PASTE_BASE`/switchyard-paste/<slug>, made by root, the admin's, 0755), its files older than the
+  handoff's 15 minutes swept as the owner's access service sweeps them on a host, and the image written 0644 under a
+  fresh random name. Its guest path is printed, for the tab to type. With ROLE, the same manifest `paste-image` writes
+  on a host is written beside it, renamed in last, and the tenant's listener there tells that role
+  (`ticket_board.image_handoff`). Nothing in the guest reads the host's clipboard: an image crosses only when the User
+  hands one over.
 """
 
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
+import pwd
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -39,6 +51,7 @@ from typing import Callable
 
 import project_vm_lanes as lanes
 import project_vm_supervisor as supervisor
+import vm_placement
 
 SLOT = re.compile(r"[0-5]|viewer")
 HELPERS = "/usr/local/lib/switchyard"
@@ -47,6 +60,15 @@ RECONNECT_EVERY = 2.0
 #: How recently a `present` by another tab counts, so a window's tabs reattaching together launch the tenant once.
 PRESENT_FRESH = 60.0
 SSH_LOST = 255
+#: paste_image.MAX_IMAGE_BYTES: a handed-over image is refused past this, here as on a host.
+IMAGE_LIMIT = 10 * 1024 * 1024
+#: What each type a provider opens starts with (paste_image.IMAGE_TYPES' extensions).
+IMAGE_SIGNATURES = {"png": (b"\x89PNG\r\n\x1a\n",), "jpg": (b"\xff\xd8\xff",), "gif": (b"GIF87a", b"GIF89a"),
+                    "webp": (b"RIFF",), "bmp": (b"BM",)}
+IMAGE_MIME = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "bmp": "image/bmp"}
+ROLE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+HANDOFF_SCHEMA = "switchyard.image-handoff.v1"
+HANDOFF_TTL_SECONDS = 15 * 60
 
 
 class PaneRefusal(Exception):
@@ -60,6 +82,73 @@ def check_words(words: list[str]) -> tuple[str, str]:
     if len(words) == 2 and words[0] == "attach" and SLOT.fullmatch(words[1]):
         return "attach", words[1]
     raise PaneRefusal("a pane is `pane SLUG present` or `pane SLUG attach SLOT` (SLOT 0-5 or viewer), nothing else")
+
+
+def check_image_words(words: list[str]) -> tuple[str, str]:
+    """`image EXT` or `image EXT ROLE`: (EXT, ROLE or '')."""
+    if 2 <= len(words) <= 3 and words[0] == "image" and words[1] in IMAGE_SIGNATURES \
+            and (len(words) == 2 or ROLE.fullmatch(words[2])):
+        return words[1], words[2] if len(words) == 3 else ""
+    raise PaneRefusal(f"an image is `pane SLUG image EXT [ROLE]`, EXT one of {', '.join(IMAGE_SIGNATURES)}")
+
+
+def checked_image(data: bytes, ext: str) -> bytes:
+    """The handed-over bytes, when they are one image of that type within the limit."""
+    if not data:
+        raise PaneRefusal("no image arrived")
+    if len(data) > IMAGE_LIMIT:
+        raise PaneRefusal(f"that image is larger than the {IMAGE_LIMIT // (1024 * 1024)} MiB limit for a handoff")
+    if not data.startswith(IMAGE_SIGNATURES[ext]) or (ext == "webp" and data[8:12] != b"WEBP"):
+        raise PaneRefusal(f"what arrived is not a {ext} image")
+    return data
+
+
+def handoff_dir(slug: str) -> str:
+    return f"{vm_placement.PASTE_BASE}/switchyard-paste/{slug}"
+
+
+def image_script(slug: str, stem: str, ext: str, manifest: dict | None) -> str:
+    """In the guest, as its admin: the handoff directory, the sweep, the image from stdin, the manifest last."""
+    directory = shlex.quote(handoff_dir(slug))
+    image = shlex.quote(f"{handoff_dir(slug)}/{stem}.{ext}")
+    partial = shlex.quote(f"{handoff_dir(slug)}/.tmp-{stem}.{ext}")  # no name the sweep or the listener reads
+    lines = ["set -euo pipefail", "umask 022",
+             f"sudo -n install -d -o {vm_placement.GUEST_ADMIN} -g {vm_placement.GUEST_ADMIN} -m 0755 "
+             f"{shlex.quote(str(vm_placement.PASTE_BASE) + '/switchyard-paste')} {directory}",
+             f"find {directory} -maxdepth 1 -type f \\( -name 'paste-*' -o -name '.tmp-paste-*' \\) "
+             f"-mmin +{HANDOFF_TTL_SECONDS // 60} -delete",
+             f"cat > {partial}", f"mv {partial} {image}"]
+    if manifest is not None:
+        staged = shlex.quote(f"{handoff_dir(slug)}/.tmp-{stem}.handoff.json")
+        final = shlex.quote(f"{handoff_dir(slug)}/{stem}.handoff.json")
+        lines += [f"printf '%s\\n' {shlex.quote(json.dumps(manifest, sort_keys=True))} > {staged}",
+                  f"mv {staged} {final}"]
+    lines.append(f"printf '%s\\n' {image}")
+    return "\n".join(lines) + "\n"
+
+
+def hand_image(directory: Path, info: dict, ext: str, role: str, data: bytes, caller: int, *,
+               run: Callable = subprocess.run, now: Callable = time.time,
+               token: Callable[[], str] = lambda: secrets.token_hex(16)) -> str:
+    """Copy the image into the guest (and, for a role, its manifest); its guest path."""
+    slug, stem = info["slug"], f"paste-{token()}"
+    manifest = None
+    if role:
+        try:
+            sender = pwd.getpwuid(caller).pw_name
+        except KeyError:
+            sender = f"uid {caller}"
+        created = now()
+        manifest = {"schema": HANDOFF_SCHEMA, "project": slug, "role": role, "image": f"{stem}.{ext}",
+                    "mime": IMAGE_MIME[ext], "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                    "from": sender, "created_at": created, "expires_at": created + HANDOFF_TTL_SECONDS}
+    done = run(ssh_argv(directory, info, image_script(slug, stem, ext, manifest), tty=False), input=data,
+               stdout=subprocess.PIPE, timeout=60)
+    path = (done.stdout or b"").decode("utf-8", "replace").strip()
+    wanted = f"{handoff_dir(slug)}/{stem}.{ext}"
+    if done.returncode != 0 or path != wanted:
+        raise PaneRefusal(f"the image did not reach {slug}'s VM (status {done.returncode})")
+    return path
 
 
 def check_caller(info: dict, environ: dict) -> int:
@@ -170,8 +259,18 @@ def attach(directory: Path, info: dict, slot: str, *, call: Callable = subproces
         sleep(RECONNECT_EVERY)
 
 
-def main(directory: Path, info: dict, words: list[str], environ: dict | None = None) -> int:
+def main(directory: Path, info: dict, words: list[str], environ: dict | None = None, stdin=None) -> int:
     environ = dict(os.environ if environ is None else environ)
+    if words[:1] == ["image"]:
+        try:
+            ext, role = check_image_words(words)
+            caller = check_caller(info, environ)
+            data = checked_image((stdin or sys.stdin.buffer).read(IMAGE_LIMIT + 1), ext)
+            sys.stdout.write(hand_image(directory, info, ext, role, data, caller) + "\n")
+        except (PaneRefusal, subprocess.TimeoutExpired, OSError) as refusal:
+            print(f"switchyard-project-vm: {refusal}", file=sys.stderr)
+            return 2
+        return 0
     try:
         action, slot = check_words(words)
         check_caller(info, environ)

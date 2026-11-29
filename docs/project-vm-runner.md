@@ -43,7 +43,8 @@ home (the VMs' disks) and the status records, and prints the commands that would
 Every command except `status` runs as the VM account:
 
 ```
-sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm create sapi --cpus 16 --mem-mib 49152 --disk-gib 300 --forward-port 9418 --start
+sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm create sapi --cpus 16 --mem-mib 49152 --disk-gib 300 --forward-port 9418 --board-ui-user eric --start
+sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm board-ui-user sapi eric
 sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm stop sapi
 sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm start sapi
 sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm ssh sapi [-- COMMAND...]
@@ -96,11 +97,11 @@ The unit's supervisor (`scripts/project_vm_supervisor.py`) starts qemu with:
   status record carries both.
 - **The guest's network through passt** (below), and the guest's ssh as passt's one inbound forward, on the host's
   `127.0.0.1` only, at a port `create` picked.
-- **The board's port forwarded at the same number.** The board listens on the guest's loopback, at the port the
-  launcher gives its slug. The supervisor forwards the host's `127.0.0.1:<port>` there over ssh and restarts the
-  forward whenever it ends. The port has to be the same on both sides because the board's UI confirmations require
-  `Host: 127.0.0.1:<its own port>` (`ui_delegation._same_origin`). If a host tenant already listens on that port, the
-  forward fails and the status record says why.
+- **The board's port served at the same number.** The board listens on the guest's loopback, at the port the
+  launcher gives its slug. The supervisor listens on the host's `127.0.0.1:<port>` and carries each connection there
+  over ssh, keeping who connected on the host (below). The port has to be the same on both sides because the board's
+  UI confirmations require `Host: 127.0.0.1:<its own port>` (`ui_delegation._same_origin`). If a host tenant already
+  listens on that port, the status record says so and the supervisor keeps trying.
 - **Other forwarded services** (`create --forward-port PORT`, repeatable), carried the same way: from the host's
   `127.0.0.1` into the guest's loopback at the same number, for example sapi's git remote for host projects to clone
   from. A forward gives the guest nothing on the host. It gives every account on the host the guest's service, so
@@ -132,6 +133,47 @@ through `lo` or a tailnet interface, or when no upstream DNS server is named. Th
 VM starts, so a VM started on one network and left running after the host moves to another (Wi-Fi to Ethernet, say)
 has no network until it restarts. If passt ends, the guest is asked to power off and the unit restarts the VM.
 
+## The board from the host
+
+A board decides who is on the other end of a connection by the kernel's account of it. It lends a Director
+operation, and a confirmation, only to the User's own desktop account. It believes the tailnet User's login only on a
+connection root owns, because that is Tailscale Serve's. Through one ssh forward every connection would reach the
+guest's board owned by the same guest account. So the supervisor reads each connection's owner on the host, as the
+board would, and carries it down one of three **lanes**, each its own ssh, logged into the guest as a different
+account (`scripts/project_vm_lanes.py`):
+
+| Who connected on the host | Lane | The guest's board sees |
+| --- | --- | --- |
+| root (Tailscale Serve) | root | root, so the tailnet User's login counts |
+| an account `create --board-ui-user` / `board-ui-user` records | that account's | the guest account of the same name |
+| anyone else | admin | the guest's admin `switchyard-vm`, as before |
+
+- **The board page** works from the host's browser at `http://127.0.0.1:<port>/`, as for a host board.
+- **Confirmations** work from the recorded User's own desktop. The board in the VM must name the same account as its
+  board UI user: in the VM, `switchyard new <slug> --board-ui-user eric=<tailnet login>`, or later
+  `sudo switchyard upgrade <slug> --board-ui-user eric=<tailnet login>`. The supervisor makes that guest account (no
+  shell, no password) at every start.
+- **The tailnet:** serve the board's port from the host exactly as for a host board,
+  `tailscale serve --bg --https=<port> http://127.0.0.1:<port>`. tailscaled connects as root, the root lane carries
+  it, and the guest's board takes the login it names when its record names that login.
+- **syrd's read-only reads** (`board_identity.unit_board_address`, used by the board tab, worker-pool status and phone
+  notifications) find a VM project's board by this VM's status record, when the host has no board unit for the
+  project. The record is believed only when `/var/lib` is root's, the status directory is writable only by its owner
+  (root's host setup gave it to the VM account), and the record is that owner's. The prefix is the one the board's
+  `/api/diagnostics` names. A unit on the host still wins, and a unit that is there but not root's is refused, never
+  passed over.
+
+**Limits.** Each lane's key may only open the board's port in the guest
+(`restrict,port-forwarding,permitopen="127.0.0.1:<port>",command="/usr/bin/false"`): no shell, no command, no
+other forward. The guest side lives in
+`/etc/switchyard/vm-lanes/` and `/etc/ssh/sshd_config.d/40-switchyard-vm-lanes.conf`, and the supervisor writes
+both, through the admin account, at every start. If sshd refuses the drop-in, the supervisor removes it. A lane that
+is not up hands its connections to the admin lane, which carries less: the page loads, but a confirmation or a
+tailnet write is refused until the lane is back. The status record's `forward.lanes` and `forward.carried` say which
+lanes are up and how many connections were handed over. The VM account itself is never a board UI user. Inside the
+VM, the guest's own root can act as anyone on its board; the lanes keep what matters on the host, which host account
+reached the port.
+
 ## Status, for any account
 
 ```
@@ -143,8 +185,8 @@ Each VM's supervisor rewrites `/var/lib/switchyard-vm-status/<slug>.json` (mode 
 - qemu's RSS against the guest's size and the cgroup limit;
 - qemu's CPU use;
 - the last start, and the last stop with how it ended;
-- whether the board answered `GET /api/build` through the forward, and its build id;
-- the forward's state;
+- whether the board answered `GET /api/build` through the forward, its build id, and its ticket prefix;
+- the forward's state, each lane's, and how many connections each carried or handed over;
 - how the guest is networked (passt, its outside interface, its DNS servers);
 - the limits from `/proc/<qemu>/limits` and the cgroup.
 
@@ -156,7 +198,6 @@ the last start. `status` reads only these records: it never reaches into a VM or
 
 These come in later tickets:
 - host panes for a VM project;
-- the board page and tailnet from the host;
 - reports across the boundary;
 - Ctrl-V;
 - sign-in;

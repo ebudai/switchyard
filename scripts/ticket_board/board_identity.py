@@ -20,6 +20,11 @@ Root's other readers of a tenant board (`start`, `resume-provision`, `replace-wi
 unit names, answered by its service account in its main process (`unit_connection`), and never the address the
 tenant's configuration names (SYRD-769).
 
+**A project in its own VM** (SYRD-907) has no board unit on the host: its board runs in the VM, and the VM runner
+serves its port on the host's loopback at the same number. Its host-side status record names the port and the prefix
+(`vm_board_address`), and `unit_board_address` reads it only when the host has no unit for the project at all, so a
+unit that is there but not root's is refused as before, never passed over.
+
 Deliberately dependency-free: the helper polkit runs as root imports this from its own staged copy.
 """
 
@@ -64,6 +69,14 @@ MAX_COMPAT_ANSWER_BYTES = 16 << 10
 MAX_SERVER_SOURCE_BYTES = 4 << 20
 
 
+#: The VM runner's host-side status records (`project_vm_status`, SYRD-905): a directory only root can make in
+#: root's /var/lib, which root's host setup gives the VM account.
+VM_STATUS_DIR = Path("/var/lib/switchyard-vm-status")
+VM_STATUS_SCHEMA = "switchyard.project-vm-status.v1"
+TICKET_PREFIX = re.compile(r"[A-Z][A-Z0-9]{0,15}")
+MAX_VM_RECORD_BYTES = 256 << 10
+
+
 class BoardIdentityError(Exception):
     """The board cannot be found or proven from root's own records; the message says which and why."""
 
@@ -104,6 +117,65 @@ def _read_unit(path: Path, *, owner_uid: int, anchor: Path) -> str:
             return handle.read(MAX_UNIT_BYTES).decode("utf-8", "replace")
     finally:
         os.close(fd)
+
+
+def _read_vm_record(path: Path, *, owner_uid: int, anchor: Path) -> str:
+    """The record, read through descriptors: every directory above the status directory root's and writable by nobody
+    else; the status directory writable only by its owner (whom root gave it to); the record that owner's, likewise."""
+    absolute, anchor = Path(os.path.abspath(str(path))), Path(os.path.abspath(str(anchor)))
+    status_dir = absolute.parent
+    if anchor not in status_dir.parents:
+        raise BoardIdentityError(f"{absolute} is not under {anchor}")
+    fd = os.open(str(anchor), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    walked = anchor
+    try:
+        _check(fd, str(walked), owner_uid, directory=True)
+        for component in [*status_dir.parent.relative_to(anchor).parts, status_dir.name]:
+            walked = walked / component
+            try:
+                child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise BoardIdentityError(f"{walked} is a link or not a directory") from None
+                raise BoardIdentityError(f"{walked} cannot be opened ({exc.strerror})") from None
+            os.close(fd)
+            fd = child
+            if walked != status_dir:
+                _check(fd, str(walked), owner_uid, directory=True)
+        holder = os.fstat(fd).st_uid  # root made the directory where only root can, and gave it to this account
+        _check(fd, str(status_dir), holder, directory=True)
+        try:
+            file_fd = os.open(absolute.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+        except OSError as exc:
+            raise BoardIdentityError(f"{absolute} cannot be opened without following a link ({exc.strerror})") from None
+        with os.fdopen(file_fd, "rb") as handle:
+            _check(handle.fileno(), str(absolute), holder, directory=False)
+            return handle.read(MAX_VM_RECORD_BYTES).decode("utf-8", "replace")
+    finally:
+        os.close(fd)
+
+
+def vm_board_address(project: str, *, status_dir: Path | None = None, owner_uid: int | None = None,
+                     anchor: Path | None = None) -> tuple[int, str]:
+    """(the board's loopback TCP port, its ticket prefix) for a project in its own VM, from the VM runner's host-side
+    status record (SYRD-907): the port the runner serves on the host's 127.0.0.1, the prefix its board told it."""
+    unit_name(project)  # the same check of the slug
+    path = (status_dir or VM_STATUS_DIR) / f"{project}.json"
+    text = _read_vm_record(path, owner_uid=TRUSTED_OWNER_UID if owner_uid is None else owner_uid,
+                           anchor=anchor or ANCHOR)
+    try:
+        record = json.loads(text)
+    except ValueError:
+        raise BoardIdentityError(f"{path} is not a VM status record") from None
+    if not isinstance(record, dict) or record.get("schema") != VM_STATUS_SCHEMA or record.get("slug") != project:
+        raise BoardIdentityError(f"{path} is not {project}'s VM status record")
+    port, board = record.get("board_port"), record.get("board")
+    prefix = board.get("ticket_prefix") if isinstance(board, dict) else None
+    if type(port) is not int or not 0 < port < 65536:
+        raise BoardIdentityError(f"{path} names no board port")
+    if not isinstance(prefix, str) or not TICKET_PREFIX.fullmatch(prefix):
+        raise BoardIdentityError(f"{path} names no ticket prefix yet: the VM's board has not answered its runner")
+    return port, prefix
 
 
 def unit_name(project: str) -> str:
@@ -160,8 +232,15 @@ def unit_service_accounts(project: str, *, unit_dir: Path | None = None, owner_u
 
 def unit_board_address(project: str, *, unit_dir: Path | None = None, owner_uid: int | None = None,
                        anchor: Path | None = None) -> tuple[int, str]:
-    """(the board's loopback TCP port, its ticket prefix), from root's unit for this project alone (SYRD-714)."""
+    """(the board's loopback TCP port, its ticket prefix), from root's unit for this project alone (SYRD-714); for a
+    project with no unit on this host, from its VM's status record (`vm_board_address`, SYRD-907)."""
     unit = (unit_dir or UNIT_DIR) / unit_name(project)
+    if not os.path.lexists(unit):
+        try:
+            return vm_board_address(project, owner_uid=owner_uid, anchor=anchor)
+        except BoardIdentityError as vm_refusal:
+            raise BoardIdentityError(f"{unit} does not exist, and no project VM's record names {project}'s board: "
+                                     f"{vm_refusal}") from None
     text = _read_unit(unit, owner_uid=TRUSTED_OWNER_UID if owner_uid is None else owner_uid, anchor=anchor or ANCHOR)
     argv: list[str] = []
     prefix = ""

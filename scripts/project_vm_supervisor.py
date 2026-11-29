@@ -14,9 +14,11 @@
   host's loopback or its tailnet addresses either (measured: ENETUNREACH and no answer, where an unbound socket
   reached both). The guest's DNS is the host's upstream servers, since the host's own stub is on its loopback. The
   guest's ssh is passt's inbound forward on the host's 127.0.0.1;
-- forwards the board's port to the host's 127.0.0.1 at the same number, through ssh to the guest's own loopback
-  (where the board listens), because the board's UI confirmations require `Host: 127.0.0.1:<its own port>`
-  (`ui_delegation._same_origin`). The forward is restarted whenever it ends;
+- serves the board's port on the host's 127.0.0.1 at the same number, because the board's UI confirmations require
+  `Host: 127.0.0.1:<its own port>` (`ui_delegation._same_origin`), and carries each connection into the guest's own
+  loopback (where the board listens) down the lane its host owner picks, so the guest's board still knows root
+  (Tailscale Serve) and the User's desktop from anyone else (`project_vm_lanes`, SYRD-907). Each lane is an ssh
+  restarted whenever it ends;
 - rewrites the host-side status record every few seconds (`project_vm_status`);
 - on SIGTERM (the unit stopping, at a host shutdown too) asks the guest to power off, waits, and only then stops
   qemu, and records which of the two ended it.
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import resource
 import signal
 import socket
@@ -37,6 +40,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import project_vm_lanes as lanes
 import project_vm_status as status
 import tenant_limits
 
@@ -141,9 +145,23 @@ def forwarded_ports(info: dict) -> list[int]:
 
 
 def forward_argv(directory: Path, info: dict) -> list[str]:
-    tunnels = [word for port in forwarded_ports(info) for word in ("-L", f"127.0.0.1:{port}:127.0.0.1:{port}")]
-    return ["ssh", *ssh_options(directory, info["slug"]), "-o", "ExitOnForwardFailure=yes", "-N", *tunnels,
-            "-p", str(info["ssh_port"]), f"{GUEST_USER}@127.0.0.1"]
+    """The admin lane (the board, for anyone the other lanes do not take) and the VM's other forwarded ports."""
+    tunnels = [word for port in forwarded_ports(info)[1:] for word in ("-L", f"127.0.0.1:{port}:127.0.0.1:{port}")]
+    return ["ssh", *ssh_options(directory, info["slug"]), "-o", "ExitOnForwardFailure=yes", "-N",
+            *lanes.lane_tunnel(directory, info, lanes.ADMIN), *tunnels, "-p", str(info["ssh_port"]),
+            f"{GUEST_USER}@127.0.0.1"]
+
+
+def lane_argv(directory: Path, info: dict, lane: str, account: str) -> list[str]:
+    """One of the board's other lanes, logged into the guest as `account`: its key there opens the board's port only."""
+    return ["ssh", *ssh_options(directory, info["slug"]), "-o", "ExitOnForwardFailure=yes", "-N",
+            *lanes.lane_tunnel(directory, info, lane), "-p", str(info["ssh_port"]), f"{account}@127.0.0.1"]
+
+
+def guest_setup_argv(directory: Path, info: dict) -> list[str]:
+    """The guest's side of the lanes, as root through the admin account (`project_vm_lanes.guest_setup_script`)."""
+    return ["ssh", *ssh_options(directory, info["slug"]), "-p", str(info["ssh_port"]), f"{GUEST_USER}@127.0.0.1",
+            "sudo", "-n", "bash", "-s"]
 
 
 def qmp(directory: Path, command: str) -> bool:
@@ -220,16 +238,32 @@ def mib(value: str) -> int | str:
     return int(value) // (1 << 20) if value.isdigit() else value
 
 
-def probe_board(port: int) -> dict:
-    """The board's cheapest read, through the forward: `GET /api/build`."""
+TICKET_PREFIX = re.compile(r"[A-Z][A-Z0-9]{0,15}")
+
+
+def board_prefix(port: int) -> str:
+    """The board's ticket prefix, from its diagnostics (small, unlike /api/board), for the host's readers that find
+    the board by this record (`board_identity.vm_board_address`); '' when it does not say one."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/diagnostics", timeout=10) as response:
+            body = json.loads(response.read(1 << 20) or b"{}")
+    except Exception:  # noqa: BLE001 - no prefix this time; the next probe asks again
+        return ""
+    prefix = body.get("ticket_prefix") if isinstance(body, dict) else None
+    return prefix if isinstance(prefix, str) and TICKET_PREFIX.fullmatch(prefix) else ""
+
+
+def probe_board(port: int, prefix: str = "") -> dict:
+    """The board's cheapest read, through the forward: `GET /api/build`; and its prefix, once, when it first answers."""
     checked = {"checked_at": time.time()}
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/build", timeout=5) as response:
             body = json.loads(response.read(65536) or b"{}")
-        return {**checked, "answers": True, "status": response.status,
+        return {**checked, "answers": True, "status": response.status, "ticket_prefix": prefix or board_prefix(port),
                 "build_id": str(body.get("build_id", ""))[:80] if isinstance(body, dict) else ""}
     except Exception as error:  # noqa: BLE001 - any failure is "does not answer", said in its own words
-        return {**checked, "answers": False, "error": f"{type(error).__name__}: {error}"[:200]}
+        return {**checked, "answers": False, "error": f"{type(error).__name__}: {error}"[:200],
+                **({"ticket_prefix": prefix} if prefix else {})}
 
 
 #: This process, the supervisor: the parent every child it starts must still have once it has asked to die with it.
@@ -263,11 +297,14 @@ class Supervisor:
                        "board": {}, "memory": {}, "cpu": {}, "limits": {}, "cgroup": {}}
         self.stop_signal = 0
         self.qemu: subprocess.Popen | None = None
-        self.forward: subprocess.Popen | None = None
         self.passt: subprocess.Popen | None = None
-        self.forward_started = 0.0
-        self.forward_next = 0.0
-        self.forward_failures = 0
+        #: {lane: {"process", "started", "next", "failures", "state"}}; the admin lane's state is the record's forward.
+        self.tunnels: dict[str, dict] = {}
+        self.listener = lanes.Listener(directory, self.info)
+        self.listen_next = 0.0
+        self.setup: subprocess.Popen | None = None
+        self.setup_next = 0.0
+        self.guest_ready = False
         self.last_cpu: tuple[float, float] | None = None
         self.next_probe = 0.0
 
@@ -333,39 +370,88 @@ class Supervisor:
         self.record.update(state="running", qemu_pid=self.qemu.pid, last_start=now)
         print(f"{time.ctime(now)} qemu {self.qemu.pid} started", flush=True)
 
+    def tend_tunnel(self, lane: str, argv: list[str], now: float) -> dict:
+        """Keep one lane's ssh running, restarting it with a growing pause while it keeps failing. Returns its state."""
+        tunnel = self.tunnels.setdefault(lane, {"process": None, "started": 0.0, "next": 0.0, "failures": 0,
+                                                "state": {"state": "waiting"}})
+        process = tunnel["process"]
+        if process is not None and process.poll() is None:
+            if tunnel["state"].get("state") != "up" and now - tunnel["started"] > 5:
+                tunnel["state"] = {"state": "up", "since": tunnel["started"]}
+            if now - tunnel["started"] > 60:
+                tunnel["failures"] = 0
+            return tunnel["state"]
+        if process is not None:
+            error = (process.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
+            tunnel["failures"] += 1
+            pause = min(FORWARD_BACKOFF_MAX, 2.0 ** tunnel["failures"])
+            tunnel["state"] = {"state": "retrying", "exit": process.returncode,
+                               "error": (error[-1] if error else "")[:200], "retry_in": pause}
+            tunnel["process"], tunnel["next"] = None, now + pause
+        if now < tunnel["next"]:
+            return tunnel["state"]
+        tunnel["process"] = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.PIPE, preexec_fn=die_with_supervisor)
+        tunnel["started"] = now
+        if tunnel["state"].get("state") != "retrying":
+            tunnel["state"] = {"state": "starting"}
+        return tunnel["state"]
+
+    def tend_setup(self, now: float) -> None:
+        """The guest's side of the lanes, once per run, as soon as the admin lane is up; retried while it fails."""
+        if self.guest_ready:
+            return
+        if self.setup is not None:
+            if self.setup.poll() is None:
+                return
+            said = (self.setup.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
+            self.guest_ready = self.setup.returncode == 0
+            self.record["lanes_setup"] = ({"ok": True, "at": now} if self.guest_ready else
+                                          {"ok": False, "exit": self.setup.returncode, "error": (said[-1] if said
+                                                                                                 else "")[:200]})
+            self.setup, self.setup_next = None, now + 30
+            return
+        if now < self.setup_next or self.tunnels.get(lanes.ADMIN, {}).get("state", {}).get("state") != "up":
+            return
+        try:
+            script = lanes.guest_setup_script(self.info, (self.directory / "key.pub").read_text())
+        except (OSError, lanes.LaneRefusal) as refusal:
+            self.record["lanes_setup"] = {"ok": False, "error": str(refusal)[:200]}
+            self.setup_next = now + 30
+            return
+        self.setup = subprocess.Popen(guest_setup_argv(self.directory, self.info), stdin=subprocess.PIPE,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=die_with_supervisor)
+        self.setup.stdin.write(script.encode())
+        self.setup.stdin.close()
+
     def tend_forward(self, now: float) -> None:
-        """Keep the board's forward running, restarting it with a growing pause while it keeps failing."""
-        if self.forward is not None and self.forward.poll() is None:
-            if self.record["forward"].get("state") != "up" and now - self.forward_started > 5:
-                self.record["forward"] = {"state": "up", "since": self.forward_started}
-            if now - self.forward_started > 60:
-                self.forward_failures = 0
-            return
-        if self.forward is not None:
-            error = (self.forward.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
-            self.forward_failures += 1
-            pause = min(FORWARD_BACKOFF_MAX, 2.0 ** self.forward_failures)
-            self.record["forward"] = {"state": "retrying", "exit": self.forward.returncode,
-                                      "error": (error[-1] if error else "")[:200], "retry_in": pause}
-            self.forward, self.forward_next = None, now + pause
-        if now < self.forward_next:
-            return
-        self.forward = subprocess.Popen(forward_argv(self.directory, self.info), stdin=subprocess.DEVNULL,
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                        preexec_fn=die_with_supervisor)
-        self.forward_started = now
-        if self.record["forward"].get("state") != "retrying":
-            self.record["forward"] = {"state": "starting"}
+        """The host's listener and every lane: the admin lane always, the others once the guest has taken them."""
+        if self.listener.server is None and now >= self.listen_next:
+            why = self.listener.bind()
+            self.listen_next = now + 5
+            self.record["listen"] = {"state": "up"} if not why else {"state": "retrying", "error": why[:200]}
+        self.record["forward"] = dict(self.tend_tunnel(lanes.ADMIN, forward_argv(self.directory, self.info), now))
+        self.tend_setup(now)
+        states = {lanes.ADMIN: self.record["forward"].get("state")}
+        for lane, account in lanes.lanes(self.info, GUEST_USER).items():
+            if lane != lanes.ADMIN and self.guest_ready:
+                states[lane] = self.tend_tunnel(lane, lane_argv(self.directory, self.info, lane, account), now)["state"]
+        self.record["forward"]["lanes"] = states
+        self.record["forward"]["carried"] = {**self.listener.counts, "fallbacks": self.listener.fallbacks}
 
     def stop_forward(self) -> None:
-        if self.forward is not None and self.forward.poll() is None:
-            self.forward.terminate()
-            try:
-                self.forward.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.forward.kill()
-                self.forward.wait()
-        self.forward = None
+        self.listener.close()
+        for process in [self.setup, *(tunnel["process"] for tunnel in self.tunnels.values())]:
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        self.tunnels, self.setup = {}, None
+        for lane in [lanes.ADMIN, lanes.ROOT, *(f"user-{a}" for a in lanes.user_lanes(self.info).values())]:
+            lanes.socket_path(self.directory, lane).unlink(missing_ok=True)
 
     def observe(self, now: float) -> None:
         pid = self.qemu.pid
@@ -386,7 +472,8 @@ class Supervisor:
                                  if name in ("Max locked memory", "Max realtime priority", "Max nice priority",
                                              "Max address space", "Max cpu time")}
         if now >= self.next_probe:
-            self.record["board"] = probe_board(int(self.info["board_port"]))
+            self.record["board"] = probe_board(int(self.info["board_port"]),
+                                               self.record.get("board", {}).get("ticket_prefix", ""))
             self.next_probe = now + BOARD_PROBE_EVERY
 
     def power_off(self) -> str:

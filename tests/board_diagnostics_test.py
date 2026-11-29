@@ -84,7 +84,7 @@ def publish(board: Board) -> None:
 
 
 ALLOWED_KEYS = {
-    "available", "project", "generated_at", "roles", "role", "active", "runtime", "target", "state", "pane", "up",
+    "available", "project", "ticket_prefix", "generated_at", "roles", "role", "active", "runtime", "target", "state", "pane", "up",
     "process_live", "seen_at", "registration", "registered_at", "generation", "matches_declaration", "model",
     "listener", "running", "pid", "process_started_at", "connected_at", "published_at", "seconds_since_published",
     "build_id", "last_delivery", "at", "kind", "deliveries", "pending", "reason", "count", "oldest_age_seconds",

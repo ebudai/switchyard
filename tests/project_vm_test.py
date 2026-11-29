@@ -87,7 +87,7 @@ while True:
 '''
 
 FAKE_SSH = r'''
-import http.server, json, os, signal, sys
+import http.server, json, os, signal, socketserver, sys
 argv = sys.argv[1:]
 log = os.environ["FAKE_LOG"]
 def ended(*_):  # a forward ended on purpose; one killed by the parent-death signal (SIGKILL) says nothing
@@ -104,17 +104,34 @@ if counter:
     if tries < int(os.environ.get("FAKE_SSH_FAILS", "0")):
         sys.stderr.write("ssh: connect to host 127.0.0.1 port 2222: Connection refused\n")
         sys.exit(255)
+if argv[-4:] == ["sudo", "-n", "bash", "-s"]:  # the guest's side of the lanes (SYRD-907)
+    with open(log, "a") as out:
+        out.write("guest-setup " + json.dumps(sys.stdin.read()) + "\n")
+    sys.exit(int(os.environ.get("FAKE_SETUP_EXIT", "0")))
+login = argv[-1]
+if login.split("@")[0] in os.environ.get("FAKE_LANE_FAILS", "").split(","):
+    sys.stderr.write(login + ": Permission denied (publickey).\n")
+    sys.exit(255)
 local = next(argv[i + 1] for i, w in enumerate(argv) if w == "-L")
-host, port = local.split(":")[:2]
+answers = {"/api/build": {"build_id": "fake-build"}, "/api/diagnostics": {"ticket_prefix": "VMP"},
+           "/api/whoami": {"login": login}}  # whoami: which lane carried the request, for the routing cases
 class Board(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = json.dumps({"build_id": "fake-build"}).encode() if self.path == "/api/build" else b"{}"
-        self.send_response(200 if self.path == "/api/build" else 404)
+        body = json.dumps(answers.get(self.path, {})).encode()
+        self.send_response(200 if self.path in answers else 404)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(body)
     def log_message(self, *_):
         pass
+if local.startswith("/"):  # a lane: the board, over the lane's unix socket
+    path = local.split(":")[0]
+    if os.path.exists(path):
+        os.unlink(path)
+    class Lane(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+    Lane(path, Board).serve_forever()
+host, port = local.split(":")[:2]
 http.server.HTTPServer((host, int(port)), Board).serve_forever()
 '''
 
@@ -187,7 +204,8 @@ class Rig:
     """A state dir with one VM as `create` leaves it, a status dir, and the stand-ins on PATH."""
 
     def __init__(self, tmp: Path, slug: str = "vmp", *, memlock_mib: int = MEMLOCK_MIB, wait: float = 2,
-                 routes: str = ROUTES, resolv: str = RESOLV, forward_ports: tuple = ()) -> None:
+                 routes: str = ROUTES, resolv: str = RESOLV, forward_ports: tuple = (),
+                 board_ui_users: list | None = None) -> None:
         self.tmp, self.slug = tmp, slug
         self.state, self.status_dir, self.bin = tmp / "s", tmp / "st", tmp / "bin"
         for path in (self.state, self.status_dir, self.bin):
@@ -198,8 +216,10 @@ class Rig:
         self.directory.mkdir(parents=True)
         self.info = {"slug": slug, "cpus": 2, "mem_mib": 2048, "disk_gib": 8, "memlock_mib": memlock_mib,
                      "board_port": free_port(), "ssh_port": free_port(), "image": "none", "created_at": 0,
-                     "forward_ports": [free_port() for _ in forward_ports]}
+                     "forward_ports": [free_port() for _ in forward_ports],
+                     "board_ui_users": board_ui_users or []}
         (self.directory / "vm.json").write_text(json.dumps(self.info))
+        (self.directory / "key.pub").write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTheLanesOnly vmp\n")
         (tmp / "route").write_text(routes)
         (tmp / "resolv.conf").write_text(resolv)
         for name, text in (("qemu-system-x86_64", FAKE_QEMU), ("ssh", FAKE_SSH), ("passt", FAKE_PASST)):
@@ -335,8 +355,9 @@ def test_qemu_runs_with_free_page_reporting_and_its_network_through_passt() -> N
     check("-enable-kvm" in argv and "-snapshot" not in argv and f"file={directory / 'disk.qcow2'},if=virtio,"
           "discard=unmap" in argv, "the VM's own disk, kept (no snapshot), on KVM")
     forward = supervisor.forward_argv(directory, info)
-    check(forward[forward.index("-L") + 1] == "127.0.0.1:21527:127.0.0.1:21527",
-          "the board is forwarded at the same port on both sides, host loopback to guest loopback (Host header)")
+    check(forward[forward.index("-L") + 1] == f"{directory / 'lane-admin.sock'}:127.0.0.1:21527"
+          and "StreamLocalBindMask=0177" in forward,
+          "the admin lane carries the board from a socket only the VM account may use to the guest's loopback port")
     for option in ("StrictHostKeyChecking=yes", f"UserKnownHostsFile={directory / 'known_hosts'}",
                    "HostKeyAlias=switchyard-project-vm-x", "ExitOnForwardFailure=yes", "BatchMode=yes",
                    "GlobalKnownHostsFile=/dev/null"):
@@ -438,7 +459,8 @@ def test_other_read_only_services_are_forwarded_like_the_board() -> None:
     info = {"slug": "x", "ssh_port": 40022, "board_port": 21527, "forward_ports": [9418, 8080]}
     forward = supervisor.forward_argv(directory, info)
     check([forward[i + 1] for i, w in enumerate(forward) if w == "-L"]
-          == ["127.0.0.1:21527:127.0.0.1:21527", "127.0.0.1:9418:127.0.0.1:9418", "127.0.0.1:8080:127.0.0.1:8080"]
+          == [f"{directory / 'lane-admin.sock'}:127.0.0.1:21527", "127.0.0.1:9418:127.0.0.1:9418",
+              "127.0.0.1:8080:127.0.0.1:8080"]
           and "-R" not in forward, "each from the host's 127.0.0.1 into the guest's loopback, never the other way")
 
 

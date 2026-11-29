@@ -2,7 +2,8 @@
 """The project VM runner (SYRD-905): make, start, stop and report a project's VM, with no root.
 
     switchyard-project-vm create SLUG [--cpus N] [--mem-mib MIB] [--disk-gib GIB] [--memlock-mib MIB]
-                                      [--board-port PORT] [--image QCOW2] [--start]
+                                      [--board-port PORT] [--image QCOW2] [--board-ui-user ACCOUNT] [--start]
+    switchyard-project-vm board-ui-user SLUG [ACCOUNT...]
     switchyard-project-vm start SLUG | stop SLUG
     switchyard-project-vm status [SLUG] [--json]
     switchyard-project-vm ssh SLUG [-- COMMAND...]
@@ -16,7 +17,8 @@ boot and stops it at shutdown. Nothing here needs root, and nothing else on the 
 
 Each VM is the user service `switchyard-project-vm-<slug>.service`, whose supervisor (`project_vm_supervisor.py`):
 - runs qemu with virtio-balloon free-page reporting, and the memlock, CPU and memory limits the VM records;
-- forwards the board's port to the host's 127.0.0.1 at the same number;
+- serves the board's port on the host's 127.0.0.1 at the same number, keeping who connected there: root (Tailscale
+  Serve) and the VM's board UI users reach the guest's board as themselves (`project_vm_lanes`, SYRD-907);
 - asks the guest to power off when the service stops, and stops qemu only if it does not;
 - writes the host-side status record any account reads with `status` (`project_vm_status.py`).
 
@@ -41,6 +43,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+import project_vm_lanes as lanes  # noqa: E402
 import project_vm_status as status  # noqa: E402
 import vm_placement  # noqa: E402
 import project_vm_supervisor as supervisor  # noqa: E402
@@ -302,17 +305,51 @@ def ports_in_use(root: Path) -> set[int]:
     return used
 
 
+def lane_sockets(directory: Path, users: list[dict]) -> list[Path]:
+    return [lanes.socket_path(directory, lane)
+            for lane in (lanes.ADMIN, lanes.ROOT, *(f"user-{entry['account']}" for entry in users))]
+
+
+def set_board_ui_users(root: Path, slug: str, accounts: list[str]) -> dict:
+    """Record who this VM's board takes as the User from the host (none clears it); the next start uses it."""
+    refuse_root()
+    directory = vm_dir(root, check_slug(slug))
+    try:
+        info = json.loads((directory / "vm.json").read_text())
+        users = lanes.board_ui_users(accounts)
+    except OSError:
+        raise RunnerError(f"{slug} has no project VM here ({directory})") from None
+    except lanes.LaneRefusal as refusal:
+        raise RunnerError(f"{slug}: {refusal}") from None
+    for socket_path in lane_sockets(directory, users):
+        if len(os.fsencode(str(socket_path))) > SOCKET_PATH_MAX:
+            raise RunnerError(f"{slug}: its lane socket would be {socket_path}, over {SOCKET_PATH_MAX} bytes")
+    info["board_ui_users"] = users
+    partial = directory / ".vm.json.new"
+    partial.write_text(json.dumps(info, indent=1) + "\n")
+    partial.replace(directory / "vm.json")
+    named = ", ".join(f"{u['account']} (uid {u['uid']})" for u in users) or "nobody"
+    print(f"switchyard-project-vm: {slug}'s board takes {named} as the User from the host, from its next start "
+          f"(`switchyard-project-vm stop {slug}` then `start {slug}`). In the VM, its board must name the same "
+          f"account: `switchyard new|upgrade {slug} --board-ui-user ACCOUNT=TAILNET_LOGIN`.")
+    return info
+
+
 def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, disk_gib: int,
            memlock_mib: int | None, board_port: int | None, image: str | None, start: bool,
-           forward_ports: list[int] = ()) -> dict:
+           forward_ports: list[int] = (), board_ui_users: list[str] = ()) -> dict:
     refuse_root()
     owned_status_dir(status_dir)
+    try:
+        users = lanes.board_ui_users(list(board_ui_users))
+    except lanes.LaneRefusal as refusal:
+        raise RunnerError(f"{slug}: {refusal}") from None
     if cpus < 1 or mem_mib < 1024 or disk_gib < 8:
         raise RunnerError("a project VM needs at least 1 CPU, 1024 MiB of memory and 8 GiB of disk")
     if not os.access(KVM_DEVICE, os.R_OK | os.W_OK):
         raise RunnerError(f"{KVM_DEVICE} is not usable by this account")
     directory = vm_dir(root, slug)
-    for socket_path in (directory / "qmp.sock", directory / "passt.sock"):
+    for socket_path in (directory / "qmp.sock", directory / "passt.sock", *lane_sockets(directory, users)):
         if len(os.fsencode(str(socket_path))) > SOCKET_PATH_MAX:
             raise RunnerError(f"{slug}: its socket would be {socket_path}, over {SOCKET_PATH_MAX} bytes")
     if directory.exists() or unit_path(root, slug).exists():
@@ -347,6 +384,7 @@ def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, 
         info = {"slug": slug, "cpus": cpus, "mem_mib": mem_mib, "disk_gib": disk_gib,
                 "memlock_mib": mem_mib + 1024 if memlock_mib is None else memlock_mib,
                 "board_port": port, "forward_ports": extra, "ssh_port": free_port(used | {port, *extra}),
+                "board_ui_users": users,
                 "image": str(backing),
                 "image_sha256": file_sha256(backing), "created_at": time.time()}
         (directory / "vm.json").write_text(json.dumps(info, indent=1) + "\n")
@@ -454,7 +492,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="another guest service to forward from the host's 127.0.0.1 at the same number, as the board "
                         "is (repeatable). Forward only read-only services, e.g. a git daemon without receive-pack: "
                         "every account on the host can reach it")
+    p.add_argument("--board-ui-user", action="append", default=[], metavar="ACCOUNT",
+                   help="a host account whose connections reach the VM's board as the User, as the same-named guest "
+                        "account: its desktop browser's confirmations (repeatable; the board in the VM must name it "
+                        "too, with --board-ui-user ACCOUNT=TAILNET_LOGIN)")
     p.add_argument("--start", action="store_true", help="start it now too")
+    p = sub.add_parser("board-ui-user", help="set the host accounts a VM's board takes as the User (none clears)")
+    p.add_argument("slug")
+    p.add_argument("accounts", nargs="*", metavar="ACCOUNT")
     for name, text in (("start", "start a project VM's service"),
                        ("stop", "stop it: the guest is asked to power off first")):
         sub.add_parser(name, help=text).add_argument("slug")
@@ -484,7 +529,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "create":
         create(root, status_dir, check_slug(args.slug), cpus=args.cpus, mem_mib=args.mem_mib,
                disk_gib=args.disk_gib, memlock_mib=args.memlock_mib, board_port=args.board_port, image=args.image,
-               start=args.start, forward_ports=args.forward_port)
+               start=args.start, forward_ports=args.forward_port, board_ui_users=args.board_ui_user)
+    elif args.command == "board-ui-user":
+        set_board_ui_users(root, args.slug, args.accounts)
     elif args.command == "start":
         start_vm(root, args.slug)
     elif args.command == "stop":

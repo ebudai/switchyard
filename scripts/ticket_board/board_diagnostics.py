@@ -56,4 +56,6 @@ def serve(app: Any, _query: Any = None) -> dict[str, Any]:
         row = conn.execute("SELECT ticket_board.board_diagnostics() AS diagnostics").fetchone()
     answer = _plain(row["diagnostics"] if isinstance(row, dict) else row[0])
     answer["release"] = {**release, "schema": answer.pop("schema", None)}
-    return {"available": True, "project": str(getattr(app, "project", "")), **answer}
+    # The prefix too, so a host that finds a project VM's board by its runner's record can name its tickets (SYRD-907).
+    return {"available": True, "project": str(getattr(app, "project", "")),
+            "ticket_prefix": str(getattr(app, "ticket_prefix", "")), **answer}

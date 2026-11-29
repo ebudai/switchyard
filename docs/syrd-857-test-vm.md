@@ -40,6 +40,79 @@ tests/vm_kit/vm_kit.py down review1
 long each has left. The first run downloads the Arch cloud image and checks it
 against the mirror's published SHA-256 (`fetch-image` does just that).
 
+## Prepared images for nested proofs (SYRD-927)
+
+A nested proof (a kit VM playing the host, a project VM inside it) spent
+about 30 minutes on setup before its first real step, every run. Most of it was
+the same each time: packages and the agent CLIs, in both VMs. The kit now
+builds those once and caches them as **prepared images**:
+
+```sh
+tests/vm_kit/vm_kit.py prepare outer        # print the current image's path, building it if needed
+tests/vm_kit/vm_kit.py prepare guest
+tests/vm_kit/vm_kit.py boot host1 --prepared outer
+tests/vm_kit/vm_kit.py images               # current or stale, size, when built, the CLIs in each
+tests/vm_kit/vm_kit.py remove-image --stale # or by name, or --all
+```
+
+- **What each one is:**
+  - `outer` is the Arch cloud image plus `./install`'s prerequisites,
+    `qemu-base`, `libisoburn`, `rsync`, `libcap` and `oniguruma`, and the agent
+    CLIs.
+  - `guest` is the image a project VM is created from
+    (`switchyard-project-vm create --image`). It holds the same prerequisites,
+    `rsync`, `libcap`, `oniguruma` and the CLIs, on an 8 GiB disk, so any
+    `--disk-gib` the runner takes fits.
+  - `check --prepared outer` and `boot --prepared KIND` start from them.
+- **The CLIs are this host's.** They are packed from the host's installed
+  files: what `pacman -Ql` lists for `claude-code`, `antigravity-cli` and
+  `openai-codex`, plus Hermes's own tree (`/opt/hermes` and its launcher).
+  - Only paths under `/usr` and `/opt` are packed, owned by root, so no home,
+    `/etc` or `/var` file can be.
+  - A CLI the host lacks is left out, and `prepare` says so.
+- **Keyed by their inputs.** The key is a hash of everything the image is made
+  from:
+  - the base image's SHA-256;
+  - the package list;
+  - each CLI's version (its pacman version, or a hash of Hermes's tree);
+  - the recipe itself.
+
+  A changed input gives a new key. A run never uses a stale image: `boot
+  --prepared` builds the current one first. One build runs at a time per
+  kind, and a second run waits for it.
+- **Per run, nothing else changes.** The release is still installed from the
+  commit under test, and the tenant is still made fresh. On a prepared image,
+  `install` skips the package sync (`pacman -S --needed`, not `-Syu`), because
+  its packages are already in, as of the day it was built.
+- **Where they live.** They are kept in the kit's cache,
+  `$XDG_CACHE_HOME/switchyard-test-vm/images/prepared`, whatever `--state-dir`
+  a run uses, and never in the repository.
+
+**How an image is built.**
+1. A VM boots from the verified base image. The packages are installed, with
+   their downloads kept in tmpfs, and the CLIs' tar is unpacked from tmpfs.
+2. As root, the build removes what made it that VM:
+   - the kit's marker, the ssh host keys and cloud-init's state, logs and
+     machine id;
+   - the journal and the package cache;
+   - the `operator` account.
+3. It trims the free space (the kit's disks pass trims through) and powers
+   itself off. Only a disk from a VM that powered itself off is kept. It is
+   flattened into one compressed qcow2.
+
+**How it is checked before it is kept.**
+1. The image boots with a fresh seed. It must carry its key in
+   `/etc/switchyard-test-vm-prepared`, have every package, and every CLI must
+   answer `--version`.
+2. Every file on its disk (each name, link target and content) and its whole
+   raw disk (what deleted files left) are searched for:
+   - every token in this account's credential files (Claude, Codex,
+     Antigravity, Hermes, gh, git, netrc) and ssh private keys;
+   - the home directory of every account on the host;
+   - the build VM's own keys.
+3. Any hit refuses the image, naming only what kind of thing it found and
+   where, never the thing.
+
 ## Every VM is bounded
 
 - **A supervisor owns each VM.** `boot` starts it in a session of its own, and
@@ -210,5 +283,28 @@ the release layout. The VM is the check of the whole install.
     ignores the power button) ends the VM within the wrapper's five seconds,
     leaving nothing; `down` still ends cleanly when the directory goes just
     before it marks its request.
+- **`tests/vm_kit_prepared_test.py`** (no KVM, runs in the sweep sandbox):
+  - an image's key changes with each input (the base image, a package, a
+    CLI's version, Hermes's tree, a missing CLI, the recipe, the kind) and
+    not with the packages' order;
+  - only package files under `/usr` and `/opt` are packed, owned by root, with
+    nothing listed beside them, and `/etc`, `/home`, `/root`, `/var`, `..` and
+    relative paths are refused by name;
+  - a changed input builds the current image and never uses the stale one,
+    as does an image without its record. `--rebuild` builds again, and three
+    runs asking at once build it once. `images` and `remove-image --stale`
+    leave exactly the current image;
+  - the build keeps only the disk of a VM that powered itself off after its
+    clean-up. A failed recipe, a VM that did not power off and an image the
+    check refused leave nothing, and the build VM is always taken down;
+  - the search finds a token in a file, one across two reads, a home in a file
+    name and a token in the raw disk past its holes. It says labels, never
+    values. Another key of the same type (the image's own next host key)
+    matches nothing;
+  - the check refuses an image with the build VM's key in a file, a host home
+    in its raw disk, another key's stamp, a CLI that doesn't answer or a cut
+    file stream, and always takes its VM down;
+  - `install` on a prepared image runs `pacman -S --needed` with no sync, and
+    `boot --prepared` makes its overlay on the current image.
 - **`tests/vm_kit_test.py`** (`sweep_requirements`: KVM and the network): the
   whole `check` on the tree's HEAD in a real VM, and nothing left behind.

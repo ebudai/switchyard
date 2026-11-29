@@ -2,7 +2,10 @@
 """A disposable KVM VM for reviewing a candidate release the way production runs it (SYRD-857).
 
     tests/vm_kit/vm_kit.py fetch-image
-    tests/vm_kit/vm_kit.py boot NAME [--lifetime SECONDS] [--cpus N] [--mem MB] [--image PATH]
+    tests/vm_kit/vm_kit.py prepare outer|guest [--rebuild]
+    tests/vm_kit/vm_kit.py images
+    tests/vm_kit/vm_kit.py remove-image NAME... | --stale | --all
+    tests/vm_kit/vm_kit.py boot NAME [--lifetime SECONDS] [--cpus N] [--mem MB] [--image PATH | --prepared KIND]
     tests/vm_kit/vm_kit.py install NAME [--repo DIR] [--commit REV]
     tests/vm_kit/vm_kit.py tenant NAME SLUG
     tests/vm_kit/vm_kit.py run NAME [--role SLUG/ROLE | --as USER | --root] [--timeout SECONDS] -- COMMAND...
@@ -11,6 +14,7 @@
     tests/vm_kit/vm_kit.py down NAME
     tests/vm_kit/vm_kit.py list
     tests/vm_kit/vm_kit.py check [--repo DIR] [--commit REV] [--keep-logs DEST] [--slug SLUG] [--lifetime SECONDS]
+                                 [--prepared KIND]
 
 Everything runs as the invoking account, never root, and nothing on the host is changed but the kit's own directory
 (`$XDG_CACHE_HOME/switchyard-test-vm`, or `--state-dir`). Inside the VM the kit is root, so `./install` and
@@ -27,6 +31,11 @@ the guest host key the kit made and seeded, pinned in the VM's own known_hosts.
 to run unless the machine carries the marker only this kit's first-boot seed writes, so a stand-in copied anywhere
 else does nothing. `switchyard new` is unchanged. `run --role` types the command into that role's live pane
 (role_run.py), because the board takes a role's writes only from its pane. See docs/syrd-857-test-vm.md.
+
+**Prepared images skip what doesn't depend on the commit** (SYRD-927, prepared.py): `boot --prepared outer` starts
+from the base image plus the packages and the host's agent CLIs, built once and cached under a key of its inputs, and
+rebuilt when any of them changes. `guest` is the same for a project VM (`switchyard-project-vm create --image`). The
+release is still installed from the commit and the tenant still made fresh on every run.
 """
 
 from __future__ import annotations
@@ -45,6 +54,8 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+
+import prepared  # tests/vm_kit/prepared.py, beside this file (SYRD-927); it imports nothing of the kit
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -232,14 +243,16 @@ def seed_iso(directory: Path, name: str, public_key: str) -> Path:
 def qemu_argv(directory: Path, info: dict) -> list[str]:
     return ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", str(info["cpus"]), "-m", str(info["mem"]),
             "-name", f"switchyard-test-vm-{info['name']}",
-            "-drive", f"file={directory / 'overlay.qcow2'},if=virtio",
+            # discard: a trim in the guest frees the overlay's blocks, so a prepared image keeps no deleted file
+            "-drive", f"file={directory / 'overlay.qcow2'},if=virtio,discard=unmap",
             "-drive", f"file={directory / 'seed.iso'},media=cdrom,readonly=on",
             "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{info['port']}-:22", "-device", "virtio-net-pci,netdev=n0",
             "-display", "none", "-serial", f"file:{directory / 'serial.log'}",
             "-qmp", f"unix:{directory / 'qmp.sock'},server=on,wait=off"]
 
 
-def boot(root: Path, name: str, *, image: str | None, cpus: int, mem: int, lifetime: int, wait: int = 300) -> dict:
+def boot(root: Path, name: str, *, image: str | None, cpus: int, mem: int, lifetime: int, wait: int = 300,
+         prepared_kind: str | None = None, disk_gib: int = 20) -> dict:
     if lifetime <= 0:
         raise KitError("a VM needs a lifetime: every VM is bounded")
     if os.geteuid() == 0:
@@ -254,7 +267,8 @@ def boot(root: Path, name: str, *, image: str | None, cpus: int, mem: int, lifet
     taken = NameTaken(f"{name} already exists at {directory}: `down {name}` first, or pick another name")
     if directory.exists():
         raise taken
-    backing = base_image(root, image)
+    # A prepared image is the current one for its kind, built first if there is none (SYRD-927).
+    backing = prepared_image(prepared_kind) if prepared_kind else base_image(root, image)
     directory.parent.mkdir(parents=True, exist_ok=True)
     try:
         directory.mkdir()  # atomically ours, or someone else's
@@ -269,7 +283,7 @@ def boot(root: Path, name: str, *, image: str | None, cpus: int, mem: int, lifet
         pin_host_key(directory, name)
         seed_iso(directory, name, (directory / "key.pub").read_text().strip())
         tool(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(backing),
-              str(directory / "overlay.qcow2"), "20G"], f"{name}: making its overlay on {backing}")
+              str(directory / "overlay.qcow2"), f"{disk_gib}G"], f"{name}: making its overlay on {backing}")
         info = {"name": name, "port": free_port(), "cpus": cpus, "mem": mem, "image": str(backing),
                 "lifetime": lifetime, "deadline": time.time() + lifetime, "booted_at": time.time()}
         (directory / "vm.json").write_text(json.dumps(info, indent=1) + "\n")
@@ -447,6 +461,174 @@ def live(root: Path, name: str) -> tuple[Path, dict]:
     return directory, info
 
 
+# --- prepared images (SYRD-927) ----------------------------------------------------------------------------------
+
+
+def cache_root() -> Path:
+    """Prepared images live in the kit's cache whatever --state-dir a run uses, so a short state dir still has them."""
+    return state_root(None)
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as image:
+        while chunk := image.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def prepared_inputs(kind: str, cache: Path) -> tuple[dict, list[dict], Path]:
+    """What the current image of `kind` is made from (its key's inputs), the CLIs as this host has them, the base."""
+    if kind not in prepared.KINDS:
+        raise KitError(f"a prepared image is one of {', '.join(prepared.KINDS)}: {kind!r}")
+    base = base_image(cache, None)
+    sources = prepared.cli_sources()
+    return prepared.inputs(kind, base_sha256=file_sha256(base), base=PACKAGES, sources=sources), sources, base
+
+
+def prepared_image(kind: str, *, rebuild: bool = False) -> Path:
+    """The current prepared image of `kind`: the cached one when none of its inputs changed, otherwise built now. An
+    image made from other inputs is never used: a run on a stale key builds the current one."""
+    cache = cache_root()
+    made_from, sources, base = prepared_inputs(kind, cache)
+    with prepared.building(cache, kind):
+        found = None if rebuild else prepared.ready(cache, made_from)
+        if found is not None:
+            say(f"prepared {kind} image: {found.name} (its inputs are unchanged)")
+            return found
+        return build_prepared(cache, made_from, sources, base)
+
+
+PUBLIC = ", public"  # the label's end for a public key: searched for in files, not in the raw disk
+
+
+def seed_needles(directory: Path) -> dict[str, bytes]:
+    """The build VM's own keys, which nothing of the finished image may keep."""
+    found = {}
+    for label, name in (("the build VM's ssh host key", HOST_KEY), ("the build VM's login key", "key")):
+        for number, token in enumerate(prepared.TOKEN.findall((directory / name).read_bytes())):
+            found[f"{label} ({number})"] = token  # the private key's encoded body, line by line
+        found[f"{label}{PUBLIC}"] = (directory / f"{name}.pub").read_text().split()[1].encode()  # not its comment
+    return prepared.drop_format(found)
+
+
+def build_prepared(cache: Path, made_from: dict, sources: list[dict], base: Path) -> Path:
+    """Boot the base image, install the packages and the CLIs, clean out what made it that VM and let it power itself
+    off. Its disk is flattened into the image, which is then booted afresh and checked (check_prepared) before it is
+    kept. Only a VM that powered itself off gives its disk; either VM is always taken down."""
+    kind, target = made_from["kind"], prepared.image_path(cache, made_from)
+    part, overlay = target.with_name(target.name + ".part"), target.with_name(target.name + ".overlay")
+    for leftover in (target.with_suffix(".json"), target, part, overlay):
+        leftover.unlink(missing_ok=True)
+    missing = [f"{s['cli']} ({s['missing']})" for s in sources if "missing" in s]
+    say(f"building the prepared {kind} image {target.name}" + (f"; not on this host, so not in it: "
+                                                              f"{', '.join(missing)}" if missing else ""))
+    started, name = time.monotonic(), f"prepare-{kind}-{os.getpid()}"
+    try:
+        boot(cache, name, image=str(base), cpus=4, mem=8192, lifetime=7200, disk_gib=prepared.DISK_GIB[kind])
+        try:
+            directory, info = live(cache, name)
+            seeded = seed_needles(directory)
+            with tempfile.TemporaryDirectory(dir=directory) as scratch:
+                push(directory, info, [prepared.pack(sources, Path(scratch) / "clis.tar.zst")], "/tmp/")
+            commands = [s["cli"] for s in sources if "files" in s]
+            done = remote_script(directory, info, prepared.recipe_script(kind, PACKAGES, commands) +
+                                 f"printf %s {shlex.quote(prepared.stamp_text(made_from))} | sudo tee {prepared.STAMP} "
+                                 f">/dev/null\nsudo chmod 0644 {prepared.STAMP}\n",
+                                 timeout=3600, check=False, capture=True)
+            sys.stdout.write(done.stdout)
+            if done.returncode != 0:
+                raise KitError(f"{name}: preparing the {kind} image failed ({done.returncode})\n{done.stderr[-1500:]}")
+            os.link(directory / "overlay.qcow2", overlay)  # the supervisor unlinks its name; this one stays ours
+            remote_script(directory, info, f"sudo bash -s <<'FINAL'\n{prepared.FINALIZE}FINAL\n", timeout=300,
+                          check=False, capture=True)  # ends with its own poweroff, so the session's status says nothing
+            deadline = time.monotonic() + 300
+            while pid_runs(info["supervisor"], str(directory)) and time.monotonic() < deadline:
+                time.sleep(1)
+            try:
+                ended = json.loads((directory / "ended.json").read_text())
+            except (OSError, ValueError):
+                ended = {}
+            if ended.get("reason") != "the guest powered off":
+                raise KitError(f"{name}: the build VM did not power itself off ({ended.get('reason') or 'still up'}); "
+                               "its disk is not kept")
+        finally:
+            down(cache, name)
+        tool(["qemu-img", "convert", "-q", "-c", "-O", "qcow2", str(overlay), str(part)],
+             f"flattening the {kind} image")
+        overlay.unlink()
+        checked = check_prepared(cache, made_from, part, seeded)
+        record = {**made_from, "key": prepared.key_of(made_from), "built_at": time.time(),
+                  "build_seconds": round(time.monotonic() - started), "checked": checked}
+        part.rename(target)
+        target.with_suffix(".json").write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")  # last: ready
+    finally:
+        part.unlink(missing_ok=True)
+        overlay.unlink(missing_ok=True)
+    say(f"prepared {kind} image: {target.name} ({target.stat().st_size / 2**30:.1f} GiB, built in "
+        f"{record['build_seconds']}s, checked: {checked['members']} files searched, nothing of the host found)")
+    return target
+
+
+def guest_tar(directory: Path, info: dict) -> subprocess.Popen:
+    """Everything on the guest's disk as a tar stream, through its own filesystem (so every subvolume is in it);
+    what is not on the disk (proc, sys, dev, run, tmp) is not."""
+    return subprocess.Popen([*ssh_base(directory, info), "sudo tar -cf - --numeric-owner --exclude=./proc "
+                             "--exclude=./sys --exclude=./dev --exclude=./run --exclude=./tmp -C / ."],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def check_prepared(cache: Path, made_from: dict, image: Path, seeded: dict[str, bytes]) -> dict:
+    """Boot the new image with a fresh seed: it must come up, carry its stamp, its packages and every packed CLI
+    answering --version. Then every file on it (names and contents) and its raw disk (what deleted files left) are
+    searched for this account's credentials, every host home and the build VM's keys. Any hit refuses the image;
+    only labels are said, never what was found."""
+    kind, name = made_from["kind"], f"verify-{made_from['kind']}-{os.getpid()}"
+    needles = prepared.host_needles(extra=seeded)
+    commands = [cli for cli, version in made_from["clis"].items() if not version.startswith("missing")]
+    boot(cache, name, image=str(image), cpus=2, mem=4096, lifetime=3600, disk_gib=prepared.DISK_GIB[kind])
+    try:
+        directory, info = live(cache, name)
+        stamp = ssh(directory, info, ["cat", prepared.STAMP], timeout=60, check=False, capture=True).stdout
+        try:
+            stamped = json.loads(stamp).get("key")
+        except ValueError:
+            stamped = None
+        if stamped != prepared.key_of(made_from):
+            raise KitError(f"{name}: the image's {prepared.STAMP} says {stamp[:200]!r}, not key "
+                           f"{prepared.key_of(made_from)}")
+        ssh(directory, info, ["pacman", "-Q", *made_from["packages"]], timeout=60, capture=True)
+        answers = {}
+        for cli in commands:
+            said = ssh(directory, info, ["sh", "-c", f"{cli} --version </dev/null 2>&1 | grep -v -i warning | head -1"],
+                       timeout=120, check=False, capture=True).stdout.strip()
+            answers[cli] = said
+            if not said or "not found" in said:
+                raise KitError(f"{name}: {cli} --version answered {said!r} in the prepared {kind} image")
+        stream = guest_tar(directory, info)
+        members, hits = prepared.scan_tar(stream.stdout, needles)
+        stream.stdout.close()
+        tar_errors = stream.stderr.read().decode(errors="replace")
+        if stream.wait() not in (0, 1) or members < 1000:  # 1: a file changed as it was read (a log), not an error
+            raise KitError(f"{name}: reading the image's files failed ({stream.returncode}, {members} files): "
+                           f"{tar_errors[-800:]}")
+    finally:
+        down(cache, name)
+    raw = image.with_name(image.name + ".raw")
+    try:
+        tool(["qemu-img", "convert", "-q", "-O", "raw", str(image), str(raw)], f"reading the {kind} image's raw disk")
+        # A public key is no secret: in a file it means the clean-up missed something, but in a freed block of the
+        # raw disk it is only what a deleted file left (the build VM's authorized_keys). Everything else, the
+        # private keys' material included, is searched for there too.
+        raw_hits = prepared.scan_raw(raw, [(label, value) for label, value in needles if not label.endswith(PUBLIC)])
+    finally:
+        raw.unlink(missing_ok=True)
+    if hits or raw_hits:
+        raise KitError(f"the prepared {kind} image has what it must never have, so it is not kept: "
+                       + "; ".join((hits + raw_hits)[:40]))
+    return {"members": members, "needles": len(needles), "clis": answers, "at": time.time()}
+
+
 # --- install, tenant ---------------------------------------------------------------------------------------------
 
 
@@ -472,7 +654,11 @@ def install_script(sha: str, standins: list[str]) -> str:
     question it asks answered yes, and ./install's own exit status."""
     standins_words = " ".join(shlex.quote(name) for name in standins)
     return f"""set -euo pipefail
-sudo pacman -Syu --noconfirm --needed {' '.join(PACKAGES)} >~/pacman.log 2>&1
+if [ -e {prepared.STAMP} ]; then  # a prepared image (SYRD-927): its packages are in, as of the day it was built
+  sudo pacman -S --noconfirm --needed {' '.join(PACKAGES)} >~/pacman.log 2>&1
+else
+  sudo pacman -Syu --noconfirm --needed {' '.join(PACKAGES)} >~/pacman.log 2>&1
+fi
 for cli in {standins_words}; do sudo install -m 0755 ~/"$cli" /usr/local/bin/"$cli"; done
 rm -rf ~/switchyard && git init -q ~/switchyard && cd ~/switchyard
 git index-pack --stdin <~/release.pack >/dev/null
@@ -736,7 +922,7 @@ def delivery_probe(directory: Path, info: dict, slug: str, *, wait: float = 180)
 
 
 def check(root: Path, *, repo: Path, commit: str, name: str, slug: str, image: str | None, keep_logs: Path | None,
-          lifetime: int) -> int:
+          lifetime: int, prepared_kind: str | None = None) -> int:
     """Boot, install the commit, create a tenant, then prove: an active declared workflow, `research-stage enable
     --dry-run` from the Director's pane, a notification the listener really delivered, and (SYRD-895) a Director pane
     with no real-time priority and no negative nice though the user who launched it had both. It always ends with
@@ -744,7 +930,7 @@ def check(root: Path, *, repo: Path, commit: str, name: str, slug: str, image: s
     same name that was there before it."""
     directory = vm_dir(root, name)
     try:
-        boot(root, name, image=image, cpus=4, mem=8192, lifetime=lifetime)
+        boot(root, name, image=image, cpus=4, mem=8192, lifetime=lifetime, prepared_kind=prepared_kind)
     except NameTaken:
         raise  # not ours: left exactly as it was
     except BaseException:
@@ -816,9 +1002,22 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--commit", default="HEAD", help="the commit to install: any revision --repo resolves")
 
     command("fetch-image", "download and verify the Arch cloud image once")
+    p = command("prepare", "build the current prepared image of a kind, unless it is already cached; print its path")
+    p.add_argument("kind", choices=prepared.KINDS, help="outer: a kit VM playing a nested proof's host; guest: the "
+                   "project VM inside it")
+    p.add_argument("--rebuild", action="store_true", help="build it again even if the current one is cached")
+    command("images", "the cached prepared images: current or stale, size, when built, the CLIs in each")
+    p = command("remove-image", "remove cached prepared images")
+    p.add_argument("names", nargs="*", metavar="NAME", help="an image as `images` names it")
+    p.add_argument("--stale", action="store_true", help="every image that is not its kind's current one, and any "
+                   "build that never finished")
+    p.add_argument("--all", action="store_true", help="every prepared image")
     p = command("boot", "boot a fresh VM from the image")
     p.add_argument("name", help="the VM's name: 1-32 of a-z, 0-9 and '-'")
-    p.add_argument("--image", help="a qcow2 base image to use instead of the verified cached one")
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--image", help="a qcow2 base image to use instead of the verified cached one")
+    source.add_argument("--prepared", choices=prepared.KINDS, help="boot the current prepared image of this kind, "
+                        "building it first when there is none")
     p.add_argument("--cpus", type=int, default=4, help="virtual CPUs")
     p.add_argument("--mem", type=int, default=8192, help="memory, in MB")
     p.add_argument("--lifetime", type=int, default=DEFAULT_LIFETIME, help="seconds before it powers off regardless")
@@ -852,7 +1051,9 @@ def main(argv: list[str] | None = None) -> int:
     commit_options(p)
     p.add_argument("--name", help="the VM's name (default review-<pid>)")
     p.add_argument("--slug", default="vmt", help="the test tenant's slug")
-    p.add_argument("--image", help="a qcow2 base image to use instead of the verified cached one")
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--image", help="a qcow2 base image to use instead of the verified cached one")
+    source.add_argument("--prepared", choices=prepared.KINDS, help="boot the current prepared image of this kind")
     p.add_argument("--keep-logs", type=Path, help="copy the VM's logs into this directory before powering off")
     p.add_argument("--lifetime", type=int, default=DEFAULT_LIFETIME, help="seconds before it powers off regardless")
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -868,8 +1069,21 @@ def main(argv: list[str] | None = None) -> int:
     root = state_root(args.state_dir)
     if args.command == "fetch-image":
         fetch_image(root)
+    elif args.command == "prepare":
+        print(prepared_image(args.kind, rebuild=args.rebuild))
+    elif args.command in ("images", "remove-image"):
+        cache = cache_root()
+        current = {kind: prepared.key_of(prepared_inputs(kind, cache)[0]) for kind in prepared.KINDS}
+        if args.command == "images":
+            print("\n".join(prepared.describe(cache, current)) or "vm_kit: no prepared images")
+        elif not (args.names or args.stale or args.all):
+            raise KitError("remove-image: name the images, or say --stale or --all")
+        else:
+            for removed in prepared.remove(cache, args.names, stale=args.stale, every=args.all, current=current):
+                say(f"removed {removed}")
     elif args.command == "boot":
-        boot(root, args.name, image=args.image, cpus=args.cpus, mem=args.mem, lifetime=args.lifetime)
+        boot(root, args.name, image=args.image, cpus=args.cpus, mem=args.mem, lifetime=args.lifetime,
+             prepared_kind=args.prepared)
     elif args.command == "install":
         install(root, args.name, repo=args.repo.resolve(), commit=args.commit)
     elif args.command == "tenant":
@@ -904,7 +1118,7 @@ def main(argv: list[str] | None = None) -> int:
         return check(root, repo=args.repo.resolve(), commit=args.commit, name=args.name or f"review-{os.getpid()}",
                      slug=args.slug,
                      image=args.image, keep_logs=args.keep_logs.resolve() if args.keep_logs else None,
-                     lifetime=args.lifetime)
+                     lifetime=args.lifetime, prepared_kind=args.prepared)
     return 0
 
 

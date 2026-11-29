@@ -43,7 +43,17 @@ def declared_workflow_add_role_refusal(config: Any, *, config_path: Path, role_n
         f"switchyard: {project} runs a declared workflow: its roles are the active roles of its workflow document, "
         f"so add-role adds none to it. Nothing was changed.",
     ]
-    if pool is not None:
+    from scripts import ephemeral_benches
+
+    bench = ephemeral_benches.bench_record(config_path)
+    if bench is not None:  # SYRD-915: its pools are the benches, resized together, never by hand
+        lines += [
+            f"{project} runs ephemeral benches ({bench.get('concurrency')} implementer(s) and as many auditors): to "
+            "add workers, raise the concurrency, which grows both benches together and keeps its record; review the "
+            "dry run first:",
+            *ephemeral_benches.resize_hint(project),
+        ]
+    elif pool is not None:
         lines += [
             f"To add a worker to its {pool.name} pool ({pool.size} declared): raise worker_pool.size in {config_path}, "
             "then review and apply the declaration. The new worker takes the pool's next number and the stages and "

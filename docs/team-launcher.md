@@ -1976,6 +1976,37 @@ the [plan guide](onboarding/switchyard-plan-guide.md) and `switchyard plan-gate
 --help`; [SYRD-843](syrd-843-plan-gate.md) is historical design and rollout
 evidence.
 
+**Ephemeral benches are a choice here too, off by default (SYRD-915).** After the
+plan gate, `new` asks `Ephemeral benches (optional)`: off, or ephemeral with a
+concurrency N. N is offered as 1, 2, 3, 4, 6 or 8, and `--ephemeral
+--concurrency N` takes any number from 1 to 64. `--ephemeral` alone means N=1.
+`--concurrency` is refused without `--ephemeral`. On, the project runs N
+interchangeable implementers (`impl-1` .. `impl-N`) and N auditors (`auditor-1`
+.. `auditor-N`) instead of its persistent ones:
+- each ticket is worked in a cleared session;
+- the workers have no panes until somebody attaches one;
+- any free implementer claims the next ticket the Director admits, so nobody
+  picks an implementer;
+- the auditors share the audit stage.
+
+The Director, Router, Librarian and Researcher are unchanged. The benches replace
+the implementers that own only the implementation stage and the reviewers that
+own only the audit stage. In a new project that is `main`, `ops` and so on, and
+both `audit` and `inspector`, which also reviews at the audit stage. A role that
+owns another stage as well keeps it. The role plan still names an implementer
+and `audit`: they are the benches' templates, and are left inactive. With
+benches on, the role plan must include `audit`, the auditor bench's template.
+It is recorded as `project.benches = {"ephemeral": true, "concurrency": N}`; no
+field, or `{"ephemeral": false}`, means off. With `--from`, the artifact's record is the choice, and the flags are
+refused. The project starts with a declared workflow carrying both benches and
+pull scheduling, composed last, after every other optional stage, by the same
+`ephemeral_benches.enable` that `switchyard ephemeral <project> enable` uses. The
+launcher config records the concurrency and what switching back would restore
+(`ephemeral`), and the implementer bench as its `worker_pool`. `switchyard
+upgrade` never turns it on. The current procedure is the
+[Director guide](onboarding/switchyard-director-guide.md#ephemeral-benches-n-interchangeable-implementers-and-auditors)
+and `switchyard ephemeral --help`.
+
 `add-role` and `set-vcs-close-role`, below, edit a workflow kept as table rows:
 a project made before `switchyard new` declared a workflow for every project
 ([SYRD-860](syrd-860-declared-by-default.md)). On a project that declares its

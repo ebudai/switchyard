@@ -331,6 +331,12 @@ def load_project_design_artifact(path: Path, *, expected_project: str | None = N
     plan = plan_onboarding.artifact_plan(  # SYRD-843
         project_raw.get("plan"), path=artifact_path,
         owners=[*(["designer"] if include_designer_raw else []), *implementer_roles])
+    from scripts import benches_onboarding
+
+    benches = benches_onboarding.artifact_benches(project_raw.get("benches"), path=artifact_path)  # SYRD-915
+    if benches and not audit_roles:
+        raise SystemExit(f"{artifact_path} field 'project.benches' needs an auditor: the auditor bench is modelled on "
+                         "the project's audit role")
     push_policy = launcher._artifact_string(project_raw, "push_policy", path=artifact_path, default="director-main-only")
     gates = launcher._artifact_bool_mapping(project_raw.get("gates"), path=artifact_path, field="project.gates", defaults=launcher.PROJECT_DESIGN_DEFAULT_GATES)
     capability_grants = launcher._artifact_capability_grants(project_raw.get("capability_grants"), path=artifact_path)
@@ -363,5 +369,6 @@ def load_project_design_artifact(path: Path, *, expected_project: str | None = N
         documentation=documentation,
         research=research,
         plan=plan,
+        **({"benches": benches} if benches else {}),
         **({"local_qwen_roles": local_qwen_roles} if local_qwen_roles else {}),
     )

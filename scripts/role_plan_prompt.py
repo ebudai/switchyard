@@ -144,6 +144,8 @@ def _prompt_switchyard_role_plan(
     owner_home: Path | None = None,
     input_func: Callable[[str], str] = input,
     print_func: Callable[[str], None] = print,
+    #: SYRD-915: False when `--ephemeral [--concurrency N]` already chose the benches.
+    ask_benches: bool = True,
 ) -> tuple[RoleSelection, ...]:
     """Every role of a new project, chosen rather than typed."""
     from scripts import team_launcher as launcher
@@ -244,6 +246,12 @@ def _prompt_switchyard_role_plan(
                                        input_func=input_func, print_func=print_func)
     if gate is not None:
         plan.append(gate)
+    from scripts import benches_onboarding
+
+    # SYRD-915: not asked when `--ephemeral [--concurrency N]` already chose.
+    benches = benches_onboarding.prompt_selection(input_func=input_func, print_func=print_func) if ask_benches else None
+    if benches is not None:
+        plan.append(benches)
     return tuple(plan)
 
 

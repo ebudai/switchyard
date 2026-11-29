@@ -50,6 +50,8 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         return 0
     if argv[0].casefold() == "new":
         args = launcher._build_switchyard_new_parser().parse_args(argv[1:])
+        from scripts import benches_onboarding  # SYRD-915: --ephemeral [--concurrency N]
+
         return launcher.switchyard_new_command(
             slug=args.slug,
             agent_name=args.agent_name,
@@ -78,6 +80,7 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             upstream_report_token_file=args.upstream_report_token_file,
             upstream_report_board=args.upstream_report_board,
             no_upstream_report=args.no_upstream_report,
+            benches=benches_onboarding.from_flags(args.ephemeral, args.concurrency),
         )
     if argv[0].casefold() == "agy-credential":
         parser = argparse.ArgumentParser(prog="switchyard agy-credential")
@@ -308,6 +311,10 @@ def switchyard_main(argv: list[str] | None = None) -> int:
     if argv[0].casefold() == "release-status":
         args = launcher._build_switchyard_release_status_parser().parse_args(argv[1:])
         return launcher.switchyard_release_status_command(args.project, close=args.close)
+    if argv[0].casefold() == "ephemeral":  # SYRD-915: unprivileged, from the Director's pane, as worker-pool is
+        from scripts import ephemeral_command
+
+        return ephemeral_command.main(argv[1:])
     if argv[0].casefold() == "worker-pool":
         args = launcher._build_switchyard_worker_pool_parser().parse_args(argv[1:])
         if launcher.WORKER_POOL_ACTIONS[args.action] and not args.member.strip():

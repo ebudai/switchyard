@@ -49,6 +49,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Install, qualify or stop the host's local model service, or see what holds the GPU | [Local model service](local-model-service.md) | `switchyard local-model --help`; `switchyard local-model status` |
 | Run or add tests | [Testing](testing.md) and [contributing](../CONTRIBUTING.md) | the repository's current test entry points |
 | See how another tenant's board is doing: roles, listener, stalled deliveries | [Director guide: `/api/diagnostics`](onboarding/switchyard-director-guide.md#seeing-how-another-tenant-is-doing-apidiagnostics), then [SYRD-904 diagnostics](syrd-904-board-diagnostics.md) | `curl http://127.0.0.1:<port>/api/diagnostics` |
+| Run a project on ephemeral benches (N interchangeable implementers and auditors), resize them, or switch back | [Director guide: ephemeral benches](onboarding/switchyard-director-guide.md#ephemeral-benches-n-interchangeable-implementers-and-auditors) | `switchyard ephemeral --help`; `switchyard new --ephemeral --concurrency N` |
 | Review a candidate release in a disposable VM | [Board guide: test evidence](onboarding/switchyard-board-guide.md#test-evidence-reuse-what-is-exact-rerun-for-a-reason), then [the review VM](syrd-857-test-vm.md) | `tests/vm_kit/vm_kit.py --help` |
 | Run a project in its own VM (opt-in): the host setup, making, starting and stopping it, and its status | [Project VM runner](project-vm-runner.md) | `scripts/switchyard-project-vm --help`; `switchyard-project-vm status` |
 

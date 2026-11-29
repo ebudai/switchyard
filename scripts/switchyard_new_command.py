@@ -87,6 +87,8 @@ def switchyard_new_command(
     upstream_report_token_file: str = "",
     upstream_report_board: str = "",
     no_upstream_report: bool = False,
+    #: `--ephemeral [--concurrency N]` (SYRD-915): the benches' record, or None to ask (or keep the artifact's).
+    benches: tuple[tuple[str, str], ...] | None = None,
 ) -> int:
     from scripts import team_launcher as launcher
 
@@ -116,6 +118,7 @@ def switchyard_new_command(
         upstream_report_url=upstream_report_url,
         upstream_report_board=upstream_report_board,
         no_upstream_report=no_upstream_report,
+        benches=benches,
     )
     agy_source_origin = new_project_choices.agy_source_origin
     artifact_path = new_project_choices.artifact_path
@@ -141,6 +144,7 @@ def switchyard_new_command(
     selected_documentation = new_project_choices.selected_documentation
     selected_research = new_project_choices.selected_research
     selected_plan = new_project_choices.selected_plan
+    selected_benches = new_project_choices.selected_benches
     stages = new_project_choices.stages
     upstream_report = new_project_choices.upstream_report
     new_project_preflight = launcher._check_new_project_preflight(
@@ -205,6 +209,7 @@ def switchyard_new_command(
         selected_desktop_policy=selected_desktop_policy,
         selected_implementer_roles=selected_implementer_roles,
         selected_plan=selected_plan,
+        selected_benches=selected_benches,
         selected_role_efforts=selected_role_efforts,
         selected_role_models=selected_role_models,
         stages=stages,

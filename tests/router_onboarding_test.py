@@ -88,9 +88,10 @@ def test_the_guided_plan_offers_router_off_by_default() -> None:
     check([p.role for p in plan] == ["director", "main", "ops"],
           f"Enter at the Router menu creates no Router: {[p.role for p in plan]}")
     # SYRD-624: the documentation gate's menu now follows it; SYRD-842: and the research stage's, the last question.
-    # SYRD-843: and the plan gate's, now the last.
-    check(prompts[-4:] == ["Router (optional) [off]: ", "Documentation gate (optional) [off]: ",
-                           "Research stage (optional) [off]: ", "Plan gate (optional) [off]: "]
+    # SYRD-843: and the plan gate's; SYRD-915: and the ephemeral benches', now the last.
+    check(prompts[-5:] == ["Router (optional) [off]: ", "Documentation gate (optional) [off]: ",
+                           "Research stage (optional) [off]: ", "Plan gate (optional) [off]: ",
+                           "Ephemeral benches (optional) [off]: "]
           and sum(p.startswith("Router (optional)") for p in prompts) == 1,
           f"asked once, after every role and right before the documentation gate, and off is the default: {prompts[-3:]}")
     check("additional cost" in out and "low-cost model" in out and "1) off -- the Director assigns implementation work"
@@ -105,10 +106,11 @@ def test_turning_router_on_walks_its_runtime_model_and_effort() -> None:
     check((router.role, router.cli, router.model, router.effort) == ("router", "codex", "gpt-5.5", "low"),
           f"Router is chosen like any role, effort offered low first: {router}")
     # SYRD-624: then the documentation gate's menu; SYRD-842: and the research stage's, the role plan's last question.
-    check([p.split(" [")[0] for p in prompts[-7:]] == ["Router (optional)", "router runtime", "router model",
+    check([p.split(" [")[0] for p in prompts[-8:]] == ["Router (optional)", "router runtime", "router model",
                                                      "router effort", "Documentation gate (optional)",
-                                                     "Research stage (optional)", "Plan gate (optional)"],  # SYRD-843
-          f"runtime, then model, then effort, after the choice: {prompts[-7:]}")
+                                                     "Research stage (optional)", "Plan gate (optional)",  # SYRD-843
+                                                     "Ephemeral benches (optional)"],  # SYRD-915
+          f"runtime, then model, then effort, after the choice: {prompts[-8:]}")
     roles, record = launcher_split(plan)
     check([p.role for p in roles] == ["director", "main", "ops"] and record == (("runtime", "codex"),
           ("model", "gpt-5.5"), ("effort", "low")), f"Router is not a role to create, it is the record: {record}")

@@ -251,6 +251,15 @@ def new_project_command(
 
         plan = plan_onboarding.plan_with_plan_gate(
             plan, gate=plan_gate, role_clis=role_clis, repository=effective_repository, print_func=print_func)
+    # And the ephemeral benches, last: they replace the persistent implementer and auditor every stage above may
+    # name (SYRD-915). Their record goes to the launcher config beside the projection.
+    benches = getattr(design_artifact, "benches", ()) if design_artifact is not None else ()
+    bench_record: dict = {}
+    if benches:
+        from scripts import benches_onboarding
+
+        plan, bench_record = benches_onboarding.plan_with_benches(
+            plan, benches=benches, role_clis=role_clis, repository=effective_repository, print_func=print_func)
     launcher.precheck_new_project(
         plan,
         source_repo=effective_source_repo,
@@ -368,6 +377,7 @@ def new_project_command(
         upstream_report_token_file=upstream_report_token_file.strip(),
         print_func=print_func,
         **({"role_local": role_local} if role_local else {}),
+        **({"launcher_extra": bench_record} if bench_record else {}),
     )
     if router:
         router_onboarding.record_router_runtime(config_path, from_artifact, router=router, owner_user=plan.owner_user)

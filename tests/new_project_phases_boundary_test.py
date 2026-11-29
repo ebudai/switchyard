@@ -68,13 +68,14 @@ INPUTS = ("slug", "agent_name", "project_name", "project_path", "from_artifact",
           "headless", "desktop_gui_user", "desktop_approval_settings_path", "allow_existing_owner_user",
           "agy_credential_source", "no_agy_credential", "agy_credential_settings_path", "home_base", "euid_getter",
           "runner", "config_dir", "registry_dir", "input_func", "print_func",
-          "upstream_report_url", "upstream_report_board", "no_upstream_report")  # SYRD-674 added the report choice
+          "upstream_report_url", "upstream_report_board", "no_upstream_report",  # SYRD-674 added the report choice
+          "benches")  # SYRD-915 the ephemeral benches' flags
 OUTPUTS = ("agy_source_origin", "artifact_path", "design_document", "director_onboarding", "first_run_runner",
            "include_audit", "include_designer", "owner_shell", "owner_user", "project_dir",
            "resolved_agy_credential_source", "resolved_project_name", "resolved_slug", "runner",
            "selected_audit_roles", "selected_desktop_policy", "selected_implementer_roles", "selected_role_clis",
            "selected_role_efforts", "selected_role_models", "selected_router", "selected_documentation",
-           "selected_research", "selected_plan", "stages",
+           "selected_research", "selected_plan", "selected_benches", "stages",
            "upstream_report")  # SYRD-599 added selected_router, SYRD-624 selected_documentation, SYRD-674 upstream_report, SYRD-842 selected_research, SYRD-843 selected_plan
 OWN = ("subprocess", "dataclass", "Path", "Any", "Callable", "Sequence")
 OWNER = "syrd369-agent"
@@ -208,7 +209,7 @@ def inputs(tmp: Path, **overrides: object) -> dict:
                   no_agy_credential=False, agy_credential_settings_path=None, home_base=tmp / "homes",
                   euid_getter=lambda: 0, runner=t.NO_RUNNER_INJECTED, config_dir=tmp / "config",
                   registry_dir=tmp / "registry", input_func=refuse("the terminal"), print_func=said.append,
-                  upstream_report_url="", upstream_report_board="", no_upstream_report=False)
+                  upstream_report_url="", upstream_report_board="", no_upstream_report=False, benches=None)
     values.update(overrides)
     return values
 
@@ -332,6 +333,8 @@ def test_the_seams_and_nothing_bound_read_through_the_launcher() -> None:
     research_summary = [i for i, s in enumerate(fn.body) if "research_onboarding.summary_line(" in ast.unparse(s)]
     # SYRD-843: and the plan gate's.
     plan_summary = [i for i, s in enumerate(fn.body) if "plan_onboarding.summary_line(" in ast.unparse(s)]
+    # SYRD-915: and the ephemeral benches'.
+    benches_summary = [i for i, s in enumerate(fn.body) if "benches_onboarding.summary_line(" in ast.unparse(s)]
     # SYRD-674: and where its reports go, decided by its own module, imported right where it is used -- since
     # SYRD-742 before the role questions, so ahead of Router's and the gate's summaries. SYRD-778: with the module
     # that asks it, when no single declared board decides it.
@@ -345,7 +348,8 @@ def test_the_seams_and_nothing_bound_read_through_the_launcher() -> None:
                     (summary[0] - 1, "from scripts import router_onboarding"),
                     (gate_summary[0] - 1, "from scripts import documentation_onboarding"),
                     (research_summary[0] - 1, "from scripts import research_onboarding"),
-                    (plan_summary[0] - 1, "from scripts import plan_onboarding")]
+                    (plan_summary[0] - 1, "from scripts import plan_onboarding"),
+                    (benches_summary[0] - 1, "from scripts import benches_onboarding")]
           and "validate_policy(" in ast.unparse(fn.body[decided[0] + 2]),
           f"the desktop validation is imported inside the phase, right after the policy is decided, then used: {local}")
 

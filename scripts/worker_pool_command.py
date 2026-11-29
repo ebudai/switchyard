@@ -457,13 +457,26 @@ def switchyard_worker_pool_command(
     board_workflow = read_board(config)
     document = _worker_pool_document(config, board_workflow)
 
+    from scripts import ephemeral_benches
+
+    bench = ephemeral_benches.bench_record(entry.config_path)
+    if bench is not None and action in {"apply", "retire", "replace", "plan", "admission"}:
+        # SYRD-915: the pools are the ephemeral benches, declared and resized together by their own command; a pool
+        # verb here would expand one bench from an inactive template, or leave the other and its record behind.
+        print_func(f"switchyard: {config.project} runs ephemeral benches: its pools are changed only with "
+                   f"`switchyard ephemeral`. To resize both benches, review the dry run first:")
+        for line in ephemeral_benches.resize_hint(config.project):
+            print_func(line)
+        print_func(f"  (status: switchyard ephemeral {config.project}; switch back: switchyard ephemeral "
+                   f"{config.project} disable)")
+        return 1
     if action == "preflight":
         findings = worker_pool_preflight(
             config, board_workflow=board_workflow, config_path=entry.config_path, runner=runner
         )
         for line in format_worker_pool_preflight(config, findings):
             print_func(line)
-        if pool is not None and document:
+        if pool is not None and document and bench is None:
             admission = pool_module.review_admission(
                 pool_module.expand_pool(
                     document, pool, project=config.project, worktree_base=config.worktree_base

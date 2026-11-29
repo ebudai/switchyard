@@ -72,6 +72,8 @@ def _new_project_launcher_config_payload(
     upstream_report_token_file: str = "",
     #: SYRD-692: each local model service role's declared profile, written as its `hermes_local`.
     role_local: Mapping[str, Mapping[str, Any]] | None = None,
+    #: SYRD-915: top-level records kept beside the projection, e.g. the ephemeral benches' `worker_pool`/`ephemeral`.
+    launcher_extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     from scripts import team_launcher as launcher
 
@@ -153,6 +155,9 @@ def _new_project_launcher_config_payload(
     if plan.workflow is not None:
         from scripts.workflow_launcher import project_roles
         payload = project_roles(payload, plan.workflow)
+    # Records the projection does not make, kept beside it (it keeps unknown top-level keys): the ephemeral benches'
+    # concurrency and implementer pool, and what switching back restores (SYRD-915).
+    payload.update(launcher_extra or {})
     return payload
 
 
@@ -253,6 +258,7 @@ def write_new_project_launcher_artifacts(
     upstream_report_token_file: str = "",
     print_func: Callable[[str], None] = print,
     role_local: Mapping[str, Mapping[str, Any]] | None = None,
+    launcher_extra: Mapping[str, Any] | None = None,
 ) -> Path:
     from scripts import team_launcher as launcher
 
@@ -326,6 +332,7 @@ def write_new_project_launcher_artifacts(
                 worktree_policy=worktree_policy,
                 upstream_report_url=upstream_report_url,
                 upstream_report_token_file=upstream_report_token_file,
+                **({"launcher_extra": launcher_extra} if launcher_extra else {}),
             ),
             indent=2,
             sort_keys=True,

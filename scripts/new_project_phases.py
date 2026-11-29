@@ -116,6 +116,8 @@ class NewProjectChoices:
     selected_research: tuple[tuple[str, str], ...]
     #: The plan gate's record, `(("owner", <role>),)`, or () for off (SYRD-843).
     selected_plan: tuple[tuple[str, str], ...]
+    #: The ephemeral benches' record, `(("concurrency", "<N>"),)`, or () for off (SYRD-915).
+    selected_benches: tuple[tuple[str, str], ...]
     stages: ProvisioningStages
     #: Where its Switchyard reports go, decided before anything exists (SYRD-674).
     upstream_report: ReportChoice
@@ -148,6 +150,7 @@ def _resolve_new_project_choices(
     upstream_report_url: str,
     upstream_report_board: str,
     no_upstream_report: bool,
+    benches: tuple[tuple[str, str], ...] | None,
 ) -> NewProjectChoices:
     from scripts import team_launcher as launcher
 
@@ -177,6 +180,10 @@ def _resolve_new_project_choices(
         selected_documentation = artifact.documentation
         selected_research = getattr(artifact, "research", ())  # SYRD-842
         selected_plan = getattr(artifact, "plan", ())  # SYRD-843
+        if benches is not None:
+            raise SystemExit("switchyard: with --from, the ephemeral benches are the artifact's own choice: set "
+                             "project.benches there ({\"ephemeral\": true, \"concurrency\": N})")
+        selected_benches = getattr(artifact, "benches", ())  # SYRD-915
     else:
         resolved_project_name = (project_name or launcher._prompt_text("Project name", input_func=input_func)).strip()
         if not resolved_project_name:
@@ -204,6 +211,7 @@ def _resolve_new_project_choices(
         selected_documentation = ()
         selected_research = ()
         selected_plan = ()
+        selected_benches = () if benches is None else benches
     # Where the owner is decided -- the artifact or the agent user -- and before anything is recorded or created: a
     # uid-0 owner would send every root write for it down its by-path branch (SYRD-763), and a name
     # that is not a plain account name may be read as a uid further on (SYRD-765).
@@ -291,6 +299,7 @@ def _resolve_new_project_choices(
                 owner_home=launcher._owner_home_for_auth(owner_user, fallback=home_base / owner_user),
                 input_func=input_func,
                 print_func=print_func,
+                **({"ask_benches": False} if benches is not None else {}),  # SYRD-915: the flags chose
             )
             from scripts import router_onboarding
 
@@ -308,6 +317,12 @@ def _resolve_new_project_choices(
 
             # And the plan gate's (SYRD-843).
             roles, selected_plan = plan_onboarding.split_role_plan(roles)
+            from scripts import benches_onboarding
+
+            # And the ephemeral benches' (SYRD-915), unless the flags already chose.
+            roles, asked_benches = benches_onboarding.split_role_plan(roles)
+            if benches is None:
+                selected_benches = asked_benches
             chosen_pairs = [(entry.role, entry.cli) for entry in roles]
             selected_role_models = {
                 entry.role: entry.model for entry in roles if entry.model
@@ -318,7 +333,7 @@ def _resolve_new_project_choices(
             # The Director-owned gate is no role to review; it is summarised below like Router's choice.
             reviewed = tuple(entry for entry in role_plan
                              if entry.role not in (documentation_onboarding.GATE_MARKER, research_onboarding.STAGE_MARKER,
-                                                   plan_onboarding.GATE_MARKER))
+                                                   plan_onboarding.GATE_MARKER, benches_onboarding.MARKER))
             launcher.print_role_plan_review(role_plan if len(reviewed) == len(role_plan) else reviewed,
                                             print_func=print_func)
         selected_role_clis = launcher._dedupe_role_cli_pairs(chosen_pairs)
@@ -347,6 +362,10 @@ def _resolve_new_project_choices(
     from scripts import plan_onboarding
 
     print_func(plan_onboarding.summary_line(selected_plan))  # SYRD-843
+    from scripts import benches_onboarding
+
+    print_func(benches_onboarding.summary_line(selected_benches))  # SYRD-915
+    benches_onboarding.require_audit(selected_benches, include_audit=include_audit)
     # Where its reports go, said before the confirmation (SYRD-674).
     print_func(upstream_report_sinks.choice_summary(resolved_slug, upstream_report, registry_dir=registry_dir))
     # The one confirmation, and it comes last: after every choice -- Router,
@@ -399,6 +418,7 @@ def _resolve_new_project_choices(
         selected_documentation=selected_documentation,
         selected_research=selected_research,
         selected_plan=selected_plan,
+        selected_benches=selected_benches,
         stages=stages,
         upstream_report=upstream_report,
     )
@@ -583,6 +603,7 @@ def _prepare_new_project_accounts(
     selected_desktop_policy: dict,
     selected_implementer_roles: tuple[str, ...],
     selected_plan: tuple[tuple[str, str], ...],
+    selected_benches: tuple[tuple[str, str], ...],
     selected_role_efforts: dict[str, str],
     selected_role_models: dict[str, str],
     stages: ProvisioningStages,
@@ -704,6 +725,7 @@ def _prepare_new_project_accounts(
             documentation=selected_documentation,
             research=selected_research,
             plan=selected_plan,
+            benches=selected_benches,
         )
         launcher._chown_switchyard_project_files(owner_user=owner_user, project_dir=project_dir, runner=runner)
         # Looked at by descriptor, never through a link at the name or above it, and handed over only as the

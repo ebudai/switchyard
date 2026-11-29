@@ -969,6 +969,115 @@ remaining work only, through the first plan ticket; then name a deliverable or
 This section and `switchyard plan-gate --help` are the current procedure;
 [SYRD-843](../syrd-843-plan-gate.md) is historical design and rollout evidence.
 
+## Ephemeral benches: N interchangeable implementers and auditors
+
+A project can run **ephemeral benches** instead of persistent implementers and an
+auditor:
+- N interchangeable implementers (`impl-1` .. `impl-N`) and N auditors
+  (`auditor-1` .. `auditor-N`), where N is the project's **concurrency**;
+- each ticket is worked in a cleared session;
+- a worker has no pane until somebody attaches to it.
+
+`switchyard new` offers it, off by default. You can switch a running project to
+it, resize it, or switch back, from your own pane. That needs no host-wide step
+and nothing from the User.
+
+```bash
+switchyard ephemeral <project>                                # status
+switchyard ephemeral <project> enable --concurrency 2         # dry run: every change, and what stops it
+switchyard ephemeral <project> enable --concurrency 2 --apply
+switchyard ephemeral <project> set-concurrency 3 --apply
+switchyard ephemeral <project> set-concurrency 1 --apply --wait 3600   # waits for busy workers
+switchyard ephemeral <project> disable --apply --wait 3600
+```
+
+**How work reaches a worker.** You don't route to an implementer. **Admit** the
+ticket (`ticket-board-write admit <id>`), and it waits in `ready`, unassigned.
+Any idle implementer of the bench claims the next one. The board starts a
+stopped worker when admitted work needs one. A worker holds one ticket at a
+time, so with N busy, the next ticket waits in `ready` until one is free.
+- You can still start a ticket on a particular worker (`director_start`), or
+  route it there directly.
+- `withdraw` and `defer` take admitted work back out.
+- Router, where the project has one, is not involved in this.
+- The auditors all own the audit stage, and the board offers its oldest waiting
+  review to an idle one. Audit is always a different worker from the ticket's
+  implementer.
+- Your gates and the reservations are unchanged.
+
+**What switching does.**
+- `enable` declares both benches. The implementers are copied from `main`, and
+  the auditors from `audit`: the same runtime, capabilities, stages and
+  transitions. Where the project has no such role among those being replaced,
+  the first one listed is copied instead. The dry run names the role each bench
+  is copied from.
+- It adds the `ready` stage with `admit`, `claim`, `withdraw`, `defer` and
+  `director_start`, and pull scheduling released at Audit's approval.
+- It deactivates, without deleting, the roles the benches replace: every
+  implementer that owns only the implementation stage, and every reviewer that
+  owns only the audit stage. In a new project that includes the Inspector, which
+  reviews there too. A role that owns another stage as well, such as an
+  Inspector with its own inspection stage, or a designer who also implements,
+  is left exactly as it is. The deactivated roles' names stay, so their tickets
+  and history keep resolving to them.
+- What each of them owned, and its slot, is kept in the launcher config's
+  `ephemeral` record. `disable` uses it to restore them exactly. It also retires
+  every bench member and removes the `ready` stage and the policy.
+- `set-concurrency` grows both benches by copying a live member, and shrinks
+  from the highest number down. A retired number is never given out again, so
+  `impl-4` follows a retired `impl-3`.
+- Each change goes through the ordinary workflow apply, as you: validated by the
+  board, refused on a revision race, and journalled for `ticket-board-workflow
+  rollback`.
+- New workers are prepared (worktree, hooks, folder trust). Auditors start at
+  once; implementers start on demand. A role taken out of service has its
+  session stopped.
+- Preparing a new worker may leave a step only a person can take, and the
+  command names it. Two are common: a Codex worker's folder trust for its new
+  worktree, and re-approving Codex's hooks, which adding roles changes (run
+  `/hooks` once in any Codex pane as the project's owner). `switchyard
+  worker-pool <project> start <worker>` refuses a worker until its step is done,
+  and says which.
+- After `disable`, run `switchyard recover-display <project>` to bring back the
+  restored roles' panes.
+
+**When `enable` refuses.** It changes nothing and says why when:
+- the project already declares its own `worker_pool`: that pool is managed with
+  `switchyard worker-pool`;
+- the project already has a scheduling policy of its own;
+- no active implementer owns only the implementation stage, or no active reviewer
+  owns only `audit`, for a bench to be copied from;
+- the concurrency is outside 1-64.
+
+On a project running benches, `switchyard worker-pool <project> apply`, `retire`,
+`replace`, `plan` and `admission` refuse and point here, and so does `add-role`:
+both benches change together, through `set-concurrency`.
+
+**Nothing is stranded.** Without `--apply` nothing changes, and the dry run
+names every blocker:
+- A role leaving service must hold no active ticket. That covers a persistent
+  implementer or `audit` at enable, and a bench member when you shrink or
+  disable. If one does, the change stops and names the ticket.
+- `--wait SECONDS` waits for that work instead. It drains those workers first,
+  so they claim nothing new. Nobody is stopped mid-ticket, and if the wait runs
+  out, nothing is changed.
+- `disable` also refuses while a ticket waits in `ready`. Start it on a worker,
+  or withdraw it.
+- Only implementers can be drained. A busy auditor being retired can be offered
+  a new review as soon as it is idle, so under steady review load a `--wait`
+  may run out before it is free. If it does, nothing is changed: run it again
+  at a quieter moment.
+- A ticket under review whose revision a retiring worker produced is noted. If
+  it is kicked back, the board asks you where it returns
+  (`set-audit-return`), and never sends it to a retired worker.
+- Under all of this, the board itself refuses to deactivate a role that still
+  owns active work.
+
+**Watching a worker.** `switchyard worker-pool <project> list` shows the
+implementer bench, and `attach <worker>` opens a pane on one. The board's
+`/api/diagnostics` lists every role, the auditors included, with whether each is
+running.
+
 ## Reports to other boards
 
 Your project files reports to its **report parent**: the board root declared for it, and

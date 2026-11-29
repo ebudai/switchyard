@@ -415,16 +415,27 @@ These reshape the running team rather than a ticket, so they belong to you:
   tenant `switchyard new` makes now) its roles come from the workflow document, so
   `add-role` refuses, changes nothing, and prints that tenant's supported path
   with every command filled in:
-  - a pool worker: raise `worker_pool.size` in the launcher config, then
-    `switchyard worker-pool <project> apply` (and `--apply`), then the printed
-    `ticket-board-workflow prepare-role` and `switchyard worker-pool <project>
-    start <worker>`;
+  - a pool worker, on a project with a pool of its own: raise
+    `worker_pool.size` in the launcher config, then `switchyard worker-pool
+    <project> apply` (and `--apply`), then the printed `ticket-board-workflow
+    prepare-role` and `switchyard worker-pool <project> start <worker>`;
+  - more workers on a project running ephemeral benches: raise the concurrency
+    with `switchyard ephemeral` (below), never `worker_pool.size`;
   - any other role: a workflow-document entry with `template_role` (whose model
     and effort it copies), the template's stages and actors, `slot: null` for a
     detached session and `ephemeral: true` for a fresh session per ticket,
     applied with `ticket-board-workflow apply`, then `prepare-role` and
     `team-launcher <project> pane attach-or-start <role>`;
   - either one's model or effort: `switchyard set-role-runtime`.
+- `switchyard ephemeral <project> status|enable [--concurrency N]|set-concurrency N|disable`
+  runs the project on ephemeral benches -- N interchangeable implementers and N
+  auditors, each ticket in a fresh session, any free implementer claiming the
+  next ticket you admit -- resizes them, or switches back. It is yours, from your
+  own pane, unprivileged. Run it without `--apply` first: the dry run names every
+  change and every role still holding work. Then `--apply`, with `--wait SECONDS`
+  when a worker it would retire holds a ticket. Never edit `worker_pool.size` for
+  the `impl` bench; `switchyard worker-pool` refuses to change a bench's pools.
+  The procedure is the Director guide's "Ephemeral benches" section.
 - `switchyard set-vcs-close-role <project> <role>` moves the final close on a
   tenant whose workflow is table rows. On a declared tenant, which is every
   tenant `switchyard new` makes now, it refuses, changes nothing, and names the

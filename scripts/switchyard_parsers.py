@@ -155,6 +155,19 @@ def _build_switchyard_new_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="file no Switchyard reports: recorded as a deliberate opt-out, with a warning naming the repair",
     )
+    # SYRD-915: default ephemeral, off unless given (or chosen at the question after the role plan).
+    parser.add_argument(
+        "--ephemeral",
+        action="store_true",
+        help=("run ephemeral benches instead of persistent implementers and an auditor: N interchangeable "
+              "implementers and N auditors, each ticket in a fresh session (default: off, or asked)"),
+    )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        metavar="N",
+        help="with --ephemeral: N implementers and N auditors (default 1)",
+    )
     return parser
 
 

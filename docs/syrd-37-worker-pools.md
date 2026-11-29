@@ -26,6 +26,10 @@ size, the kind, whether a worker holds a pane, and whether it starts each ticket
 with a cleared session are the tenant's to declare. A pool of two auditors on
 another runtime is the same feature.
 
+A project on ephemeral benches has its `impl` bench as its `worker_pool`, managed
+only by `switchyard ephemeral` (the Director guide's "Ephemeral benches"); that
+command's `enable` refuses a project that declares a pool of its own.
+
 `presentation: on-demand` is the default because a bench is usually larger than
 a window can show: the persistent roles keep their panes, and a worker is
 attached when somebody asks to watch it. A project that wants every worker

@@ -101,6 +101,8 @@ SWITCHYARD_COMMANDS = (
     # Reports what a declared pool of interchangeable workers would change, and
     # what would stop it. Reads only (SYRD-37).
     "worker-pool",
+    # Switches a project to ephemeral benches (two worker pools of N), resizes them, or switches back (SYRD-915).
+    "ephemeral",
     # Records which of the owner's existing keys a tenant publishes with, and
     # rewrites the managed ssh_config block. Both are root's writes (SYRD-100).
     "set-owner-identity",
@@ -197,7 +199,8 @@ SWITCHYARD_UNPRIVILEGED_COMMANDS = frozenset(
     {
         "present", "attach", "board-skill", "role-prompt", "design-stage", "router-role", "documentation-gate",
         "publisher", "research-stage", "plan-gate", "set-role-runtime",
-        "reconcile-role-models", "restart-role", "finish-upgrade", "worker-pool", "privileged-action", "status",
+        "reconcile-role-models", "restart-role", "finish-upgrade", "worker-pool", "ephemeral", "privileged-action",
+        "status",
         "paste-image", "adopt-conversation", "local-model",
     }
 )
@@ -227,6 +230,7 @@ Commands:
   cutover-roles    legacy compatibility command (new runtimes use the project account)
   add-role         add an implementer or auditor role, worktree, pane, and board registration
   worker-pool      plan, apply and run a project's declared pool of interchangeable workers
+  ephemeral        switch a project to ephemeral benches of N implementers and auditors, resize, or switch back
   present          map persistent role sessions into stable display slots at runtime
   attach           attach this terminal to a role's live worker by project and role name
   replace-window   replace a root-owned presentation window without stopping any worker

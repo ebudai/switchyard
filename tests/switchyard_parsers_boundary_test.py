@@ -468,6 +468,38 @@ def with_the_report_board(name: str, gold: dict) -> dict:
                  ("--no-upstream-report", {"argv": [*base["argv"], "--no-upstream-report"],
                                            "parsed": {**base["parsed"], "no_upstream_report": True}})]
     out["parses"] = dict(cases[:at] + new_cases + cases[at:])
+    if name == "_build_switchyard_new_parser":
+        out = with_the_ephemeral_benches(out)
+    return out
+
+
+#: SYRD-915: `new` gains --ephemeral and --concurrency right after --no-upstream-report, added by the same rule.
+EPHEMERAL_HELP = ("run ephemeral benches instead of persistent implementers and an auditor: N interchangeable "
+                  "implementers and N auditors, each ticket in a fresh session (default: off, or asked)")
+CONCURRENCY_HELP = "with --ephemeral: N implementers and N auditors (default 1)"
+
+
+def with_the_ephemeral_benches(out: dict) -> dict:
+    actions = out["structure"]["actions"]
+    at = next(i for i, a in enumerate(actions) if a["option_strings"] == ["--no-upstream-report"]) + 1
+    base = {"nargs": None, "const": None, "type": None, "choices": None, "required": False, "metavar": None,
+            "subcommands": None}
+    added = [{**base, "class": "_StoreTrueAction", "option_strings": ["--ephemeral"], "dest": "ephemeral", "nargs": 0,
+              "const": True, "default": False, "help": EPHEMERAL_HELP},
+             {**base, "class": "_StoreAction", "option_strings": ["--concurrency"], "dest": "concurrency",
+              "default": None, "type": "int", "metavar": "N", "help": CONCURRENCY_HELP}]
+    actions[at:at] = [{k: a[k] for k in actions[0]} for a in added]
+    parsed = [out["no arguments"]] if "parsed" in out["no arguments"] else []
+    parsed += list(out["parses"].values())
+    for case in parsed:
+        case["parsed"].update({"ephemeral": False, "concurrency": None})
+    required = out["parses"]["required only"]
+    cases = list(out["parses"].items())
+    at = [label for label, _case in cases].index("--no-upstream-report") + 1
+    out["parses"] = dict(cases[:at] + [
+        ("--ephemeral", {"argv": [*required["argv"], "--ephemeral"], "parsed": {**required["parsed"], "ephemeral": True}}),
+        ("--concurrency", {"argv": [*required["argv"], "--concurrency", "7"],
+                           "parsed": {**required["parsed"], "concurrency": 7}})] + cases[at:])
     return out
 
 
@@ -476,7 +508,7 @@ def without_the_report_board(text: str) -> str:
     around them, so the text is compared as words."""
     kept, skipping = [], False
     for line in text.splitlines():
-        if line.startswith(("  --upstream-report-board", "  --no-upstream-report")):
+        if line.startswith(("  --upstream-report-board", "  --no-upstream-report", "  --ephemeral", "  --concurrency")):
             skipping = True
             continue
         if skipping and line.startswith("  ") and not line.startswith("  -"):
@@ -484,7 +516,7 @@ def without_the_report_board(text: str) -> str:
         skipping = False
         kept.append(line)
     words = " ".join(" ".join(kept).split()).replace(" ".join(ONLY_721[1].split()), " ".join(ONLY_721[0].split()))
-    for segment in (" [--upstream-report-board SLUG] [--no-upstream-report]",
+    for segment in (" [--upstream-report-board SLUG] [--no-upstream-report]", " [--ephemeral] [--concurrency N]",
                     ",accept-reports,refuse-reports,workflow-projection",
                     " ".join(ONLY_TAIL.split())):
         words = words.replace(segment, "")

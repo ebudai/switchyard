@@ -1356,7 +1356,9 @@ the host crashed on 2026-10-04, it could not be diagnosed afterwards, for three 
 
 Keeping the host diagnosable is **yours to ensure**. You have no root, so you **check**,
 and you **escalate** with the exact remedy for the human, or for an operator with polkit,
-to apply. Never apply a host-wide change yourself, and never ask a role to.
+to apply. Never apply a host-wide change yourself, and never ask a role to. In a project
+placed in its own VM, you are root there: every root step inside the VM is yours, never
+the User's (docs/privileged-actions.md, "Project VMs").
 
 ### The automated check
 

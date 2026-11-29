@@ -754,6 +754,12 @@ the live workflow and command help are the current operating contract;
   one is declared safe for older code; it names any that is not. An earlier
   staged release is an administrator's: `select-shared-release`, from their own
   terminal, where they authenticate.
+- In a project placed in its own VM, you and every role are root inside it, with
+  no prompt: `sudo` works, and so do `privileged-action` and the `pkexec`
+  remedies. Do every root step inside the VM yourself. Never ask the User for one,
+  and never set an `operator:` blocker for one. The VM itself, its size, its
+  forwarding and the GPU stay the User's, on the physical host. Whether you are in
+  one: `sudo -n true` succeeds. The details are in the privileged-actions guide.
 - Host-wide changes stay with the root operator: building or installing the
   shared release (`install-shared-release`), which also installs that
   release's privileged helper and policy. If an action is

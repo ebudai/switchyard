@@ -42,6 +42,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import project_vm_status as status  # noqa: E402
+import vm_placement  # noqa: E402
 import project_vm_supervisor as supervisor  # noqa: E402
 
 IMAGE_URL = "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
@@ -218,6 +219,10 @@ def cloud_config(directory: Path, slug: str, public_key: str) -> dict:
         "users": [{"name": supervisor.GUEST_USER, "groups": ["wheel"], "sudo": "ALL=(ALL) NOPASSWD:ALL",
                    "shell": "/bin/bash", "lock_passwd": True, "ssh_authorized_keys": [public_key]}],
         "growpart": {"mode": "auto", "devices": ["/"]},
+        # The declaration that this is the project's own VM (SYRD-906): root's, so a tenant here is root with no
+        # prompt once Switchyard provisions it, and never on a host (vm_placement.py says what is believed).
+        "write_files": [{"path": str(vm_placement.MARKER), "permissions": "0644", "owner": "root:root",
+                         "content": vm_placement.marker_text(slug)}],
         "ssh_deletekeys": True,
         "ssh_genkeytypes": [],
         "ssh_keys": {"ed25519_private": (directory / supervisor.HOST_KEY).read_text(),

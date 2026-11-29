@@ -351,7 +351,7 @@ def _switchyard_teardown_actions(
 ) -> tuple[SwitchyardTeardownAction, ...]:
     from scripts import team_launcher as launcher
     from scripts.ticket_board import tenant_upgrade_rule
-    from scripts import teardown_tenant
+    from scripts import teardown_tenant, vm_root_grant
 
     owner_home = home_base / plan.owner_user
     listener_unit_path = owner_home / ".config" / "systemd" / "user" / plan.listener_unit
@@ -420,6 +420,9 @@ def _switchyard_teardown_actions(
             f"remove polkit rule /etc/polkit-1/rules.d/{tenant_upgrade_rule.rule_name(plan.project)}",
             ("rm", "-f", f"/etc/polkit-1/rules.d/{tenant_upgrade_rule.rule_name(plan.project)}"),
         ),
+        # In the project's own VM, its root grant goes with it (SYRD-906); off a project VM there is none.
+        *(launcher.SwitchyardTeardownAction(f"remove the project-VM root grant {path}", ("rm", "-f", str(path)))
+          for path in vm_root_grant.teardown_paths(plan.project)),
         launcher.SwitchyardTeardownAction(
             "reload systemd manager configuration",
             ("systemctl", "daemon-reload"),

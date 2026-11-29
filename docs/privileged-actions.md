@@ -72,6 +72,46 @@ Every upgrade says whether the rule is in place:
 
 Removing a tenant (`switchyard teardown`) removes its rule.
 
+## Project VMs: root inside, nobody asked
+
+A project placed in its own VM (docs/project-vm-runner.md) is root inside it, with no prompt and no User step: the
+User's decision that a VM tenant's Director and every role may install and configure anything there, the VM being the
+boundary. When `switchyard new` runs in the VM, or the root upgrade runs for a tenant migrated into it, Switchyard
+installs:
+- `/etc/sudoers.d/49-<slug>-vm-root`: the owner and each role account, `ALL=(ALL:ALL) NOPASSWD: ALL`, checked by
+  `visudo` before it is put in place;
+- `/etc/polkit-1/rules.d/49-<slug>-vm-root.rules`: every action authorised with no prompt for those accounts and
+  the VM's admin account `switchyard-vm`.
+
+So inside the VM every privileged path runs as typed:
+- `sudo -n` succeeds: `switchyard upgrade`, `deploy-release`, `install-shared-release` and `restart-role` go through
+  the wrapper's own `sudo -n`, and a role installs packages or edits /etc with `sudo`;
+- `switchyard privileged-action`, every catalogued action including the `auth_admin` ones, is authorised by polkit
+  with no prompt. The helper still proves the caller is the registered control pane and journals the run;
+- the `pkexec switchyard ...` remedies (`rebind-director`, `break-glass`, `adopt-workflow`, `repair-boundary`) run
+  with no prompt.
+
+A VM tenant's Director never asks the User for, and never sets an `operator:` blocker on, a root step inside its own
+VM. The VM itself, its forwarding, its size and the GPU stay the User's, on the physical host.
+
+**Only in the project's own VM.** The grant is installed only where root's declaration
+`/etc/switchyard/project-vm.json` names the project: the runner's first-boot seed writes it. It is believed only as a
+regular file owned by uid 0, writable by nobody else, in root's own directories, read without following a link, on a
+machine whose CPU reports a hypervisor (`scripts/vm_placement.py`). Nowhere else does anything install the grant. On
+a host tenant nothing changes: the tenant-upgrade rule above, and the operator for everything else.
+
+**What the boundary is.** Inside the VM, separation between roles is advisory: any role can become root, so the
+pane proof, the board's peer authority and the publication boundary no longer stop a hostile role there. What keeps
+the host safe is the VM:
+- no host directory is mounted in the guest;
+- no host credential is in it, beyond the tenant's own report token;
+- its network reaches neither the host's loopback nor its tailnet services (passt, docs/project-vm-runner.md);
+- the host sees it only through the forwarded board port and the runner's status record.
+
+On a VM made before the seed wrote the declaration, the VM account installs it once:
+`switchyard-project-vm ssh <slug> -- sudo install -D -m 0644 /dev/stdin /etc/switchyard/project-vm.json`, with the
+declaration on stdin: `{"schema": "switchyard.project-vm.v1", "slug": "<slug>"}`.
+
 ## The dry run and root-only checks
 
 A tenant's own `switchyard upgrade <project> --dry-run` cannot make checks only

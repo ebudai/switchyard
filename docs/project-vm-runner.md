@@ -57,6 +57,9 @@ sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm remo
   passwordless sudo (the VM is the boundary).
 - **An ssh host key** made on the host and given to the guest, pinned in the VM's own `known_hosts`. ssh to the
   guest believes that key and no other.
+- **Root's declaration that this is the project's own VM,** `/etc/switchyard/project-vm.json` naming the slug. When
+  Switchyard provisions the tenant in the VM, its accounts become root there with no prompt (docs/privileged-actions.md,
+  "Project VMs"). Nothing on a host carries it.
 - **The user unit** `switchyard-project-vm-<slug>.service`. `create` enables it, so the VM starts at every boot.
   `--start` also starts it now.
 

@@ -765,6 +765,11 @@ def _refresh_upgrade_artifacts(
 
     print_func(tenant_upgrade_rule.ensure(config.project, config.run_as_user or "", rules_dir=launcher.POLKIT_RULES_DIR,
                                           dry_run=dry_run))
+    # SYRD-906: and, in the project's own VM, its root grant (a tenant migrated in gets it here); silent on a host.
+    from scripts import vm_root_grant
+
+    if granted := vm_root_grant.ensure(config.project, vm_root_grant.config_accounts(config), dry_run=dry_run):
+        print_func(granted)
     project_dir = launcher._project_dir_from_generated_config_path(config_path)
     if project_dir is not None:
         onboarding_commit_git_dir = commit_git_dir

@@ -927,6 +927,11 @@ def _prepare_new_project_board(
     for problem in record_board_ui_users(config, registry_dir=registry_dir, operator_users=board_ui_users,
                                          print_func=print_func):
         print_func(f"switchyard: {problem}")
+    # SYRD-906: in the project's own VM its accounts are root there with no prompt; on a host this is silent.
+    from scripts import vm_root_grant
+
+    if granted := vm_root_grant.ensure(resolved_slug, vm_root_grant.config_accounts(config), dry_run=False):
+        print_func(granted)
     report_summary = ""
     if upstream_report is not None or upstream_report_url.strip():
         from scripts import upstream_report_sinks

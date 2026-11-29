@@ -67,7 +67,8 @@ SEAMS = {
     "_owner_removal_actions": {"SwitchyardTeardownAction": 4, "_bash_action": 4},
     # SYRD-786: the desktop grant's and root's records' steps, and root's provisioning record's path.
     # SYRD-825: one more action, removing the tenant's own upgrade-actions polkit rule.
-    "_switchyard_teardown_actions": {"SwitchyardTeardownAction": 17, "_bash_action": 2, "tenant_control_helper_path": 2, "_drop_database_command": 1,
+    # SYRD-906: and, in a project VM only, its root grant's removal.
+    "_switchyard_teardown_actions": {"SwitchyardTeardownAction": 18, "_bash_action": 2, "tenant_control_helper_path": 2, "_drop_database_command": 1,
                                      "_owner_removal_actions": 1, "privileged_provision_dir": 1, "switchyard_privileged_provision_root": 1},
     # SYRD-786: the typed slug is teardown_tenant.confirm_by_typing's, which reads the prompt itself.
     "_confirm_teardown_project": {},

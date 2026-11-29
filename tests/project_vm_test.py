@@ -276,6 +276,40 @@ def running(rig: Rig, process: subprocess.Popen) -> dict:
 # --- what qemu and ssh are asked to do ---------------------------------------------------------------------------
 
 
+def test_qemu_gives_the_guest_nothing_of_the_host() -> None:
+    """Every role is root in the guest (SYRD-906), so a host share would hand that root the host: qemu's argv is an
+    allow-list of options, its only disks are the VM's own and the read-only seed, and nothing else crosses over."""
+    directory = Path("/v/vms/x")
+    argv = supervisor.qemu_argv(directory, {"slug": "x", "cpus": 3, "mem_mib": 6144, "ssh_port": 40022,
+                                            "board_port": 21527})
+    flags, pairs, i = {"-enable-kvm"}, [], 1
+    while i < len(argv):
+        option = argv[i]
+        check(option.startswith("-"), f"qemu's argv is options and their values only: {argv[i:]}")
+        if option in flags:
+            pairs.append((option, None))
+            i += 1
+        else:
+            pairs.append((option, argv[i + 1]))
+            i += 2
+    allowed = {"-enable-kvm", "-cpu", "-smp", "-m", "-name", "-drive", "-netdev", "-device", "-display", "-serial",
+               "-qmp"}
+    check(argv[0] == "qemu-system-x86_64" and {option for option, _ in pairs} <= allowed,
+          f"qemu gets only the options it needs, none that shares anything of the host: {pairs}")
+    values = lambda name: [value for option, value in pairs if option == name]  # noqa: E731
+    check(values("-drive") == [f"file={directory / 'disk.qcow2'},if=virtio,discard=unmap",
+                               f"file={directory / 'seed.iso'},media=cdrom,readonly=on"],
+          f"its only disks are the VM's own and the read-only seed: {values('-drive')}")
+    check(values("-device") == ["virtio-net-pci,netdev=n0", "virtio-balloon-pci,free-page-reporting=on"],
+          f"its only devices are passt's network and the balloon (no 9p, virtiofs or vhost-user): {values('-device')}")
+    check(values("-qmp") == [f"unix:{directory / 'qmp.sock'},server=on,wait=off"]
+          and values("-serial") == [f"file:{directory / 'serial.log'}"] and values("-display") == ["none"],
+          "its only sockets are the QMP monitor and passt's, its serial a file in the VM's directory, no display")
+    check(not [w for w in argv if any(word in w for word in ("virtfs", "fsdev", "9p", "vhost-user", "chardev",
+                                                              "vfio", "usb-host", "/dev/"))],
+          f"no host share, passthrough or host device appears anywhere: {argv}")
+
+
 def test_qemu_runs_with_free_page_reporting_and_its_network_through_passt() -> None:
     directory = Path("/v/vms/x")
     info = {"slug": "x", "cpus": 3, "mem_mib": 6144, "ssh_port": 40022, "board_port": 21527}
@@ -415,8 +449,14 @@ def test_the_seed_is_no_test_vm_and_pins_its_host_key() -> None:
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(directory / key)], check=True)
         config = project_vm.cloud_config(directory, "vmp", (directory / "key.pub").read_text().strip())
         text = json.dumps(config)
-        check("switchyard-test-vm" not in text and "write_files" not in config,
+        check("switchyard-test-vm" not in text,
               "a project VM never carries the review kit's marker, which lets stand-in CLIs run")
+        import vm_placement
+        check(config["write_files"] == [{"path": "/etc/switchyard/project-vm.json", "permissions": "0644",
+                                         "owner": "root:root", "content": vm_placement.marker_text("vmp")}]
+              and json.loads(vm_placement.marker_text("vmp")) == {"schema": "switchyard.project-vm.v1", "slug": "vmp"},
+              "the seed writes one file: root's declaration that this is vmp's own VM, so its tenant is root there "
+              "(SYRD-906)")
         user = config["users"][0]
         check(user["name"] == "switchyard-vm" and user["sudo"] == "ALL=(ALL) NOPASSWD:ALL" and user["lock_passwd"],
               "the guest's admin account: passwordless sudo, no password (decision 6), only this VM's key")

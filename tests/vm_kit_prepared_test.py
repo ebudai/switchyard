@@ -102,6 +102,8 @@ def test_the_key_changes_with_every_input_and_nothing_else() -> None:
         check(other != first, f"{what} changes the key")
     with patched(prepared, FINALIZE=prepared.FINALIZE + "true\n"):
         check(key() != first, "the recipe's clean-up is an input: changing it changes the key")
+    with patched(prepared, DISK_GIB={**prepared.DISK_GIB, "outer": prepared.DISK_GIB["outer"] + 4}):
+        check(key() != first, "the disk an image is built on is an input: a new size gives a new key (SYRD-933)")
     with patched(prepared, RECIPE_VERSION=prepared.RECIPE_VERSION + 1):
         check(key() != first, "the recipe's version is an input")
     made = prepared.inputs("guest", base_sha256="a" * 64, base=PACKAGES, sources=sources(VERSIONS))
@@ -167,6 +169,67 @@ def test_only_package_files_are_packed() -> None:
             check("missing" in prepared.cli_sources()[0], "a tree whose launcher is absent is missing, not packed")
 
 
+def test_a_directory_link_is_packed_as_a_link_and_nothing_behind_it() -> None:
+    """/opt/hermes has venv/lib64 -> lib. A directory link to somewhere outside must be packed as the link alone:
+    following it would pack outside files under /opt names, past the /usr-and-/opt boundary (SYRD-933)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        tree, outside = tmp / "opt" / "tool", tmp / "home" / "someone"
+        (tree / "venv" / "lib").mkdir(parents=True)
+        (tree / "venv" / "lib" / "mod.py").write_text("x = 1\n")
+        outside.mkdir(parents=True)
+        (outside / "credentials.json").write_text('{"token": "outside"}\n')
+        (tree / "venv" / "lib64").symlink_to("lib")  # inside, as Hermes's own
+        (tree / "venv" / "away").symlink_to(outside)  # a directory link out of the tree
+        with patched(prepared, ALLOWED=(f"{tmp}/opt/",), CLIS=(("tool", "tree", (str(tree),)),)):
+            files = prepared.cli_sources()[0]["files"]
+            away, lib64 = str(tree / "venv" / "away"), str(tree / "venv" / "lib64")
+            check(away in files and lib64 in files, f"each directory link is packed itself: {files}")
+            check(not any(f.startswith(away + "/") or f.startswith(lib64 + "/") for f in files)
+                  and not any("credentials" in f for f in files),
+                  f"nothing behind a directory link is packed, inside or out: {files}")
+            listed = subprocess.run(["tar", "--zstd", "-tvf", str(prepared.pack(prepared.cli_sources(),
+                                                                                  tmp / "t.tar.zst"))],
+                                    capture_output=True, text=True, check=True).stdout
+            check(f"{away.lstrip('/')} -> {outside}" in listed and "credentials" not in listed,
+                  f"in the tar the link is a link, with nothing behind it: {listed[-400:]}")
+
+
+def test_remove_stale_leaves_a_running_build_alone() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(tmp)
+        prepared.image_dir(cache).mkdir(parents=True)
+        made = {}
+        for name in ("guest-aaaa", "guest-bbbb", "outer-cccc", "outer-dddd"):
+            (prepared.image_dir(cache) / f"{name}.qcow2").write_bytes(b"x")
+            (prepared.image_dir(cache) / f"{name}.json").write_text(json.dumps({"kind": name.split("-")[0],
+                                                                               "key": name.split("-")[1]}))
+            made[name] = True
+        building = [prepared.image_dir(cache) / "guest-eeee.qcow2.overlay",
+                    prepared.image_dir(cache) / "guest-eeee.qcow2.part"]
+        for path in building:
+            path.write_bytes(b"in progress")
+        (prepared.image_dir(cache) / "outer-ffff.qcow2.part").write_bytes(b"left over")
+        current = {"guest": "aaaa", "outer": "cccc"}
+        held = []
+
+        def build_then_remove():
+            with prepared.building(cache, "guest"):
+                held.append(prepared.remove(cache, [], stale=True, every=False, current=current))
+
+        build_then_remove()
+        removed, skipped = held[0]
+        left = sorted(p.name for p in prepared.image_dir(cache).iterdir() if not p.name.startswith("."))
+        check(all(path.exists() for path in building) and "guest-bbbb.qcow2" in left,
+              f"a guest build is running: its .overlay and .part, and the stale guest image, are left alone: {left}")
+        check(removed == ["outer-dddd", "outer-ffff.qcow2.part"] and len(skipped) == 1
+              and skipped[0].startswith("guest: a build of it is running"),
+              f"the other kind is cleaned as asked, and the skip is said: {removed} {skipped}")
+        removed, skipped = prepared.remove(cache, [], stale=True, every=False, current=current)
+        check(skipped == [] and not any(path.exists() for path in building) and "guest-bbbb" in removed,
+              f"with no build running, the same command removes them: {removed}")
+
+
 def fake_build(log: list, *, pause: float = 0.0):
     def build(cache, made_from, cli, base):
         log.append(prepared.key_of(made_from))
@@ -219,7 +282,10 @@ def test_a_changed_input_builds_the_current_image_and_never_uses_a_stale_one() -
         states = sorted(line.split("\t")[1] for line in lines)
         check(states == ["current", "incomplete: a build that never finished (remove-image --stale removes it)",
                          "stale", "stale"], f"images lists one current, the stale ones and a half build: {lines}")
-        removed = prepared.remove(cache, [], stale=True, every=False, current=current)
+        lines_aged = [line for line in lines if "\tcurrent\t" in line or "\tstale\t" in line]
+        check(all(" (0 days ago)\t" in line for line in lines_aged), f"images says each image's age: {lines_aged}")
+        removed, skipped = prepared.remove(cache, [], stale=True, every=False, current=current)
+        check(skipped == [], f"no build running: nothing skipped ({skipped})")
         left = prepared.records(cache)
         check(len(removed) == 3 and [r["key"] for r in left] == [current["guest"]] and rebased.exists(),
               f"remove-image --stale leaves exactly the current image: removed {removed}")
@@ -274,6 +340,11 @@ class FakeVM:
     def remote_script(self, directory, info, script, **kw):
         if "FINAL" in script:
             self.events.append("finalize")
+            check("journalctl --relinquish-var" in script
+                  and script.index("journalctl --relinquish-var") < script.index("rm -rf /var/log/journal/*"),
+                  "journald is moved off the disk before the journal is removed, so the power-off writes none there")
+            check(" /etc/hostname\n" in script, "the build VM's hostname goes too, so the next boot's early entries "
+                  "don't carry it")
             check("userdel -rf operator" in script and script.startswith("sudo bash -s"),
                   "the clean-up runs as root and removes the operator account")
             with (directory / "overlay.qcow2").open("ab") as disk:
@@ -440,6 +511,7 @@ PUBKEY = b"AAAAC3NzaC1lZDI1NTE5AAAAIPUBLICbuildvmkey0123456789abcdef"
 
 
 def run_check(tmp: Path, *, files: dict[str, bytes], stamp_key: str | None = None, cli_answer: str = "codex 0.1",
+              journals: str = "m2 m2",
               raw: bytes = b"", members_floor: int = 1) -> tuple[object, list[str]]:
     made_from = prepared.inputs("guest", base_sha256="a" * 64, base=PACKAGES, sources=sources({"codex": "x 1"}))
     key = stamp_key or prepared.key_of(made_from)
@@ -451,6 +523,8 @@ def run_check(tmp: Path, *, files: dict[str, bytes], stamp_key: str | None = Non
             return subprocess.CompletedProcess(argv, 0, json.dumps({"key": key}), "")
         if argv[0] == "pacman":
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if "machine-id" in argv[-1]:
+            return subprocess.CompletedProcess(argv, 0, journals.replace(" ", "\n") + "\n", "")
         return subprocess.CompletedProcess(argv, 0, cli_answer, "")
 
     def tool(argv, what):
@@ -491,11 +565,14 @@ def test_the_check_refuses_an_image_with_anything_of_the_host() -> None:
             "a stamp of another key": dict(files={}, stamp_key="ffffffffffffffff", members_floor=floor),
             "a CLI that doesn't answer": dict(files={}, cli_answer="sh: codex: not found", members_floor=floor),
             "a file stream cut short": dict(files={}, members_floor=10),
+            "a journal carried from the build": dict(files={}, journals="m2 buildm1 m2", members_floor=floor),
         }
         for what, case in cases.items():
             refused, events = run_check(tmp, **case)
             check(isinstance(refused, SystemExit) and events[-1] == "down",
                   f"{what}: refused, the VM taken down: {refused} {events[-2:]}")
+        carried, _ = run_check(tmp, files={}, journals="m2 buildm1 m2", members_floor=floor)
+        check("/var/log/journal/buildm1" in str(carried), f"a carried journal is named: {carried}")
         freed, _ = run_check(tmp, files={}, raw=b"\0" * 99 + PUBKEY, members_floor=floor)
         check(isinstance(freed, dict), f"a public key only in a freed block of the raw disk is not a refusal: {freed}")
         refused, _ = run_check(tmp, files={"./etc/ssh/key": b"HOSTKEY" + b"x" * 29}, members_floor=floor)

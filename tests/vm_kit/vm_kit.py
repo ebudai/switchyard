@@ -597,6 +597,13 @@ def check_prepared(cache: Path, made_from: dict, image: Path, seeded: dict[str, 
         if stamped != prepared.key_of(made_from):
             raise KitError(f"{name}: the image's {prepared.STAMP} says {stamp[:200]!r}, not key "
                            f"{prepared.key_of(made_from)}")
+        # The image's next boot is a first boot: a journal is this boot's own, never one carried from its build.
+        journals = ssh(directory, info, ["sh", "-c", "cat /etc/machine-id; ls -1 /var/log/journal"], timeout=60,
+                       check=False, capture=True).stdout.split()
+        carried = [entry for entry in journals[1:] if entry != journals[0]] if journals else ["(none read)"]
+        if carried:
+            raise KitError(f"{name}: the image keeps a journal from another boot (its build's): "
+                           f"/var/log/journal/{', '.join(carried)}")
         ssh(directory, info, ["pacman", "-Q", *made_from["packages"]], timeout=60, capture=True)
         answers = {}
         for cli in commands:
@@ -1079,8 +1086,11 @@ def main(argv: list[str] | None = None) -> int:
         elif not (args.names or args.stale or args.all):
             raise KitError("remove-image: name the images, or say --stale or --all")
         else:
-            for removed in prepared.remove(cache, args.names, stale=args.stale, every=args.all, current=current):
-                say(f"removed {removed}")
+            removed, skipped = prepared.remove(cache, args.names, stale=args.stale, every=args.all, current=current)
+            for name in removed:
+                say(f"removed {name}")
+            for why in skipped:
+                say(f"skipped {why}")
     elif args.command == "boot":
         boot(root, args.name, image=args.image, cpus=args.cpus, mem=args.mem, lifetime=args.lifetime,
              prepared_kind=args.prepared)

@@ -68,13 +68,15 @@ tests/vm_kit/vm_kit.py remove-image --stale # or by name, or --all
   files: what `pacman -Ql` lists for `claude-code`, `antigravity-cli` and
   `openai-codex`, plus Hermes's own tree (`/opt/hermes` and its launcher).
   - Only paths under `/usr` and `/opt` are packed, owned by root, so no home,
-    `/etc` or `/var` file can be.
+    `/etc` or `/var` file can be. A link is packed as a link and never
+    followed, so nothing outside can enter under an `/opt` name.
   - A CLI the host lacks is left out, and `prepare` says so.
 - **Keyed by their inputs.** The key is a hash of everything the image is made
   from:
   - the base image's SHA-256;
   - the package list;
   - each CLI's version (its pacman version, or a hash of Hermes's tree);
+  - the disk it is built on;
   - the recipe itself.
 
   A changed input gives a new key. A run never uses a stale image: `boot
@@ -84,6 +86,13 @@ tests/vm_kit/vm_kit.py remove-image --stale # or by name, or --all
   commit under test, and the tenant is still made fresh. On a prepared image,
   `install` skips the package sync (`pacman -S --needed`, not `-Syu`), because
   its packages are already in, as of the day it was built.
+- **An image ages.** Its package database is from the day it was built
+  (`images` says how many days ago). Nothing new can be installed from it
+  once the mirrors have moved on: a package a proof adds to an old image fails
+  to download. `prepare KIND --rebuild` builds it again from today's mirrors.
+- **Removing respects a build.** `remove-image` leaves a kind alone while a
+  build of it is running, and says so. That build's `.part` and `.overlay` are
+  its own.
 - **Where they live.** They are kept in the kit's cache,
   `$XDG_CACHE_HOME/switchyard-test-vm/images/prepared`, whatever `--state-dir`
   a run uses, and never in the repository.
@@ -92,9 +101,10 @@ tests/vm_kit/vm_kit.py remove-image --stale # or by name, or --all
 1. A VM boots from the verified base image. The packages are installed, with
    their downloads kept in tmpfs, and the CLIs' tar is unpacked from tmpfs.
 2. As root, the build removes what made it that VM:
-   - the kit's marker, the ssh host keys and cloud-init's state, logs and
-     machine id;
-   - the journal and the package cache;
+   - the kit's marker, the ssh host keys, the hostname and cloud-init's
+     state, logs and machine id;
+   - the journal (journald is moved to `/run` first, so the power-off writes
+     nothing to the disk) and the package cache;
    - the `operator` account.
 3. It trims the free space (the kit's disks pass trims through) and powers
    itself off. Only a disk from a VM that powered itself off is kept. It is
@@ -102,8 +112,8 @@ tests/vm_kit/vm_kit.py remove-image --stale # or by name, or --all
 
 **How it is checked before it is kept.**
 1. The image boots with a fresh seed. It must carry its key in
-   `/etc/switchyard-test-vm-prepared`, have every package, and every CLI must
-   answer `--version`.
+   `/etc/switchyard-test-vm-prepared`, keep no journal but this boot's own,
+   have every package, and every CLI must answer `--version`.
 2. Every file on its disk (each name, link target and content) and its whole
    raw disk (what deleted files left) are searched for:
    - every token in this account's credential files (Claude, Codex,
@@ -285,15 +295,19 @@ the release layout. The VM is the check of the whole install.
     before it marks its request.
 - **`tests/vm_kit_prepared_test.py`** (no KVM, runs in the sweep sandbox):
   - an image's key changes with each input (the base image, a package, a
-    CLI's version, Hermes's tree, a missing CLI, the recipe, the kind) and
-    not with the packages' order;
+    CLI's version, Hermes's tree, a missing CLI, the disk size, the recipe,
+    the kind) and not with the packages' order;
+  - a directory link is packed as a link, and nothing behind it, inside the
+    tree or out of it;
   - only package files under `/usr` and `/opt` are packed, owned by root, with
     nothing listed beside them, and `/etc`, `/home`, `/root`, `/var`, `..` and
     relative paths are refused by name;
   - a changed input builds the current image and never uses the stale one,
     as does an image without its record. `--rebuild` builds again, and three
-    runs asking at once build it once. `images` and `remove-image --stale`
-    leave exactly the current image;
+    runs asking at once build it once. `images` shows each image's age, and
+    `remove-image --stale` leaves exactly the current image. While a build of
+    a kind runs, it leaves that kind's images and the build's files alone,
+    says so, and still cleans the other kind;
   - the build keeps only the disk of a VM that powered itself off after its
     clean-up. A failed recipe, a VM that did not power off and an image the
     check refused leave nothing, and the build VM is always taken down;
@@ -302,8 +316,9 @@ the release layout. The VM is the check of the whole install.
     values. Another key of the same type (the image's own next host key)
     matches nothing;
   - the check refuses an image with the build VM's key in a file, a host home
-    in its raw disk, another key's stamp, a CLI that doesn't answer or a cut
-    file stream, and always takes its VM down;
+    in its raw disk, another key's stamp, a journal carried from its build, a
+    CLI that doesn't answer or a cut file stream, and always takes its VM
+    down. The clean-up moves journald off the disk before removing the journal;
   - `install` on a prepared image runs `pacman -S --needed` with no sync, and
     `boot --prepared` makes its overlay on the current image.
 - **`tests/vm_kit_test.py`** (`sweep_requirements`: KVM and the network): the

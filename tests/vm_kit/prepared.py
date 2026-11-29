@@ -159,10 +159,13 @@ done
 
 #: Run as root, last, in the build VM: what made it this VM goes, so the image's next boot is a first boot with that
 #: run's own seed. Then the operator account goes, free space is trimmed (the disk is attached with discard), and it
-#: powers off. The account and its key are gone, so nothing else can be run in it.
+#: powers off. The account and its key are gone, so nothing else can be run in it. journald is moved off the disk
+#: first (to /run, until the next boot flushes it back), so the power-off's own entries never reach the image
+#: (SYRD-933: a guest image kept 119 of them from its build's last second).
 FINALIZE = """set -u
-rm -f /etc/switchyard-test-vm /etc/ssh/ssh_host_* /etc/sudoers.d/90-cloud-init-users
+rm -f /etc/switchyard-test-vm /etc/ssh/ssh_host_* /etc/sudoers.d/90-cloud-init-users /etc/hostname
 cloud-init clean --logs --machine-id
+journalctl --relinquish-var
 rm -rf /var/log/journal/* /var/log/pacman.log /var/cache/pacman/pkg/* /root/.bash_history /root/.cache
 userdel -rf operator 2>/dev/null
 sync; fstrim -av >/dev/null 2>&1; sync
@@ -209,11 +212,15 @@ def ready(cache: Path, made_from: dict) -> Path | None:
     return image if image.is_file() and kept.get("key") == key_of(made_from) else None
 
 
+def lock_path(cache: Path, kind: str) -> Path:
+    return image_dir(cache) / f".{kind}.lock"
+
+
 @contextmanager
 def building(cache: Path, kind: str):
     """One build of a kind at a time; a second run waits, then finds the image the first one built."""
     image_dir(cache).mkdir(parents=True, exist_ok=True)
-    with (image_dir(cache) / f".{kind}.lock").open("w") as lock:
+    with lock_path(cache, kind).open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
@@ -237,31 +244,60 @@ def describe(cache: Path, current: dict[str, str]) -> list[str]:
     for kept in records(cache):
         state = "current" if current.get(kept.get("kind")) == kept.get("key") else "stale"
         built = time.strftime("%Y-%m-%d %H:%M", time.localtime(kept.get("built_at", 0)))
+        age = max(0, int((time.time() - kept.get("built_at", 0)) // 86400))
         clis = ", ".join(f"{c} {v.split()[-1]}" for c, v in sorted(kept.get("clis", {}).items()))
-        lines.append(f"{kept['name']}\t{state}\t{kept['size'] / 2**30:.1f} GiB\tbuilt {built}\t{clis}")
+        lines.append(f"{kept['name']}\t{state}\t{kept['size'] / 2**30:.1f} GiB\tbuilt {built} ({age} days ago)"
+                     f"\t{clis}")
     for leftover in sorted(image_dir(cache).glob("*.qcow2.*")):
         lines.append(f"{leftover.name}\tincomplete: a build that never finished (remove-image --stale removes it)")
     return lines
 
 
-def remove(cache: Path, names: list[str], *, stale: bool, every: bool, current: dict[str, str]) -> list[str]:
-    """Remove cached images by name, or every stale one (and any unfinished build), or all of them."""
-    removed = []
+def kind_of(name: str) -> str:
+    return name.split("-", 1)[0]
+
+
+def remove(cache: Path, names: list[str], *, stale: bool, every: bool,
+           current: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Remove cached images by name, or every stale one (and any unfinished build), or all of them. A kind whose
+    build is running is left alone and said so: its `.part` and `.overlay` are that build's (SYRD-933). The other
+    kinds' locks are held while removing, so no build of theirs starts meanwhile. Returns (removed, skipped)."""
     known = {kept["name"]: kept for kept in records(cache)}
     for name in names:
         if name not in known:
             raise PreparedError(f"no prepared image named {name!r} (see `images`)")
-    chosen = set(names) | {n for n, k in known.items() if every or (stale and current.get(k.get("kind")) != k.get("key"))}
-    for name in sorted(chosen):
-        image = image_dir(cache) / f"{name}.qcow2"
-        image.with_suffix(".json").unlink(missing_ok=True)  # the record first: a half-removed image is never ready
-        image.unlink(missing_ok=True)
-        removed.append(name)
-    if stale or every:
-        for leftover in sorted(image_dir(cache).glob("*.qcow2.*")):
-            leftover.unlink(missing_ok=True)
-            removed.append(leftover.name)
-    return removed
+    removed, skipped, held = [], [], []
+    image_dir(cache).mkdir(parents=True, exist_ok=True)
+    try:
+        free = set()
+        for kind in KINDS:
+            lock = lock_path(cache, kind).open("w")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                lock.close()
+                skipped.append(f"{kind}: a build of it is running, so none of its images or leftovers are touched")
+                continue
+            held.append(lock)
+            free.add(kind)
+        chosen = set(names) | {n for n, k in known.items()
+                               if every or (stale and current.get(k.get("kind")) != k.get("key"))}
+        for name in sorted(chosen):
+            if kind_of(name) not in free:
+                continue
+            image = image_dir(cache) / f"{name}.qcow2"
+            image.with_suffix(".json").unlink(missing_ok=True)  # the record first: a half-removed image is never ready
+            image.unlink(missing_ok=True)
+            removed.append(name)
+        if stale or every:
+            for leftover in sorted(image_dir(cache).glob("*.qcow2.*")):
+                if kind_of(leftover.name) in free:
+                    leftover.unlink(missing_ok=True)
+                    removed.append(leftover.name)
+    finally:
+        for lock in held:
+            lock.close()
+    return removed, skipped
 
 
 # --- the search -----------------------------------------------------------------------------------------------------

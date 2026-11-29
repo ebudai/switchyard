@@ -52,9 +52,8 @@ The User then asked for ops to come off the list: "every project gets one, like 
 - **`switchyard new --from <artifact>`** provisions the roles the artifact records. An artifact is a full, explicit
   record of a choice, and root provisions from that file, so adding ops would mean rewriting it. `switchyard new` has
   no `--roles` flag; the programmatic `role_clis` input is unchanged as well.
-- **`ops` typed on the numbered line** is answered "no choice matches", like any name that is not listed. Accepting it
-  there would need a new attribute on the shared `Field` schema, which other boundary guards serialize field by field.
-  The question says ops is always included, and ops typed as a name of one's own is accepted.
+- **`ops` typed on the numbered line** was answered "no choice matches" here. SYRD-930 accepts it silently
+  (`docs/syrd-930-ops-on-the-numbered-line.md`).
 - **Existing tenants** are untouched: nothing here runs outside `switchyard new`.
 - **List positions.** Ops was second, so a number typed from memory now picks the next role down (`2` is app).
 

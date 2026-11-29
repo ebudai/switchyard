@@ -65,6 +65,8 @@ def _implementer_roles_field() -> Field:
                              "starting with a letter (64 at most)")
         return launcher._validate_new_project_implementer_role(value, context="implementer role")
 
+    # ops typed on the numbered line is accepted, as every new project has it; the role plan keeps one (SYRD-930).
+    validate.always_included = ("ops",)  # type: ignore[attr-defined]
     return launcher.Field(
         name="roles",
         kind=launcher.KIND_MULTI,

@@ -54,6 +54,16 @@ PAGE_SIZE = 12
 MAX_ATTEMPTS = 5
 
 
+#: The attribute a field's validator may carry: names the caller always adds itself, so typing one on a multi-select's
+#: numbered line is accepted rather than refused as unlisted (SYRD-930). Carried on the validator, not as a `Field`
+#: attribute, so the schema every caller and guard serializes is unchanged.
+ALWAYS_INCLUDED = "always_included"
+
+
+def _always_included(field: Field) -> tuple[str, ...]:
+    return tuple(str(name) for name in getattr(field.validate, ALWAYS_INCLUDED, ()) or ())
+
+
 class Cancelled(Exception):
     """The operator asked to stop. Raised, never swallowed: cancelling a
     provisioning question means the run does not continue with a guess."""
@@ -413,9 +423,16 @@ def select_many(
             continue
         resolved: list[str] = []
         unknown: list[str] = []
+        always = {name.casefold(): name for name in _always_included(field)}
         for token in tokens:
             choice = _resolve_token(token, choices)
-            if choice is None:
+            if choice is None and token.casefold() in always:
+                # A name the caller always adds: accepted, not refused as unlisted. It is returned, and the caller,
+                # which adds it anyway, keeps one (SYRD-930).
+                value = always[token.casefold()]
+                if value not in resolved:
+                    resolved.append(value)
+            elif choice is None:
                 unknown.append(token)
             elif choice.value not in resolved:
                 resolved.append(choice.value)
@@ -424,6 +441,9 @@ def select_many(
             refused += 1
             continue
         picked = tuple(resolved) + tuple(value for value in custom if value not in resolved)
+        if picked and set(picked) <= set(always.values()):
+            # Only the names always included: that is the whole choice, and it is said, not guessed at (SYRD-930).
+            print_func(f"switchyard: {', '.join(picked)} only -- always included, and nothing else was chosen")
         if not picked and field.required:
             print_func(f"switchyard: {field.title} needs at least one choice")
             refused += 1

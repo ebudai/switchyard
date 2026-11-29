@@ -83,8 +83,8 @@ def prompt_documentation(
 
     try:
         answer = launcher.terminal_select.select_one(documentation_field(), input_func=input_func, print_func=print_func)
-    except launcher.terminal_select.Cancelled:
-        raise SystemExit("switchyard: too many invalid answers for the documentation gate") from None
+    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+        raise SystemExit(exc.refusal("the documentation gate")) from None
     if answer == "director":
         return launcher.RoleSelection(GATE_MARKER, "director")
     if answer != "librarian":

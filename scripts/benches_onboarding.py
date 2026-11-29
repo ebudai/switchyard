@@ -75,8 +75,8 @@ def prompt_benches(*, input_func: Callable[[str], str], print_func: Callable[[st
 
     try:
         answer = launcher.terminal_select.select_one(benches_field(), input_func=input_func, print_func=print_func)
-    except launcher.terminal_select.Cancelled:
-        raise SystemExit("switchyard: too many invalid answers for the ephemeral benches") from None
+    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+        raise SystemExit(exc.refusal("the ephemeral benches")) from None
     if isinstance(answer, str) and answer.startswith("n:"):
         return record(int(answer.split(":", 1)[1]))
     return ()

@@ -51,8 +51,8 @@ def prompt_plan(owners: Sequence[str], *, input_func: Callable[[str], str],
 
     try:
         answer = launcher.terminal_select.select_one(plan_field(owners), input_func=input_func, print_func=print_func)
-    except launcher.terminal_select.Cancelled:
-        raise SystemExit("switchyard: too many invalid answers for the plan gate") from None
+    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+        raise SystemExit(exc.refusal("the plan gate")) from None
     if isinstance(answer, str) and answer.startswith("owner:"):
         return launcher.RoleSelection(GATE_MARKER, answer.split(":", 1)[1])
     return None

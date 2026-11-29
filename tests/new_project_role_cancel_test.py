@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""SYRD-931: in `switchyard new`'s role plan, a typed cancel says so, `cancel` is never a role, and the ops-only line is
+said only for ops alone.
+
+- **A cancel says so.** `terminal_select.Cancelled` now tells a typed `cancel` (`deliberate`) from running out of
+  attempts, and `Cancelled.refusal` gives the message. Typing `cancel` at any role-plan question ends `switchyard new`
+  with "switchyard: cancelled; nothing was created": the implementer roles (the numbered line and the custom entry),
+  each role's runtime and model, Router and its runtime, the documentation gate, the research stage and its
+  Researcher, the plan gate and the ephemeral benches. Before, the role questions said "too many invalid answers for
+  ...", and the runtime and model questions escaped as a `Cancelled` traceback. Running out of attempts keeps "too many
+  invalid answers for <question>".
+- **`cancel` is never a role name.** In the custom entry, `cancel` among other names is refused by name and the others are
+  kept; a line that is just `cancel` cancels, as before. (Chosen: a cancel word inside a longer line is a refused name,
+  not a cancel, so a line of names is never thrown away for one word.)
+- **The ops-only line** ("ops only -- always included, and nothing else was chosen") appears for ops alone, and for
+  `main ops` no line says "only -- always included".
+
+Main (BEFORE, SYRD-930's commit) runs first, from a git archive, and shows each defect; then this tree. The real role
+plan runs in a child, each question answered by its prompt; no owner is named, so no account, catalog runner, provider
+CLI or network is touched.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BEFORE = "1c0df7409cba5566ddb6979c1011f307f51e2040"
+CHECKS = 0
+CANCELLED = "switchyard: cancelled; nothing was created"
+OFF = {"Include designer role": ["n"], "Include audit role": ["n"]}
+
+# Each case: answers by prompt prefix, taken in order per prefix; Enter for anything else.
+CASES = {
+    "picker": {**OFF, "Other implementer roles": ["cancel"]},
+    "custom entry": {**OFF, "Other implementer roles": ["c"], "Your roles": ["cancel"]},
+    "director runtime": {**OFF, "director runtime": ["cancel"]},
+    "main model": {**OFF, "main model": ["cancel"]},
+    "Router": {**OFF, "Router (optional)": ["cancel"]},
+    "router runtime": {**OFF, "Router (optional)": ["on"], "router runtime": ["cancel"]},
+    "documentation gate": {**OFF, "Documentation gate (optional)": ["cancel"]},
+    "research stage": {**OFF, "Research stage (optional)": ["cancel"]},
+    "researcher runtime": {**OFF, "Research stage (optional)": ["researcher"], "researcher runtime": ["cancel"]},
+    "plan gate": {**OFF, "Plan gate (optional)": ["cancel"]},
+    "ephemeral benches": {**OFF, "Ephemeral benches (optional)": ["cancel"]},
+    "picker attempts": {**OFF, "Other implementer roles": ["zz"] * 5},
+    "runtime attempts": {**OFF, "director runtime": ["vim"] * 5},
+    "Router attempts": {**OFF, "Router (optional)": ["maybe"] * 5},
+    "gameplay cancel": {**OFF, "Other implementer roles": ["c"], "Your roles": ["gameplay cancel"]},
+    "Cancel, graphics": {**OFF, "Other implementer roles": ["c"], "Your roles": ["Cancel, graphics"]},
+    "main ops": {**OFF, "Other implementer roles": ["main ops"]},
+    "ops": {**OFF, "Other implementer roles": ["ops"]},
+}
+ATTEMPTS = {"picker attempts": "switchyard: too many invalid answers for implementer roles",
+            "runtime attempts": "switchyard: too many invalid answers for director runtime",
+            "Router attempts": "switchyard: too many invalid answers for Router"}
+
+PROBE = r'''
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from scripts import team_launcher as L
+
+def plan(answers):
+    pending = {key: list(values) for key, values in answers.items()}
+    transcript = []
+    def ask(prompt):
+        transcript.append(["ask", prompt])
+        if len(transcript) > 400:
+            raise AssertionError("the prompt did not stop asking")
+        for key, values in pending.items():
+            if prompt.startswith(key) and values:
+                return values.pop(0)
+        return ""
+    try:
+        got = [s.role for s in L._prompt_switchyard_role_plan(owner_user="", input_func=ask,
+                                                               print_func=lambda line: transcript.append(["show", line]))]
+    except SystemExit as exc:
+        got = {"refused": str(exc)}
+    except Exception as exc:  # an answer to judge: on main a cancel at a runtime question escaped as this
+        got = {"raised": f"{type(exc).__name__}: {exc}"}
+    return {"plan": got, "transcript": transcript}
+
+print(json.dumps({label: plan(answers) for label, answers in json.loads(sys.argv[2]).items()}))
+'''
+
+
+def check(condition: object, detail: object) -> None:
+    global CHECKS
+    assert condition, detail
+    CHECKS += 1
+
+
+def probe(root: Path) -> dict:
+    env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/nonexistent"), "LANG": "C.UTF-8",
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    done = subprocess.run([sys.executable, "-c", PROBE, str(root), json.dumps(CASES)], cwd=root, capture_output=True,
+                          text=True, env=env, stdin=subprocess.DEVNULL, check=False)
+    assert done.returncode == 0, f"the probe ran in {root}: {done.stderr[-2000:]}"
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def tree_at(commit: str, into: Path) -> Path:
+    archive = subprocess.run(["git", "-C", str(ROOT), "archive", commit, "scripts"], check=True,
+                             capture_output=True).stdout
+    into.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(into, filter="data")
+    return into
+
+
+def asks(case: dict) -> list[str]:
+    return [line for kind, line in case["transcript"] if kind == "ask"]
+
+
+def shown(case: dict) -> list[str]:
+    return [line for kind, line in case["transcript"] if kind == "show"]
+
+
+def cancelled_at(case: dict, prefix: str) -> bool:
+    """The cancel was typed at the question named, and nothing was asked after it."""
+    return bool(asks(case)) and asks(case)[-1].startswith(prefix)
+
+
+PREFIX = {"picker": "Other implementer roles", "custom entry": "Your roles", "director runtime": "director runtime",
+          "main model": "main model", "Router": "Router (optional)", "router runtime": "router runtime",
+          "documentation gate": "Documentation gate (optional)", "research stage": "Research stage (optional)",
+          "researcher runtime": "researcher runtime", "plan gate": "Plan gate (optional)",
+          "ephemeral benches": "Ephemeral benches (optional)"}
+
+
+def before(got: dict) -> None:
+    """Main: a cancel is reported as too many invalid answers, or escapes; `cancel` can be a role."""
+    for label in ("picker", "custom entry"):
+        check(got[label]["plan"] == {"refused": "switchyard: too many invalid answers for implementer roles"},
+              f"main, a cancel at the {label}: reported as running out of attempts: {got[label]['plan']}")
+    for label in ("director runtime", "main model"):
+        check(got[label]["plan"] == {"raised": f"Cancelled: {label.split()[1]}"},
+              f"main, a cancel at the {label}: escapes as a traceback: {got[label]['plan']}")
+    for label in ("Router", "documentation gate", "research stage", "plan gate", "ephemeral benches"):
+        check(str(got[label]["plan"].get("refused", "")).startswith("switchyard: too many invalid answers"),
+              f"main, a cancel at the {label}: reported as running out of attempts: {got[label]['plan']}")
+    check(got["runtime attempts"]["plan"] == {"raised": "Cancelled: runtime"},
+          f"main: running out of attempts at a runtime question escapes too: {got['runtime attempts']['plan']}")
+    check(got["gameplay cancel"]["plan"] == ["director", "gameplay", "cancel", "ops"],
+          f"main: `gameplay cancel` makes a role named cancel: {got['gameplay cancel']['plan']}")
+
+
+def candidate(got: dict, base: dict) -> None:
+    for label, prefix in PREFIX.items():
+        case = got[label]
+        check(case["plan"] == {"refused": CANCELLED} and cancelled_at(case, prefix),
+              f"a cancel at the {label} says so, and nothing is asked after it: {case['plan']} {asks(case)[-2:]}")
+    for label, message in ATTEMPTS.items():
+        check(got[label]["plan"] == {"refused": message},
+              f"{label}: running out of attempts keeps its message: {got[label]['plan']}")
+        check(got[label] == base[label] or label == "runtime attempts",
+              f"{label}: and is answered as on main")
+    gameplay = got["gameplay cancel"]
+    check(gameplay["plan"] == ["director", "gameplay", "ops"]
+          and "switchyard: 'cancel' is not a role name: it is the word that cancels a question" in shown(gameplay),
+          f"`cancel` among names is refused by name, and the others kept: {gameplay['plan']}")
+    graphics = got["Cancel, graphics"]
+    check(graphics["plan"] == ["director", "graphics", "ops"]
+          and "switchyard: 'Cancel' is not a role name: it is the word that cancels a question" in shown(graphics),
+          f"in any case, and first on the line: {graphics['plan']} {[x for x in shown(graphics) if 'role name' in x]}")
+    check(not any("only -- always included" in line for line in shown(got["main ops"]))
+          and got["main ops"]["plan"] == ["director", "main", "ops"],
+          f"`main ops`: no line says ops only: {[x for x in shown(got['main ops']) if 'only' in x]}")
+    check("switchyard: ops only -- always included, and nothing else was chosen" in shown(got["ops"])
+          and got["ops"]["plan"] == ["director", "ops"], "ops alone: the line is said")
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="syrd931-") as tmp:
+        base = probe(tree_at(BEFORE, Path(tmp) / "before"))
+    before(base)
+    candidate(probe(ROOT), base)
+    print(f"new_project_role_cancel_test: {CHECKS} checks ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -25,9 +25,9 @@ description that says ops is always included.
 
 ## `cancel` in the custom entry
 
-`_custom_values` treats a line that is just `cancel` as cancelling the question, and the role plan reports it as
-"too many invalid answers for implementer roles", as it does a cancel on the numbered line. This is now pinned:
-without the check, `cancel` is a valid role name and would quietly become a role.
+`_custom_values` treats a line that is just `cancel` as cancelling the question. This is now pinned: without the check,
+`cancel` is a valid role name and would quietly become a role. (SYRD-931 since made the role plan report a cancel as
+"switchyard: cancelled; nothing was created", and refuses `cancel` as a role name: `docs/syrd-931-role-plan-cancel.md`.)
 
 ## Evidence
 

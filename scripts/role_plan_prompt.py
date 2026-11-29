@@ -60,6 +60,9 @@ def _implementer_roles_field() -> Field:
     from scripts import team_launcher as launcher
 
     def validate(value: str) -> str:
+        if value.strip().lower() == "cancel":
+            # The word that cancels a question is never a role, wherever it is typed (SYRD-931).
+            raise ValueError(f"{value.strip()!r} is not a role name: it is the word that cancels a question")
         if not launcher.ROLE_RE.fullmatch(value.strip().lower()):
             raise ValueError(f"{value.strip()!r} is not a role name: lower-case letters, digits, - and _, "
                              "starting with a letter (64 at most)")
@@ -194,8 +197,8 @@ def _prompt_switchyard_role_plan(
         implementers = launcher.terminal_select.select_many(
             launcher._implementer_roles_field(), input_func=input_func, print_func=print_func
         )
-    except launcher.terminal_select.Cancelled:
-        raise SystemExit("switchyard: too many invalid answers for implementer roles") from None
+    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+        raise SystemExit(exc.refusal("implementer roles")) from None
     if not implementers:
         raise SystemExit("switchyard: at least one implementer role is required")
     # Every new project has ops, as it has a Director: added after the others, once, however it was also named (SYRD-929).
@@ -204,24 +207,29 @@ def _prompt_switchyard_role_plan(
     if unverified_because:
         print_func(launcher.runtime_catalog.recorded_catalog_note(owner_user))
     plan: list[RoleSelection] = []
-    for role in fixed:
-        plan.append(
-            launcher._prompt_role_runtime_plan(
-                role,
-                default_cli=launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude"),
-                runner=catalog_runner, owner_args=owner_args,
-                unverified_because=unverified_because,
-                input_func=input_func, print_func=print_func,
+    role = ""
+    try:
+        for role in fixed:
+            plan.append(
+                launcher._prompt_role_runtime_plan(
+                    role,
+                    default_cli=launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude"),
+                    runner=catalog_runner, owner_args=owner_args,
+                    unverified_because=unverified_because,
+                    input_func=input_func, print_func=print_func,
+                )
             )
-        )
-    for role in implementers:
-        plan.append(
-            launcher._prompt_role_runtime_plan(
-                role, default_cli="codex", runner=catalog_runner, owner_args=owner_args,
-                unverified_because=unverified_because,
-                input_func=input_func, print_func=print_func,
+        for role in implementers:
+            plan.append(
+                launcher._prompt_role_runtime_plan(
+                    role, default_cli="codex", runner=catalog_runner, owner_args=owner_args,
+                    unverified_because=unverified_because,
+                    input_func=input_func, print_func=print_func,
+                )
             )
-        )
+    except launcher.terminal_select.Cancelled as exc:
+        # A cancel at a runtime, model or effort question used to escape as a traceback (SYRD-931).
+        raise SystemExit(exc.refusal(f"{role} {exc}")) from None
     # Optional and off by default; inside the same owner-catalog guard (SYRD-599).
     from scripts import router_onboarding
 

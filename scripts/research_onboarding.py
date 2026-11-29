@@ -107,8 +107,8 @@ def prompt_research(
     try:
         answer = launcher.terminal_select.select_one(research_field(implementers), input_func=input_func,
                                                      print_func=print_func)
-    except launcher.terminal_select.Cancelled:
-        raise SystemExit("switchyard: too many invalid answers for the research stage") from None
+    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+        raise SystemExit(exc.refusal("the research stage")) from None
     if isinstance(answer, str) and answer.startswith("role:"):
         return launcher.RoleSelection(STAGE_MARKER, answer.split(":", 1)[1])
     if answer != "researcher":
@@ -148,8 +148,8 @@ def prompt_researcher_runtime(
         answers["effort"] = select(launcher._effort_field(RESEARCHER_ROLE), answers, input_func=input_func,
                                    print_func=print_func) \
             if launcher.runtime_catalog.runtime_takes_effort(answers["runtime"]) else ""
-    except launcher.terminal_select.Cancelled:
-        raise SystemExit("switchyard: too many invalid answers for the Researcher") from None
+    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+        raise SystemExit(exc.refusal("the Researcher")) from None
     return launcher.RoleSelection(role=RESEARCHER_ROLE, cli=answers["runtime"], model=answers["model"],
                                   effort=answers["effort"])
 

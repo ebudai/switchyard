@@ -100,8 +100,8 @@ def prompt_router(
         return None
     try:
         answer = launcher.terminal_select.select_one(router_field(), input_func=input_func, print_func=print_func)
-    except launcher.terminal_select.Cancelled:
-        raise SystemExit("switchyard: too many invalid answers for Router") from None
+    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+        raise SystemExit(exc.refusal("Router")) from None
     if answer != "on":
         return None
     return prompt_router_runtime(runner=runner, owner_args=owner_args, unverified_because=unverified_because,
@@ -137,8 +137,8 @@ def prompt_router_runtime(
             dataclasses.replace(launcher._effort_field(ROUTER_ROLE), default=effort_default or OTHER_RUNTIME_EFFORT),
             answers, input_func=input_func, print_func=print_func,
         ) if launcher.runtime_catalog.runtime_takes_effort(answers["runtime"]) else ""
-    except launcher.terminal_select.Cancelled:
-        raise SystemExit("switchyard: too many invalid answers for Router") from None
+    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+        raise SystemExit(exc.refusal("Router")) from None
     return launcher.RoleSelection(role=ROUTER_ROLE, cli=answers["runtime"], model=answers["model"],
                                   effort=answers["effort"])
 

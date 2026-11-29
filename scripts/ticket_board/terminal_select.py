@@ -66,7 +66,23 @@ def _always_included(field: Field) -> tuple[str, ...]:
 
 class Cancelled(Exception):
     """The operator asked to stop. Raised, never swallowed: cancelling a
-    provisioning question means the run does not continue with a guess."""
+    provisioning question means the run does not continue with a guess.
+
+    Raised two ways, told apart by `deliberate` (SYRD-931): True when `cancel`
+    was typed, False when the question ran out of attempts. `str()` is the
+    field's name either way, as it always was.
+    """
+
+    #: What a deliberate cancel says, at a question asked before anything exists (the role plan of `switchyard new`).
+    CANCELLED = "switchyard: cancelled; nothing was created"
+
+    def __init__(self, name: str, *, deliberate: bool = False) -> None:
+        super().__init__(name)
+        self.deliberate = deliberate
+
+    def refusal(self, what: str) -> str:
+        """The message to stop with: a cancel says so; running out of attempts names the question."""
+        return self.CANCELLED if self.deliberate else f"switchyard: too many invalid answers for {what}"
 
 
 class NoAnswer(Exception):
@@ -164,7 +180,7 @@ def _custom_value(
     for _attempt in range(MAX_ATTEMPTS):
         raw = input_func(f"{field.title} (exact value): ").strip()
         if raw.casefold() == "cancel":
-            raise Cancelled(field.name)
+            raise Cancelled(field.name, deliberate=True)
         if not raw:
             print_func("switchyard: a custom value cannot be empty")
             continue
@@ -195,7 +211,7 @@ def _custom_values(
     for _attempt in range(MAX_ATTEMPTS):
         raw = input_func(f"{field.custom_title} (one or more names, separated by commas or spaces): ").strip()
         if raw.casefold() == "cancel":
-            raise Cancelled(field.name)
+            raise Cancelled(field.name, deliberate=True)
         taken: list[str] = []
         for token in raw.replace(",", " ").split():
             listed = next((c.value for c in choices if c.value.casefold() == token.casefold()), None)
@@ -305,7 +321,7 @@ def _ask_one(
             return default
         folded = raw.casefold()
         if folded == "cancel":
-            raise Cancelled(field.name)
+            raise Cancelled(field.name, deliberate=True)
         if folded == "more" and offset + PAGE_SIZE < len(visible):
             offset += PAGE_SIZE
             continue
@@ -407,7 +423,7 @@ def select_many(
             refused += 1
             continue
         if raw.casefold() == "cancel":
-            raise Cancelled(field.name)
+            raise Cancelled(field.name, deliberate=True)
         tokens = [token for token in raw.replace(",", " ").split() if token]
         if field.allow_custom and len(tokens) == 1 and tokens[0].casefold() in {"c", "custom"}:
             added = [value for value in _custom_values(field, choices, input_func=input_func, print_func=print_func)
@@ -478,7 +494,7 @@ def ask_bool(
         if not raw:
             return default
         if raw == "cancel":
-            raise Cancelled(field.name)
+            raise Cancelled(field.name, deliberate=True)
         if raw in {"y", "yes", "true", "1"}:
             return True
         if raw in {"n", "no", "false", "0"}:
@@ -515,7 +531,7 @@ def ask_text(
         if not raw and default:
             return default
         if raw.casefold() == "cancel" and not field.secret:
-            raise Cancelled(field.name)
+            raise Cancelled(field.name, deliberate=True)
         if not raw:
             if not field.required:
                 return ""

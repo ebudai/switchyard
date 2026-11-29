@@ -171,7 +171,7 @@ def candidate(got: dict, base: dict) -> None:
     check(got["declared field"]["got"] == ["main", "ops", "app"] and not any("no choice" in x for x in shown(got["declared field"])),
           f"a declared name typed twice, in two cases, is kept once: {got['declared field']['got']}")
     cancel = got["cancel in the custom entry"]
-    check(cancel["plan"] == {"refused": "switchyard: too many invalid answers for implementer roles"}
+    check(cancel["plan"] == {"refused": "switchyard: cancelled; nothing was created"}  # SYRD-931: a cancel says so
           and asks(cancel)[-1] == "Your roles (one or more names, separated by commas or spaces): "
           and not any("cancel" in line and "selection" in line for line in shown(cancel)),
           f"cancel in the custom entry ends the question, and no role named cancel is made: {cancel}")

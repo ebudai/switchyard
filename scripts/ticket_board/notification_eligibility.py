@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 from typing import Any, Callable
 
-from . import background_episode, board_stall, reminder_snooze, stall_episode, work_pause
+from . import background_episode, board_stall, release_notice_currency, reminder_snooze, stall_episode, work_pause
 
 TERMINAL_STATES = {"done", "cancelled"}
 NUDGE_ELIGIBLE_STATES = {"in_progress", "inspection", "audit", "dat", "director_review", "analysis", "backlog"}
@@ -273,17 +273,24 @@ WHERE q.id = %s AND q.ticket_id = %s
         # SYRD-675: a stall escalation's drop names what has happened since it was queued.
         premise = stall_episode.stale_reason(self, conn, payload) if kind == "stall_escalation" else None
         snooze = reminder_snooze.due_stale_reason(conn, payload)  # SYRD-679: why a deadline notice went stale
+        release = release_notice_currency.premise(conn, kind, payload)  # SYRD-918: why a release notice went stale
         self.ledger.trace(conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role,
                           kind=kind, event="drop", busy_reason="stale_notification",
                           detail={"payload": safe, **({"phase": phase} if phase else {}),
                                   **({"stall_premise": premise} if premise else {}),
-                                  **({"snooze_premise": snooze} if snooze else {})})
+                                  **({"snooze_premise": snooze} if snooze else {}),
+                                  **({"release_premise": release} if release else {})})
         self.ledger.trace(conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role,
                           kind=kind, event="listener_ack",
                           detail={"reason": "stale_notification", **({"phase": phase} if phase else {})})
         self.ledger.ack(conn, notification_id)
         self.ledger.forget(notification_id)
         return True
+
+    @staticmethod
+    def delivered_text(kind: str, payload: str, message: str) -> str:
+        """The text a notice is typed with: a release notice names the release that runs now (SYRD-918)."""
+        return release_notice_currency.delivered_text(kind, payload, message)
 
     def _drop_superseded_notification(
         self,
@@ -469,9 +476,13 @@ WHERE id = %s
         if kind in {"pull_idle_capacity", "ticket_context", "delivery_proof", "background_hold", "composer_hold",
                     "background_child", "blocked_pane", "uat_question", "execution_lease",
                     "provider_quota_hold", "invalid_user_wait", "audit_return_missing",
-                    "report_follow_up", "release_available", "report_closed",  # SYRD-799 release ready; SYRD-827 report ended
+                    "report_follow_up", "report_closed",  # SYRD-827 report ended
                     "pull_pinned_rework", "tool_denials"}:  # SYRD-539, 540, 565, 557, 570, 583, 633, 629, 616, 644, 662, 673, 677, 736, 891
             return target_role == "director"
+        # SYRD-799: a release ready notice is the Director's; SYRD-918: while its release is newer than what runs, and
+        # no later one was announced since.
+        if kind == release_notice_currency.KIND:
+            return target_role == "director" and release_notice_currency.stale_reason(conn, parsed) is None
         # SYRD-672: a provider account hold's notice is the Director's while that hold stands, whatever its ticket does.
         if kind == "provider_safety_hold":
             row = conn.execute("SELECT EXISTS (SELECT FROM ticket_board.provider_account_holds WHERE id = %s "

@@ -10,8 +10,9 @@ For each tenant root's provision records name and root's registry registers (`da
 which reads only files root owns):
 * its current release is the one its board unit runs, as root proves it (`board_identity.effective_unit`): never a
   tenant-configured path or URL;
-* a tenant already on the installed release is skipped; one whose board cannot be proved is listed as not told, with
-  the reason, and nothing about the install fails;
+* a tenant already on the installed release is skipped, and so is one whose release already contains it, by ancestry
+  in the installing checkout (SYRD-918: an older checkout installed is not news); one whose board cannot be proved is
+  listed as not told, with the reason, and nothing about the install fails;
 * any other is told through its own board: `ticket_board.note_release_available`, the one write root makes, which only
   the database superuser may run, on the database root's provision record names (`runuser -u postgres`). The board
   records each release it was told and queues one Director notice, delivered as any Director notice is; a rerun sends
@@ -96,6 +97,20 @@ def commits(repo: Path, current: str, new: str, *, user: str = "",
         if done.returncode == 0 else []
 
 
+def contains(repo: Path, newer: str, older: str, *, user: str = "",
+             runner: Callable[..., Any] = subprocess.run) -> bool | None:
+    """Whether release `newer` already contains `older`, by ancestry in the operator's checkout; None when that history
+    is not there to say. Read as the checkout's owner, as `changes` is (SYRD-918)."""
+    command = ["git", "-C", str(repo), "merge-base", "--is-ancestor", older, newer]
+    if user and user != "root" and os.geteuid() == 0:
+        command = ["runuser", "-u", user, "--", *command]
+    try:
+        done = runner(command, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {0: True, 1: False}.get(done.returncode)
+
+
 def closed_reports(database: str, *, runner: Callable[..., Any] = subprocess.run) -> list[tuple[str, str, str]]:
     """(ticket, reporting project, closing commit) for each report `database`'s board closed done on a commit, read
     as the database superuser; [] when it cannot say (a board from before report provenance, or unreachable)."""
@@ -167,7 +182,8 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
         tell_board: Callable[[str, str, str, str], str] = tell,
         subjects_for: Callable[[str, str], list[str]] | None = None,
         commits_for: Callable[[str, str], list[str]] | None = None,
-        reports_on: Callable[[str], list[tuple[str, str, str]]] = closed_reports) -> str:
+        reports_on: Callable[[str], list[tuple[str, str, str]]] = closed_reports,
+        contained_for: Callable[[str, str], bool | None] | None = None) -> str:
     """Tell every registered tenant behind `new`; the one line ./install ends with."""
     told, skipped, not_told = [], [], []
     found, problems = tenants()
@@ -187,6 +203,10 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
             continue
         if not COMMIT.fullmatch(current or ""):
             not_told.append(f"{project} (its board runs no exact release: {current!r})")
+            continue
+        # SYRD-918: a release its own already contains is not news, whatever order the installs came in.
+        if (contained_for or (lambda running, fresh: contains(repo, running, fresh, user=user)))(current, new):
+            skipped.append(f"{project} (runs {current[:12]}, which already contains it)")
             continue
         subjects = (subjects_for or (lambda old, fresh: changes(repo, old, fresh, user=user)))(current, new)
         if closed is None:
@@ -211,7 +231,7 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
             not_told.append(f"{project} ({'no ticket to carry a Director notice' if answer == 'no_anchor' else answer})")
     line = f"switchyard: told {len(told)} Director{'s' if len(told) != 1 else ''} release {new[:12]} is ready"
     line += f": {', '.join(told)}" if told else ""
-    line += f"; skipped {', '.join(skipped)} (already on it or told)" if skipped else ""
+    line += f"; skipped {', '.join(skipped)} (already on it, past it, or told)" if skipped else ""
     line += f"; not told: {'; '.join(not_told)}" if not_told else ""
     return line
 

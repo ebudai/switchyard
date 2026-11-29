@@ -1,10 +1,11 @@
 """The interactive role plan `switchyard new` asks for, and what it turns the answers into.
 
 `_prompt_switchyard_role_plan` asks whether to include the designer and audit
-roles, lets the operator pick implementer roles from the conventional list
-(`NEW_PROJECT_CONVENTIONAL_IMPLEMENTER_ROLES`, defaulting to
+roles, lets the operator pick the other implementer roles from the conventional
+list (`NEW_PROJECT_CONVENTIONAL_IMPLEMENTER_ROLES`, defaulting to
 `NEW_PROJECT_DEFAULT_IMPLEMENTER_ROLES`, through `_implementer_roles_field`) or
-name one of their own, and then walks every role through runtime, model and
+name their own, adds `ops`, which every new project has as it has a Director
+(SYRD-929), and then walks every role through runtime, model and
 effort (`_prompt_role_runtime_plan`). Model lists are read as the owner account
 only when that account exists (`_owner_account_exists`); otherwise nobody is
 asked and the operator is told the choice is confirmed later.
@@ -36,10 +37,10 @@ if TYPE_CHECKING:
     from scripts.ticket_board.prompt_schema import Field
 
 
-NEW_PROJECT_DEFAULT_IMPLEMENTER_ROLES = ("main", "ops")
+#: `ops` is in neither: every new project has it, as it has a Director, so it is not offered (SYRD-929).
+NEW_PROJECT_DEFAULT_IMPLEMENTER_ROLES = ("main",)
 NEW_PROJECT_CONVENTIONAL_IMPLEMENTER_ROLES = (
     ("main", "core/domain implementation and integration"),
-    ("ops", "environment, services, tooling, and infrastructure"),
     ("app", "application/UI work"),
     ("research", "investigation, design support, and unknowns"),
     ("perf", "measurement and performance work"),
@@ -52,25 +53,30 @@ def _implementer_roles_field() -> Field:
     The list was already printed -- and then the answer was read as one
     comma-separated line, so a typo in the middle of it was a role nobody asked
     for and a role nobody noticed was missing. The same names, selectable, with
-    the conventional pair as the default and a deliberate path to a role of
-    one's own (SYRD-115).
+    `main` as the default and a deliberate path to a role of
+    one's own (SYRD-115). Those take a list, and a name that is not one is
+    refused by name and in words, not by its pattern (SYRD-929).
     """
     from scripts import team_launcher as launcher
 
     def validate(value: str) -> str:
+        if not launcher.ROLE_RE.fullmatch(value.strip().lower()):
+            raise ValueError(f"{value.strip()!r} is not a role name: lower-case letters, digits, - and _, "
+                             "starting with a letter (64 at most)")
         return launcher._validate_new_project_implementer_role(value, context="implementer role")
 
     return launcher.Field(
         name="roles",
         kind=launcher.KIND_MULTI,
-        title="Implementer roles",
+        title="Other implementer roles",
+        description="ops and the Director are always included; choose any others",
         choices=tuple(
             launcher.Choice(role, role, description)
             for role, description in launcher.NEW_PROJECT_CONVENTIONAL_IMPLEMENTER_ROLES
         ),
         default=tuple(launcher.NEW_PROJECT_DEFAULT_IMPLEMENTER_ROLES),
         allow_custom=True,
-        custom_title="A role of your own",
+        custom_title="Your roles",
         validate=validate,
     )
 
@@ -190,6 +196,8 @@ def _prompt_switchyard_role_plan(
         raise SystemExit("switchyard: too many invalid answers for implementer roles") from None
     if not implementers:
         raise SystemExit("switchyard: at least one implementer role is required")
+    # Every new project has ops, as it has a Director: added after the others, once, however it was also named (SYRD-929).
+    implementers = (*(role for role in implementers if role != "ops"), "ops")
 
     if unverified_because:
         print_func(launcher.runtime_catalog.recorded_catalog_note(owner_user))

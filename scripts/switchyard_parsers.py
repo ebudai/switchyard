@@ -25,7 +25,10 @@ from pathlib import Path
 def _build_switchyard_new_parser() -> argparse.ArgumentParser:
     from scripts import team_launcher as launcher
 
-    parser = argparse.ArgumentParser(prog="switchyard new", description="Create a Switchyard project.")
+    parser = argparse.ArgumentParser(
+        prog="switchyard new",
+        description="Create a Switchyard project. Every project has a Director and an ops implementer; "
+                    "you choose the other roles.")
     parser.add_argument("--slug", help="project slug; prompted when omitted")
     parser.add_argument("--agent-name", help="owner user; prompted default is <slug>-agent when omitted")
     parser.add_argument("--project-name", help="human project name; prompted when omitted")

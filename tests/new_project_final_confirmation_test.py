@@ -59,8 +59,9 @@ def run(*, proceed: str = "n", yes: bool = False, answers: dict[str, str] | None
         log.append(("ask", prompt))
         if prompt == PROCEED:
             return proceed
-        if prompt.startswith("Implementer roles") and implementers:
-            return implementers
+        # SYRD-929: ops is always there and this asks for the others; answered the first time, then Enter keeps it.
+        if prompt.startswith("Other implementer roles") and implementers:
+            return "" if sum(p.startswith("Other implementer roles") for k, p in log if k == "ask") > 1 else implementers
         return next((value for key, value in answers.items() if prompt.startswith(key)), "")
 
     def preflight(**_kwargs: object) -> None:
@@ -165,7 +166,8 @@ def test_router_on_is_reviewed_and_then_confirmed() -> None:
 
 
 def test_one_implementer_is_confirmed_last_too() -> None:
-    result = run(proceed="n", implementers="1")
+    # SYRD-929: one implementer now means naming ops alone as one's own role; ops is always included.
+    result = run(proceed="n", implementers="c", answers={"Your roles": "ops"})
     questions = asked(result)
     check(not any(q.startswith("Router (optional)") for q in questions) and questions[-1] == PROCEED,
           f"with no Router question, the confirmation is still the last one: {questions[-3:]}")

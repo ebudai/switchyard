@@ -167,6 +167,44 @@ def _custom_value(
     raise Cancelled(field.name)
 
 
+def _custom_values(
+    field: Field,
+    choices: Sequence[Choice],
+    *,
+    input_func: Callable[[str], str],
+    print_func: Callable[[str], None],
+) -> list[str]:
+    """A multi-select's custom entry: one or more names, each validated (SYRD-929).
+
+    Split on commas and whitespace, as the numbered line is. A name that is one
+    of the listed choices selects that choice rather than becoming a second,
+    custom copy of it. A name the validator refuses is reported by name, and the
+    valid names on the same line are kept: one typo does not throw away the
+    rest, nor cost an attempt while anything was taken.
+    """
+    for _attempt in range(MAX_ATTEMPTS):
+        raw = input_func(f"{field.custom_title} (one or more names, separated by commas or spaces): ").strip()
+        if raw.casefold() == "cancel":
+            raise Cancelled(field.name)
+        taken: list[str] = []
+        for token in raw.replace(",", " ").split():
+            listed = next((c.value for c in choices if c.value.casefold() == token.casefold()), None)
+            if listed is None and field.validate is not None:
+                try:
+                    listed = field.validate(token)
+                except (ValueError, SystemExit) as exc:
+                    print_func(f"switchyard: {exc}")
+                    continue
+            value = token if listed is None else listed
+            if value not in taken:
+                taken.append(value)
+        if taken:
+            return taken
+        if not raw:
+            print_func("switchyard: name at least one, or type 'cancel'")
+    raise Cancelled(field.name)
+
+
 def select_one(
     field: Field,
     answers: Mapping[str, Any] | None = None,
@@ -332,9 +370,13 @@ def select_many(
     #: would get by pressing Enter. Adding a role of your own is a choice, so
     #: from then on Enter confirms THAT -- carrying the defaults along as well
     #: would hand somebody two roles they never asked for, which is the same
-    #: silent-extra-role failure the comma-separated line used to produce.
+    #: silent-extra-role failure the comma-separated line used to produce. It
+    #: holds the listed choices a custom line named too (SYRD-929).
     custom: list[str] = []
-    for _attempt in range(MAX_ATTEMPTS):
+    #: Only an answer that adds nothing is an attempt: adding names of one's own is progress, and used to cost one
+    #: (SYRD-929).
+    refused = 0
+    while refused < MAX_ATTEMPTS:
         standing = custom or defaults
         print_func(f"{field.title}:")
         if field.description:
@@ -352,15 +394,21 @@ def select_many(
             if picked or not field.required:
                 return picked
             print_func(f"switchyard: {field.title} needs at least one choice")
+            refused += 1
             continue
         if raw.casefold() == "cancel":
             raise Cancelled(field.name)
         tokens = [token for token in raw.replace(",", " ").split() if token]
         if field.allow_custom and len(tokens) == 1 and tokens[0].casefold() in {"c", "custom"}:
-            custom.append(_custom_value(field, input_func=input_func, print_func=print_func))
+            added = [value for value in _custom_values(field, choices, input_func=input_func, print_func=print_func)
+                     if value not in custom]
+            custom.extend(added)
+            if not added:
+                # Nothing new is no progress, so it counts: a script repeating itself still ends.
+                refused += 1
             print_func(
-                f"switchyard: added {custom[-1]}; the selection is now "
-                f"{', '.join(custom)}. Add more, pick from the list, or press Enter"
+                f"switchyard: the selection is now {', '.join(custom)}. Enter keeps it; 'c' adds more names; "
+                f"numbers from the list are added to it and finish the question"
             )
             continue
         resolved: list[str] = []
@@ -373,10 +421,12 @@ def select_many(
                 resolved.append(choice.value)
         if unknown:
             print_func(f"switchyard: no choice matches {', '.join(repr(t) for t in unknown)}")
+            refused += 1
             continue
         picked = tuple(resolved) + tuple(value for value in custom if value not in resolved)
         if not picked and field.required:
             print_func(f"switchyard: {field.title} needs at least one choice")
+            refused += 1
             continue
         return picked
     raise Cancelled(field.name)

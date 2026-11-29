@@ -72,8 +72,9 @@ def guided(answers: dict[str, str], *, implementers: str = "") -> tuple[tuple, l
 
     def input_func(prompt: str) -> str:
         prompts.append(prompt)
-        if prompt.startswith("Implementer roles"):
-            return implementers
+        if prompt.startswith("Other implementer roles"):  # SYRD-929: ops is always there; this asks for the others
+            # The first time only: a selection of one's own is confirmed with Enter, and adding names costs no attempt.
+            return "" if sum(p.startswith("Other implementer roles") for p in prompts) > 1 else implementers
         for title, answer in answers.items():
             if prompt.startswith(title):
                 return answer
@@ -131,7 +132,9 @@ def launcher_split(plan: tuple) -> tuple:
 
 
 def test_one_implementer_is_not_offered_router() -> None:
-    plan, prompts, out = guided({"Include designer role": "n", "Include audit role": "n"}, implementers="2")
+    # SYRD-929: ops is always included, so one implementer now means naming ops alone as one's own role.
+    plan, prompts, out = guided({"Include designer role": "n", "Include audit role": "n", "Your roles": "ops"},
+                                implementers="c")
     check([p.role for p in plan] == ["director", "ops"], f"one implementer: {[p.role for p in plan]}")
     check(not any(p.startswith("Router") for p in prompts)
           and "Router is not offered: with one implementer (ops) every ticket already has its owner" in out,
@@ -259,7 +262,11 @@ def test_provisioning_from_the_record(state: dict) -> None:
     tmp_path = state["tmp"]
     on_artifact = tmp_path / "on" / ".switchyard" / "cerulean.project.json"
     off_artifact = tmp_path / "off" / ".switchyard" / "cerulean.project.json"
-    write_artifact(on_artifact, tmp_path / "on", router=ROUTER)
+    # SYRD-929: the implementers the guided plan's defaults give, so Router's assignment to ops below is on their board.
+    defaults, _, _ = guided({"Include designer role": "n", "Include audit role": "n"})
+    implementers = tuple(entry.role for entry in defaults if entry.role != "director")
+    check(implementers == ("main", "ops"), f"the guided defaults' implementers: main, and ops: {implementers}")
+    write_artifact(on_artifact, tmp_path / "on", router=ROUTER, roles=implementers)
     write_artifact(off_artifact, tmp_path / "off")
     code, printed = provision(on_artifact, tmp_path / "out-on")
     check(code == 0 and "starts with a declared workflow, the one its plan describes" in printed,

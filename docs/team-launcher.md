@@ -1809,29 +1809,28 @@ Slug [otto_scheduler]:
 Agent user [otto_scheduler-agent]:
 Project path [/home/otto_scheduler-agent/Projects/otto_scheduler]:
 Include designer role [Y/n]:
-designer CLI (claude/codex/agy/hermes/copilot) [claude]:
-director CLI (claude/codex/agy/hermes/copilot) [claude]:
 Include audit role [Y/n]:
-audit CLI (claude/codex/agy/hermes/copilot) [claude]:
-Conventional implementer roles:
-  main: core/domain implementation and integration
-  ops: environment, services, tooling, and infrastructure
-  app: application/UI work
-  research: investigation, design support, and unknowns
-  perf: measurement and performance work
-Implementer roles (comma-separated) [main, ops]: app, code-review
-app CLI (claude/codex/agy/hermes/copilot) [codex]:
-code-review CLI (claude/codex/agy/hermes/copilot) [codex]:
+Other implementer roles:
+  ops and the Director are always included; choose any others
+  1) main -- core/domain implementation and integration  [default]
+  2) app -- application/UI work
+  3) research -- investigation, design support, and unknowns
+  4) perf -- measurement and performance work
+  c) Your roles
+Other implementer roles [main]: c
+Your roles (one or more names, separated by commas or spaces): gameplay, graphics
+Other implementer roles [gameplay, graphics]:
+designer runtime [Claude Code]:
 ```
 
-The default project path follows the project name, not the machine slug; editing
-the slug to `otto` still defaults to `Projects/otto_scheduler`. The path itself
-is editable for existing checkouts or shared locations. If an existing path is
-not readable and writable by the project agent user, `new` refuses before
-creating users or files. If `new` is not run with sudo/root privileges, it fails
-before creating files or users. The project name `new` is reserved for the
-command; a project literally named "New" must be opened by its slug from the
-project list.
+Every new project has a Director and an `ops` implementer, so the role question asks only for the others; your own
+roles are typed as one list, separated by commas or spaces. Each role then gets its runtime, model and effort
+questions, ops included. The default project path follows the project name, not the machine slug; editing the slug
+to `otto` still defaults to `Projects/otto_scheduler`. The path itself is editable for existing checkouts or shared
+locations. If an existing path is not readable and writable by the project agent user, `new` refuses before creating
+users or files. If `new` is not run with sudo/root privileges, it fails before creating files or users. The project
+name `new` is reserved for the command; a project literally named "New" must be opened by its slug from the project
+list.
 
 After confirmation, `new` creates the selected agent user, creates the derived
 project directory, initializes it as a git repo on the configured worktree branch

@@ -286,13 +286,17 @@ step, and no separate provisioning step -- the privileged half all happens once,
 already gave.
 
 `new` now asks for the implementer roles and the CLI for each role instead of
-silently creating a fixed programmer set. The implementer prompt defaults to
-`main, ops` and displays the conventional vocabulary: `main` for core/domain
-implementation and integration, `ops` for environment, services, tooling, and
-infrastructure, `app` for application/UI work, `research` for investigation and
-design support, and `perf` for measurement and performance work. Custom
-implementer names still work; the conventional list is guidance, not a
-constraint. `director` is always present; `designer` and `audit` are optional.
+silently creating a fixed programmer set. `director` and the `ops` implementer
+(environment, services, tooling, and infrastructure) are always present, so the
+question asks only for the other implementer roles (SYRD-929). It defaults to
+`main` and displays the conventional vocabulary: `main` for core/domain
+implementation and integration, `app` for application/UI work, `research` for
+investigation and design support, and `perf` for measurement and performance
+work. Custom implementer names still work, typed as one list separated by commas
+or spaces; the conventional list is guidance, not a constraint. Naming `ops`
+there as well gives the one ops role. Ops is otherwise an ordinary implementer:
+its runtime, model and effort are asked like any role's, and Router can assign
+to it. `designer` and `audit` are optional.
 If the user omits `designer`, the design phase is skipped and no designer pane
 or design document is created. If the user omits `audit`, the provisioned
 workflow skips the Audit stage and implementation submissions go directly to

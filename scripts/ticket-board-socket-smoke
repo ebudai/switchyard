@@ -7,12 +7,23 @@ never established it, the assumption was wrong under Polkit, and a bug in a
 heredoc is a bug nothing can run in isolation. Its decisions are functions and
 it has its own regression suite now (SYRD-136).
 
+The claim leaves the pane by orphaning a process. A child subreaper above the
+deployment -- `switchyard-bounded`, or a role CLI's own tool runner -- adopts
+that orphan back inside the pane, and the check could never be made from such
+a pane (SYRD-932, sapi attempt 0103). The claim is then made from a transient
+unit of this account's own systemd manager, which no pane is above, and the
+check says which of the two made it.
+
 Usage: ticket-board-socket-smoke <socket> <timeout-seconds> <release-root>
+       ticket-board-socket-smoke --claim <socket> <timeout-seconds> <release-root>
+         (the claim itself, as the manager's unit runs it: prints what the board answered)
 """
 
 import json
+import math
 import os
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -20,6 +31,10 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 ORPHAN_WAIT_SECONDS = 2.0
+#: The account's own manager runs the claim when the orphan was adopted inside the pane (SYRD-932).
+SYSTEMD_RUN = "systemd-run"
+#: The longest the manager's answer is waited for beyond the claim's own time: a guard against a hang, not a budget.
+MANAGER_GRACE_SECONDS = 30.0
 
 CLAIM_BODY = json.dumps({"role": "director"}).encode("utf-8")
 CLAIM_REQUEST = (
@@ -87,6 +102,33 @@ def unregistered_problem(wait_seconds=0.0):
     return None if owned is None else "still-owned"
 
 
+def parent_of_this_process():
+    """'PID (COMM)' of this process's parent, for a report that names who holds it."""
+    parent = os.getppid()
+    try:
+        comm = Path("/proc/%d/comm" % parent).read_text(encoding="utf-8").strip()
+    except OSError:
+        comm = "?"
+    return "%d (%s)" % (parent, comm)
+
+
+def claim_here(socket_path, deadline=None, wait_seconds=0.0):
+    """The claim from this process, if no pane is above it: the board's status line, or why it was not made.
+
+    "still-owned" names this process's parent: for an orphan, the subreaper that adopted it."""
+    problem = unregistered_problem(wait_seconds)
+    if problem == "still-owned":
+        return "still-owned under %s" % parent_of_this_process()
+    if problem is not None:
+        return problem
+    try:
+        # At least a second, and the time left if there is more (SYRD-896).
+        wait = 1.0 if deadline is None else max(deadline - time.monotonic(), 1.0)
+        return status_of(send(socket_path, CLAIM_REQUEST, wait))
+    except OSError as exc:
+        return "claim-failed %s" % exc
+
+
 def claim_from_orphan(socket_path, deadline=None):
     """Make the claim from a process with no pane above it, or say why not.
 
@@ -108,22 +150,72 @@ def claim_from_orphan(socket_path, deadline=None):
             # an orphan here is adopted by the user manager and that wait never
             # ends. What matters is that no pane resolves above this process,
             # which is the question the board itself asks.
-            problem = unregistered_problem(ORPHAN_WAIT_SECONDS)
-            if problem is not None:
-                os.write(write_fd, problem.encode("utf-8"))
-                os._exit(0)
-            try:
-                # At least a second, and the time left if there is more (SYRD-896).
-                wait = 1.0 if deadline is None else max(deadline - time.monotonic(), 1.0)
-                os.write(write_fd, status_of(send(socket_path, CLAIM_REQUEST, wait)).encode("utf-8"))
-            except OSError as exc:
-                os.write(write_fd, ("claim-failed %s" % exc).encode("utf-8"))
+            os.write(write_fd, claim_here(socket_path, deadline, ORPHAN_WAIT_SECONDS).encode("utf-8"))
         finally:
             os._exit(0)
     os.close(write_fd)
     os.waitpid(first, 0)
     with os.fdopen(read_fd, "rb") as reader:
         return reader.read().decode("utf-8", errors="replace").strip()
+
+
+def manager_command(socket_path, seconds, release_root, systemd_run=SYSTEMD_RUN):
+    """(argv, env) that run `--claim` as a transient unit of this account's own manager, and wait for its answer.
+
+    The account's manager is root's system manager for root, and its user manager for anyone else -- found at
+    /run/user/UID, never through an inherited environment, which may name another account's (SYRD-932)."""
+    uid = os.getuid()
+    env = {"PATH": os.environ.get("PATH") or "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    scope = []
+    if uid != 0:
+        runtime = "/run/user/%d" % uid
+        env.update(XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS="unix:path=%s/bus" % runtime)
+        scope = ["--user"]
+    argv = [systemd_run, *scope, "--wait", "--pipe", "--quiet", "--collect", "--service-type=exec",
+            "--description=ticket-board socket smoke: the unregistered claim",
+            # The unit ends with the claim: a hang guard, a little past the claim's own time.
+            "--property=RuntimeMaxSec=%d" % (math.ceil(seconds) + 5),
+            "--", sys.executable, "-I", "-B", os.path.abspath(__file__), "--claim", socket_path,
+            "%.1f" % seconds, str(release_root)]
+    return argv, env
+
+
+def claim_from_manager(socket_path, deadline, release_root, systemd_run=SYSTEMD_RUN):
+    """The claim made by a transient unit of this account's manager: its answer, or 'unreachable <why>'."""
+    seconds = max((deadline - time.monotonic()) if deadline is not None else 1.0, 1.0)
+    argv, env = manager_command(socket_path, seconds, release_root, systemd_run)
+    try:
+        done = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=seconds + MANAGER_GRACE_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "unreachable %s did not run the claim: %s" % (systemd_run, exc)
+    lines = (done.stdout or "").strip().splitlines()
+    if done.returncode != 0 or not lines:
+        said = " ".join(((done.stderr or "") + (done.stdout or "")).split())[-300:] or "nothing"
+        return "unreachable %s exited %d and said: %s" % (systemd_run, done.returncode, said)
+    return lines[-1].strip()
+
+
+ORPHAN_ROUTE = "an orphan of this process"
+MANAGER_ROUTE = "a transient unit of this account's own systemd manager"
+
+
+def claim_outside_panes(socket_path, deadline, release_root, systemd_run=SYSTEMD_RUN):
+    """(answer, route): the claim from a process outside every pane, and which process made it.
+
+    The orphan first. When a child subreaper inside the pane adopted it (SYRD-932), the account's manager makes
+    the claim instead. When neither is outside every pane the answer is 'unreachable', naming both reasons."""
+    answer = claim_from_orphan(socket_path, deadline)
+    if not answer.startswith("still-owned"):
+        return answer, ORPHAN_ROUTE
+    adopted = "%s was adopted inside the pane (%s)" % (ORPHAN_ROUTE, answer)
+    managed = claim_from_manager(socket_path, deadline, release_root, systemd_run)
+    if managed.startswith("still-owned"):
+        return "unreachable %s, and %s ran it inside a pane too (%s)" % (adopted, MANAGER_ROUTE, managed), ""
+    if managed.startswith("unreachable"):
+        return "unreachable %s, and %s did not run it: %s" % (adopted, MANAGER_ROUTE,
+                                                            managed[len("unreachable "):]), ""
+    return managed, "%s, because %s" % (MANAGER_ROUTE, adopted)
 
 
 #: The statuses that are an authorization refusal and nothing else. A refusal is
@@ -145,12 +237,14 @@ def status_code(answer):
         return None
 
 
-def verdict(answer):
-    """(exit status, stream, message) for whatever the orphan reported back."""
-    if answer == "still-owned":
+def verdict(answer, route=ORPHAN_ROUTE):
+    """(exit status, stream, message) for whatever the claim outside the panes reported back."""
+    if answer.startswith(("still-owned", "unreachable")):
+        detail = answer.partition(" ")[2]
         return 1, sys.stderr, (
             "ticket-board socket process-binding check FAILED: this deployment could not reach "
             "a process outside every pane, so the unregistered-claim check was never actually made"
+            + (": %s" % detail if detail else "")
         )
     if not answer or answer.startswith(("claim-failed", "resolver-unavailable")):
         return 1, sys.stderr, (
@@ -175,11 +269,17 @@ def verdict(answer):
         )
     return 0, sys.stdout, (
         "ticket-board process binding refused an unregistered process as expected (%s); the claim "
-        "was made from a process isolated out of every pane ancestry" % answer
+        "was made from a process isolated out of every pane ancestry: %s" % (answer, route)
     )
 
 
 def main(argv):
+    if argv[1:2] == ["--claim"]:
+        # The manager's unit: the claim from here, its answer on stdout for the deployment to judge.
+        socket_path, seconds, release_root = argv[2], float(argv[3]), argv[4]
+        sys.path.insert(0, str(Path(release_root) / "scripts"))
+        print(claim_here(socket_path, time.monotonic() + seconds), flush=True)
+        return 0
     socket_path = argv[1]
     deadline = time.monotonic() + float(argv[2])
     sys.path.insert(0, str(Path(argv[3]) / "scripts"))
@@ -188,7 +288,7 @@ def main(argv):
         print("ticket-board Unix socket verification failed for %s: %s" % (socket_path, unreachable),
               file=sys.stderr)
         return 1
-    status, stream, message = verdict(claim_from_orphan(socket_path, deadline))
+    status, stream, message = verdict(*claim_outside_panes(socket_path, deadline, argv[3]))
     print(message, file=stream)
     return status
 

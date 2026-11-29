@@ -14,6 +14,8 @@ from the repository root, where `scripts.ticket_board` imports; the served proce
    - HEAD whose Publisher fails before it records anything: the listener logs "was not recorded", which is no
      outcome: NOT READY;
    - HEAD whose listener never claims a notice: the Publisher's outcome alone is not READY;
+   - HEAD whose deploy process-binding check cannot reach a process outside every pane (SYRD-932: sapi's preview
+     said READY and its deploy rolled back on that check): NOT READY at that step, before any dry run;
    - HEAD whose shell guard answers agy `{}`, as f05a1b37's did (SYRD-890: agy 1.5.17 denies every tool call on an
      answer without a decision): NOT READY, before any board is built.
 2. Root's entries, through a stand-in for `runuser` that runs the same argv as this account: `run_as` reads the
@@ -109,7 +111,10 @@ def test_releases(tmp: Path) -> Path:
           f"{problems} {said}")
     for step in ("imports from the release layout", "answers agy's pre-tool calls with a decision agy reads",
                  "built from the release's schema, migrations and grants",
-                 "the release's board serves", "configure_workflow dry-runs the declared workflow",
+                 "the release's board serves",
+                 "the deploy's process-binding check passes from here: ticket-board process binding refused an "
+                 "unregistered process as expected (HTTP/1.1 403 Forbidden)",
+                 "configure_workflow dry-runs the declared workflow",
                  "with the documentation gate", "with the Router", "with the Publisher", "with the research stage",
                  "with the plan gate", "its Publisher recorded", "claimed and routed the notice", "still running"):
         check(any(step in line for line in said), f"and the smoke said it ran this step ({step}): {said}")
@@ -123,6 +128,18 @@ def test_releases(tmp: Path) -> Path:
     check("answers agy's run_command call" in joined and "with '{}'" in joined and "needs decision 'allow'" in joined
           and not any("built from the release's schema" in line for line in said),
           f"a guard that answers agy without a decision is NOT READY, before any board is built: {joined[:1500]}")
+
+    unreachable = tmp / "unreachable"  # SYRD-932: what sapi's deploy met after its restart, met here instead
+    shutil.copytree(head, unreachable)
+    edit(unreachable / "scripts/ticket-board-socket-smoke",
+         "    answer = claim_from_orphan(socket_path, deadline)\n",
+         "    return 'unreachable the smoke test: no way out of the pane', ''\n")
+    problems, said = smoke(unreachable)
+    joined = "\n".join(problems)
+    check("the deploy's process-binding check fails from here, so it would fail after the deploy's restart" in joined
+          and "could not reach a process outside every pane" in joined and "no way out of the pane" in joined
+          and not any("configure_workflow" in line for line in said),
+          f"a check that cannot reach a stranger is NOT READY here, before any dry run: {joined[:1500]}")
 
     reraised = tmp / "reraised"
     shutil.copytree(head, reraised)

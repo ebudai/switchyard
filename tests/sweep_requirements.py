@@ -70,6 +70,12 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
     "a browser": (
         "board_write_token_rotation_browser_test",
     ),
+    # --unshare-pid and --new-session hide the role pane above the run, and the suite's subject is a process with a
+    # pane above it: on main and on SYRD-932's candidate it failed in the sandbox at "a process with a pane above it
+    # is refused as a stand-in for a stranger" (SYRD-136's own case).
+    "a role pane above the run": (
+        "ticket_board_deploy_smoke_boundary_test",
+    ),
     # It boots a real VM (tests/vm_kit): /dev/kvm, and the network for the VM's packages and image; --unshare-net
     # takes the network away (SYRD-857).
     "KVM and the network": (

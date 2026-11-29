@@ -45,7 +45,8 @@ CHECKS = 0
 
 def check(condition: bool, message: str) -> None:
     global CHECKS
-    assert condition, message
+    if not condition:
+        raise AssertionError(f"FAILED CHECK: {message}")
     CHECKS += 1
     print(f"  ok  {message}")
 
@@ -102,6 +103,189 @@ def run_probe(socket_path: Path, release_root: Path) -> subprocess.CompletedProc
         [sys.executable, str(PROBE), str(socket_path), "10", str(release_root)],
         text=True, capture_output=True,
     )
+
+
+#: The probe as a deployment under a child subreaper runs it (SYRD-932): the attribute survives exec, so the probe is
+#: its own subreaper here and adopts its own orphan, as `switchyard-bounded` adopted sapi's.
+SUBREAPER = ("import ctypes, os, sys\n"
+             "assert ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0\n"
+             "os.execv(sys.executable, [sys.executable] + sys.argv[1:])\n")
+
+#: A stand-in for the account's manager: started from this suite and orphaned, so it is outside every pane, as a
+#: user manager is. It runs each argv it is sent and answers its exit status and output. It ends itself when idle.
+MANAGER = """
+import json, os, socket, subprocess, sys
+path = sys.argv[1]
+if os.fork():
+    os._exit(0)
+os.setsid()
+if os.fork():
+    os._exit(0)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(path)
+server.listen(4)
+server.settimeout(300)  # a guard against a suite that never stops it, not a budget
+open(path + ".pid", "w").write(str(os.getpid()))
+while True:
+    try:
+        conn, _ = server.accept()
+    except socket.timeout:
+        break
+    with conn:
+        request = json.loads(conn.makefile("rb").readline())
+        if request == "stop":
+            break
+        done = subprocess.run(request, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        conn.sendall(json.dumps([done.returncode, done.stdout, done.stderr]).encode() + b"\\n")
+"""
+
+#: `systemd-run` as the probe finds it on PATH. It records its argv, then does what `mode` beside it says: hand the
+#: command to the manager (`manager`), run it itself inside the probe's pane (`inside`), or fail as a missing bus does.
+SYSTEMD_RUN = """#!{python}
+import json, os, socket, sys
+here = os.path.dirname(os.path.abspath(__file__))
+open(os.path.join(here, "argv.json"), "w").write(json.dumps(sys.argv[1:]))
+command = sys.argv[sys.argv.index("--") + 1:]
+mode = open(os.path.join(here, "mode")).read().strip()
+if mode == "fail":
+    sys.stderr.write("Failed to connect to user scope bus via local transport: No such file or directory\\n")
+    sys.exit(1)
+if mode == "inside":
+    os.execv(command[0], command)
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+    conn.connect(os.path.join(here, "manager.sock"))
+    conn.sendall(json.dumps(command).encode() + b"\\n")
+    code, out, err = json.loads(conn.makefile("rb").readline())
+sys.stdout.write(out)
+sys.stderr.write(err)
+sys.exit(code)
+"""
+
+
+class Manager:
+    """The stand-in manager and the `systemd-run` that reaches it, in `directory`."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.socket = directory / "manager.sock"
+        (directory / "manager.py").write_text(MANAGER)
+        tool = directory / "systemd-run"
+        tool.write_text(SYSTEMD_RUN.format(python=sys.executable))
+        tool.chmod(0o755)
+        self.mode("manager")
+        subprocess.run([sys.executable, str(directory / "manager.py"), str(self.socket)], check=True)
+        pid_file = Path(str(self.socket) + ".pid")
+        for _ in range(500):
+            if pid_file.exists() and pid_file.read_text():
+                break
+            threading.Event().wait(0.01)
+        self.pid = int(pid_file.read_text())
+
+    def mode(self, mode: str) -> None:
+        (self.directory / "mode").write_text(mode)
+
+    def argv(self) -> list[str]:
+        import json
+        path = self.directory / "argv.json"
+        return json.loads(path.read_text()) if path.exists() else []
+
+    def stop(self) -> None:
+        import json
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.connect(str(self.socket))
+                conn.sendall(json.dumps("stop").encode() + b"\n")
+        except OSError:
+            pass
+
+
+def run_probe_under_subreaper(socket_path: Path, release_root: Path, tools: Path) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PATH": f"{tools}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+    return subprocess.run(
+        [sys.executable, "-c", SUBREAPER, str(PROBE), str(socket_path), "10", str(release_root)],
+        text=True, capture_output=True, env=env,
+    )
+
+
+def test_an_orphan_adopted_inside_the_pane_is_claimed_for_by_the_manager() -> None:
+    """SYRD-932, sapi attempt 0103: the orphan is adopted inside the pane; the account's manager makes the claim."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as raw:
+        tools = Path(raw)
+        manager = Manager(tools)
+        path = tools / "board.sock"
+        board = Board(path, claim_status=b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+        try:
+            check(session_identity(manager.pid) is None,
+                  f"the stand-in manager ({manager.pid}) is outside every pane, as the account's manager is")
+            result = run_probe_under_subreaper(path, ROOT, tools)
+            check(result.returncode == 0, f"under a subreaper, a refused claim passes the check: {result.stderr.strip()}")
+            check("a transient unit of this account's own systemd manager, because an orphan of this process was "
+                  "adopted inside the pane (still-owned under" in result.stdout,
+                  f"and says the manager made the claim because the orphan was adopted, naming by whom: {result.stdout}")
+            check(board.claim_peer_pid is not None and board.claim_peer_pane is None,
+                  f"the board saw the claim from a process no pane is above ({board.claim_peer_pane!r})")
+            argv = manager.argv()
+            command = argv[argv.index("--") + 1:] if "--" in argv else []
+            check(command[:1] == [sys.executable] and command[3:5] == [str(PROBE), "--claim"]
+                  and command[5] == str(path) and command[7] == str(ROOT),
+                  f"the manager was handed the probe's own claim, for this socket and release: {argv}")
+            for flag in ("--user", "--wait", "--pipe", "--collect"):
+                check(flag in argv[:argv.index("--")], f"systemd-run is asked {flag}: {argv}")
+        finally:
+            board.close()
+            manager.stop()
+
+
+def test_an_orphan_with_no_way_out_of_the_pane_still_fails_and_says_why() -> None:
+    """Fix the reach, not the verdict: a manager that cannot run the claim, or runs it in a pane, is no proof."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as raw:
+        tools = Path(raw)
+        manager = Manager(tools)
+        path = tools / "board.sock"
+        board = Board(path, claim_status=b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+        try:
+            manager.mode("fail")
+            result = run_probe_under_subreaper(path, ROOT, tools)
+            check(result.returncode != 0, "a manager that cannot run the claim fails the check")
+            check("could not reach a process outside every pane, so the unregistered-claim check was never actually "
+                  "made" in result.stderr and "was adopted inside the pane (still-owned under" in result.stderr
+                  and "did not run it" in result.stderr and "Failed to connect to user scope bus" in result.stderr,
+                  f"and names both reasons, the manager's in its own words: {result.stderr.strip()}")
+            manager.mode("inside")
+            result = run_probe_under_subreaper(path, ROOT, tools)
+            check(result.returncode != 0 and "ran it inside a pane too (still-owned under" in result.stderr,
+                  f"a claim the manager runs inside a pane is refused there, not made: {result.stderr.strip()}")
+            check(board.claim_peer_pid is None, "and no claim was made at all")
+        finally:
+            board.close()
+            manager.stop()
+
+
+def test_the_manager_is_the_accounts_own() -> None:
+    """The user manager at /run/user/UID for an account, root's system manager for root; never an inherited one."""
+    saved = os.environ.get("XDG_RUNTIME_DIR"), os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+    real_getuid = probe_module.os.getuid
+    try:
+        os.environ["XDG_RUNTIME_DIR"] = "/run/user/0"
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/run/user/0/bus"
+        probe_module.os.getuid = lambda: 1234
+        argv, env = probe_module.manager_command("/s.sock", 7.2, "/r")
+        check(argv[1] == "--user" and env["XDG_RUNTIME_DIR"] == "/run/user/1234"
+              and env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1234/bus",
+              f"an account's claim goes to its own user manager, whatever the environment names: {argv[:2]} {env}")
+        check("--property=RuntimeMaxSec=13" in argv and argv[-4:] == ["--claim", "/s.sock", "7.2", "/r"],
+              f"the unit ends a little past the claim's time, and carries the socket, time and release: {argv}")
+        probe_module.os.getuid = lambda: 0
+        argv, env = probe_module.manager_command("/s.sock", 7.2, "/r")
+        check("--user" not in argv and "XDG_RUNTIME_DIR" not in env,
+              f"root's claim goes to the system manager: {argv[:3]} {env}")
+    finally:
+        probe_module.os.getuid = real_getuid
+        for name, value in zip(("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"), saved):
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def test_the_claim_comes_from_a_process_no_pane_owns() -> None:
@@ -211,7 +395,8 @@ def test_every_verdict_fails_closed_except_an_actual_refusal() -> None:
     that accepted either reported a broken board as a proven one. Review found
     exactly that, on the version this replaces.
     """
-    for answer in ("still-owned", "", "claim-failed connection reset",
+    for answer in ("still-owned", "still-owned under 12 (python3)", "unreachable no manager", "",
+                   "claim-failed connection reset",
                    "resolver-unavailable no module", "HTTP/1.1 200 OK",
                    "HTTP/1.1 400 Bad Request", "HTTP/1.1 404 Not Found",
                    "HTTP/1.1 418 I'm a teapot", "HTTP/1.1 429 Too Many Requests",
@@ -225,6 +410,9 @@ def test_every_verdict_fails_closed_except_an_actual_refusal() -> None:
     _status, _stream, message = probe_module.verdict("still-owned")
     check("never actually made" in message,
           "an unestablished boundary says so, rather than blaming the answer")
+    _status, _stream, message = probe_module.verdict("unreachable the orphan was adopted; no manager")
+    check("never actually made: the orphan was adopted; no manager" in message,
+          "an unreachable stranger says so too, with both reasons (SYRD-932)")
     _status, _stream, message = probe_module.verdict("HTTP/1.1 500 Internal Server Error")
     check("neither a grant nor an authorization refusal" in message,
           "and an unexpected status says that instead")
@@ -242,6 +430,8 @@ def test_every_verdict_fails_closed_except_an_actual_refusal() -> None:
         status, _stream, message = probe_module.verdict(answer)
         check(status == 0, f"{answer!r} is the one kind of answer that passes")
         check("refused an unregistered process" in message, "and it says what was proved")
+    _status, _stream, message = probe_module.verdict("HTTP/1.1 403 Forbidden", "the manager")
+    check(message.endswith(": the manager"), f"and which process made the claim (SYRD-932): {message}")
 
 
 def main() -> int:

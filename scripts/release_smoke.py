@@ -24,6 +24,9 @@ of the repository on the path -- against a database of its own, and answers READ
    left it (SYRD-866: sapi removed `inspection` long ago, and every dry run was refused for omitting it). So each
    trial, and the apply in 4, also removes the default stages the live board does not have -- on the throwaway board
    alone -- and a trial that omits a stage the live board does have is refused, as the live board would refuse it.
+   Then the deploy's own process-binding check (`ticket-board-socket-smoke`), run from where the deploy will run
+   it, against the release's board with no role account mapped: a check that cannot reach a process outside every
+   pane is NOT READY here, not a rollback after the deploy's restart (SYRD-932).
 4. With the Publisher declared and one ticket waiting in publication, the release's real
    `scripts/ticket-board-notify-listener` establishes LISTEN and its Publisher records an outcome for that ticket,
    which it reaches only after the workflow validated (`validate_publisher`), and it is still running.
@@ -411,6 +414,43 @@ def tail(path: Path, size: int = 3000) -> str:
 # -- the smoke ----------------------------------------------------------------------------------------------------
 
 
+def process_binding(release: Path, python: str, cluster: Any, env: dict[str, str], scratch: Path,
+                    processes: list[subprocess.Popen]) -> str:
+    """The deploy's own process-binding check, from here, against the release's board: what it said, or NotReady.
+
+    From here is from where the deploy will run it: under the same pane, through the same pkexec, as the same account
+    (SYRD-932: sapi's preview said READY and its deploy could never make the claim). The board is a second one on the
+    throwaway database with no role account mapped -- the first maps this account to director for the trials -- so
+    this account's processes are strangers to it, as they are to the live board. The check's own way out of the pane
+    may start a transient unit of this account's manager, as the deploy's does; nothing else of the manager is used.
+    """
+    for sub in ("stranger", "stranger/frames", "stranger/assets"):
+        (scratch / sub).mkdir()
+    sock, log = scratch / "stranger" / "board.sock", scratch / "stranger" / "board.log"
+    processes.append(start(
+        [python, "-E", "-s", "-B", str(release / "scripts" / "ticket-board.py"), "--host", "127.0.0.1",
+         "--port", str(_free_port()), "--unix-socket", str(sock), "--frames", str(scratch / "stranger" / "frames"),
+         "--assets", str(scratch / "stranger" / "assets")],
+        env={**env, "TICKET_BOARD_DATABASE_URL": cluster.url("board", "ticket_board_service")}, cwd=release, log=log))
+    deadline = time.monotonic() + START_SECONDS
+    while not sock.exists() and processes[-1].poll() is None and time.monotonic() < deadline:
+        time.sleep(0.2)
+    if not sock.exists():
+        raise NotReady(f"the release's board with no role account did not serve its socket:\n{tail(log)}")
+    # The real systemd-run, not the shim's tools: the check's way out of a pane is the manager's.
+    checked = subprocess.run(
+        [python, "-E", "-s", "-B", str(release / "scripts" / "ticket-board-socket-smoke"), str(sock),
+         str(START_SECONDS), str(release)],
+        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": env["HOME"], "TMPDIR": str(scratch)},
+        cwd=str(release), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=STEP_SECONDS)
+    said = " ".join(str(checked.stdout or "").split())
+    if checked.returncode != 0:
+        raise NotReady("the deploy's process-binding check fails from here, so it would fail after the deploy's "
+                       f"restart and roll the release back (exit {checked.returncode}):\n"
+                       + (str(checked.stderr or "").strip() or said or "no output")[-2000:])
+    return f"the deploy's process-binding check passes from here: {said}"
+
+
 def as_live(candidate: dict[str, Any], seeded: list[str], live: list[str]) -> tuple[dict[str, Any], list[str]]:
     """`candidate` as the tenant's live board takes it, tried on a board seeded with `seeded` (SYRD-866).
 
@@ -491,6 +531,7 @@ def smoke(release: Path, *, project: str, document: dict[str, Any] | None, pytho
         if not sock.exists():
             raise NotReady(f"the release's board did not serve its socket:\n{tail(board_log)}")
         say("release smoke: the release's board serves")
+        say(f"release smoke: {process_binding(release, python, cluster, env, scratch, processes)}")
 
         composed = compose(release, python, document, scratch)
         trials = [("the declared workflow", document)]

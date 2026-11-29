@@ -54,6 +54,18 @@ database of its own and answers READY or NOT READY.
    A composer that declines the workflow, for example because it is already
    enabled, is reported and is not a failure. Anything else is.
 
+   **The deploy's process-binding check (SYRD-932).** Before the dry runs, the
+   smoke runs the release's own `ticket-board-socket-smoke`, the check the
+   deploy runs after its restart. It runs from where the deploy will run it:
+   under the same pane, through the same pkexec, as the same account. It is
+   pointed at a second board on the throwaway database, with no role account
+   mapped. The first board maps this account to director for the trials, but to
+   the second, as to the live board, this account's processes are strangers. A
+   check that cannot reach a process outside every pane is NOT READY here,
+   instead of a rollback after the deploy's restart. sapi's preview of 70b3b1f1
+   said READY, and then its deploy rolled back on exactly that check
+   ([SYRD-932](syrd-932-deploy-process-binding.md)).
+
    **The live board's stages (SYRD-866).** The throwaway board starts with the
    default stages. A tenant's live board has the stages its declared workflow
    left it: sapi removed `inspection` long ago, so on 79280dab every dry run of
@@ -90,7 +102,9 @@ enqueued, claimed (`listener_claim`) and deferred (`gate_defer:no_hook_state`).
 **Who runs it.** PostgreSQL refuses root, so root's entry (`run_as`, called
 through `for_tenant`) runs the smoke as the tenant owner, with `python3 -I`.
 The smoke uses the standard library only, and its stand-in `tmux` and
-`systemctl` exit 1, so no live server or unit is ever reached. It changes
+`systemctl` exit 1, so no live server or unit is ever reached. The one
+exception is the process-binding check's own way out of a pane, which can start
+a transient unit of the account's manager, as the deploy's check does. It changes
 nothing outside its temporary directory, which it removes. A run takes about
 7 s.
 

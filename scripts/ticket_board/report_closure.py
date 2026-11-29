@@ -33,6 +33,11 @@ ticket has been closed or cancelled". Two halves, and no new write across boards
   notice this board recorded since that close named it ("This release resolves your report ... on <upstream>'s
   board", kept in `release_notices.message` by pgu1058). This board's release coming to contain it ends it quietly
   too. A record it cannot read counts as owed: a duplicate rather than silence.
+* **Not from across a VM (SYRD-909).** A release notice names a resolved report by reading the board that closed it,
+  on the host it installs on. A project in its own VM reporting to a board on the host (`report_ancestry`'s host
+  placement) installs in its VM, where that board's database is not, so no release notice will ever name the close:
+  each one from such a parent is announced when it is first seen, its message still saying what this board's release
+  contains.
 """
 
 from __future__ import annotations
@@ -328,7 +333,7 @@ def announce(report: dict[str, Any], *, now: datetime) -> bool:
 
 def record(conn: Any, *, reporter: str, upstream: str, url: str, answer: dict[str, Any], build: str,
            now: datetime, log: Any = LOGGER, seen: set[tuple[str, str]] | None = None,
-           installed: str = "") -> dict[str, int]:
+           installed: str = "", across_vm: bool = False) -> dict[str, int]:
     """Record every close in one ancestor's answer; how many were told, recorded silently, known, unanchored, skipped
     as malformed, or refused by this board. One bad entry is skipped -- logged once per upstream ticket (`seen` carries
     that across passes) -- and every entry after it still counts."""
@@ -344,7 +349,7 @@ def record(conn: Any, *, reporter: str, upstream: str, url: str, answer: dict[st
         ticket = str(report.get("id") or "?")[:60] if isinstance(report, dict) else "?"
         try:  # the whole entry: whatever one entry holds, it can cost only itself
             counts[_record_one(conn, report, reporter=reporter, upstream=upstream, url=url, build=build, now=now,
-                               installed=installed)] += 1
+                               installed=installed, across_vm=across_vm)] += 1
         except _Malformed as exc:
             counts["skipped"] += 1  # not something this board stores or says: an answer it cannot vouch for
             once(ticket, f"is malformed ({exc})")
@@ -364,7 +369,7 @@ class _Malformed(ValueError):
 
 
 def _record_one(conn: Any, report: Any, *, reporter: str, upstream: str, url: str, build: str, now: datetime,
-                installed: str = "") -> str:
+                installed: str = "", across_vm: bool = False) -> str:
     """One entry of an ancestor's answer, recorded: note_report_closed's outcome. Raises on anything it cannot use."""
     if not isinstance(report, dict):
         raise _Malformed("not an object")
@@ -382,7 +387,7 @@ def _record_one(conn: Any, report: Any, *, reporter: str, upstream: str, url: st
         key = f"{state}_installed#{int(report.get('reopens') or 0)}"  # once: the next pass finds it
         tell = True
     else:
-        tell = recent and not awaits_release(report)
+        tell = recent and (across_vm or not awaits_release(report))
     row = conn.execute("SELECT ticket_board.note_report_closed(%s, %s, %s, %s, %s, %s, %s) AS outcome",
                        (upstream, ticket, key, state, commit, text, tell)).fetchone()
     outcome = row["outcome"] if isinstance(row, dict) else row[0]
@@ -424,7 +429,8 @@ def run(listener: Any, conn: Any, *, environ: Any = os.environ, clock: Callable[
                     counts = record(conn, reporter=project, upstream=link.project, url=link.url, answer=answer,
                                     build=build, now=datetime.now(timezone.utc), log=log,
                                     seen=listener.__dict__.setdefault("_report_closure_entries", set()),
-                                    installed=installed)
+                                    installed=installed,
+                                    across_vm=link.source == report_ancestry.HOST_PLACEMENT)
                     problem = ""
                     if counts["told"] or counts["recorded"]:
                         log.info("Report closes from %s: %s", link.project, counts)

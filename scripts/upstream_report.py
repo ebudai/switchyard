@@ -374,6 +374,10 @@ def refresh_upstream_report_credential(
     destination = upstream_report_credential_path(config, home_for_user=home_for_user)
     if destination is None:
         return [f"{config.project}'s upstream report credential path cannot be resolved"]
+    if _host_placed_parent(config, registry_dir):
+        print_func(f"switchyard: {config.project} reports to a board on the host, across its VM: the host's VM runner "
+                   "delivers that credential (SYRD-909), so it is not refreshed here")
+        return []
     upstream, board_env, board_owner, problem = upstream_report_board_owner(
         config.upstream_report_url, registry_dir=registry_dir, home_for_user=home_for_user
     )
@@ -415,6 +419,17 @@ def refresh_upstream_report_credential(
         f"{destination}, so its panes can file reports without being handed a token"
     )
     return []
+
+
+def _host_placed_parent(config: ProjectConfig, registry_dir: Path | None) -> bool:
+    """Whether root's record names this project's parent as a board on the host, across its VM (SYRD-909), at the URL
+    its configuration files to: a credential nothing in this VM can mint, which the host's VM runner delivers."""
+    from scripts import team_launcher as launcher
+    from scripts.ticket_board import report_ancestry as ra
+
+    link, _problem = ra.immediate_parent(config.project, registry_dir or launcher.switchyard_registry_dir())
+    return bool(link and link.source == ra.HOST_PLACEMENT
+                and link.url == str(config.upstream_report_url or "").strip().rstrip("/"))
 
 
 def connect_upstream_report(

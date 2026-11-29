@@ -22,6 +22,11 @@ MEFP -> SAPI -> Switchyard gives MEFP the ordered ancestors SAPI, Switchyard.
   prefix, a chain deeper than `MAX_DEPTH`, and, at use, a board that does not
   answer as the project root recorded for it. Nothing is inferred from other
   boards on the host or from repository remotes.
+* **A parent across a VM boundary (SYRD-909).** In a project's own VM, its parent is a
+  board on the host, which the guest's registry has no record of. Root there declares
+  it with `"placement": "host"` (`switchyard-project-vm`'s link step,
+  `scripts/vm_report_link.py`): the link is taken from that declaration alone, and
+  the chain ends at it, since the parent's own ancestors are the host's, not the VM's.
 * **Credentials.** Each ancestor has its own report-only credential,
   `report-credentials/<slug>.env` beside the immediate parent's
   (`TICKET_BOARD_TENANT_REPORT_TOKEN_FILE`), written by root. One board's token
@@ -52,6 +57,8 @@ CREDENTIALS_KEY = "report_credentials"
 #: upstream_report_sinks.OUTCOME_KEY / CONNECTED: the one connection a project had before ancestry.
 OUTCOME_KEY = "upstream_report"
 CONNECTED = "connected"
+#: SYRD-909: `report_parent.placement` for a parent on the host, declared in a project's own VM.
+HOST_PLACEMENT = "host"
 CREDENTIAL_DIR_NAME = "report-credentials"
 TOKEN_KEYS = ("TICKET_BOARD_TENANT_REPORT_TOKEN", "TICKET_BOARD_REPORT_TOKEN")
 MAX_DEPTH = 8
@@ -67,7 +74,8 @@ class Link:
     url: str
     #: As root recorded it when it verified the board; "" for a link migrated from an older record.
     ticket_prefix: str
-    #: "declared" (root's report_parent) or "connected" (migrated from the one upstream connection).
+    #: "declared" (root's report_parent), "connected" (migrated from the one upstream connection), or "host" (a
+    #: parent on the host, declared in a project's own VM: the last link, SYRD-909).
     source: str
 
 
@@ -101,6 +109,12 @@ def registry_record(slug: str, directory: Path) -> dict[str, Any]:
 
 
 def _link(parent: str, held: Mapping[str, Any], source: str, directory: Path) -> tuple[Link | None, str]:
+    if source == "declared" and held.get("placement") == HOST_PLACEMENT:
+        url = str(held.get("url") or "").strip().rstrip("/")
+        if not url:
+            return None, f"root's record of its report parent {parent} on the host names no board URL"
+        return Link(parent, str(held.get("name") or parent), url, str(held.get("ticket_prefix") or "").strip(),
+                    HOST_PLACEMENT), ""
     record = registry_record(parent, directory)
     if not record:
         return None, f"its report parent {parent} is not registered on this host"
@@ -151,6 +165,8 @@ def chain(slug: str, directory: Path, *, first: Link | None = None) -> tuple[lis
                                f"{'board' if held.url == link.url else 'ticket prefix'}, so they are not two boards")
         links.append(link)
         path.append(link.project)
+        if link.source == HOST_PLACEMENT:
+            return links, ""  # its ancestors are the host's: this VM holds no record of them
         if len(links) > MAX_DEPTH:
             return links[:MAX_DEPTH], f"its report ancestry is deeper than {MAX_DEPTH} boards"
         current = link.project

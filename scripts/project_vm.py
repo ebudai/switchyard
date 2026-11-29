@@ -2,8 +2,10 @@
 """The project VM runner (SYRD-905): make, start, stop and report a project's VM, with no root.
 
     switchyard-project-vm create SLUG [--cpus N] [--mem-mib MIB] [--disk-gib GIB] [--memlock-mib MIB]
-                                      [--board-port PORT] [--image QCOW2] [--board-ui-user ACCOUNT] [--start]
+                                      [--board-port PORT] [--image QCOW2] [--board-ui-user ACCOUNT]
+                                      [--report-parent PARENT] [--start]
     switchyard-project-vm board-ui-user SLUG [ACCOUNT...]
+    switchyard-project-vm report-parent SLUG PARENT | report-parent SLUG --none
     switchyard-project-vm pane SLUG present | pane SLUG attach SLOT   (the host window's tabs, through sudo)
     switchyard-project-vm start SLUG | stop SLUG
     switchyard-project-vm status [SLUG] [--json]
@@ -20,6 +22,8 @@ Each VM is the user service `switchyard-project-vm-<slug>.service`, whose superv
 - runs qemu with virtio-balloon free-page reporting, and the memlock, CPU and memory limits the VM records;
 - serves the board's port on the host's 127.0.0.1 at the same number, keeping who connected there: root (Tailscale
   Serve) and the VM's board UI users reach the guest's board as themselves (`project_vm_lanes`, SYRD-907);
+- carries the tenant's reports to its report parent's board on the host, and those alone, with the credential the
+  User minted on the host (`report-parent`, `project_vm_reports`, SYRD-909);
 - asks the guest to power off when the service stops, and stops qemu only if it does not;
 - writes the host-side status record any account reads with `status` (`project_vm_status.py`).
 
@@ -46,6 +50,7 @@ sys.dont_write_bytecode = True
 
 import project_vm_attach as panes  # noqa: E402
 import project_vm_lanes as lanes  # noqa: E402
+import project_vm_reports as reports  # noqa: E402
 import project_vm_status as status  # noqa: E402
 import vm_placement  # noqa: E402
 import project_vm_supervisor as supervisor  # noqa: E402
@@ -337,9 +342,62 @@ def set_board_ui_users(root: Path, slug: str, accounts: list[str]) -> dict:
     return info
 
 
+def report_parent_record(slug: str, parent: str, info: dict) -> dict:
+    """Where the VM's reports go: PARENT's board on this host, its port and ticket prefix from root's unit for it (as
+    syrd's readers find a board), its name from root's world-readable registry record. Refuses a parent that is not a
+    board here, or whose port the VM already uses."""
+    from ticket_board import board_identity
+    from ticket_board import report_ancestry
+
+    if not reports.PROJECT.fullmatch(parent) or parent == slug:
+        raise RunnerError(f"{slug}: its report parent is another project's slug, not {parent!r}")
+    try:
+        port, prefix = board_identity.unit_board_address(parent)
+    except board_identity.BoardIdentityError as error:
+        raise RunnerError(f"{slug}: {parent} has no board on this host to report to ({error})") from None
+    if port in (info.get("board_port"), info.get("ssh_port"), *info.get("forward_ports", [])):
+        raise RunnerError(f"{slug}: {parent}'s board port {port} is one this VM already uses")
+    name = str(report_ancestry.registry_record(parent, report_ancestry.registry_dir()).get("name") or parent)
+    record = reports.parent_of({**info, "report_parent": {"project": parent, "port": port, "ticket_prefix": prefix,
+                                                          "name": name}})
+    if not record:
+        raise RunnerError(f"{slug}: {parent}'s board did not say a usable ticket prefix ({prefix!r})")
+    return record
+
+
+def set_report_parent(root: Path, slug: str, parent: str | None) -> dict:
+    """Record where the VM's reports go (None: nowhere); the next start uses it."""
+    refuse_root()
+    directory = vm_dir(root, check_slug(slug))
+    try:
+        info = json.loads((directory / "vm.json").read_text())
+    except OSError:
+        raise RunnerError(f"{slug} has no project VM here ({directory})") from None
+    if parent is None:
+        info.pop("report_parent", None)
+    else:
+        if len(os.fsencode(str(directory / reports.SOCKET_NAME))) > SOCKET_PATH_MAX:
+            raise RunnerError(f"{slug}: its report socket would be over {SOCKET_PATH_MAX} bytes")
+        info["report_parent"] = report_parent_record(slug, parent, info)
+    partial = directory / ".vm.json.new"
+    partial.write_text(json.dumps(info, indent=1) + "\n")
+    partial.replace(directory / "vm.json")
+    if parent is None:
+        say(f"{slug}: files no reports to the host from its next start")
+        return info
+    held = info["report_parent"]
+    say(f"{slug}: files reports to {held['name']} ({parent}, {held['ticket_prefix']}) at http://127.0.0.1:"
+        f"{held['port']} inside the VM, from its next start (`stop {slug}` then `start {slug}`)")
+    try:
+        reports.read_credential(reports.credential_file(slug, parent))
+    except reports.RelayRefusal as refusal:
+        say(f"{slug}: not yet able to: {refusal}")
+    return info
+
+
 def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, disk_gib: int,
            memlock_mib: int | None, board_port: int | None, image: str | None, start: bool,
-           forward_ports: list[int] = (), board_ui_users: list[str] = ()) -> dict:
+           forward_ports: list[int] = (), board_ui_users: list[str] = (), report_parent: str = "") -> dict:
     refuse_root()
     owned_status_dir(status_dir)
     try:
@@ -351,7 +409,8 @@ def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, 
     if not os.access(KVM_DEVICE, os.R_OK | os.W_OK):
         raise RunnerError(f"{KVM_DEVICE} is not usable by this account")
     directory = vm_dir(root, slug)
-    for socket_path in (directory / "qmp.sock", directory / "passt.sock", *lane_sockets(directory, users)):
+    for socket_path in (directory / "qmp.sock", directory / "passt.sock", directory / reports.SOCKET_NAME,
+                        *lane_sockets(directory, users)):
         if len(os.fsencode(str(socket_path))) > SOCKET_PATH_MAX:
             raise RunnerError(f"{slug}: its socket would be {socket_path}, over {SOCKET_PATH_MAX} bytes")
     if directory.exists() or unit_path(root, slug).exists():
@@ -365,6 +424,8 @@ def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, 
         if not 1 <= other <= 65535 or other == port or extra.count(other) > 1 or other in used:
             raise RunnerError(f"{slug}: --forward-port {other} is not a port of its own (1-65535, not the board's "
                               f"{port}, not given twice, not another project VM's)")
+    parent = report_parent_record(slug, report_parent, {"slug": slug, "board_port": port, "forward_ports": extra}) \
+        if report_parent else {}
     backing = Path(image).resolve() if image else fetch_image(root)
     if not backing.is_file():
         raise RunnerError(f"no image at {backing}")
@@ -387,6 +448,7 @@ def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, 
                 "memlock_mib": mem_mib + 1024 if memlock_mib is None else memlock_mib,
                 "board_port": port, "forward_ports": extra, "ssh_port": free_port(used | {port, *extra}),
                 "board_ui_users": users,
+                **({"report_parent": parent} if parent else {}),
                 "image": str(backing),
                 "image_sha256": file_sha256(backing), "created_at": time.time()}
         (directory / "vm.json").write_text(json.dumps(info, indent=1) + "\n")
@@ -498,10 +560,18 @@ def main(argv: list[str] | None = None) -> int:
                    help="a host account whose connections reach the VM's board as the User, as the same-named guest "
                         "account: its desktop browser's confirmations (repeatable; the board in the VM must name it "
                         "too, with --board-ui-user ACCOUNT=TAILNET_LOGIN)")
+    p.add_argument("--report-parent", default="", metavar="PARENT",
+                   help="the board on this host its tenant reports to (as `report-parent`; the User mints its "
+                        "credential with the host setup's --report-credential SLUG:PARENT)")
     p.add_argument("--start", action="store_true", help="start it now too")
     p = sub.add_parser("board-ui-user", help="set the host accounts a VM's board takes as the User (none clears)")
     p.add_argument("slug")
     p.add_argument("accounts", nargs="*", metavar="ACCOUNT")
+    p = sub.add_parser("report-parent", help="the board on this host a VM's tenant files reports to, and gets close "
+                                             "notices from (--none: no board)")
+    p.add_argument("slug")
+    p.add_argument("parent", nargs="?")
+    p.add_argument("--none", action="store_true")
     for name, text in (("start", "start a project VM's service"),
                        ("stop", "stop it: the guest is asked to power off first")):
         sub.add_parser(name, help=text).add_argument("slug")
@@ -552,7 +622,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "create":
         create(root, status_dir, check_slug(args.slug), cpus=args.cpus, mem_mib=args.mem_mib,
                disk_gib=args.disk_gib, memlock_mib=args.memlock_mib, board_port=args.board_port, image=args.image,
-               start=args.start, forward_ports=args.forward_port, board_ui_users=args.board_ui_user)
+               start=args.start, forward_ports=args.forward_port, board_ui_users=args.board_ui_user,
+               report_parent=args.report_parent)
+    elif args.command == "report-parent":
+        if bool(args.parent) == args.none:
+            raise RunnerError("report-parent SLUG PARENT, or report-parent SLUG --none")
+        set_report_parent(root, args.slug, None if args.none else args.parent)
     elif args.command == "board-ui-user":
         set_board_ui_users(root, args.slug, args.accounts)
     elif args.command == "start":

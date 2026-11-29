@@ -19,7 +19,7 @@ What lives where:
 ## Host setup (the User, once)
 
 ```
-SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup [--account NAME] [--memlock-gib N] [--desktop-user ACCOUNT]...
+SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup [--account NAME] [--memlock-gib N] [--desktop-user ACCOUNT]... [--report-credential SLUG:PARENT]...
 ```
 
 Its options are arguments, not environment variables, because pkexec gives the script a fresh environment. It makes
@@ -37,9 +37,12 @@ everything host-wide the runner needs, and nothing else:
   run the runner's `pane` verb as the VM account, and nothing else, so its windows reach VM projects' panes (below).
   The rule is checked by `visudo` before it is put in place. Run without `--desktop-user`, the script leaves an
   existing rule as it is.
+- **With `--report-credential SLUG:PARENT`** (repeatable), `/etc/switchyard/vm-report-credentials/SLUG/PARENT.env`:
+  the credential SLUG's VM files reports to PARENT's board with. It is root's, readable by the VM account (below).
 
 `--account` picks another account name. To reverse it, run the same script with `--undo`. That stops lingering,
-which stops the account's VMs (each guest asked to power off), and removes the drop-in and the panes rule. It keeps the account, its
+which stops the account's VMs (each guest asked to power off), and removes the drop-in, the panes rule and the report
+credentials. It keeps the account, its
 home (the VMs' disks) and the status records, and prints the commands that would remove them.
 
 ## Making and running a project's VM
@@ -215,6 +218,47 @@ window already open is not opened again: `switchyard <slug>` counts this account
 
 **Not yet:** Ctrl-V's image relay is not in these tabs (T5). Text paste is keystrokes, so it works.
 
+## Reports to a board on the host
+
+A tenant in a VM files reports to its report parent on the host, follows them up, and hears when they close, as a
+tenant on the host does (`file-report`, `report-follow-up`, its listener's close notices). Two steps connect it:
+
+```
+SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-host-setup --report-credential vmp:syrd
+sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm report-parent vmp syrd
+```
+
+The first is the User's: root mints vmp's credential for syrd's board, the same one a host tenant would be given (the
+board's binding key, bound to vmp: it files and follows up as vmp and as nothing else). It is refused for a slug the
+host has a tenant of, for a slug with no project VM, and for a parent that is not a declared report receiver with a
+binding key of its own. The second, as the VM account, records the parent's port and ticket prefix (from root's unit
+for it) in the VM; `create --report-parent` does it at creation, and `report-parent vmp --none` removes it. Both take
+effect at the VM's next start.
+
+**What crosses.** The guest's network has no way to the host (above), and a plain forward of the parent's port would
+give it too much: a request to a board on the host's loopback is the User's, and is handed the board's write token.
+So the supervisor carries reports and nothing else. Inside the VM, the parent is at `http://127.0.0.1:<its port>`,
+the same URL as on the host, through one ssh `-R` to a relay on a socket only the VM account can open. The relay
+passes:
+- `GET /api/client-config`, the board's public identity, with any token removed from the answer;
+- `POST /api/tickets/actions/file_report` and `/api/tickets/actions/report_follow_up`, JSON of at most 64 KiB;
+- `GET /api/report-status`, with only `release`, `installed` and `noticed` commit hashes.
+
+It refuses every other request itself. What it sends on is built from what it checked: the method, the path, the
+report token, the body, and a `Host` that is not a loopback name, so the board treats the request as proxied and
+gives it no write token. Only the status, the content type and the body come back.
+
+**In the guest,** once per start, the supervisor gives the tenant its credential (on stdin) and its link, through
+the admin account and the guest's own `scripts/vm_report_link.py`, which runs only in that project's own VM. The
+tenant's panes then carry `TICKET_BOARD_REPORT_URL` from their next launch (`switchyard restart-role`). Its registry
+record names the parent with `"placement": "host"`, so the report chain ends at that board. A full `switchyard
+upgrade` in the guest leaves that credential alone, since only the host can mint it.
+
+**Close notices.** On the host, a report closed on a commit the reporter's release does not yet contain is left for
+the next release notice to name, since ./install reads the board that closed it. A release installed in the VM cannot
+read syrd's board, so a VM tenant's listener announces each close from its parent on the host as soon as it sees it,
+and says whether its own release contains the fix.
+
 ## Status, for any account
 
 ```
@@ -238,7 +282,6 @@ the last start. `status` reads only these records: it never reaches into a VM or
 ## Not part of the runner
 
 These come in later tickets:
-- reports across the boundary;
 - Ctrl-V;
 - sign-in;
 - migrating a tenant in and back;

@@ -177,6 +177,11 @@ def issue_credentials(
         return [f"{config.project}'s ancestor credentials have nowhere to go (no owner account or credential path)"]
     problems, issued = [], {}
     for link in links:
+        if link.source == ra.HOST_PLACEMENT:
+            # Across the VM (SYRD-909): only the host can mint it, and the host's VM runner delivers it.
+            print_func(f"switchyard: {config.project}'s credential for {link.project}, on the host, is the host's VM "
+                       "runner's to deliver; not issued here")
+            continue
         destination = base.parent / ra.CREDENTIAL_DIR_NAME / f"{link.project}.env"
         upstream, board_env, board_owner, problem = ur.upstream_report_board_owner(
             link.url, registry_dir=registry_dir, home_for_user=home_for_user)

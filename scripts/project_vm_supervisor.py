@@ -19,6 +19,10 @@
   loopback (where the board listens) down the lane its host owner picks, so the guest's board still knows root
   (Tailscale Serve) and the User's desktop from anyone else (`project_vm_lanes`, SYRD-907). Each lane is an ssh
   restarted whenever it ends;
+- for a VM with a report parent on the host (`report-parent`), carries its reports there and nothing else: a relay on
+  a unix socket of its own, reached from the guest's 127.0.0.1:<parent port> through one ssh `-R`, passes a report,
+  its follow-up, the board's public identity and the project's closed reports, and refuses every other request; and
+  once per start it gives the guest the credential root minted, and its link (`project_vm_reports`, SYRD-909);
 - rewrites the host-side status record every few seconds (`project_vm_status`);
 - on SIGTERM (the unit stopping, at a host shutdown too) asks the guest to power off, waits, and only then stops
   qemu, and records which of the two ended it.
@@ -33,6 +37,7 @@ import json
 import os
 import re
 import resource
+import shlex
 import signal
 import socket
 import subprocess
@@ -41,6 +46,7 @@ import urllib.request
 from pathlib import Path
 
 import project_vm_lanes as lanes
+import project_vm_reports as reports
 import project_vm_status as status
 import tenant_limits
 
@@ -162,6 +168,21 @@ def guest_setup_argv(directory: Path, info: dict) -> list[str]:
     """The guest's side of the lanes, as root through the admin account (`project_vm_lanes.guest_setup_script`)."""
     return ["ssh", *ssh_options(directory, info["slug"]), "-p", str(info["ssh_port"]), f"{GUEST_USER}@127.0.0.1",
             "sudo", "-n", "bash", "-s"]
+
+
+def reports_argv(directory: Path, info: dict, parent: dict) -> list[str]:
+    """The guest's 127.0.0.1:<parent port> to the relay's socket here (`project_vm_reports`): reports, nothing else."""
+    return ["ssh", *ssh_options(directory, info["slug"]), "-o", "ExitOnForwardFailure=yes", "-N",
+            "-R", f"127.0.0.1:{parent['port']}:{directory / reports.SOCKET_NAME}", "-p", str(info["ssh_port"]),
+            f"{GUEST_USER}@127.0.0.1"]
+
+
+def report_link_argv(directory: Path, info: dict, parent: dict) -> list[str]:
+    """The guest's side, as root through the admin account, in the guest's own release; the credential on stdin."""
+    command = ["sudo", "-n", "python3", "-I", "-B", reports.LINK_SCRIPT, info["slug"], parent["project"],
+               f"http://127.0.0.1:{parent['port']}", parent["ticket_prefix"], parent["name"]]
+    return ["ssh", *ssh_options(directory, info["slug"]), "-p", str(info["ssh_port"]), f"{GUEST_USER}@127.0.0.1",
+            shlex.join(command)]
 
 
 def qmp(directory: Path, command: str) -> bool:
@@ -305,6 +326,11 @@ class Supervisor:
         self.setup: subprocess.Popen | None = None
         self.setup_next = 0.0
         self.guest_ready = False
+        self.parent = reports.parent_of(self.info)
+        self.relay = reports.Relay(directory, self.info, self.parent) if self.parent else None
+        self.link: subprocess.Popen | None = None
+        self.link_next = 0.0
+        self.linked = False
         self.last_cpu: tuple[float, float] | None = None
         self.next_probe = 0.0
 
@@ -439,9 +465,44 @@ class Supervisor:
         self.record["forward"]["lanes"] = states
         self.record["forward"]["carried"] = {**self.listener.counts, "fallbacks": self.listener.fallbacks}
 
+    def tend_reports(self, now: float) -> None:
+        """A report parent's relay, the guest's link to it once per run, and the ssh that carries it (SYRD-909)."""
+        if self.relay is None:
+            return
+        state = self.record.setdefault("reports", {"parent": self.parent["project"], "port": self.parent["port"]})
+        if self.relay.server is None:
+            why = self.relay.bind()
+            state["relay"] = {"state": "up"} if not why else {"state": "retrying", "error": why[:200]}
+        if not self.guest_ready:
+            return
+        if self.link is not None and self.link.poll() is not None:
+            said = (self.link.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
+            self.linked = self.link.returncode == 0
+            state["link"] = ({"ok": True, "at": now} if self.linked else
+                             {"ok": False, "exit": self.link.returncode, "error": (said[-1] if said else "")[:200]})
+            self.link, self.link_next = None, now + 60
+        if not self.linked and self.link is None and now >= self.link_next:
+            try:
+                token = reports.read_credential(reports.credential_file(self.slug, self.parent["project"]))
+            except reports.RelayRefusal as refusal:
+                state["link"] = {"ok": False, "error": str(refusal)[:200]}
+                self.link_next = now + 60
+            else:
+                self.link = subprocess.Popen(report_link_argv(self.directory, self.info, self.parent),
+                                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                             preexec_fn=die_with_supervisor)
+                self.link.stdin.write(token.encode() + b"\n")
+                self.link.stdin.close()
+        if self.relay.server is not None:
+            state["tunnel"] = dict(self.tend_tunnel("reports", reports_argv(self.directory, self.info, self.parent),
+                                                    now))
+        state["carried"] = dict(self.relay.counts)
+
     def stop_forward(self) -> None:
         self.listener.close()
-        for process in [self.setup, *(tunnel["process"] for tunnel in self.tunnels.values())]:
+        if self.relay is not None:
+            self.relay.close()
+        for process in [self.setup, self.link, *(tunnel["process"] for tunnel in self.tunnels.values())]:
             if process is not None and process.poll() is None:
                 process.terminate()
                 try:
@@ -449,7 +510,7 @@ class Supervisor:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
-        self.tunnels, self.setup = {}, None
+        self.tunnels, self.setup, self.link, self.linked = {}, None, None, False
         for lane in [lanes.ADMIN, lanes.ROOT, *(f"user-{a}" for a in lanes.user_lanes(self.info).values())]:
             lanes.socket_path(self.directory, lane).unlink(missing_ok=True)
 
@@ -513,6 +574,7 @@ class Supervisor:
         while self.qemu.poll() is None and not self.stop_signal and self.passt.poll() is None:
             now = time.time()
             self.tend_forward(now)
+            self.tend_reports(now)
             if now >= next_write:
                 self.observe(now)
                 self.write()

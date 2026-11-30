@@ -24,16 +24,32 @@ So every gate deferral is noted on the board, which keeps one episode per role:
 
 The episode lives in the database, so a restarted listener joins it rather than
 starting the clock again.
+
+SYRD-920: an episode is about one draft. On 2026-11-28 a lone `-` in main's
+prompt held its notices for about 22 minutes, and the alert, then due after 30,
+never came. Each deferral now carries the draft the composer holds
+(`draft_fingerprint`: its sha256, length and an excerpt with no control
+characters) and the pane; a different draft closes the episode as
+`draft_changed` and opens a new one, so someone typing is never reported, and
+the alert -- after `alert_after_seconds()`, now 5 minutes by default -- names a
+draft nobody has touched for that long.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 from typing import Any
 
-#: Long enough that a person writing a careful reply is not reported, short
-#: enough that a stuck composer is not left for hours as OTTO-71's was.
-DEFAULT_ALERT_AFTER_SECONDS = 1800.0
+#: How long one draft must sit unchanged before the Director hears of it. A person
+#: writing changes the draft, which restarts this (SYRD-920), so it can be short:
+#: SYRD-570's 30 minutes let a stray `-` hold main's notices for 22 unreported.
+DEFAULT_ALERT_AFTER_SECONDS = 300.0
+#: The excerpt of a draft an alert shows: enough to recognise a stray `-`.
+EXCERPT_CHARS = 40
+#: C0 controls, DEL and C1 controls: an excerpt shows none of them (a newline is shown as ⏎).
+CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 ALERT_AFTER_ENV = "TICKET_BOARD_COMPOSER_HOLD_ALERT_SECONDS"
 
 #: The gate's reasons that are the composer's: a line that looks typed, or a
@@ -67,6 +83,15 @@ def alert_after_seconds(environ: dict[str, str] | None = None) -> float:
     return value if value >= 0 else DEFAULT_ALERT_AFTER_SECONDS
 
 
+def draft_fingerprint(text: str | None) -> dict[str, Any] | None:
+    """The draft a composer holds, as an episode keeps it: sha256, length, a short excerpt with no control characters.
+    None for a composer that could not be read."""
+    if text is None:
+        return None
+    excerpt = CONTROLS.sub("", text.replace("\n", "⏎"))[:EXCERPT_CHARS]
+    return {"sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "length": len(text), "excerpt": excerpt}
+
+
 def trusted_idle(state: Any) -> bool:
     """Whether a hook state is the runtime's own word that its turn is over."""
     from .pane_activity_gate import TRUSTED_IDLE_SOURCES
@@ -74,25 +99,38 @@ def trusted_idle(state: Any) -> bool:
     return state is not None and state.state == "idle" and state.source in TRUSTED_IDLE_SOURCES
 
 
-def _present(ledger: Any, conn: Any) -> bool:
-    """Whether this board records composer holds yet: a listener can be newer than its board's migrations."""
+NOTE_SIGNATURES = {
+    "draft": "ticket_board.note_composer_hold(bigint, text, boolean, interval, text, integer, text, text)",  # SYRD-920
+    "plain": "ticket_board.note_composer_hold(bigint, text, boolean, interval)",  # SYRD-570
+}
+
+
+def _present(ledger: Any, conn: Any) -> str:
+    """Which note this board takes: 'draft' (SYRD-920), 'plain' (SYRD-570), or '' for none yet. A listener can be newer
+    than its board's migrations."""
     present = getattr(ledger, "_composer_hold_present", None)
     if present is None:
-        row = conn.execute(
-            "SELECT to_regprocedure('ticket_board.note_composer_hold(bigint, text, boolean, interval)') IS NOT NULL AS present"
-        ).fetchone()
-        present = bool(row and (row["present"] if isinstance(row, dict) else row[0]))
+        present = ""
+        for name, signature in NOTE_SIGNATURES.items():
+            row = conn.execute(f"SELECT to_regprocedure('{signature}') IS NOT NULL AS present").fetchone()
+            if row and (row["present"] if isinstance(row, dict) else row[0]):
+                present = name
+                break
         ledger._composer_hold_present = present
     return present
 
 
-def note(ledger: Any, conn: Any, notification_id: int, target_role: str, reason: str, trusted: bool) -> None:
+def note(ledger: Any, conn: Any, notification_id: int, target_role: str, reason: str, trusted: bool,
+         draft: dict[str, Any] | None = None, target: str = "") -> None:
     """Record one gate deferral; the board decides whether it opens, joins or ends a composer hold.
 
     A deferral that shows the role at work (`WORK_REASONS`) ends the role's
     episode, if it has one: current work is authoritative, so the hold is no
     longer the composer's. Asked once per role until a composer hold is noted
     again, so ordinary busy deferrals do not each reach the board.
+
+    `draft` is what the composer holds (`draft_fingerprint`), `target` its pane:
+    a different draft is a new stall (SYRD-920).
 
     Never fatal: a failure here is logged, and the hold goes on exactly as it
     would have without it.
@@ -106,12 +144,23 @@ def note(ledger: Any, conn: Any, notification_id: int, target_role: str, reason:
     if not composer and target_role in settled:
         return
     try:
-        if not _present(ledger, conn):
+        present = _present(ledger, conn)
+        if not present:
             return
-        conn.execute(
-            "SELECT ticket_board.note_composer_hold(%s::bigint, %s::text, %s::boolean, %s::interval)",
-            (notification_id, reason, composer, f"{alert_after_seconds():g} seconds"),
-        )
+        after = f"{alert_after_seconds():g} seconds"
+        if present == "draft":
+            draft = draft if isinstance(draft, dict) else {}
+            conn.execute(
+                "SELECT ticket_board.note_composer_hold(%s::bigint, %s::text, %s::boolean, %s::interval, %s::text, "
+                "%s::integer, %s::text, %s::text)",
+                (notification_id, reason, composer, after, draft.get("sha256"), draft.get("length"),
+                 draft.get("excerpt"), target or None),
+            )
+        else:
+            conn.execute(
+                "SELECT ticket_board.note_composer_hold(%s::bigint, %s::text, %s::boolean, %s::interval)",
+                (notification_id, reason, composer, after),
+            )
     except Exception as exc:  # The hold must never depend on its own bookkeeping.
         ledger.logger.warning("Failed to note the composer hold of notification %s: %s", notification_id, exc)
         return

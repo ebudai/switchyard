@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from . import background_child, background_episode, blocked_pane, composer_hold
+from . import background_child, background_episode, blocked_pane, composer_hold, delivery_proof
 from .notification_dispatch import ComposerSnapshot, NotificationDispatch
 from .notification_eligibility import TERMINAL_STATES, NotificationEligibility
 from .notification_ledger import NotificationLedger
@@ -80,6 +80,8 @@ class ComposerHoldTrace(ActivityTrace):
     """
 
     trusted_idle: bool = False
+    #: SYRD-920: the draft the composer holds (`composer_hold.draft_fingerprint`), read only when the turn is over.
+    draft: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -147,8 +149,14 @@ class NotificationActivityHold:
                 if trace.busy and trace.reason in composer_hold.HOLD_REASONS:
                     # SYRD-570: whether the runtime's own trusted hook says the
                     # turn is over while the composer holds the pane.
-                    return ComposerHoldTrace(trace.busy, trace.reason, trace.region_digest,
-                                             composer_hold.trusted_idle(gate_owner.state_store.read(target)))
+                    trusted = composer_hold.trusted_idle(gate_owner.state_store.read(target))
+                    draft = None
+                    if trusted:  # SYRD-920: which draft holds it, so a changed one is a new stall
+                        try:
+                            draft = composer_hold.draft_fingerprint(delivery_proof.read_composer(gate_owner, target))
+                        except Exception as exc:  # evidence for the alert, never a reason the hold changes
+                            self.logger.warning("Failed to read %s's draft: %s", target, exc)
+                    return ComposerHoldTrace(trace.busy, trace.reason, trace.region_digest, trusted, draft)
                 if trace.busy and trace.reason == blocked_pane.HOOK_BLOCKED:
                     try:
                         found = blocked_pane.read(gate_owner, target)

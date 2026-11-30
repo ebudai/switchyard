@@ -39,6 +39,7 @@ PANE_ENV_PREFIXES = ("TICKET_BOARD_", "PGU_TICKET_BOARD_", "DIRECTORCTL")
 ALERT_ENV = "TICKET_BOARD_COMPOSER_HOLD_ALERT_SECONDS"
 ROLES = ("main", "app", "ops", "director")
 RULE = "─" * 100
+DASH_SHA = "3973e022e93220f9212c18d0d0c543ae7c309e46640da93a4a0314de999f5112"  # sha256 of "-"
 CHECKS = 0
 
 
@@ -191,6 +192,12 @@ def scenario(root: Path) -> dict:
         def sent_to(target: str, ticket: str) -> int:
             return sum(1 for t, m in sends if t == target and m.startswith(f"{ticket} -- "))
 
+        def diagnostics() -> list:
+            try:
+                return json.loads(sql("SELECT (ticket_board.board_diagnostics() -> 'deliveries' -> 'unsent_drafts')::text;"))
+            except AssertionError:
+                return None  # main has no such function
+
         def withdrawn(ticket: str) -> list:
             return json.loads(sql("SELECT coalesce(json_agg(busy_reason ORDER BY id), '[]')::text FROM ticket_board.notification_trace "
                                   f"WHERE ticket_id = '{ticket}' AND target_role = 'director' AND event = 'discard';"))
@@ -204,7 +211,7 @@ def scenario(root: Path) -> dict:
             for _ in range(3):
                 one_pass()
             seen["residue_held"] = [held("PGU-901"), gate_reason("PGU-901"), episodes("main"), director_heard("PGU-901")]
-            backdate("main", 29)
+            backdate("main", 4)
             one_pass()
             seen["residue_under_threshold"] = [episodes("main"), director_heard("PGU-901")]
             backdate("main", 2)
@@ -284,8 +291,62 @@ def scenario(root: Path) -> dict:
             one_pass()
             seen["untrusted_idle"] = [held("PGU-905"), gate_reason("PGU-905"), episodes("app")]
 
-            new = ("note_composer_hold(bigint, text, boolean, interval)", "close_composer_hold(bigint, text, text)",
-                   "composer_hold_notice_left()")
+            # 6. SYRD-920: a stray `-` in a Claude role's prompt, its turn over -- 2026-11-28's case (main was Claude
+            #    then; this harness's main is Hermes, whose redraw residue SYRD-550 reads apart). The default window.
+            os.environ.pop(ALERT_ENV, None)
+            fixture.post_json(base, "/api/tickets/PGU-904/actions/force_move", {"state": "done", "assignee": "unassigned"},
+                              caller="director")  # ops's serial slot: free for the next ticket
+            one_pass()
+            composer[targets["ops"]] = "-"
+            route("PGU-906", "ops")
+            one_pass()
+            backdate("ops", 4)
+            one_pass()
+            seen["dash_under_window"] = [held("PGU-906"), (episodes("ops") or [])[-1:], director_heard("PGU-906")]
+            backdate("ops", 2)
+            one_pass()
+            seen["dash_alerted"] = [held("PGU-906"), (episodes("ops") or [])[-1:], director_heard("PGU-906")]
+            for _ in range(3):
+                one_pass()
+            seen["dash_once"] = [(episodes("ops") or [])[-1:], director_heard("PGU-906"), sent_to(targets["ops"], "PGU-906"),
+                                 pane_mutations[:], composer[targets["ops"]]]
+            seen["dash_diagnostics"] = diagnostics()
+            composer[targets["ops"]] = ""
+            one_pass()
+            seen["dash_cleared"] = [held("PGU-906"), (episodes("ops") or [])[-1:], sent_to(targets["ops"], "PGU-906"),
+                                    diagnostics()]
+
+            # 7. Someone at app's composer: its draft changes every pass, for longer than the window -- never reported.
+            store.write(targets["app"], "idle", source="claude.Stop")
+            fixture.post_json(base, "/api/tickets/PGU-905/actions/force_move", {"state": "done", "assignee": "unassigned"},
+                              caller="director")
+            one_pass()
+            before_typing = len((episodes("app") or []))
+            composer[targets["app"]] = "I am wri"
+            route("PGU-907", "app")
+            one_pass()
+            for n in range(4):
+                backdate("app", 2)
+                composer[targets["app"]] = "I am writing a long reply"[:9 + 4 * n]
+                one_pass()
+            seen["typing"] = [held("PGU-907"), (episodes("app") or [])[before_typing:], director_heard("PGU-907")]
+            # Then it sits unchanged past the window: told once. It changes again (the follow-up says so), and sits
+            # again: a new stall, told again.
+            backdate("app", 6)
+            one_pass()
+            seen["typing_then_still"] = [(episodes("app") or [])[-1:], director_heard("PGU-907")]
+            composer[targets["app"]] = "I am writing a long reply, still"
+            one_pass()
+            backdate("app", 6)
+            one_pass()
+            seen["changed_after_alert"] = [(episodes("app") or [])[-2:], director_heard("PGU-907"), sent_to(targets["app"], "PGU-907"),
+                                           pane_mutations[:]]
+            composer[targets["app"]] = ""
+            one_pass()
+
+            new = ("note_composer_hold(bigint, text, boolean, interval)",
+                   "note_composer_hold(bigint, text, boolean, interval, text, integer, text, text)",
+                   "close_composer_hold(bigint, text, text)", "composer_hold_notice_left()")
             try:
                 seen["grantees"] = {f: sql("SELECT coalesce(string_agg(DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' "
                                            "ELSE a.grantee::regrole::text END, '+'), '') "
@@ -300,7 +361,8 @@ def scenario(root: Path) -> dict:
                 trigger = ("SELECT pg_get_triggerdef(oid) FROM pg_trigger "
                            "WHERE tgname = 'composer_hold_notice_left' AND NOT tgisinternal;")
                 seen["fresh_equals_migrated"] = {
-                    **{f: fixture.psql(fresh, definition.format(f)).strip() == sql(definition.format(f)) for f in new},
+                    **{f: fixture.psql(fresh, definition.format(f)).strip() == sql(definition.format(f))
+                       for f in (*new, "board_diagnostics()")},
                     "trigger": fixture.psql(fresh, trigger).strip() == sql(trigger) != "",
                 }
             except AssertionError as exc:  # main has none of them
@@ -350,6 +412,13 @@ def configuration() -> dict:
     composer_hold.note(quiet, conn, 4, "main", "human_composing", False)  # composer without trusted idle: not a hold
     composer_hold.note(quiet, conn, 5, "main", "human_composing", True)  # a hold: always asked
     composer_hold.note(quiet, conn, 6, "main", "hook_busy", False)  # and after a hold, asked again
+    drafted, plain = Ledger(), Ledger()
+    drafted._composer_hold_present, plain._composer_hold_present = "draft", "plain"
+    drafted_conn, plain_conn = Conn(), Conn()
+    composer_hold.note(drafted, drafted_conn, 11, "main", "human_composing", True, composer_hold.draft_fingerprint("-"),
+                       "pgu-main:0.0")
+    composer_hold.note(plain, plain_conn, 12, "main", "human_composing", True, composer_hold.draft_fingerprint("-"),
+                       "pgu-main:0.0")
     failing = Ledger()
     try:
         composer_hold.note(failing, Conn(fail=True), 7, "ops", "human_composing", True)
@@ -362,6 +431,10 @@ def configuration() -> dict:
         "thresholds": {raw: composer_hold.alert_after_seconds({composer_hold.ALERT_AFTER_ENV: raw})
                        for raw in ("", "600", "0", "-5", "half an hour")},
         "unset": composer_hold.alert_after_seconds({}),
+        "draft_call": tuple(drafted_conn.calls[0]),
+        "plain_call": tuple(plain_conn.calls[0]),
+        "fingerprints": [composer_hold.draft_fingerprint(None), composer_hold.draft_fingerprint("-"),
+                         composer_hold.draft_fingerprint("a\x1b[31mred\nbell\x07" + "x" * 37)],
     }
 
 
@@ -409,11 +482,13 @@ def candidate(after: dict) -> None:
           and residue[2] == [["human_composing", False, "", ["PGU-901"]]] and residue[3] == [],
           f"main's notice is deferred as pane busy behind its composer, and an episode opened -- nobody told yet: {residue}")
     check(after["residue_under_threshold"] == [[["human_composing", False, "", ["PGU-901"]]], []],
-          f"29 minutes in, under the default half hour: still nobody told: {after['residue_under_threshold']}")
+          f"4 minutes in, under the default 5 (SYRD-920): still nobody told: {after['residue_under_threshold']}")
     alerted = after["residue_alerted"]
     check(alerted[0] == residue[0] and alerted[1] == [["human_composing", True, "", ["PGU-901"]]] and len(alerted[2]) == 1
-          and alerted[2][0].startswith("main's pane has held 1 ticket notice (PGU-901) for 31 minutes, ")
-          and re.search(r", [0-9]+ delivery attempts?, ", alerted[2][0]) and "(human_composing)" in alerted[2][0]
+          and alerted[2][0].startswith("main's pane (pgu-main:0.0) has held 1 ticket notice (PGU-901) for 6 minutes, ")
+          and re.search(r", [0-9]+ delivery attempts?, ", alerted[2][0])
+          and 'behind an unsent draft that has not changed in that time: 34 characters, "redraw residue from the last '
+              'frame"' in alerted[2][0]
           and "main's own hook says its turn is over" in alerted[2][0] and "Nothing was typed into, cleared or sent" in alerted[2][0]
           and "If a person is writing there, leave it" in alerted[2][0] and "`switchyard attach pgu main`" in alerted[2][0],
           f"past it, the Director is told once: ticket, attempts, minutes, reason and what a person can do: {alerted}")
@@ -430,7 +505,7 @@ def candidate(after: dict) -> None:
     # 2. A real human draft: protected, reported, never typed over.
     draft = after["draft_alerted"]
     check(draft[0] == [["transition", "app", "pane busy"]] and draft[1] == [["human_composing", True, "", ["PGU-902"]]]
-          and len(draft[2]) == 1 and draft[2][0].startswith("app's pane has held 1 ticket notice (PGU-902) for 11 minutes")
+          and len(draft[2]) == 1 and draft[2][0].startswith("app's pane (pgu-app:0.0) has held 1 ticket notice (PGU-902) for 11 minutes")
           and "If a person is writing there, leave it" in draft[2][0] and draft[3] == 0,
           f"a human draft holds app's notice past the configured 10 minutes: told once, still held: {draft}")
     check(draft[4] == [] and draft[5] == "a reply I am still writing",
@@ -447,7 +522,7 @@ def candidate(after: dict) -> None:
     unreadable = after["unreadable_alerted"]
     check(unreadable[0] == [["transition", "ops", "pane busy"]] and unreadable[1] == "cursor_state_unavailable"
           and unreadable[2] == [["cursor_state_unavailable", True, "", ["PGU-903"]]] and len(unreadable[3]) == 1
-          and "(cursor_state_unavailable)" in unreadable[3][0],
+          and "behind a composer whose text cannot be read (cursor_state_unavailable)" in unreadable[3][0],
           f"a cursor that cannot be read under a trusted idle hook is a composer hold too: {unreadable}")
     moved = after["ticket_moved"]
     check(moved[0] == [] and moved[1] == [["cursor_state_unavailable", True, "superseded", ["PGU-903"]]] and moved[3] == 0
@@ -457,7 +532,7 @@ def candidate(after: dict) -> None:
     # 4. A waiting alert is withdrawn when work takes over; the Director's own hold opens nothing.
     waits = after["alert_waits"]
     check(waits[0] == [["transition", "ops", "pane busy"]] and waits[1][-1] == ["human_composing", True, "", ["PGU-904"]]
-          and len(waits[2]) == 1 and waits[2][0].startswith("waiting: ops's pane has held 1 ticket notice (PGU-904)"),
+          and len(waits[2]) == 1 and waits[2][0].startswith("waiting: ops's pane (pgu-ops:0.0) has held 1 ticket notice (PGU-904)"),
           f"the alert is raised while the Director's own composer holds it, so it waits: {waits}")
     check(after["director_own_hold"] == [], f"the Director's own held pane opens no episode: {after['director_own_hold']}")
     withdrawn = after["alert_withdrawn"]
@@ -474,17 +549,67 @@ def candidate(after: dict) -> None:
     config = configuration()
     check(config["calls"] == [(2, False), (5, True), (6, False)],
           f"the Director's own pane and a reason that is neither hold nor work never ask; work asks once per role until a hold is noted again: {config['calls']}")
-    check(config["thresholds"] == {"": 1800.0, "600": 600.0, "0": 0.0, "-5": 1800.0, "half an hour": 1800.0}
-          and config["unset"] == 1800.0 and len(config["failing_board"]) == 1 and "notification 7" in config["failing_board"][0],
-          f"half an hour unless configured, a bad value falls back, a failing board is logged: {config}")
+    check(config["thresholds"] == {"": 300.0, "600": 600.0, "0": 0.0, "-5": 300.0, "half an hour": 300.0}
+          and config["unset"] == 300.0 and len(config["failing_board"]) == 1 and "notification 7" in config["failing_board"][0],
+          f"5 minutes unless configured (SYRD-920), a bad value falls back, a failing board is logged: {config}")
+    check(config["draft_call"] == (11, "human_composing", True, "300 seconds", DASH_SHA, 1, "-", "pgu-main:0.0")
+          and config["plain_call"] == (12, "human_composing", True, "300 seconds"),
+          f"a board that takes the draft is handed it and the pane; an older board, SYRD-570's four arguments: {config}")
+    check(config["fingerprints"] == [None, {"sha256": DASH_SHA, "length": 1, "excerpt": "-"},
+                                     {"sha256": config["fingerprints"][2]["sha256"], "length": 52,
+                                      "excerpt": "a[31mred⏎bell" + "x" * 27}],
+          f"a draft as an episode keeps it: none unreadable; a short excerpt, no control characters, ⏎ for a newline: "
+          f"{config['fingerprints']}")
     check(after["grantees"] == {"note_composer_hold(bigint, text, boolean, interval)": "ticket_board_listener",
+                                "note_composer_hold(bigint, text, boolean, interval, text, integer, text, text)":
+                                    "ticket_board_listener",
                                 "close_composer_hold(bigint, text, text)": "", "composer_hold_notice_left()": ""},
           f"only the listener may note a hold; nobody calls the helpers: {after['grantees']}")
     if os.environ.get("SYRD570_MUTATION_SKIP_COPY_PARITY") != "1":
         check(after["fresh_equals_migrated"] == {"note_composer_hold(bigint, text, boolean, interval)": True,
+                                                 "note_composer_hold(bigint, text, boolean, interval, text, integer, text, text)": True,
                                                  "close_composer_hold(bigint, text, text)": True,
-                                                 "composer_hold_notice_left()": True, "trigger": True},
+                                                 "composer_hold_notice_left()": True, "board_diagnostics()": True,
+                                                 "trigger": True},
               f"a schema.sql board installs exactly what the migration does: {after['fresh_equals_migrated']}")
+
+    # 6. SYRD-920: a stray `-`, unchanged.
+    under = after["dash_under_window"]
+    check(under[0] == [["transition", "ops", "pane busy"]] and under[1] == [["human_composing", False, "", ["PGU-906"]]]
+          and under[2] == [], f"4 minutes of an unchanged `-`: held, nobody told: {under}")
+    dash = after["dash_alerted"]
+    check(dash[1] == [["human_composing", True, "", ["PGU-906"]]] and len(dash[2]) == 1
+          and dash[2][0].startswith("ops's pane (pgu-ops:0.0) has held 1 ticket notice (PGU-906) for 6 minutes, ")
+          and 'behind an unsent draft that has not changed in that time: 1 character, "-".' in dash[2][0]
+          and "the board never types over a draft" in dash[2][0] and "If a person is writing there, leave it" in dash[2][0],
+          f"past the window, the Director is told once, and the `-` is there to see: {dash}")
+    once = after["dash_once"]
+    check(once[0] == dash[1] and once[1] == dash[2] and once[2] == 0 and once[3] == [] and once[4] == "-",
+          f"three more passes: no second alert, the notice still held, the pane untouched: {once}")
+    shown = after["dash_diagnostics"]
+    check(len(shown) == 1 and shown[0]["reason"] == "unsent draft" and shown[0]["role"] == "ops"
+          and shown[0]["target"] == "pgu-ops:0.0" and shown[0]["draft_length"] == 1 and shown[0]["notices"] == 1
+          and "tickets" not in shown[0] and "PGU-" not in json.dumps(shown) and shown[0]["director_told"] is True
+          and 360 <= shown[0]["draft_age_seconds"] < 3600 and "draft_excerpt" not in shown[0],
+          f"diagnostics show the hold, why, and its draft's age -- not its text: {shown}")
+    cleared = after["dash_cleared"]
+    check(cleared[0] == [] and cleared[1] == [["human_composing", True, "delivered", ["PGU-906"]]] and cleared[2] == 1
+          and cleared[3] == [], f"the `-` cleared: the notice goes out, the hold closes, diagnostics are empty: {cleared}")
+
+    # 7. A changing draft is never reported; one that then sits is, once per stall.
+    typing = after["typing"]
+    check(typing[0] == [["transition", "app", "pane busy"]] and len(typing[1]) == 5
+          and [e[1] for e in typing[1]] == [False] * 5 and [e[2] for e in typing[1]] == ["draft_changed"] * 4 + [""]
+          and typing[2] == [], f"a draft changing every pass for longer than the window: never reported: {typing}")
+    still = after["typing_then_still"]
+    check(still[0] == [["human_composing", True, "", ["PGU-907"]]] and len(still[1]) == 1
+          and 'has not changed in that time: 21 characters, "I am writing a long r".' in still[1][0],
+          f"then it sits unchanged past the window: told once: {still}")
+    rearmed = after["changed_after_alert"]
+    check([e[2] for e in rearmed[0]] == ["draft_changed", ""] and [e[1] for e in rearmed[0]] == [True, True]
+          and len(rearmed[1]) == 3 and "has ended: its draft changed, so someone is at it" in rearmed[1][1]
+          and '32 characters, "I am writing a long reply, still".' in rearmed[1][2] and rearmed[2] == 0 and rearmed[3] == [],
+          f"it changes after the alert (said so), then sits again: a new stall, told again; never typed over: {rearmed}")
 
 
 if __name__ == "__main__":

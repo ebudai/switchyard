@@ -15509,8 +15509,13 @@ CREATE TABLE IF NOT EXISTS ticket_board.composer_hold_episodes (
     alerted_at timestamptz,
     alert_notification_id bigint,
     cleared_at timestamptz,
-    clear_reason text CHECK (clear_reason IS NULL
-                             OR clear_reason IN ('delivered', 'superseded', 'dead_lettered', 'work_resumed'))
+    clear_reason text CONSTRAINT composer_hold_episodes_clear_reason_check CHECK (clear_reason IS NULL
+        OR clear_reason IN ('delivered', 'superseded', 'dead_lettered', 'work_resumed', 'draft_changed')),
+    -- SYRD-920 (pgu1066): the draft the episode is about, and the pane.
+    draft_sha256 text CHECK (draft_sha256 IS NULL OR draft_sha256 ~ '^[0-9a-f]{64}$'),
+    draft_length integer CHECK (draft_length IS NULL OR draft_length >= 0),
+    draft_excerpt text CHECK (draft_excerpt IS NULL OR length(draft_excerpt) <= 40),
+    target text
 );
 
 -- One open episode per role: every notice a composer holds on that role's pane
@@ -15552,6 +15557,8 @@ BEGIN
                      CASE p_how WHEN 'delivered' THEN 'its ticket notices were delivered'
                                 WHEN 'superseded' THEN 'its ticket notices were no longer needed and were dropped'
                                 WHEN 'dead_lettered' THEN 'its ticket notices were dead-lettered'
+                                WHEN 'draft_changed' THEN 'its draft changed, so someone is at it; if the new one '
+                                    'sits unchanged, that is a new hold, told on its own'
                                 ELSE format('%s is working again, so its notices wait behind that work as usual',
                                             ep.target_role) END);
     PERFORM ticket_board.enqueue_notification(
@@ -15565,8 +15572,14 @@ $$;
 -- A gate deferral. A composer hold under a trusted idle hook (p_composer) opens or
 -- joins the role's episode, and tells the Director once it has lasted
 -- p_alert_after; any other deferral means the role is working, which ends it.
+-- SYRD-920: the draft the composer holds (its sha256, length, an excerpt with no
+-- control characters, and the pane) comes with it. A different draft is a new
+-- stall -- someone is at it -- so the episode closes (draft_changed) and a new one
+-- opens: an episode lasts exactly as long as one draft sits unchanged, and the
+-- alert says so. A NULL draft is a composer that could not be read.
 CREATE OR REPLACE FUNCTION ticket_board.note_composer_hold(
-    p_notification_id bigint, p_reason text, p_composer boolean, p_alert_after interval)
+    p_notification_id bigint, p_reason text, p_composer boolean, p_alert_after interval,
+    p_draft_sha256 text, p_draft_length integer, p_draft_excerpt text, p_target text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE
     now_at timestamptz := clock_timestamp();
@@ -15578,6 +15591,13 @@ DECLARE
     project text := coalesce(nullif(ticket_board.declared_workflow()->>'project', ''), '<project>');
     notice text;
     alert_id bigint;
+    v_sha text := CASE WHEN p_draft_sha256 ~ '^[0-9a-f]{64}$' THEN p_draft_sha256 END;
+    v_length integer := CASE WHEN v_sha IS NOT NULL AND p_draft_length >= 0 THEN p_draft_length END;
+    v_excerpt text := CASE WHEN v_sha IS NOT NULL
+                           THEN left(regexp_replace(coalesce(p_draft_excerpt, ''), '[[:cntrl:]]', '', 'g'), 40) END;
+    v_target text := CASE WHEN p_target ~ '^[A-Za-z0-9_.:@%-]{1,128}$' THEN p_target END;
+    minutes bigint;
+    unchanged text;
 BEGIN
     PERFORM ticket_board.require_ticket_board_listener('note_composer_hold');
     SELECT * INTO q FROM ticket_board.ticket_notification_queue
@@ -15586,24 +15606,30 @@ BEGIN
     IF NOT FOUND OR q.target_role = 'director' THEN
         RETURN;
     END IF;
+    SELECT * INTO ep FROM ticket_board.composer_hold_episodes
+    WHERE target_role = q.target_role AND cleared_at IS NULL FOR UPDATE;
     IF NOT coalesce(p_composer, false) THEN
-        SELECT * INTO ep FROM ticket_board.composer_hold_episodes
-        WHERE target_role = q.target_role AND cleared_at IS NULL FOR UPDATE;
         IF FOUND THEN
             PERFORM ticket_board.close_composer_hold(ep.id, 'work_resumed', q.ticket_id);
         END IF;
         RETURN;
     END IF;
+    IF FOUND AND ep.draft_sha256 IS DISTINCT FROM v_sha THEN
+        PERFORM ticket_board.close_composer_hold(ep.id, 'draft_changed', q.ticket_id);
+    END IF;
     INSERT INTO ticket_board.composer_hold_episodes AS e
-        (target_role, reason, held_since, last_held_at, notification_ids, ticket_ids)
-    VALUES (q.target_role, p_reason, now_at, now_at, ARRAY[q.id], ARRAY[q.ticket_id])
+        (target_role, reason, held_since, last_held_at, notification_ids, ticket_ids,
+         draft_sha256, draft_length, draft_excerpt, target)
+    VALUES (q.target_role, p_reason, now_at, now_at, ARRAY[q.id], ARRAY[q.ticket_id], v_sha, v_length, v_excerpt,
+            v_target)
     ON CONFLICT (target_role) WHERE cleared_at IS NULL DO UPDATE
     SET last_held_at = now_at,
         reason = EXCLUDED.reason,
         notification_ids = CASE WHEN q.id = ANY(e.notification_ids) THEN e.notification_ids
                                 ELSE e.notification_ids || q.id END,
         ticket_ids = CASE WHEN q.ticket_id = ANY(e.ticket_ids) THEN e.ticket_ids
-                          ELSE e.ticket_ids || q.ticket_id END
+                          ELSE e.ticket_ids || q.ticket_id END,
+        target = coalesce(EXCLUDED.target, e.target)
     RETURNING * INTO ep;
     IF ep.alerted_at IS NOT NULL OR now_at - ep.held_since < p_alert_after THEN
         RETURN;
@@ -15612,26 +15638,43 @@ BEGIN
     INTO held_ids, held_tickets, most_attempts
     FROM ticket_board.ticket_notification_queue h
     WHERE h.id = ANY(ep.notification_ids) AND h.dead_lettered_at IS NULL;
+    minutes := floor(extract(epoch FROM now_at - ep.held_since) / 60)::bigint;
+    unchanged := CASE WHEN ep.draft_sha256 IS NULL
+        THEN format('a composer whose text cannot be read (%s)', ep.reason)
+        ELSE format('an unsent draft that has not changed in that time: %s character%s, "%s"',
+                    ep.draft_length, CASE WHEN ep.draft_length = 1 THEN '' ELSE 's' END, ep.draft_excerpt) END;
     notice := format(
-        '%s''s pane has held %s ticket notice%s (%s) for %s minutes, %s delivery attempt%s, because its composer '
-        'looks in use (%s) while %s''s own hook says its turn is over. Nothing was typed into, cleared or sent. '
-        'If a person is writing there, leave it: the notices go out once the line is sent or emptied. If it is '
-        'leftover text nobody is writing, look with `switchyard attach %s %s` and empty the composer yourself; '
-        'the next delivery pass sends them.',
-        ep.target_role, cardinality(held_ids), CASE WHEN cardinality(held_ids) = 1 THEN '' ELSE 's' END,
-        array_to_string(held_tickets, ', '), floor(extract(epoch FROM now_at - ep.held_since) / 60)::bigint,
+        '%s''s pane%s has held %s ticket notice%s (%s) for %s minute%s, %s delivery attempt%s, behind %s. %s''s own '
+        'hook says its turn is over. Nothing was typed into, cleared or sent: the board never types over a draft. If a '
+        'person is writing there, leave it: the notices go out once the line is sent or emptied. If it is leftover '
+        'text nobody is writing, look with `switchyard attach %s %s` and empty the composer yourself; the next delivery '
+        'pass sends them.',
+        ep.target_role, CASE WHEN ep.target IS NULL THEN '' ELSE format(' (%s)', ep.target) END,
+        cardinality(held_ids), CASE WHEN cardinality(held_ids) = 1 THEN '' ELSE 's' END,
+        array_to_string(held_tickets, ', '), minutes, CASE WHEN minutes = 1 THEN '' ELSE 's' END,
         most_attempts, CASE WHEN most_attempts = 1 THEN '' ELSE 's' END,
-        ep.reason, ep.target_role, project, ep.target_role);
+        unchanged, ep.target_role, project, ep.target_role);
     alert_id := ticket_board.enqueue_notification(
         q.ticket_id, 'ticket_update', 'director', notice,
         jsonb_build_object('kind', 'composer_hold', 'id', q.ticket_id, 'target_role', 'director',
-                           'episode', ep.id, 'role', ep.target_role, 'reason', ep.reason,
+                           'episode', ep.id, 'role', ep.target_role, 'reason', ep.reason, 'target', ep.target,
                            'held_since', ep.held_since, 'attempts', most_attempts,
+                           'draft_length', ep.draft_length, 'draft_excerpt', ep.draft_excerpt,
                            'notification_ids', to_jsonb(held_ids), 'message', notice),
         'composer_hold:' || ep.id);
     UPDATE ticket_board.composer_hold_episodes
     SET alerted_at = now_at, alert_notification_id = alert_id
     WHERE id = ep.id;
+END;
+$$;
+
+-- SYRD-570's four arguments, for a listener older than SYRD-920: no draft, so one stall per hold as before.
+CREATE OR REPLACE FUNCTION ticket_board.note_composer_hold(
+    p_notification_id bigint, p_reason text, p_composer boolean, p_alert_after interval)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+BEGIN
+    PERFORM ticket_board.note_composer_hold(p_notification_id, p_reason, p_composer, p_alert_after,
+                                            NULL::text, NULL::integer, NULL::text, NULL::text);
 END;
 $$;
 
@@ -29135,7 +29178,19 @@ BEGIN
             'in_flight', (SELECT count(*) FROM ticket_board.ticket_notification_queue q
                            WHERE q.claimed_at IS NOT NULL AND q.dead_lettered_at IS NULL),
             'dead_lettered_last_day', (SELECT count(*) FROM ticket_board.ticket_notification_queue q
-                                        WHERE q.dead_lettered_at >= now_at - interval '1 day')),
+                                        WHERE q.dead_lettered_at >= now_at - interval '1 day'),
+            -- SYRD-920: notices held behind a role's unsent draft, one entry per hold, with how long that draft has
+            -- sat unchanged. Lengths and counts only: no draft text, no ticket (the alert names those).
+            'unsent_drafts', coalesce((
+                SELECT jsonb_agg(jsonb_build_object(
+                           'reason', CASE WHEN e.draft_sha256 IS NULL THEN 'unreadable composer' ELSE 'unsent draft' END,
+                           'role', e.target_role, 'target', e.target,
+                           'draft_age_seconds', floor(extract(epoch FROM now_at - e.held_since))::integer,
+                           'draft_length', e.draft_length,
+                           'notices', (SELECT count(*) FROM ticket_board.ticket_notification_queue h
+                                        WHERE h.id = ANY(e.notification_ids) AND h.dead_lettered_at IS NULL),
+                           'director_told', e.alerted_at IS NOT NULL) ORDER BY e.held_since)
+                  FROM ticket_board.composer_hold_episodes e WHERE e.cleared_at IS NULL), '[]'::jsonb)),
         'work_pause', (SELECT jsonb_build_object('mode', p.mode, 'began_at', p.began_at, 'began_by', p.began_by,
                                                  'reason', p.reason, 'stop_since', p.stop_since)
                          FROM ticket_board.work_pauses p WHERE p.ended_at IS NULL),

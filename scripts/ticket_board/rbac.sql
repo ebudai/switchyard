@@ -286,6 +286,9 @@ REVOKE EXECUTE ON FUNCTION ticket_board.close_composer_hold(bigint, text, text) 
 REVOKE EXECUTE ON FUNCTION ticket_board.note_composer_hold(bigint, text, boolean, interval) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.composer_hold_notice_left() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.note_composer_hold(bigint, text, boolean, interval) TO ticket_board_listener;
+-- SYRD-920: the same, with the draft.
+REVOKE EXECUTE ON FUNCTION ticket_board.note_composer_hold(bigint, text, boolean, interval, text, integer, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.note_composer_hold(bigint, text, boolean, interval, text, integer, text, text) TO ticket_board_listener;
 
 -- SYRD-583: background-child alerts.
 REVOKE ALL ON ticket_board.background_child_alerts FROM PUBLIC;

@@ -83,6 +83,10 @@ def publish(board: Board) -> None:
         check(listener_health.run(board.listener, conn), "the listener published its health")
 
 
+#: The newest migration this tree ships, as the migrate script orders them (pgu<number>): what a board built from it ran
+#: last. Read from the tree, so a later migration does not break this suite (it pinned pgu1065 until SYRD-920 added one).
+NEWEST_MIGRATION = max((p.name for p in (ROOT / "scripts" / "ticket_board" / "migrations").glob("pgu*.sql")),
+                       key=lambda name: int(name[3:].split("_", 1)[0]))
 ALLOWED_KEYS = {
     "available", "project", "ticket_prefix", "generated_at", "roles", "role", "active", "runtime", "target", "state", "pane", "up",
     "process_live", "seen_at", "registration", "registered_at", "generation", "matches_declaration", "model",
@@ -90,6 +94,8 @@ ALLOWED_KEYS = {
     "build_id", "last_delivery", "at", "kind", "deliveries", "pending", "reason", "count", "oldest_age_seconds",
     "next_attempt_at", "next_attempt_in_seconds", "in_flight", "dead_lettered_last_day", "work_pause", "mode",
     "began_at", "began_by", "stop_since", "release", "started_at", "schema",
+    # SYRD-920: holds behind an unsent draft -- a length, an age and a count, never the draft or its tickets.
+    "unsent_drafts", "draft_age_seconds", "draft_length", "notices", "director_told",
 }
 
 
@@ -293,7 +299,7 @@ def test_board(cluster) -> None:
     build = get(board, "/api/build")["build_id"]
     newest = board.sql("SELECT name FROM ticket_board.schema_migrations ORDER BY seq DESC LIMIT 1;")
     check(answer["release"]["build_id"] == build == BUILD and answer["release"]["started_at"]
-          and answer["release"]["schema"] == newest and newest.startswith("pgu1065"),
+          and answer["release"]["schema"] == newest == NEWEST_MIGRATION,
           f"the release: the board's build as /api/build says it, its start, the newest migration: {answer['release']}")
     no_secret(answer, board, "with every case")
 

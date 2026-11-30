@@ -108,6 +108,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds the one-row listener-health table, the listener-only note_listener_health that writes it, and two "
         "reads (notification_wait_reason, board_diagnostics) that write nothing; older code calls none of them, and "
         "the table is read only by board_diagnostics"),
+    "pgu1066_syrd920_unsent_draft_holds.sql": OlderCode(
+        True, "adds four nullable columns to composer_hold_episodes and a draft_changed close reason, an eight-argument "
+        "note_composer_hold beside the four-argument one (kept, now a wrapper that passes no draft), and a new key in "
+        "board_diagnostics' answer; older code writes neither close reason nor columns and reads no such key"),
 }
 
 

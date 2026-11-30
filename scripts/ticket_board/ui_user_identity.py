@@ -44,6 +44,11 @@ RECORD_PATH: Path | None = None
 #: Who may own the record and every directory above it: root.
 TRUSTED_OWNER_UIDS = frozenset({0})
 PROC_TABLES = (Path("/proc/net/tcp"), Path("/proc/net/tcp6"))
+#: The states, as /proc/net/tcp(6) prints them, of a client's end while the client still holds it and the server still
+#: holds its own: ESTABLISHED, and FIN_WAIT1 or FIN_WAIT2 after the client shut down writing (SYRD-921). A client that
+#: closed leaves a timewait mini-socket (FIN_WAIT2 or TIME_WAIT) that the kernel lists with uid 0 and inode 0: it has no
+#: owner, so it never names one -- above all not root.
+CLIENT_HELD_STATES = frozenset({"01", "04", "05"})
 OPERATOR_REMEDY = ("an operator must configure an approved board UI user (switchyard upgrade records the desktop "
                    "owner; a headless host names one with --board-ui-user)")
 #: An account's uid by name. A module attribute so a test can name accounts that exist only in its namespace.
@@ -87,7 +92,8 @@ def _loopback(host: str) -> bool:
 
 def tcp_peer_uid(connection: Any, tables: tuple[Path, ...] = PROC_TABLES) -> int | None:
     """The uid that owns the client's end of this loopback connection. None -- refuse -- when the client is
-    not on loopback, the kernel's table cannot be read, or it does not name exactly one owner."""
+    not on loopback, the kernel's table cannot be read, or it does not name exactly one owner of a socket the client
+    still holds: a line with no inode, or in a state a held client's end is never in, names nobody (SYRD-921)."""
     try:
         server, client = connection.getsockname(), connection.getpeername()
         if not (_loopback(client[0]) and _loopback(server[0])):
@@ -105,7 +111,8 @@ def tcp_peer_uid(connection: Any, tables: tuple[Path, ...] = PROC_TABLES) -> int
         readable = True
         for line in lines:
             fields = line.split()
-            if len(fields) > 7 and fields[1] in want_local and fields[2] in want_remote:
+            if len(fields) > 9 and fields[1] in want_local and fields[2] in want_remote \
+                    and fields[3] in CLIENT_HELD_STATES and fields[9] != "0":
                 owners.add(int(fields[7]))
     return owners.pop() if readable and len(owners) == 1 else None
 

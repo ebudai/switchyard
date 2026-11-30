@@ -14,11 +14,13 @@ import http.client
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import live_boundary  # noqa: E402
@@ -747,6 +749,41 @@ def identity_cases(root: Path) -> dict:
         table.write_text(header + row.format(local=local, remote=remote, uid=user_uid)
                          + row.format(local=local, remote=remote, uid=os.getuid()))
         seen["peer: two owners"] = identity.tcp_peer_uid(loopback, (table,))
+        # SYRD-921: a client that sent its request and closed leaves a timewait mini-socket, listed with uid 0 and inode 0
+        # (FIN_WAIT2, or TIME_WAIT): it has no owner, and above all is not root's. Only a socket the client still holds
+        # names one: an inode, in a state a held client's end is in.
+        held = "   0: {local} {remote} {state} 00000000:00000000 00:00000000 00000000  {uid}        0 {inode} 1 0000000000000000\n"
+
+        def lines(*rows: tuple[str, int, int]) -> int | None:
+            table.write_text(header + "".join(held.format(local=local, remote=remote, state=state, uid=uid, inode=inode)
+                                              for state, uid, inode in rows))
+            return identity.tcp_peer_uid(loopback, (table,))
+
+        seen["peer: closed client FIN_WAIT2 alone"] = lines(("05", 0, 0))
+        seen["peer: a TIME_WAIT alone"] = lines(("06", 0, 0))
+        seen["peer: closed client FIN_WAIT2 beside a live line"] = lines(("05", 0, 0), ("01", user_uid, 50122583))
+        seen["peer: a TIME_WAIT beside a live line"] = lines(("06", 0, 0), ("01", user_uid, 50122583))
+        seen["peer: an owned line in a state no held client is in"] = {
+            state: lines((state, user_uid, 50122583)) for state in ("02", "03", "06", "07", "08", "09", "0A", "0B", "0C")}
+        seen["peer: an owned line in a held client state"] = {
+            state: lines((state, user_uid, 50122583)) for state in ("01", "04", "05")}
+        seen["peer: an owner without an inode"] = lines(("01", user_uid, 0))
+        # The kernel's own tables, not fabricated ones: a client holding its end is named; one that sent and closed is not.
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        for case in ("held", "closed"):
+            client = socket.create_connection(listener.getsockname())
+            accepted, _ = listener.accept()
+            client.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            if case == "closed":
+                client.close()
+                time.sleep(0.2)  # the lookup after the close: Audit's 0.2 s, which made every connection root's
+            seen[f"peer: kernel tables, client {case}"] = identity.tcp_peer_uid(accepted)
+            accepted.close()
+            client.close()
+        listener.close()
+        seen["peer: this process"] = os.getuid()
         server.shutdown()
         server.server_close()
     return seen
@@ -890,6 +927,26 @@ def main() -> int:
           and i["peer: no table"] is None and i["peer: two owners"] is None,
           f"the kernel's answer names one loopback owner or nothing: {i['peer: one owner']}, {i['peer: not loopback']}, "
           f"{i['peer: no table']}, {i['peer: two owners']}")
+    # SYRD-921
+    check(i["peer: closed client FIN_WAIT2 alone"] is None and i["peer: a TIME_WAIT alone"] is None,
+          f"a closed client's timewait line (uid 0, inode 0) names nobody, never root: "
+          f"{i['peer: closed client FIN_WAIT2 alone']}, {i['peer: a TIME_WAIT alone']}")
+    check(i["peer: closed client FIN_WAIT2 beside a live line"] == i["the user"]["host_uid"]
+          and i["peer: a TIME_WAIT beside a live line"] == i["the user"]["host_uid"],
+          f"a timewait line beside a live one: the live owner: {i['peer: closed client FIN_WAIT2 beside a live line']}, "
+          f"{i['peer: a TIME_WAIT beside a live line']}")
+    check(set(i["peer: an owned line in a state no held client is in"].values()) == {None},
+          f"an owned line in a state a held client's end is never in names nobody: "
+          f"{i['peer: an owned line in a state no held client is in']}")
+    check(i["peer: an owned line in a held client state"] == {s: i["the user"]["host_uid"] for s in ("01", "04", "05")},
+          f"ESTABLISHED, and FIN_WAIT1/FIN_WAIT2 of a client that shut down writing but holds its end, name the owner: "
+          f"{i['peer: an owned line in a held client state']}")
+    check(i["peer: an owner without an inode"] is None,
+          f"a line without an inode is no socket anyone holds, whatever uid it shows: {i['peer: an owner without an inode']}")
+    check(i["peer: kernel tables, client held"] == i["peer: this process"]
+          and i["peer: kernel tables, client closed"] is None,
+          f"the kernel's own tables: a held client is its account's ({i['peer: kernel tables, client held']}), "
+          f"one that sent and closed is nobody's ({i['peer: kernel tables, client closed']})")
     d = after["database"]
     check(d["listener mints"].startswith("permission denied") and d["mint"] == "ok"
           and "cannot call set_manually_controlled" in d["other operation, same transaction"]

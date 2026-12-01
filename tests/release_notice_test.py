@@ -184,8 +184,17 @@ def test_the_board_records_it_once_and_only_root_may() -> None:
                     return subprocess.run(swapped, **kwargs)
                 return rn.tell("board", NEW, OLD_A, text, runner=runner)
 
+            def told_runner(command, **kwargs):
+                start = command.index("psql")
+                return subprocess.run([part if not part.startswith("host=") else admin
+                                       for part in command[start:]], **kwargs)
+
+            check(rn.already_told("board", NEW, runner=told_runner) is False, "SYRD-940: not told yet, as root reads it")
             hostile = "Release ready; it's `x'); DROP TABLE ticket_board.tickets; --` and \"quoted\" $1 :'notice'"
             check(as_superuser(hostile) == "told", "root tells the board: told")
+            check(rn.already_told("board", NEW, runner=told_runner) is True
+                  and rn.already_told("board", "d" * 40, runner=told_runner) is False,
+                  "SYRD-940: then told, for that release alone")
             stored = board.sql("SELECT message FROM ticket_board.ticket_notification_queue WHERE dedupe_key = "
                                f"'release_available:{NEW}';")
             check(stored == hostile and board.sql("SELECT count(*) FROM ticket_board.tickets;") == "1",
@@ -270,10 +279,180 @@ def test_the_board_records_it_once_and_only_root_may() -> None:
             quiet.close()
 
 
+
+# -- SYRD-940: boards that start after the install ------------------------------------------------------------------
+def test_a_board_started_later_is_told_of_a_real_upgrade_once() -> None:
+    tenants = [SimpleNamespace(project=p, database=f"{p}_ticket_board")
+               for p in ("up", "same", "past", "apart", "unknown", "told")]
+    runs = {"up": OLD_A, "same": NEW, "past": OLD_B, "apart": "d" * 40, "unknown": "e" * 40, "told": OLD_A}
+    # ancestry, (newer, older) -> contains: NEW contains OLD_A; OLD_B contains NEW; "d"*40 and NEW are apart.
+    history = {(NEW, OLD_A): True, (OLD_A, NEW): False, (OLD_B, NEW): True, (NEW, OLD_B): False,
+               (NEW, "d" * 40): False, ("d" * 40, NEW): False}
+    told_already = {("told_ticket_board", NEW)}
+    calls: list = []
+
+    def board(database, new, cur, text):
+        calls.append((database, new, cur, text))
+        told_already.add((database, new))
+        return "told"
+
+    def once():
+        return rn.run(new=NEW, repo=ROOT, user="eric", tenants=lambda: (tenants, []), registered=lambda _p: True,
+                      current_release=lambda project: runs[project], tell_board=board,
+                      subjects_for=lambda cur, new: ["SYRD-940: told after the install"], commits_for=lambda c, n: [],
+                      reports_on=lambda database: [], contained_for=lambda newer, older: history.get((newer, older)),
+                      upgrade_only=True, told_before=lambda database, new: (database, new) in told_already)
+
+    first = once()
+    check([c[0] for c in calls] == ["up_ticket_board"],
+          f"only the tenant the installed release is a real upgrade for is told: {[c[0] for c in calls]}; {first}")
+    text = calls[0][3]
+    check(f"Release {NEW} is installed on this host and ready for up, which runs {OLD_A}." in text
+          and f"switchyard privileged-action up deploy-release commit={NEW}" in text
+          and "switchyard release-status up" in text and "SYRD-940: told after the install" in text,
+          f"the same notice ./install sends: {text}")
+    check("same" not in first.split("told 1")[0] and "past (runs" in first and "already contains it" in first
+          and "apart (runs" in first and "does not contain" in first
+          and "not told: unknown (cannot prove" in first and "told (already told)" in first,
+          f"equal, older, diverged, unprovable and already told: none told, each said: {first}")
+    calls.clear()
+    second = once()
+    check(calls == [] and "up (already told)" in second, f"the timer again, or a restart loop: nothing more: {second}")
+    install = rn.run(new=NEW, repo=ROOT, user="eric", tenants=lambda: (tenants[3:4], []), registered=lambda _p: True,
+                     current_release=lambda project: runs[project], tell_board=board,
+                     subjects_for=lambda cur, new: [], commits_for=lambda c, n: [], reports_on=lambda d: [],
+                     contained_for=lambda newer, older: history.get((newer, older)))
+    check([c[0] for c in calls] == ["apart_ticket_board"],
+          f"./install's own run keeps its rule (a diverged release is told there, as before): {install}")
+
+
+def test_the_installed_release_is_read_only_as_root_keeps_it() -> None:
+    import os
+    import tempfile
+
+    me = os.getuid()
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        root = Path(tmp) / "opt"
+        release = root / "releases" / NEW
+        release.mkdir(parents=True)
+        for d in (root, root / "releases", release):
+            os.chmod(d, 0o755)
+        (release / rn.MANIFEST).write_text(json.dumps({"commit": NEW, "source_repo": str(ROOT)}))
+        os.chmod(release / rn.MANIFEST, 0o644)
+        (root / "current").symlink_to(release)
+
+        def read(**kw):
+            try:
+                return rn.installed_release(root, owner_uid=kw.get("owner", me))
+            except (OSError, ValueError) as exc:
+                return f"refused: {exc}"
+
+        check(read() == NEW, f"root's link to its own release: {read()}")
+        check(read(owner=me + 1).startswith("refused") and "only root may change" in read(owner=me + 1),
+              "a tree another account owns is refused")
+        cases = {}
+        os.chmod(release, 0o777)
+        cases["a release others may write"] = read()
+        os.chmod(release, 0o755)
+        os.chmod(root, 0o777)
+        cases["a shared root others may write"] = read()
+        os.chmod(root, 0o755)
+        (release / rn.MANIFEST).write_text(json.dumps({"commit": OLD_A}))
+        cases["a manifest naming another commit"] = read()
+        (release / rn.MANIFEST).write_text(json.dumps({"commit": NEW, "source_repo": str(ROOT)}))
+        (root / "current").unlink()
+        elsewhere = Path(tmp) / "elsewhere" / NEW
+        elsewhere.mkdir(parents=True)
+        (root / "current").symlink_to(elsewhere)
+        cases["a link out of the releases"] = read()
+        (root / "current").unlink()
+        (root / "current").symlink_to(root / "releases" / "main")
+        cases["a link to no exact release"] = read()
+        (root / "current").unlink()
+        (root / "current").mkdir()
+        cases["a directory, not a link"] = read()
+        check(all(v.startswith("refused") for v in cases.values()), f"each refused: {cases}")
+        (root / "current").rmdir()
+        (root / "current").symlink_to(release)
+        repo, user = rn.manifest_source(root, NEW)
+        import pwd
+        check(repo == ROOT and user == pwd.getpwuid(os.stat(ROOT).st_uid).pw_name,
+              f"the history is the checkout that release came from, read as its owner: {repo} {user}")
+        (release / rn.MANIFEST).write_text(json.dumps({"commit": NEW}))
+        try:
+            rn.manifest_source(root, NEW)
+            said = "no refusal"
+        except ValueError as exc:
+            said = str(exc)
+        check("names no checkout" in said, f"a manifest naming no checkout: {said}")
+
+
+def test_install_lays_down_roots_timer_once() -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        units, ran = Path(tmp), []
+
+        def runner(argv, **_kw):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        check(rn.ensure_timer(unit_dir=units, runner=runner) == "", "laid down")
+        check((units / rn.SERVICE_UNIT).read_text() == rn.SERVICE_TEXT and (units / rn.TIMER_UNIT).read_text()
+              == rn.TIMER_TEXT and ran == [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", rn.TIMER_UNIT]],
+              f"both units written, systemd told, the timer started: {ran}")
+        ran.clear()
+        check(rn.ensure_timer(unit_dir=units, runner=runner) == "" and ran == [["systemctl", "enable", "--now", rn.TIMER_UNIT]],
+              f"unchanged: nothing rewritten and no reload: {ran}")
+        failing = lambda argv, **_k: subprocess.CompletedProcess(argv, 1, "", "no systemd")  # noqa: E731
+        check("failed: no systemd" in rn.ensure_timer(unit_dir=units, runner=failing), "a failure is said, not raised")
+    check("ExecStart=/usr/bin/python3 -I -B /opt/switchyard/current/scripts/release_notice.py --pending" in rn.SERVICE_TEXT
+          and "Type=oneshot" in rn.SERVICE_TEXT and "OnBootSec=2min" in rn.TIMER_TEXT
+          and "OnUnitActiveSec=5min" in rn.TIMER_TEXT and "WantedBy=timers.target" in rn.TIMER_TEXT,
+          "root runs the installed release's own copy, after boot and every five minutes")
+    done = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "release_notice.py")], capture_output=True,
+                          text=True, timeout=60)
+    check(done.returncode == 2 and "--source-repo is required (or --pending)" in done.stderr,
+          f"one of the two ways is named: {done.stderr}")
+
+
+
+def test_the_timers_run_and_installs_run_are_wired_apart() -> None:
+    """main's two ways (SYRD-940), with root's own reads stood in: --pending takes the release's own checkout and only
+    real upgrades, and lays nothing down; ./install's keeps its checkout and rule, and lays the timer down."""
+    import io
+    from contextlib import redirect_stdout
+
+    seen: dict = {}
+    saved = {name: getattr(rn, name) for name in ("run", "ensure_timer", "installed_release", "manifest_source")}
+    saved_euid = rn.os.geteuid
+    try:
+        rn.os.geteuid = lambda: 0
+        rn.installed_release = lambda shared_root: NEW
+        rn.manifest_source = lambda shared_root, commit: (Path("/home/eric/switchyard"), "eric")
+        rn.run = lambda **kw: seen.setdefault("runs", []).append(kw) or "switchyard: told 1 Director release x is ready: up"
+        rn.ensure_timer = lambda **kw: seen.setdefault("timers", []).append(kw) or ""
+        with redirect_stdout(io.StringIO()):
+            rn.main(["--pending"])
+            rn.main(["--source-repo", str(ROOT), "--source-user", "operator"])
+    finally:
+        for name, value in saved.items():
+            setattr(rn, name, value)
+        rn.os.geteuid = saved_euid
+    pending, install = seen.get("runs", [{}, {}])[:2]
+    check(pending.get("upgrade_only") is True and pending.get("repo") == Path("/home/eric/switchyard")
+          and pending.get("user") == "eric" and pending.get("new") == NEW,
+          f"--pending: only real upgrades, judged in the checkout the release's manifest names: {pending}")
+    check(install.get("upgrade_only") is False and install.get("repo") == ROOT and install.get("user") == "operator",
+          f"./install's run: its own checkout, its own rule: {install}")
+    check(len(seen.get("timers", [])) == 1, f"only ./install's run lays the timer down: {seen.get('timers')}")
+
+
 def main() -> int:
     for test in (test_who_is_told, test_the_notice_is_bounded, test_the_notice_names_the_reports_it_resolves,
                  test_root_reads_the_commits_between, test_a_board_older_than_release_notices_says_so,
-                 test_not_root_tells_nobody_and_fails_nothing,
+                 test_not_root_tells_nobody_and_fails_nothing, test_a_board_started_later_is_told_of_a_real_upgrade_once,
+                 test_the_installed_release_is_read_only_as_root_keeps_it, test_install_lays_down_roots_timer_once, test_the_timers_run_and_installs_run_are_wired_apart,
                  test_the_board_records_it_once_and_only_root_may):
         test()
     print(f"release_notice_test: {CHECKS} checks ok")

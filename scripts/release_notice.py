@@ -21,6 +21,19 @@ which reads only files root owns):
 The notice names both commits, the commit subjects between them (capped), the three privileged actions with
 `commit=<new>`, and `switchyard release-status <tenant>`. Nothing is upgraded, restarted or deployed.
 
+**After the install too (SYRD-940).** The User: "on start, the board checks the current version vs the latest
+available, and if an upgrade is ready, a notification is sent to the director". A board that starts after the install
+-- a reboot, a restart, one that was down or could not be proved then, a tenant made later -- is told by root's
+`switchyard-release-notice.timer`, which runs this with `--pending` two minutes after boot and every five minutes:
+* the installed release is read only through root's own `current` link to a root-owned `releases/<commit>`
+  (`installed_release`), and the checkout whose history decides is the one that release's root-owned manifest names
+  (`manifest_source`), read as its owner;
+* a tenant is told only of **a real upgrade**: the installed release must contain the one its board runs, by the
+  same ancestry as SYRD-918's skip (`contains`). Equal, older, diverged, or a history that cannot say: nothing;
+* a board already told of that release is passed over before anything else is read (`already_told`), so a restart
+  loop, or the timer coming round again, tells it nothing more.
+./install lays the timer down (`ensure_timer`) as it tells; this run itself upgrades nothing.
+
 It also names the tenant's own reports this release resolves (SYRD-868): a report closed done upstream on a commit its
 reporter's release does not contain is not announced as a close (report_closure), because this notice follows it, so
 this notice must say so. Root reads every tenant board on this host as the database superuser: each ticket in
@@ -32,6 +45,7 @@ checkout, is named -- above the subjects, so no cap drops it.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -56,14 +70,133 @@ TICKET = re.compile(r"^([A-Z][A-Z0-9]*)-([0-9]+)$")
 MAX_SUBJECT_CHARS = 140
 MAX_MESSAGE_CHARS = 3800
 TIMEOUT_SECONDS = 30
+#: Root's timer for boards that start after an install (SYRD-940), and where root's units are.
+UNIT_DIR = Path("/etc/systemd/system")
+TIMER_UNIT = "switchyard-release-notice.timer"
+SERVICE_UNIT = "switchyard-release-notice.service"
+SERVICE_TEXT = """[Unit]
+Description=Switchyard: tell each Director once when an installed release is a real upgrade for its tenant (SYRD-940)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/switchyard/current/scripts/release_notice.py --pending
+TimeoutStartSec=600
+"""
+TIMER_TEXT = """[Unit]
+Description=Switchyard: look for boards behind the installed release, after boot and every five minutes (SYRD-940)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+"""
+#: The manifest root writes into each release it installs: its commit and the checkout it came from.
+MANIFEST = ".switchyard-release.json"
+ALREADY_SQL = "SELECT EXISTS (SELECT FROM ticket_board.release_notices WHERE commit = :'commit');\n"
 
 
-def installed_release(shared_root: Path = SHARED_ROOT) -> str:
-    """The release ./install just installed: the commit `current` names under root's shared release root."""
-    name = Path(os.readlink(shared_root / "current")).name
+def _root_only(path: Path, what: str, *, owner_uid: int, directory: bool) -> os.stat_result:
+    """`path`, not followed, as root keeps it: its owner, the kind asked for, and nobody else may write it."""
+    info = os.lstat(path)
+    import stat as stat_module
+
+    kind = stat_module.S_ISDIR(info.st_mode) if directory else stat_module.S_ISREG(info.st_mode)
+    if not kind or info.st_uid != owner_uid or info.st_mode & 0o022:
+        raise ValueError(f"{path} is not {what} only root may change")
+    return info
+
+
+def installed_release(shared_root: Path = SHARED_ROOT, *, owner_uid: int = 0) -> str:
+    """The release installed on this host: the commit root's `current` link names (SYRD-799). Read only as root keeps
+    it (SYRD-940): the shared root a root-owned directory nobody else writes, `current` a root-owned link to its own
+    `releases/<commit>`, that a root-owned directory nobody else writes, whose root-owned manifest names that commit."""
+    _root_only(shared_root, "a directory", owner_uid=owner_uid, directory=True)
+    link = shared_root / "current"
+    info = os.lstat(link)
+    import stat as stat_module
+
+    if not stat_module.S_ISLNK(info.st_mode) or info.st_uid != owner_uid:
+        raise ValueError(f"{link} is not a link only root may change")
+    target = Path(os.readlink(link))
+    name = target.name
     if not COMMIT.fullmatch(name):
-        raise ValueError(f"{shared_root / 'current'} names {name!r}, not an exact release")
+        raise ValueError(f"{link} names {name!r}, not an exact release")
+    if target.is_absolute() and target.parent != shared_root / "releases" or not target.is_absolute() \
+            and target.parent not in (Path("releases"),):
+        raise ValueError(f"{link} names {target}, not one of {shared_root / 'releases'}")
+    _root_only(shared_root / "releases", "a directory", owner_uid=owner_uid, directory=True)
+    release = shared_root / "releases" / name
+    _root_only(release, "a directory", owner_uid=owner_uid, directory=True)
+    manifest = _root_only(release / MANIFEST, "a file", owner_uid=owner_uid, directory=False)
+    del manifest
+    try:
+        said = json.loads((release / MANIFEST).read_text(encoding="utf-8")).get("commit")
+    except (OSError, ValueError, AttributeError):
+        said = None
+    if said != name:
+        raise ValueError(f"{release / MANIFEST} does not name {name}")
     return name
+
+
+def manifest_source(shared_root: Path, commit: str) -> tuple[Path, str]:
+    """(the checkout that release came from, its owner): from the release's own root-owned manifest, which root wrote
+    when it installed it; git there is read as that owner, as ./install reads it as the person who ran it."""
+    import pwd
+
+    try:
+        repo = json.loads((shared_root / "releases" / commit / MANIFEST).read_text(encoding="utf-8")).get("source_repo")
+    except (OSError, ValueError, AttributeError):
+        repo = None
+    if not isinstance(repo, str) or not repo.startswith("/"):
+        raise ValueError(f"release {commit[:12]}'s manifest names no checkout")
+    try:
+        user = pwd.getpwuid(os.stat(repo).st_uid).pw_name
+    except (OSError, KeyError):
+        raise ValueError(f"release {commit[:12]}'s checkout {repo} is not there to read its history from") from None
+    return Path(repo), user
+
+
+def already_told(database: str, new: str, *, runner: Callable[..., Any] = subprocess.run) -> bool:
+    """Whether `database`'s board already recorded release `new` (SYRD-799's per-commit record), read as the database
+    superuser; False when it cannot say, which leaves the decision to the board's own once-only write."""
+    command = ["runuser", "-u", "postgres", "--", "env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
+               "PGPASSFILE=/dev/null", "PGSERVICEFILE=/dev/null", "psql", "-X", "-w", "-At", "-v", "ON_ERROR_STOP=1",
+               "-v", f"commit={new}", f"host={SOCKET_DIR} dbname={database}", "-f", "-"]
+    try:
+        done = runner(command, input=ALREADY_SQL, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and str(done.stdout).strip() == "t"
+
+
+def ensure_timer(*, unit_dir: Path | None = None, runner: Callable[..., Any] = subprocess.run) -> str:
+    """As root at install: root's timer for boards that start later laid down, written only where it differs, and
+    started. '' or why not; nothing here fails the install."""
+    directory = unit_dir or UNIT_DIR
+    changed = False
+    try:
+        for name, text in ((SERVICE_UNIT, SERVICE_TEXT), (TIMER_UNIT, TIMER_TEXT)):
+            path = directory / name
+            try:
+                if path.read_text(encoding="utf-8") == text:
+                    continue
+            except OSError:
+                pass
+            staged = path.with_name(f".{name}.tmp")
+            staged.write_text(text, encoding="utf-8")
+            os.chmod(staged, 0o644)
+            os.replace(staged, path)
+            changed = True
+        for argv in ([["systemctl", "daemon-reload"]] if changed else []) + [["systemctl", "enable", "--now", TIMER_UNIT]]:
+            done = runner(argv, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
+            if done.returncode != 0:
+                return f"{' '.join(argv)} failed: {str(done.stderr).strip()[-200:]}"
+    except OSError as exc:
+        return f"{directory}: {exc.strerror or exc}"
+    return ""
 
 
 def changes(repo: Path, current: str, new: str, *, user: str = "",
@@ -183,8 +316,10 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
         subjects_for: Callable[[str, str], list[str]] | None = None,
         commits_for: Callable[[str, str], list[str]] | None = None,
         reports_on: Callable[[str], list[tuple[str, str, str]]] = closed_reports,
-        contained_for: Callable[[str, str], bool | None] | None = None) -> str:
-    """Tell every registered tenant behind `new`; the one line ./install ends with."""
+        contained_for: Callable[[str, str], bool | None] | None = None,
+        upgrade_only: bool = False, told_before: Callable[[str, str], bool] | None = None) -> str:
+    """Tell every registered tenant behind `new`; the one line ./install ends with. `upgrade_only` (the timer's run,
+    SYRD-940): only a tenant `new` is a real upgrade for, its release contained in `new`, and not one already told."""
     told, skipped, not_told = [], [], []
     found, problems = tenants()
     closed: list[tuple[str, str, str, str]] | None = None  # every board's closed reports, read once when needed
@@ -204,10 +339,21 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
         if not COMMIT.fullmatch(current or ""):
             not_told.append(f"{project} (its board runs no exact release: {current!r})")
             continue
+        if upgrade_only and (told_before or already_told)(database, new):  # SYRD-940: before anything is read
+            skipped.append(f"{project} (already told)")
+            continue
+        contained = contained_for or (lambda running, fresh: contains(repo, running, fresh, user=user))
         # SYRD-918: a release its own already contains is not news, whatever order the installs came in.
-        if (contained_for or (lambda running, fresh: contains(repo, running, fresh, user=user)))(current, new):
+        if contained(current, new):
             skipped.append(f"{project} (runs {current[:12]}, which already contains it)")
             continue
+        if upgrade_only:  # SYRD-940: and, after the install, only a release that contains its own
+            upgrade = contained(new, current)
+            if upgrade is not True:
+                (skipped if upgrade is False else not_told).append(
+                    f"{project} (runs {current[:12]}, which {new[:12]} does not contain)" if upgrade is False
+                    else f"{project} (cannot prove {new[:12]} is newer than its {current[:12]}: no history to say)")
+                continue
         subjects = (subjects_for or (lambda old, fresh: changes(repo, old, fresh, user=user)))(current, new)
         if closed is None:
             closed = []
@@ -239,10 +385,14 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
 def main(argv: Sequence[str] | None = None) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--source-repo", required=True, type=Path)
+    parser.add_argument("--source-repo", type=Path)
     parser.add_argument("--source-user", default="")
     parser.add_argument("--shared-root", default=str(SHARED_ROOT), type=Path)
+    parser.add_argument("--pending", action="store_true",
+                        help="root's timer (SYRD-940): tell boards behind the installed release of a real upgrade")
     args = parser.parse_args(argv)
+    if not args.pending and args.source_repo is None:
+        parser.error("--source-repo is required (or --pending)")
     if os.geteuid() != 0:
         print("switchyard: no Director told of the new release: only root can tell them (rerun ./install with sudo)")
         return 0
@@ -252,15 +402,23 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         new = installed_release(args.shared_root)
+        repo, user = manifest_source(args.shared_root, new) if args.pending else (args.source_repo, args.source_user)
     except (OSError, ValueError) as exc:
         print(f"switchyard: no Director told of the new release: {exc}")
         return 0
     registry = transition.REGISTRY
-    print(run(new=new, repo=args.source_repo, user=args.source_user,
-              tenants=lambda: transition.root_tenants(provision_root=switchyard_privileged_provision_root(),
-                                                      registry=registry),
-              registered=lambda project: (registry / f"{project}.json").is_file(),
-              current_release=lambda project: effective_unit(project).release_commit))
+    line = run(new=new, repo=repo, user=user,
+               tenants=lambda: transition.root_tenants(provision_root=switchyard_privileged_provision_root(),
+                                                       registry=registry),
+               registered=lambda project: (registry / f"{project}.json").is_file(),
+               current_release=lambda project: effective_unit(project).release_commit, upgrade_only=args.pending)
+    if not args.pending:
+        print(line)
+        why = ensure_timer()  # SYRD-940: boards that start after this install are told by root's timer
+        if why:
+            print(f"switchyard: boards that start later will not be told of new releases: {why}")
+    elif " told 0 Directors" not in line or "; not told: " in line:  # the timer's run: what it told, or could not
+        print(line)
     return 0
 
 

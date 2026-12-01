@@ -11,6 +11,9 @@
   project to every tab's pane window.
 - **The VM's listener** (`image_handoff`): on a declared project VM with no desktop policy, the handoff directory under
   `vm_placement.PASTE_BASE`, files the admin's, the role told whose clipboard from the manifest.
+- **SYRD-923:** a host tenant of the VM's slug keeps its images (offered, handed over, typed: none of it crosses), and a
+  tenant moved into its VM sends them there; the guest's images go at their 15 minutes without another paste: the sweep
+  run for real at its boundary, and the supervisor running it every minute, against real stand-ins.
 """
 
 from __future__ import annotations
@@ -34,9 +37,10 @@ SCRIPTS = ROOT / "scripts"
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(SCRIPTS), str(ROOT)]
 import project_vm_attach as attach  # noqa: E402
+import project_vm_supervisor as supervisor  # noqa: E402
 import vm_placement as runner_placement  # noqa: E402  - the runner's own module object
 from scripts import paste_image, project_vm_panes as panes, switchyard_pane_relay as relay  # noqa: E402
-from scripts import team_launcher, vm_placement  # noqa: E402
+from scripts import team_launcher, tenant_placement, vm_placement  # noqa: E402
 from scripts.ticket_board import image_handoff  # noqa: E402
 
 CHECKS = 0
@@ -395,6 +399,148 @@ def test_a_listener_started_before_its_project_existed_takes_handoffs_once_it_do
         with Patched(image_handoff, from_environment=lambda *a, **k: check(False, "a test's listener reads nothing")):
             check(image_handoff.run(built) == [], "a listener the service did not attach never looks")
 
+
+# --- SYRD-923 ------------------------------------------------------------------------------------------------------
+
+
+def test_a_host_tenant_of_the_vms_slug_keeps_its_images() -> None:
+    run_seen: list = []
+
+    def run(argv, **kw):
+        run_seen.append(argv)
+        return SimpleNamespace(returncode=0, stdout=f"/var/lib/switchyard-paste/vmp/{STEM}.png\n".encode(), stderr=b"")
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        registry = Path(tmp)
+        record = {"schema": tenant_placement.REGISTRY_SCHEMA, "project": "vmp"}
+        deposited: list = []
+        with Patched(team_launcher, switchyard_registry_dir=lambda: registry), \
+                Patched(panes, vm_project=lambda slug: "switchyard-vm" if slug == "vmp" else ""), \
+                Patched(paste_image, pane_handoff_offered=lambda project: False,
+                        deposit=lambda project, role: deposited.append(project) or {
+                            "bytes": 2048, "mime": "image/png", "project": project, "role": role,
+                            "expires_at": time.time()}):
+            check(paste_image.vm_handoff_offered("vmp") and relay.relay_offered("vmp"),
+                  "no tenant of that name on the host: the VM's tabs and paste-image cross, as before")
+            (registry / "vmp.json").write_text(json.dumps(record))  # a host tenant of the same name, no desktop policy
+            check(not paste_image.vm_handoff_offered("vmp"), "a host tenant of the VM's slug: nothing is offered to the VM")
+            check(not relay.relay_offered("vmp"), "its tab's Ctrl-V stays the CLI's, as before SYRD-910")
+            try:
+                paste_image.to_vm("vmp", role="director", clipboard=Board(["image/png"]), run=run)
+                check(False, "to_vm must refuse a host tenant's slug")
+            except paste_image.PasteImageError as why:
+                check("vmp is a tenant on this host; its images stay on the host" in str(why) and not run_seen,
+                      f"no caller can hand its image across: {why}, {run_seen}")
+            check(relay.hand_over("vmp").get("error", "").startswith("switchyard: vmp is a tenant on this host"),
+                  "a tab already open says so in its header, and copies nothing")
+            check(paste_image.main(["vmp", "director"], print_func=lambda _l: None) == 0 and deposited == ["vmp"]
+                  and not run_seen, f"paste-image takes the host's path: {deposited}, {run_seen}")
+            (registry / "vmp.json").write_text(json.dumps(
+                {**record, tenant_placement.PLACEMENT_KEY: {"state": tenant_placement.ARCHIVED, "moved_to": "vm"}}))
+            check(paste_image.vm_handoff_offered("vmp") and relay.relay_offered("vmp")
+                  and paste_image.to_vm("vmp", clipboard=Board(["image/png"]), run=run)
+                  == f"/var/lib/switchyard-paste/vmp/{STEM}.png",
+                  "a tenant moved into its VM (its host copy archived): its images go to the VM")
+
+
+def aged(path: Path, minutes: float) -> None:
+    then = time.time() - minutes * 60
+    os.utime(path, (then, then), follow_symlinks=False)
+
+
+def test_the_guests_sweep_removes_images_at_their_15_minutes() -> None:
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp_name:
+        tmp = Path(tmp_name)
+        base = tmp / "var-lib"
+        with Patched(runner_placement, PASTE_BASE=base):
+            missing = subprocess.run(["/bin/bash", "-c", attach.sweep_script("vmp")], capture_output=True)
+            check(missing.returncode == 0 and not missing.stderr, f"before any handoff, nothing to sweep: {missing}")
+            directory = base / "switchyard-paste" / "vmp"
+            directory.mkdir(parents=True)
+            outside = tmp / "elsewhere.png"
+            outside.write_bytes(b"x")
+            aged(outside, 30)
+            names = {"expired": f"paste-{'1' * 32}.png", "expired manifest": f"paste-{'1' * 32}.handoff.json",
+                     "expired partial": f".tmp-paste-{'2' * 32}.png", "just expired": f"paste-{'3' * 32}.png",
+                     "not yet": f"paste-{'4' * 32}.png", "fresh": f"paste-{'5' * 32}.png", "not a paste": "notes.txt"}
+            ages = {"expired": 16, "expired manifest": 16, "expired partial": 16, "just expired": 15.1, "not yet": 14.8,
+                    "fresh": 0, "not a paste": 30}
+            for key, name in names.items():
+                (directory / name).write_bytes(b"x")
+                aged(directory / name, ages[key])
+            link = directory / f"paste-{'6' * 32}.png"
+            link.symlink_to(outside)
+            aged(link, 30)
+            done = subprocess.run(["/bin/bash", "-c", attach.sweep_script("vmp")], capture_output=True)
+            left = sorted(p.name for p in directory.iterdir())
+            check(done.returncode == 0, f"the sweep: {done}")
+            check(not any((directory / names[k]).exists() for k in ("expired", "expired manifest", "expired partial",
+                                                                    "just expired")),
+                  f"an image, its manifest and a partial copy go once 15 minutes old: {left}")
+            check(all((directory / names[k]).exists() for k in ("not yet", "fresh", "not a paste"))
+                  and link.is_symlink() and outside.exists(),
+                  f"never before its 15 minutes, nothing not a handoff, and nothing through a link: {left}")
+    check(attach.sweep_command("vmp") in attach.image_script("vmp", STEM, "png", None),
+          "each handoff first runs the very same sweep")
+
+
+SWEEP_STANDIN = r"""
+import sys, time
+with open(sys.argv[1], "a") as out:
+    out.write(sys.argv[2] + "\n")
+if sys.argv[3] == "hang":
+    time.sleep(3600)
+sys.stderr.write("swept\n")
+sys.exit(0 if sys.argv[3] == "ok" else 3)
+"""
+
+
+def test_the_supervisor_sweeps_the_guests_images_every_minute() -> None:
+    for mode in ("ok", "fail", "hang"):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp_name:
+            tmp = Path(tmp_name)
+            directory, status_dir = tmp / "vmp", tmp / "status"
+            directory.mkdir()
+            status_dir.mkdir()
+            (directory / "vm.json").write_text(json.dumps({**INFO, "cpus": 2, "mem_mib": 2048}))
+            starts = tmp / "starts"
+            argvs: list = []
+
+            def ssh_argv(vm_directory, info, script, *, tty):
+                argvs.append((vm_directory, info["slug"], script, tty))
+                return [sys.executable, "-c", SWEEP_STANDIN, str(starts), "sweep", mode]
+
+            every = 1.0 if mode == "hang" else supervisor.PASTE_SWEEP_EVERY
+            with Patched(attach, ssh_argv=ssh_argv), Patched(supervisor, PASTE_SWEEP_EVERY=every):
+                sup = supervisor.Supervisor(directory, status_dir)
+                try:
+                    begun = time.time()
+                    sup.tend_paste_sweep(begun)
+                    check(sup.paste_sweep is None and not argvs, f"{mode}: nothing is swept before the guest is ready")
+                    sup.guest_ready = True
+                    sup.tend_paste_sweep(begun)
+                    check(argvs == [(directory, "vmp", attach.sweep_script("vmp"), False)],
+                          f"{mode}: the sweep script, as the guest's admin, with no terminal: {argvs}")
+                    while "paste_sweep" not in sup.record and time.time() - begun < 30:
+                        time.sleep(0.05)
+                        sup.tend_paste_sweep(min(time.time(), begun + every - 0.01) if mode != "hang" else time.time())
+                    result = sup.record.get("paste_sweep", {})
+                    wanted = {"ok": {"ok": True}, "fail": {"ok": False, "exit": 3, "error": "swept"},
+                              "hang": {"ok": False, "error": "the sweep did not finish in 1 s; ended"}}[mode]
+                    check({k: v for k, v in result.items() if k != "at"} == wanted
+                          and (mode == "hang" or sup.paste_sweep is None),
+                          f"{mode}: said in the status record: {result}")
+                    if mode == "hang":
+                        check(sup.paste_sweep is not None and len(argvs) == 2,
+                              "a sweep ended at its deadline is tried again at the next minute (here, at once)")
+                    if mode != "hang":
+                        sup.tend_paste_sweep(begun + 30)
+                        check(len(argvs) == 1, f"{mode}: the next sweep waits its minute")
+                        sup.tend_paste_sweep(begun + 61)
+                        check(len(argvs) == 2 and sup.paste_sweep is not None, f"{mode}: then it sweeps again")
+                finally:
+                    sup.stop_forward()
+                check(sup.paste_sweep is None, f"{mode}: stopping ends a sweep in flight")
 
 def main() -> int:
     for name, case in sorted(globals().items()):

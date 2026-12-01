@@ -25,6 +25,8 @@
   once per start it gives the guest the credential root minted, and its link (`project_vm_reports`, SYRD-909). The
   link ends at its deadline, its whole group, and is retried; and while this host runs a tenant of the VM's slug
   itself, whom the slug-bound credential would speak for too, nothing crosses (SYRD-922);
+- every minute, as the guest's admin, removes the images the User handed into the VM once past their 15 minutes
+  (`project_vm_attach.sweep_script`, SYRD-923): the guest's listener, the tenant's, cannot;
 - rewrites the host-side status record every few seconds (`project_vm_status`);
 - on SIGTERM (the unit stopping, at a host shutdown too) asks the guest to power off, waits, and only then stops
   qemu, and records which of the two ended it.
@@ -66,6 +68,9 @@ FORWARD_BACKOFF_MAX = 10.0
 LINK_DEADLINE = 300.0
 #: How often the supervisor asks whether this host runs a tenant of the VM's slug itself.
 HOST_COPY_EVERY = 5.0
+#: How often the guest's handed-over images past their 15 minutes are removed (SYRD-923): the guest's listener runs as
+#: the tenant and cannot, and a host's access service does it every few seconds. Each sweep is one ssh as the admin.
+PASTE_SWEEP_EVERY = 60.0
 
 
 def ssh_options(directory: Path, slug: str) -> list[str]:
@@ -407,6 +412,8 @@ class Supervisor:
         self.link_next = 0.0
         self.linked = False
         self.host_copy, self.host_copy_next = False, 0.0
+        self.paste_sweep: BoundedChild | None = None
+        self.paste_sweep_next = 0.0
         self.last_cpu: tuple[float, float] | None = None
         self.next_probe = 0.0
 
@@ -598,6 +605,28 @@ class Supervisor:
                                                     now))
         state["carried"] = dict(self.relay.counts)
 
+    def tend_paste_sweep(self, now: float) -> None:
+        """Every minute once the guest is ready, as its admin: the handed-over images past their 15 minutes removed, the
+        same sweep each handoff runs first, so the role's "deleted at" is true without another paste (SYRD-923)."""
+        if not self.guest_ready:
+            return
+        if self.paste_sweep is not None:
+            if self.paste_sweep.poll(now) is None:
+                return
+            code = self.paste_sweep.process.returncode
+            self.record["paste_sweep"] = (
+                {"ok": True, "at": now} if code == 0 and not self.paste_sweep.timed_out else
+                {"ok": False, "at": now, "error": f"the sweep did not finish in {PASTE_SWEEP_EVERY:.0f} s; ended"}
+                if self.paste_sweep.timed_out else
+                {"ok": False, "at": now, "exit": code, "error": status.printable(self.paste_sweep.last_line()[:200])})
+            self.paste_sweep = None
+        if now >= self.paste_sweep_next:
+            import project_vm_attach as attach  # here, not above: it imports this module
+
+            self.paste_sweep_next = now + PASTE_SWEEP_EVERY
+            self.paste_sweep = BoundedChild(attach.ssh_argv(self.directory, self.info, attach.sweep_script(self.slug),
+                                                            tty=False), stdin_data=b"", deadline=now + PASTE_SWEEP_EVERY)
+
     def stop_reports(self) -> None:
         """The relay closed and the guest's link ended; the next run links again."""
         if self.relay is not None:
@@ -616,6 +645,9 @@ class Supervisor:
     def stop_forward(self) -> None:
         self.listener.close()
         self.stop_reports()
+        if self.paste_sweep is not None and self.paste_sweep.process.poll() is None:
+            self.paste_sweep.end()
+        self.paste_sweep = None
         for process in [self.setup, *(tunnel["process"] for tunnel in self.tunnels.values())]:
             end_process(process)
         self.tunnels, self.setup = {}, None
@@ -683,6 +715,7 @@ class Supervisor:
             now = time.time()
             self.tend_forward(now)
             self.tend_reports(now)
+            self.tend_paste_sweep(now)
             if now >= next_write:
                 self.observe(now)
                 self.write()

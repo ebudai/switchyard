@@ -234,9 +234,16 @@ paste-image <slug> <role>` copies it the same way, and the tenant's listener in 
 once its pane is idle. The copy goes through the same sudoers rule as the tabs, as the runner's
 `pane <slug> image <ext> [<role>]`, which takes only an image of a type a provider opens, at most 10 MiB, from a User the
 VM records. In the VM it lands in `/var/lib/switchyard-paste/<slug>/` (root makes the directory, the VM's admin owns
-it, every account there may read it), and each copy first removes the ones older than 15 minutes. Nothing in the VM
-reads the host's clipboard: an image crosses only when the User presses Ctrl-V in its tab or runs `paste-image`.
-Text paste is keystrokes, so it works as it always did.
+it, every account there may read it). Each image is removed once it is 15 minutes old, within a minute after:
+the VM's supervisor sweeps the directory every minute as the admin, as each copy does first, so what the role is told
+("deleted at") holds without another paste. Nothing in the VM reads the host's clipboard: an image crosses only when
+the User presses Ctrl-V in its tab or runs `paste-image`. Text paste is keystrokes, so it works as it always did.
+
+**A host tenant of the same name keeps its images.** While this host runs a tenant of a VM's slug itself (registered
+and not archived after a move), that tenant's tabs and `switchyard paste-image` never hand an image into the VM: with
+no desktop policy, its Ctrl-V stays the CLI's, as before. A tenant moved into its VM is archived on the host, so its
+images go to the VM. (The runner's `create` cannot refuse such a slug: `switchyard-project-vm-migrate to-vm` makes the
+VM under the running tenant's slug before it archives the host's copy.)
 
 ## Reports to a board on the host
 

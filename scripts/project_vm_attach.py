@@ -26,7 +26,8 @@ account for this verb, and the VM's own record says whose panes these are.
   `switchyard paste-image`, handing one clipboard image to the VM. At most `IMAGE_LIMIT` bytes, of a type a provider
   opens and starting as that type does. In the guest, as its admin: the project's handoff directory
   (`vm_placement.PASTE_BASE`/switchyard-paste/<slug>, made by root, the admin's, 0755), its files older than the
-  handoff's 15 minutes swept as the owner's access service sweeps them on a host, and the image written 0644 under a
+  handoff's 15 minutes swept as the owner's access service sweeps them on a host (and every minute by the VM's
+  supervisor, SYRD-923), and the image written 0644 under a
   fresh random name. Its guest path is printed, for the tab to type. With ROLE, the same manifest `paste-image` writes
   on a host is written beside it, renamed in last, and the tenant's listener there tells that role
   (`ticket_board.image_handoff`). Nothing in the guest reads the host's clipboard: an image crosses only when the User
@@ -107,6 +108,20 @@ def handoff_dir(slug: str) -> str:
     return f"{vm_placement.PASTE_BASE}/switchyard-paste/{slug}"
 
 
+def sweep_command(slug: str) -> str:
+    """In the guest, as its admin: the project's handed-over files older than the handoff's 15 minutes, removed. Run
+    before every handoff, and every minute by the VM's supervisor, so an image goes at its time whether or not anything
+    is pasted again (SYRD-923), as the owner's access service removes it on a host. GNU find's `-mmin +15` is "more
+    than 15 minutes old", to the second (`desktop_access.sweep_handoffs` takes 15 minutes or more)."""
+    return (f"find {shlex.quote(handoff_dir(slug))} -maxdepth 1 -type f \\( -name 'paste-*' -o -name '.tmp-paste-*' \\) "
+            f"-mmin +{HANDOFF_TTL_SECONDS // 60} -delete")
+
+
+def sweep_script(slug: str) -> str:
+    """The supervisor's sweep: none to do before the first handoff made the directory."""
+    return f"set -u\n[ -d {shlex.quote(handoff_dir(slug))} ] || exit 0\n{sweep_command(slug)}\n"
+
+
 def image_script(slug: str, stem: str, ext: str, manifest: dict | None) -> str:
     """In the guest, as its admin: the handoff directory, the sweep, the image from stdin, the manifest last."""
     directory = shlex.quote(handoff_dir(slug))
@@ -115,8 +130,7 @@ def image_script(slug: str, stem: str, ext: str, manifest: dict | None) -> str:
     lines = ["set -euo pipefail", "umask 022",
              f"sudo -n install -d -o {vm_placement.GUEST_ADMIN} -g {vm_placement.GUEST_ADMIN} -m 0755 "
              f"{shlex.quote(str(vm_placement.PASTE_BASE) + '/switchyard-paste')} {directory}",
-             f"find {directory} -maxdepth 1 -type f \\( -name 'paste-*' -o -name '.tmp-paste-*' \\) "
-             f"-mmin +{HANDOFF_TTL_SECONDS // 60} -delete",
+             sweep_command(slug),
              f"cat > {partial}", f"mv {partial} {image}"]
     if manifest is not None:
         staged = shlex.quote(f"{handoff_dir(slug)}/.tmp-{stem}.handoff.json")

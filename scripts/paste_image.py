@@ -323,10 +323,20 @@ def pane_handoff_offered(project: str, *, uid: int | None = None, home: Path | N
 
 def vm_handoff_offered(project: str) -> bool:
     """Whether `project` is in its own VM, as this host believes its VM status record: its tabs' Ctrl-V and
-    `paste-image` cross into the VM (SYRD-910). A tenant on this host keeps its desktop policy's path."""
+    `paste-image` cross into the VM (SYRD-910). A tenant on this host keeps its desktop policy's path -- and keeps its
+    images when it has none: while this host runs a tenant of that name, a project VM of the same name takes nothing,
+    as a window opens for the host's tenant first (SYRD-923). A tenant moved into its VM is archived here, so its
+    images go there."""
     from scripts import project_vm_panes
 
-    return bool(project_vm_panes.vm_project(project))
+    return not host_tenant(project) and bool(project_vm_panes.vm_project(project))
+
+
+def host_tenant(project: str) -> bool:
+    """Whether this host runs a tenant of that name itself: registered, and not archived after a move."""
+    from scripts import tenant_placement
+
+    return tenant_placement.runs_here(project)
 
 
 #: The guest path the VM runner prints for a handed-over image (`project_vm_attach.hand_image`).
@@ -353,6 +363,9 @@ def to_vm(
         raise PasteImageError(f"switchyard: {project!r} is not a project name.")
     if role and not ROLE_NAME.fullmatch(role):
         raise PasteImageError(f"switchyard: {role!r} is not a role name.")
+    if host_tenant(project):
+        raise PasteImageError(f"switchyard: {project} is a tenant on this host; its images stay on the host (a project "
+                              "VM of the same name does not take them).")
     account = project_vm_panes.vm_project(project)
     if not account:
         raise PasteImageError(f"switchyard: {project} has no project VM on this host.")

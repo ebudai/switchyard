@@ -665,6 +665,57 @@ def test_a_bare_origin_on_the_host_moves_with_its_tenant() -> None:
                   "the checks cover the origin's refs")
 
 
+def test_syrd937_verify_reads_each_side_as_its_own_owner_and_misses_are_said() -> None:
+    """SYRD-912 Audit's four survivors, as pins (SYRD-937): verify's two origin reads, default ACL entries in the
+    readback, and to-host's "not back" message."""
+    import pwd
+    me = pwd.getpwuid(os.getuid()).pw_name  # the host copy's owner here: this run's account, never root
+    check(me not in ("root", T.owner), f"this pin needs a host owner that is neither root nor {T.owner}: {me}")
+    origin = migrate.Origin("/srv/git/mig.git", os.getuid(), os.getgid())
+    with_origin = migrate.Tenant(**{**vars(T), "origin": origin})
+    with Patched(migrate, fingerprint=lambda *a, **k: ["i", "c"], catalog=lambda side, db: [],
+                 counts=lambda side, db, tables: {}, migrations=lambda side, db: "m"):
+        for direction in ("to-host", "to-vm"):
+            host, guest = Side("host", [("for-each-ref", b"a refs/heads/main\n")]), \
+                Side("VM", [("for-each-ref", b"a refs/heads/main\n")])
+            source, destination = (guest, host) if direction == "to-host" else (host, guest)
+            check(migrate.verify(source, destination, with_origin, host=host) == [], f"{direction}: the same refs")
+            reads = {side.name: [x for x in side.scripts if "for-each-ref" in x] for side in (host, guest)}
+            check(len(reads["host"]) == 1 and reads["host"][0].startswith(f"cd / && runuser -u {me} -- ")
+                  and len(reads["VM"]) == 1 and reads["VM"][0].startswith(f"cd / && runuser -u {T.owner} -- ")
+                  and not any("runuser -u root" in x for x in reads["host"] + reads["VM"]),
+                  f"{direction}: verify reads the host's origin as its own owner and the VM's as the tenant's owner, "
+                  f"never as root: {reads}")
+    # A path whose access entries came back but whose default entries did not is not back.
+    access_only = DUMP.replace(b"default:user:965:rwx\n", b"").replace(b"default:mask::rwx\n", b"")
+    host = Side("host", [("getfacl", access_only)])
+    missed = migrate.acl_restore(host, DUMP.decode(), T)
+    check(missed == ["/home/mig-agent/a b"], f"its access entries back and its default entries not: said: {missed}")
+    defaults_only = DUMP.replace(b"user:965:r-x\t#effective:r-x\n", b"")
+    check(migrate.acl_restore(Side("host", [("getfacl", defaults_only)]), DUMP.decode(), T) == ["/home/mig-agent/a b"],
+          "and the other way about")
+    # to-host says how many of the host's own ACL'd paths are not back, and names them.
+    def moved(missing: list[str]) -> list[str]:
+        said: list[str] = []
+        host = SimpleNamespace(name="host", sh=lambda script, **_k: "")
+        guest = SimpleNamespace(name="VM", ssh=SSH)
+        quiet = lambda *a, **k: None  # noqa: E731
+        with Patched(migrate, preflight=lambda slug, d, say, **_k: (T, host, guest, [], "live"),
+                     foreign_paths=lambda *a, **k: {}, acl_snapshot=lambda *a, **k: "", copy_files=quiet,
+                     copy_origin=quiet, stop=quiet, acl_restore=lambda *a, **k: list(missing), carry_board=quiet,
+                     verify=lambda *a, **k: [], unserve_origin=quiet, unarchive=quiet, port_freed=quiet,
+                     start=lambda *a, **k: "started", archive=quiet):
+            migrate.to_host("mig", said.append)
+        return said
+    one = moved(["/home/mig-agent/.config"])
+    check(any(line == "mig: 1 of the host's own ACL'd paths are not back (in the VM they became links, or went): "
+                      "/home/mig-agent/.config" for line in one), f"to-host says the path that is not back: {one}")
+    many = moved([f"/home/mig-agent/p{n}" for n in range(7)])
+    line = next((x for x in many if "not back" in x), "")
+    check(line.startswith("mig: 7 of the host's own ACL'd paths are not back") and "/home/mig-agent/p4" in line
+          and "/home/mig-agent/p5" not in line and line.endswith(" ..."), f"seven: the count, the first five: {line}")
+    check(not any("not back" in x for x in moved([])), "and nothing when every path is back")
+
 def test_a_launch_in_the_projects_own_vm_opens_no_window_there() -> None:
     from scripts import presentation_window_launch as launch, vm_placement
     opened, said = [], []

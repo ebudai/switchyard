@@ -1325,6 +1325,30 @@ Two things to know after a stop:
 - Hermes keeps the pause notice in the running conversation, but its saved conversation does not: after a restart
   it resumes with the interrupted prompt and the reply, not the notice.
 
+## A project marked complete
+
+Every project has a `completed` flag, false until the User marks the project complete.
+
+- **Only the User sets it**, from the board page (a reason, then "Mark project complete"); the header then shows
+  "Project complete". The database refuses every role, you included, with a refusal naming the User, and there is no
+  way to relay it: completion is the User's own judgement, not an approval you enter for them.
+- **You may reopen it**: `ticket-board-write reopen-project --reason-file PATH`. Lowering it only re-arms the notices
+  below; it hides nothing. The User can reopen it from the page too. Every change is recorded with who, when, why and
+  how many tickets were in work.
+- **"Not marked complete, no work set up."** While the flag is false and no ticket is in an active stage -- any stage
+  the workflow declares but its backlog-like (parking) and terminal stages, so triage, User Review, held and blocked
+  tickets all count -- the board tells you once, after about a minute with no ticket changing stage (so finishing one
+  ticket and filing its successor is not an empty board). The notice names the counts by the workflow's own stage
+  names. Answer it by setting up the next work: you cannot mark the project complete.
+- **Then the User.** If 30 minutes after your notice the project is still not complete and still has no work set up,
+  the board records one `project_incomplete` event for the User's phone (Pushover, through the user-notification
+  bridge) asking them to mark it complete if it is finished. It is sent once per empty spell and never back to you;
+  with no bridge configured it is recorded and goes nowhere.
+- **What ends it:** a ticket entering an active stage, or the User marking the project complete. A notice still waiting
+  is then not delivered. A later empty spell starts over with your notice.
+- **Read it:** `curl -s "$TICKET_BOARD_URL/api/project-completion"` (the flag, who set it, when and why, the counts, the
+  spell), and `project` in `/api/diagnostics`.
+
 ## Seeing how another tenant is doing: `/api/diagnostics`
 
 Every board answers `GET /api/diagnostics`, read-only, to any account on the host. It is your window into a tenant

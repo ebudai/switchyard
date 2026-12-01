@@ -62,9 +62,11 @@ PASS_SECONDS = 30.0
 SERVE_CHECK_SECONDS = 300.0
 ANSWER_LIMIT = 64 << 10
 HOST_PROJECT = "_host"
-BOARD_KINDS = ("user_review", "operator_blocker", "operation_failed", "director_ad_hoc", "director_capacity")
-#: Kinds about the board as a whole, which name no ticket (SYRD-728: the Director's capacity alert).
-BOARD_WIDE = ("director_ad_hoc", "director_capacity")
+BOARD_KINDS = ("user_review", "operator_blocker", "operation_failed", "director_ad_hoc", "director_capacity",
+               "project_incomplete")
+#: Kinds about the board as a whole, which name no ticket (SYRD-728: the Director's capacity alert; SYRD-924: a project
+#: not marked complete with no work set up).
+BOARD_WIDE = ("director_ad_hoc", "director_capacity", "project_incomplete")
 #: A board's own limit is 5 an hour; past this many in an hour the bridge sends no more from that board.
 AD_HOC_PER_HOUR = 10
 DETAIL = re.compile(r"[a-z0-9_-]{0,64}")

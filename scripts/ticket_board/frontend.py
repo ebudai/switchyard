@@ -12,6 +12,8 @@ from .frontend_script_delegation import SCRIPT_DELEGATION
 from .frontend_script_detail import SCRIPT_DETAIL
 from .frontend_script_director_capacity import SCRIPT_DIRECTOR_CAPACITY
 from .frontend_script_plan import MARKUP_PLAN_CONTROLS, MARKUP_PLAN_OVERLAY, SCRIPT_PLAN, STYLE_PLAN
+from .frontend_script_project_completion import (MARKUP_PROJECT_BADGE, MARKUP_PROJECT_COMPLETION,
+                                                 SCRIPT_PROJECT_COMPLETION, STYLE_PROJECT_COMPLETION)
 from .frontend_script_reports import SCRIPT_REPORTS
 from .frontend_script_stage_strip import SCRIPT_STAGE_STRIP, STYLE_STAGE_STRIP
 from .frontend_script_uat import SCRIPT_UAT, STYLE_UAT
@@ -35,8 +37,9 @@ def render_html(*, project: str = "pgu", project_name: str = "PGU", ticket_prefi
     normalized_name = str(project_name or normalized_project).strip() or normalized_project
     normalized_prefix = str(ticket_prefix or normalized_project).strip().upper() or "PGU"
     board_title = f"{normalized_name} Ticket Board"
-    markup = MARKUP.replace("__TICKET_BOARD_HEADING__", html.escape(board_title), 1)
-    markup = markup.replace('        <div id="directorCapacityAlert"', MARKUP_WORK_PAUSE + '        <div id="directorCapacityAlert"', 1)  # SYRD-756
+    markup = MARKUP.replace("__TICKET_BOARD_HEADING__</h1>", "__TICKET_BOARD_HEADING__</h1>" + MARKUP_PROJECT_BADGE, 1)  # SYRD-924
+    markup = markup.replace("__TICKET_BOARD_HEADING__", html.escape(board_title), 1)
+    markup = markup.replace('        <div id="directorCapacityAlert"', MARKUP_PROJECT_COMPLETION + MARKUP_WORK_PAUSE + '        <div id="directorCapacityAlert"', 1)  # SYRD-924, SYRD-756
     markup = markup.replace('            <div id="stageNav"', MARKUP_PLAN_CONTROLS + '            <div id="stageNav"', 1)  # SYRD-850
     markup = markup.replace('  <div id="imageLightboxOverlay"', MARKUP_PLAN_OVERLAY + '\n  <div id="imageLightboxOverlay"', 1)
     identity_script = _inline_json(
@@ -54,6 +57,7 @@ def render_html(*, project: str = "pgu", project_name: str = "PGU", ticket_prefi
         + STYLE_UAT
         + STYLE_STAGE_STRIP
         + STYLE_WORK_PAUSE
+        + STYLE_PROJECT_COMPLETION
         + STYLE_PLAN
         + "  </style>\n"
         + "</head>\n"
@@ -69,6 +73,7 @@ def render_html(*, project: str = "pgu", project_name: str = "PGU", ticket_prefi
         + SCRIPT_REPORTS
         + SCRIPT_DIRECTOR_CAPACITY
         + SCRIPT_WORK_PAUSE
+        + SCRIPT_PROJECT_COMPLETION
         + SCRIPT_PLAN
         + SCRIPT_STAGE_STRIP
         + "  </script>\n"

@@ -112,6 +112,13 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds four nullable columns to composer_hold_episodes and a draft_changed close reason, an eight-argument "
         "note_composer_hold beside the four-argument one (kept, now a wrapper that passes no draft), and a new key in "
         "board_diagnostics' answer; older code writes neither close reason nor columns and reads no such key"),
+    "pgu1067_syrd924_project_completion.sql": OlderCode(
+        True, "adds the completion flag, its change log and the empty-spell state and episodes, with functions older "
+        "code never calls (set_project_completed, note_project_idle, project_completion_status and their helpers); "
+        "widens user_events' kinds with project_incomplete, which only the new listener writes; replaces "
+        "user_events_after and board_diagnostics with the same signatures, adding a standing branch and a key older "
+        "code never reads; an older listener judges a project_incomplete notice already queued as an ordinary Director "
+        "update on its anchor ticket, and queues no more"),
 }
 
 

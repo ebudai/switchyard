@@ -105,6 +105,11 @@ def scenario(root: Path) -> dict:
         def sql(statement: str) -> str:
             return fixture.psql(admin, statement).strip()
 
+        # SYRD-924: this board's tickets end done, and it runs in real time past the minute after which a project not
+        # marked complete, with no work set up, tells its Director. That notice is not what this suite measures.
+        sql("DO $$ BEGIN IF to_regclass('ticket_board.project_completion') IS NOT NULL THEN "
+            "UPDATE ticket_board.project_completion SET completed = true; END IF; END $$;")
+
         sleeper = subprocess.Popen(["sleep", "3600"])
         from scripts.ticket_board.peer_identity import read_process
 

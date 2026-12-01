@@ -1064,6 +1064,15 @@ mode, who set it, why and since when; the board page shows a banner.
 
 Only the Director and the User can pause or resume. The board refuses anyone else.
 
+### A project marked complete
+
+A project is marked complete by the User alone, from the board page, which then shows "Project complete" in its
+header; the board refuses every role, the Director included. The Director may reopen it (`ticket-board-write
+reopen-project --reason-file PATH`). While it is not complete and no ticket is in an active stage -- every stage but
+the backlog-like and terminal ones counts, held and blocked tickets too -- the Director is told once, after about a
+minute, that no work is set up, and the User's phone 30 minutes later if still nothing is. `GET
+/api/project-completion` reads the flag, who set it and why, and the counts.
+
 ---
 
 ## Things that surprise people

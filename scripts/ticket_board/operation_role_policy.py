@@ -124,6 +124,8 @@ DEFAULT_OPERATION_ALLOWED_ROLES = {
     "set_audit_return": {"director"},
     # SYRD-714: the Director's ad hoc phone notification; the database checks control authority and the live pane.
     "notify_user": {"director"},
+    # SYRD-924: only the User marks the project complete; the Director may reopen it. The database checks which.
+    "set_project_completed": {"director", "user"},
 }
 
 #: The two operations that exist to move a ticket the declared workflow will
@@ -136,7 +138,10 @@ CONTROL_OVERRIDE_OPERATIONS = {"force_move", "override_move"}
 #: set_manually_controlled -- or the User's, the workflow's user-kind role, for when the Director's own account is the
 #: one held. No capability marks the User alone, so it is admitted by its kind; the database checks the same.
 OPERATOR_OR_CONTROL_OPERATIONS = frozenset({"hold_provider_account", "clear_provider_account_hold",
-                                            "pause_work", "resume_work"})  # SYRD-756: the pause switch, the same two
+                                            "pause_work", "resume_work",  # SYRD-756: the pause switch, the same two
+                                            # SYRD-924: the User marks the project complete, the Director may only
+                                            # reopen it; the database tells the two apart.
+                                            "set_project_completed"})
 
 #: Operations that are COMPOSITIONS of declarable capabilities. A declared
 #: workflow cannot grant these by name: they are deliberately absent from

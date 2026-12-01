@@ -24,6 +24,7 @@ import json
 import re
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -51,7 +52,12 @@ LABELS = {
     "director_capacity": ("Director stopped", "the Director's model is at capacity and the automatic retries failed; "
                                               "see the board page for what to do"),
     "test": ("test notification", "a test from switchyard-user-notify; nothing needs you"),
+    # SYRD-924: the project is not marked complete and nothing is set up, and the Director's notice changed nothing.
+    "project_incomplete": ("Project incomplete", "not marked complete, and no work set up; set up work or, if it is "
+                                                 "finished, mark it complete on its board"),
 }
+#: A project_incomplete event's detail: when the board went empty (epoch seconds), and its backlog and closed counts.
+INCOMPLETE_DETAIL = re.compile(r"since-([0-9]{1,12})-backlog-([0-9]{1,9})-closed-([0-9]{1,9})")
 
 
 class Outcome(NamedTuple):
@@ -86,6 +92,11 @@ def message_for(event: dict[str, Any], *, link: str = "", urgent: bool = False) 
                        priority=1 if urgent else 0)
     label, action = LABELS[kind]
     action = action.format(detail=event.get("detail") or "?")
+    spell = INCOMPLETE_DETAIL.fullmatch(event.get("detail") or "") if kind == "project_incomplete" else None
+    if spell:  # the time in the host's own zone, the User's
+        action = (f"not marked complete, no work set up since "
+                  f"{time.strftime('%H:%M', time.localtime(int(spell.group(1))))}; {spell.group(2)} in backlog, "
+                  f"{spell.group(3)} closed. Set up work or, if it is finished, mark it complete on its board")
     project = clean_text(event.get("project"), 32)
     ticket = clean_text(event.get("ticket"), 24)
     title = clean_text(f"{project}: {ticket + ' ' if ticket else ''}{label}", TITLE_LIMIT)

@@ -41,6 +41,10 @@ CLIENT_PARITY_EXCEPTIONS = {
     "record_cohort_change": "convergence's record, written by worker-pool through CohortWriter (SYRD-628)",
     "begin_cohort_drain": "brackets a convergence stop; worker-pool's, through CohortWriter (SYRD-628)",
     "end_cohort_drain": "brackets a convergence stop; worker-pool's, through CohortWriter (SYRD-628)",
+    # SYRD-924: only the User marks a project complete, from the board page; a role may only reopen one, which the
+    # client and CLI offer as reopen_project / reopen-project (the same operation with completed false).
+    "set_project_completed": "marked complete by the User alone, from the board page; roles reopen it with "
+                             "reopen-project (SYRD-924)",
 }
 
 

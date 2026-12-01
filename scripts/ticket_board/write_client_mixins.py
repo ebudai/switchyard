@@ -1,7 +1,8 @@
 """Write client calls kept beside write_client.py, so that file does not grow past its size limit.
 
 Provider account holds (SYRD-672), the restore of a mistaken reopen (SYRD-746), the pause switch (SYRD-756) and the
-research brief (SYRD-842), and the plan gate's deliverable and scope change (SYRD-843).
+research brief (SYRD-842), the plan gate's deliverable and scope change (SYRD-843), and reopening a project
+(SYRD-924).
 """
 
 from __future__ import annotations
@@ -32,6 +33,16 @@ class WorkPauseWrites:
     def resume_work(self, *, reason: str = "", caller_role: str | None = None) -> dict[str, Any]:
         """End the pause, whichever mode, with why."""
         return self._post("/actions/resume_work", {"reason": reason}, caller_role=caller_role)
+
+
+class ProjectCompletionWrites:
+    """Mixed into TicketBoardWriteClient: the Director may reopen a project the User marked complete (SYRD-924). Only the
+    User marks one complete, from its board page; there is no role command for that."""
+
+    def reopen_project(self, *, reason: str, caller_role: str | None = None) -> dict[str, Any]:
+        """Clear the project's completed flag, with why; its empty-board notices re-arm."""
+        return self._post("/actions/set_project_completed", {"completed": False, "reason": reason},
+                          caller_role=caller_role)
 
 
 class TicketRepairWrites:

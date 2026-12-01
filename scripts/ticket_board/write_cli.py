@@ -718,6 +718,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    "optional (SYRD-768)")
     resume = subparsers.add_parser("resume-work", help=resume_help, description=resume_help)
     add_free_text_argument(resume, "--reason", help="why work resumes now, if you want it recorded")
+    reopen = subparsers.add_parser("reopen-project", help="clear the project's completed flag, which only the User sets, from its board page; its empty-board notices re-arm (SYRD-924)")
+    add_free_text_argument(reopen, "--reason", required=True, help="why the project is not complete after all")
     subparsers.add_parser(
         "claim-next",
         help="under a pull policy, claim your own next ready ticket; held work is returned instead (SYRD-539)",
@@ -1135,6 +1137,8 @@ def main(argv: list[str] | None = None) -> int:
             response = client.pause_work(args.mode, reason=args.reason)
         elif command == "resume_work":
             response = client.resume_work(reason=args.reason or "")
+        elif command == "reopen_project":
+            response = client.reopen_project(reason=args.reason)
         elif command == "extend_lease":
             response = client.extend_lease(args.lease, minutes=args.minutes, reason=args.reason)
         elif command == "interrupt_lease":
@@ -1238,7 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
                    "uat_instructions", "extend_lease", "interrupt_lease", "set_cohort_quota", "clear_cohort_quota",
                    "clear_provider_hold", "await_user", "set_audit_return", "report_follow_up", "notify_user",
                    "set_blocked_reason", "request_blocker_review", "hold_provider_account", "restore_reopened",
-                   "clear_provider_account_hold", "pause_work", "resume_work"}:
+                   "clear_provider_account_hold", "pause_work", "resume_work", "reopen_project"}:
         print(json.dumps(response))
     else:
         print(json.dumps(_ticket_from_response(response)))

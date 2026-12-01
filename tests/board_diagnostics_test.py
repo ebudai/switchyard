@@ -23,6 +23,7 @@ notify listener with an injected pane check:
 """
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import os
@@ -96,6 +97,8 @@ ALLOWED_KEYS = {
     "began_at", "began_by", "stop_since", "release", "started_at", "schema",
     # SYRD-920: holds behind an unsent draft -- a length, an age and a count, never the draft or its tickets.
     "unsent_drafts", "draft_age_seconds", "draft_length", "notices", "director_told",
+    # SYRD-924: the project's completed flag, who changed it and when, how much is in work, and the empty spell.
+    "completed", "changed_at", "changed_by", "idle_since", "escalated",
 }
 
 
@@ -130,6 +133,9 @@ def test_board(cluster) -> None:
         board = Board(cluster, "diagnostics", example(router=False))
     finally:
         os.environ.pop("TICKET_BOARD_BUILD_ID", None)
+    # Its role panes' stand-in processes end with this process however a check ends it: a failed check before the
+    # last lines left them running, holding the runner's output pipe open (SYRD-924).
+    atexit.register(lambda: [sleeper.kill() for sleeper in board.sleepers])
     base = roles(get(board, board_diagnostics.PATH))
     first = get(board, board_diagnostics.PATH)
     check(first["available"] and first["listener"]["running"] is False and first["listener"]["pid"] is None,

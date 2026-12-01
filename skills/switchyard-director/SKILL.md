@@ -402,6 +402,16 @@ once at the resume if still current. Stall, idle-owner and lease clocks do not r
 `ticket-board-read pause`; it also heads `ticket-board-read director` and shows on the board page and in `switchyard
 status`. Prefer a pause to `switchyard stop` whenever the board itself should stay up.
 
+## A project marked complete
+
+A project has a `completed` flag, false until the User marks it complete from the board page. The board refuses it
+to every role, you included, and you cannot relay it for the User. You may reopen one: `ticket-board-write
+reopen-project --reason-file PATH`. While it is not complete and no ticket is in an active stage (anything but its
+backlog-like and terminal stages), you get one notice after about a minute of that: set up the next work. If nothing
+is set up within 30 minutes, the User's phone is told instead, once, asking them to mark it complete if it is
+finished; you are not told again. New work, or the User marking it complete, ends it. Read it with `curl -s
+"$TICKET_BOARD_URL/api/project-completion"`.
+
 ## Roles, sessions and visible panes
 
 These reshape the running team rather than a ticket, so they belong to you:

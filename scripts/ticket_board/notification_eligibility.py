@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 from typing import Any, Callable
 
-from . import background_episode, board_stall, release_notice_currency, reminder_snooze, stall_episode, work_pause
+from . import background_episode, board_stall, project_completion, release_notice_currency, reminder_snooze, stall_episode, work_pause
 
 TERMINAL_STATES = {"done", "cancelled"}
 NUDGE_ELIGIBLE_STATES = {"in_progress", "inspection", "audit", "dat", "director_review", "analysis", "backlog"}
@@ -533,6 +533,9 @@ WHERE id = %s
         # SYRD-637: the board stall digest is the Director's, and only while its episode is still open.
         if kind == board_stall.NOTICE_KIND:
             return target_role == "director" and board_stall.notice_is_current(conn, payload)
+        # SYRD-924: "not complete, no work set up" is the Director's while its spell is on and the project not complete.
+        if kind == project_completion.NOTICE_KIND:
+            return target_role == "director" and project_completion.notice_is_current(conn, payload)
         # SYRD-594: a capacity retry, or the Director's alert, only while its episode still wants it:
         # the ticket is in the round the episode was opened in, and a retry is the episode's latest.
         if kind in {"capacity_retry", "provider_capacity"}:

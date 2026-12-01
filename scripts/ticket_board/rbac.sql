@@ -772,4 +772,13 @@ REVOKE ALL ON ticket_board.listener_health FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.note_listener_health(integer, timestamptz, timestamptz, text, jsonb) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.board_diagnostics() TO ticket_board_service;
 
+-- SYRD-924: the User marks the project complete (the Director may reopen it), through the board service; the listener
+-- judges the empty spell and checks its notice; both read the status.
+REVOKE ALL ON ticket_board.project_completion, ticket_board.project_completion_changes, ticket_board.project_idle_state,
+    ticket_board.project_idle_episodes FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.set_project_completed(boolean, text) TO ticket_board_service;
+GRANT EXECUTE ON FUNCTION ticket_board.project_completion_status() TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.note_project_idle(integer, integer, timestamptz) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.project_incomplete_notice_is_current(jsonb) TO ticket_board_listener;
+
 COMMIT;

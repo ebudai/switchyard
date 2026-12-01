@@ -10,7 +10,8 @@ So the VM's supervisor carries reports and nothing else:
 
 - **The relay** (`Relay`): a unix socket in the VM's directory, the VM account's alone. The guest reaches it through one
   ssh, `-R 127.0.0.1:<parent port>:<the socket>`, so inside the VM the parent's board is at the same URL as on the
-  host. Each connection carries one request, and only these pass (`checked_request`):
+  host. Each connection carries one request -- at most MAX_CONNECTIONS at once, one more refused at once, and each
+  request's head and body within REQUEST_DEADLINE together (SYRD-922) -- and only these pass (`checked_request`):
     GET  /api/client-config                       the board's public identity (a preview names its destination)
     POST /api/tickets/actions/file_report         a report, as JSON
     POST /api/tickets/actions/report_follow_up    a follow-up on one of this project's reports
@@ -38,6 +39,7 @@ import os
 import re
 import socket
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -50,7 +52,14 @@ LINK_SCRIPT = "/opt/switchyard/current/scripts/vm_report_link.py"
 HEAD_LIMIT = 16 << 10
 BODY_LIMIT = 64 << 10
 RESPONSE_LIMIT = 4 << 20
-READ_TIMEOUT = 30.0
+#: A request's head and body arrive within this, together: not per recv, so a sender dribbling a byte at a time
+#: cannot hold a connection (SYRD-922). The answer goes back within it too.
+REQUEST_DEADLINE = 30.0
+#: Connections carried at once. Reports are rare; one more is refused at once (503), never queued, so neither a
+#: thread nor a socket is held for it, and the supervisor that also carries the board's lanes is not starved.
+MAX_CONNECTIONS = 4
+#: How long a connection beyond them is read before it is turned away.
+BUSY_WAIT = 0.5
 UPSTREAM_TIMEOUT = 60.0
 POSTS = frozenset({"/api/tickets/actions/file_report", "/api/tickets/actions/report_follow_up"})
 STATUS_PATH = "/api/report-status"
@@ -216,15 +225,27 @@ def answer(status: int, reason: str, content_type: str, body: bytes, target: str
 
 def refusal(status: int, text: str) -> bytes:
     body = (text + "\n").encode("utf-8", "replace")
-    reason = {403: "Forbidden", 502: "Bad Gateway", 400: "Bad Request"}.get(status, "")
+    reason = {403: "Forbidden", 502: "Bad Gateway", 400: "Bad Request", 503: "Service Unavailable"}.get(status, "")
     return (f"HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {len(body)}\r\n"
             "Connection: close\r\n\r\n").encode("ascii") + body
 
 
-def _read_head(connection: socket.socket) -> tuple[bytes, bytes]:
+def _recv(connection: socket.socket, size: int, deadline: float) -> bytes:
+    """One recv, given only the time left before the request's deadline."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise RelayRefusal(f"the request took longer than {REQUEST_DEADLINE:.0f} s")
+    connection.settimeout(left)
+    try:
+        return connection.recv(size)
+    except TimeoutError:
+        raise RelayRefusal(f"the request took longer than {REQUEST_DEADLINE:.0f} s") from None
+
+
+def _read_head(connection: socket.socket, deadline: float) -> tuple[bytes, bytes]:
     data = b""
     while b"\r\n\r\n" not in data:
-        chunk = connection.recv(4096)
+        chunk = _recv(connection, 4096, deadline)
         if not chunk:
             raise RelayRefusal("the request ended before its head did")
         data += chunk
@@ -234,10 +255,10 @@ def _read_head(connection: socket.socket) -> tuple[bytes, bytes]:
     return head, rest
 
 
-def _read_body(connection: socket.socket, rest: bytes, length: int) -> bytes:
+def _read_body(connection: socket.socket, rest: bytes, length: int, deadline: float) -> bytes:
     body = rest
     while len(body) < length:
-        chunk = connection.recv(min(65536, length - len(body)))
+        chunk = _recv(connection, min(65536, length - len(body)), deadline)
         if not chunk:
             raise RelayRefusal("the body ended before its Content-Length")
         body += chunk
@@ -269,7 +290,8 @@ class Relay:
     def __init__(self, directory: Path, info: dict, parent: dict) -> None:
         self.directory, self.slug, self.port = directory, info["slug"], parent["port"]
         self.server: socket.socket | None = None
-        self.counts = {"passed": 0, "refused": 0}
+        self.counts = {"passed": 0, "refused": 0, "busy": 0}
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
 
     @property
     def path(self) -> Path:
@@ -307,23 +329,46 @@ class Relay:
                 connection, _ = self.server.accept()
             except OSError:
                 return
+            if not self.slots.acquire(blocking=False):
+                self.counts["busy"] += 1
+                _turn_away(connection)
+                continue
             threading.Thread(target=self.carry, args=(connection,), daemon=True).start()
 
     def carry(self, connection: socket.socket) -> None:
-        with connection:
-            connection.settimeout(READ_TIMEOUT)
-            try:
-                head, rest = _read_head(connection)
-                request = checked_request(head)
-                body = _read_body(connection, rest, request["length"])
-            except RelayRefusal as why:
-                self.counts["refused"] += 1
-                _send(connection, refusal(403, f"switchyard-project-vm: {why}"))
-                return
-            except OSError:
-                return
-            self.counts["passed"] += 1
-            _send(connection, forward(self.port, request, body, self.slug))
+        try:
+            with connection:
+                deadline = time.monotonic() + REQUEST_DEADLINE
+                try:
+                    head, rest = _read_head(connection, deadline)
+                    request = checked_request(head)
+                    body = _read_body(connection, rest, request["length"], deadline)
+                except RelayRefusal as why:
+                    self.counts["refused"] += 1
+                    connection.settimeout(REQUEST_DEADLINE)
+                    _send(connection, refusal(403, f"switchyard-project-vm: {why}"))
+                    return
+                except OSError:
+                    return
+                self.counts["passed"] += 1
+                answer = forward(self.port, request, body, self.slug)
+                connection.settimeout(REQUEST_DEADLINE)
+                _send(connection, answer)
+        finally:
+            self.slots.release()
+
+
+def _turn_away(connection: socket.socket) -> None:
+    """One connection more than the relay carries: its head read for at most BUSY_WAIT (closing a unix socket with
+    unread bytes resets it, and the guest would lose the answer), then 503. Never a thread of its own."""
+    with connection:
+        try:
+            _read_head(connection, time.monotonic() + BUSY_WAIT)
+        except (RelayRefusal, OSError):
+            pass
+        connection.settimeout(BUSY_WAIT)
+        _send(connection, refusal(503, f"switchyard-project-vm: the relay is busy ({MAX_CONNECTIONS} requests at "
+                                       "once); try again shortly"))
 
 
 def _send(connection: socket.socket, data: bytes) -> None:

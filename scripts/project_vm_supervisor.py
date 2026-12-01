@@ -22,7 +22,9 @@
 - for a VM with a report parent on the host (`report-parent`), carries its reports there and nothing else: a relay on
   a unix socket of its own, reached from the guest's 127.0.0.1:<parent port> through one ssh `-R`, passes a report,
   its follow-up, the board's public identity and the project's closed reports, and refuses every other request; and
-  once per start it gives the guest the credential root minted, and its link (`project_vm_reports`, SYRD-909);
+  once per start it gives the guest the credential root minted, and its link (`project_vm_reports`, SYRD-909). The
+  link ends at its deadline, its whole group, and is retried; and while this host runs a tenant of the VM's slug
+  itself, whom the slug-bound credential would speak for too, nothing crosses (SYRD-922);
 - rewrites the host-side status record every few seconds (`project_vm_status`);
 - on SIGTERM (the unit stopping, at a host shutdown too) asks the guest to power off, waits, and only then stops
   qemu, and records which of the two ended it.
@@ -41,6 +43,7 @@ import shlex
 import signal
 import socket
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -58,6 +61,11 @@ HOST_KEY = "host_ed25519"
 POWERDOWN_WAIT = 90
 BOARD_PROBE_EVERY = 30.0
 FORWARD_BACKOFF_MAX = 10.0
+#: The guest's link (SYRD-922): one ssh (ConnectTimeout 5), sudo and one short python run there. A hang guard, far
+#: past that: a link still running then is ended, its whole group, and tried again as after a failure.
+LINK_DEADLINE = 300.0
+#: How often the supervisor asks whether this host runs a tenant of the VM's slug itself.
+HOST_COPY_EVERY = 5.0
 
 
 def ssh_options(directory: Path, slug: str) -> list[str]:
@@ -303,6 +311,61 @@ def die_with_supervisor() -> None:
         os._exit(1)
 
 
+def end_process(process: subprocess.Popen | None) -> None:
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+class BoundedChild:
+    """A short step in the guest, through ssh (SYRD-922): in a process group of its own, its stderr drained while it
+    runs (only the last TAIL_BYTES kept, so a flood neither fills the pipe nor grows the supervisor), and ended --
+    the whole group -- once its deadline passes."""
+
+    TAIL_BYTES = 4096
+
+    def __init__(self, argv: list[str], *, stdin_data: bytes, deadline: float) -> None:
+        self.deadline, self.tail, self.timed_out = deadline, b"", False
+        self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                        preexec_fn=die_with_supervisor, process_group=0)
+        self.drain = threading.Thread(target=self._drain, daemon=True)
+        self.drain.start()
+        try:
+            self.process.stdin.write(stdin_data)
+            self.process.stdin.close()
+        except OSError:  # it ended before reading: its exit says why
+            pass
+
+    def _drain(self) -> None:
+        while chunk := self.process.stderr.read1(65536):
+            self.tail = (self.tail + chunk)[-self.TAIL_BYTES:]
+
+    def poll(self, now: float) -> int | None:
+        """Its exit status once it has ended; past the deadline, it is ended first (`timed_out`)."""
+        code = self.process.poll()
+        if code is None and now >= self.deadline:
+            self.timed_out = True
+            self.end()
+            code = self.process.returncode
+        return code
+
+    def end(self) -> None:
+        try:
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        self.process.wait()
+
+    def last_line(self) -> str:
+        self.drain.join(1)
+        lines = self.tail.decode("utf-8", "replace").strip().splitlines()
+        return lines[-1] if lines else ""
+
+
 # --- the run -----------------------------------------------------------------------------------------------------
 
 
@@ -340,9 +403,10 @@ class Supervisor:
         self.guest_ready = False
         self.parent = reports.parent_of(self.info)
         self.relay = reports.Relay(directory, self.info, self.parent) if self.parent else None
-        self.link: subprocess.Popen | None = None
+        self.link: BoundedChild | None = None
         self.link_next = 0.0
         self.linked = False
+        self.host_copy, self.host_copy_next = False, 0.0
         self.last_cpu: tuple[float, float] | None = None
         self.next_probe = 0.0
 
@@ -489,17 +553,36 @@ class Supervisor:
         if self.relay is None:
             return
         state = self.record.setdefault("reports", {"parent": self.parent["project"], "port": self.parent["port"]})
+        if now >= self.host_copy_next:
+            self.host_copy, self.host_copy_next = tenant_placement.runs_here(self.slug), now + HOST_COPY_EVERY
+        if self.host_copy:
+            # SYRD-922: a tenant of this slug runs on the host itself, created after the VM's credential was minted.
+            # That credential is an HMAC of the parent's binding key and the slug, so it is the very one the host
+            # tenant holds, and the guest keeps its copy whatever is on disk here. This stand-down -- the relay being
+            # the guest's only way to the parent -- is what keeps it from crossing; nothing revokes the VM's copy alone.
+            self.stand_reports_down()
+            state.pop("tunnel", None)
+            state.pop("link", None)
+            parent = self.parent["project"]
+            state["relay"] = {"state": "yielded", "error": (
+                f"{self.slug} is a tenant on this host. This VM's report credential is bound to the slug {self.slug}, "
+                f"so it is the same credential that tenant holds, valid while {parent}'s binding key is, and the guest "
+                f"keeps its copy. Nothing from this VM crosses to {parent}'s board while {self.slug} runs here. No step "
+                f"revokes this VM's copy alone: rotating {parent}'s binding key revokes every child's credential, and "
+                f"retiring the VM removes its copy.")}
+            return
         if self.relay.server is None:
             why = self.relay.bind()
             state["relay"] = {"state": "up"} if not why else {"state": "retrying", "error": why[:200]}
         if not self.guest_ready:
             return
-        if self.link is not None and self.link.poll() is not None:
-            said = (self.link.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
-            self.linked = self.link.returncode == 0
+        if self.link is not None and self.link.poll(now) is not None:
+            code = self.link.process.returncode
+            self.linked = code == 0 and not self.link.timed_out
             state["link"] = ({"ok": True, "at": now} if self.linked else
-                             {"ok": False, "exit": self.link.returncode,
-                              "error": status.printable((said[-1] if said else "")[:200])})
+                             {"ok": False, "error": f"the guest's link did not finish in {LINK_DEADLINE:.0f} s; ended, "
+                                                    "and tried again in a minute"} if self.link.timed_out else
+                             {"ok": False, "exit": code, "error": status.printable(self.link.last_line()[:200])})
             self.link, self.link_next = None, now + 60
         if not self.linked and self.link is None and now >= self.link_next:
             try:
@@ -508,29 +591,34 @@ class Supervisor:
                 state["link"] = {"ok": False, "error": str(refusal)[:200]}
                 self.link_next = now + 60
             else:
-                self.link = subprocess.Popen(report_link_argv(self.directory, self.info, self.parent),
-                                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                             preexec_fn=die_with_supervisor)
-                self.link.stdin.write(token.encode() + b"\n")
-                self.link.stdin.close()
+                self.link = BoundedChild(report_link_argv(self.directory, self.info, self.parent),
+                                         stdin_data=token.encode() + b"\n", deadline=now + LINK_DEADLINE)
         if self.relay.server is not None:
             state["tunnel"] = dict(self.tend_tunnel("reports", reports_argv(self.directory, self.info, self.parent),
                                                     now))
         state["carried"] = dict(self.relay.counts)
 
-    def stop_forward(self) -> None:
-        self.listener.close()
+    def stop_reports(self) -> None:
+        """The relay closed and the guest's link ended; the next run links again."""
         if self.relay is not None:
             self.relay.close()
-        for process in [self.setup, self.link, *(tunnel["process"] for tunnel in self.tunnels.values())]:
-            if process is not None and process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
-        self.tunnels, self.setup, self.link, self.linked = {}, None, None, False
+        if self.link is not None and self.link.process.poll() is None:
+            self.link.end()
+        self.link, self.linked = None, False
+
+    def stand_reports_down(self) -> None:
+        """As stop_reports, and the -R ssh that carries the relay ended too."""
+        self.stop_reports()
+        tunnel = self.tunnels.pop("reports", None)
+        if tunnel is not None:
+            end_process(tunnel["process"])
+
+    def stop_forward(self) -> None:
+        self.listener.close()
+        self.stop_reports()
+        for process in [self.setup, *(tunnel["process"] for tunnel in self.tunnels.values())]:
+            end_process(process)
+        self.tunnels, self.setup = {}, None
         for lane in [lanes.ADMIN, lanes.ROOT, *(f"user-{a}" for a in lanes.user_lanes(self.info).values())]:
             lanes.socket_path(self.directory, lane).unlink(missing_ok=True)
 

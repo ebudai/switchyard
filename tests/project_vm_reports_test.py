@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,11 +40,12 @@ SCRIPTS = ROOT / "scripts"
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(SCRIPTS), str(ROOT)]
 import project_vm  # noqa: E402
+import project_vm_lanes as lanes  # noqa: E402
 import project_vm_reports as reports  # noqa: E402
 import project_vm_supervisor as supervisor  # noqa: E402
 from scripts import project_vm_report_credential as mint  # noqa: E402
 from scripts import report_parent, team_launcher, upstream_report, upstream_report_sinks  # noqa: E402
-from scripts import vm_report_link  # noqa: E402
+from scripts import tenant_placement, vm_report_link  # noqa: E402
 from scripts.ticket_board import board_identity, report_ancestry as ra, ui_delegation  # noqa: E402
 from scripts.ticket_board.report_follow_up import bound_token, credential_project  # noqa: E402
 # The runner's own imports, from the scripts directory: the same files, other module objects (SYRD-908's lesson).
@@ -191,8 +193,9 @@ class Board(http.server.BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         Board.seen.append(("GET", self.path, dict(self.headers), b""))
         if self.path == "/api/client-config":
+            # SYRD-922: every token the board's identity could ever carry, whatever its case, stays on the host.
             return self._send(200, {"project": "par", "ticket_prefix": "PAR", "write_token": "SECRET",
-                                    "report_groups": True})
+                                    "report_token": "SECRET2", "Session_Token": "SECRET3", "report_groups": True})
         if self.path.startswith("/api/tickets/PAR-"):
             return self._send(200, {"id": self.path.rsplit("/", 1)[1],
                                     "origin_project": "vmp" if self.path.endswith("-1") else "other"})
@@ -229,7 +232,8 @@ def test_the_relay_carries_reports_to_the_board_and_nothing_else() -> None:
             head, _, body = config.partition(b"\r\n\r\n")
             check(head.startswith(b"HTTP/1.1 200") and json.loads(body) == {"project": "par", "ticket_prefix": "PAR",
                                                                           "report_groups": True},
-                  f"the board's identity, without its write token: {config!r}")
+                  f"the board's identity, without its write token, report token or session token: {config!r}")
+            check(b"SECRET" not in config, f"no token's value either: {config!r}")
             check(b"Set-Cookie" not in head and b"X-Secret" not in head, f"no header of the board's but its type: {head}")
             report = json.dumps({"origin_project": "vmp", "title": "t"}).encode()
             filed = ask(relay.path, b"POST /api/tickets/actions/file_report HTTP/1.1\r\nContent-Type: application/json"
@@ -261,7 +265,7 @@ def test_the_relay_carries_reports_to_the_board_and_nothing_else() -> None:
                       and names <= {"host", "connection", "accept", "x-ticket-board-report-token", "content-type",
                                     "content-length", "accept-encoding"},
                       f"{method} {path}: the board saw only what the relay built: {headers}")
-            check(relay.counts == {"passed": 6, "refused": 4}, relay.counts)
+            check(relay.counts == {"passed": 6, "refused": 4, "busy": 0}, relay.counts)
             with Patched(reports, RESPONSE_LIMIT=10):
                 big = ask(relay.path, b"GET /api/client-config HTTP/1.1\r\n\r\n")
             check(big.startswith(b"HTTP/1.1 502") and b"more than 10 bytes" in big, f"answers are bounded: {big!r}")
@@ -343,7 +347,11 @@ def test_the_supervisor_carries_reports_once_the_guest_is_ready() -> None:
         status_dir.mkdir()
         (directory / "vm.json").write_text(json.dumps({**INFO, "cpus": 2, "mem_mib": 2048}))
         FakeProcess.made = []
-        with Patched(supervisor.subprocess, Popen=FakeProcess), Patched(reports, CREDENTIAL_ROOT=creds):
+        registry = Path(tmp) / "registry"
+        registry.mkdir()
+        with Patched(supervisor.subprocess, Popen=FakeProcess), Patched(reports, CREDENTIAL_ROOT=creds), \
+                Patched(team_launcher, switchyard_registry_dir=lambda: registry), \
+                Patched(supervisor.os, killpg=lambda pid, sig: None):
             sup = supervisor.Supervisor(directory, status_dir)
             check(sup.parent == PARENT and sup.relay is not None, "a VM with a parent has a relay")
             sup.tend_reports(100.0)
@@ -392,6 +400,273 @@ def test_the_supervisor_carries_reports_once_the_guest_is_ready() -> None:
     check(link[-1] == "sudo -n python3 -I -B /opt/switchyard/current/scripts/vm_report_link.py vmp par "
                       "http://127.0.0.1:23326 PAR 'Parent board'", f"one quoted command, in the guest's release: {link}")
 
+
+
+# --- SYRD-922: the link's deadline, the relay's bounds, a host tenant of the slug --------------------------------
+
+HANG = r"""
+import os, sys, time
+with open(sys.argv[1], "a") as out:
+    out.write("started\n")
+child = os.fork()
+if child == 0:  # in the link's own group: it must end with it
+    time.sleep(3600)
+    os._exit(0)
+with open(sys.argv[2], "w") as out:
+    out.write(str(child))
+sys.stderr.write("linking...\n")
+sys.stderr.flush()
+time.sleep(3600)
+"""
+FLOOD = r"""
+import sys
+with open(sys.argv[1], "a") as out:
+    out.write("started\n")
+for _ in range(1024):
+    sys.stderr.write("x" * 1023 + "\n")
+sys.stderr.write("the last word\n")
+sys.stderr.flush()
+sys.exit(1)
+"""
+
+
+def gone(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return True
+    return state == "Z"  # killed, awaiting its reaper
+
+
+def linked_vm(tmp: Path) -> tuple:
+    directory, status_dir, creds, registry = (Path(tmp) / name for name in ("vmp", "status", "creds", "registry"))
+    for path in (directory, status_dir, registry, creds / "vmp"):
+        path.mkdir(parents=True)
+    (directory / "vm.json").write_text(json.dumps({**INFO, "cpus": 2, "mem_mib": 2048}))
+    (creds / "vmp" / "par.env").write_text(f"TICKET_BOARD_TENANT_REPORT_TOKEN={TOKEN}\n")
+    return directory, status_dir, creds, registry
+
+
+def run_link(sup, tmp: Path, guard: float) -> tuple[float, list[str]]:
+    """Tend until the guest's link (a real stand-in process) has ended; (seconds it took, starts seen)."""
+    started_log = Path(tmp) / "starts"
+    started = time.time()
+    sup.tend_reports(started)
+    while sup.link is not None and time.time() - started < guard:
+        time.sleep(0.05)
+        sup.tend_reports(time.time())
+    return time.time() - started, started_log.read_text().splitlines() if started_log.exists() else []
+
+
+def test_the_guests_link_ends_at_its_deadline_and_its_stderr_is_drained() -> None:
+    sleeper = [sys.executable, "-c", "import time; time.sleep(3600)"]
+    for name, script, deadline in (("hang", HANG, 1.0), ("flood", FLOOD, supervisor.LINK_DEADLINE)):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            directory, status_dir, creds, registry = linked_vm(Path(tmp))
+            pidfile = Path(tmp) / "child"
+            argv = [sys.executable, "-c", script, str(Path(tmp) / "starts"), str(pidfile)]
+            with Patched(reports, CREDENTIAL_ROOT=creds), Patched(team_launcher, switchyard_registry_dir=lambda: registry), \
+                    Patched(supervisor, LINK_DEADLINE=deadline, report_link_argv=lambda *a: argv,
+                            reports_argv=lambda *a: sleeper):
+                sup = supervisor.Supervisor(directory, status_dir)
+                sup.guest_ready = True
+                try:
+                    took, _starts = run_link(sup, Path(tmp), guard=30.0)
+                    link = sup.record["reports"].get("link", {})
+                    if name == "hang":
+                        check(sup.link is None and took < deadline + 5
+                              and link == {"ok": False, "error": "the guest's link did not finish in 1 s; ended, and "
+                                                                 "tried again in a minute"},
+                              f"a link that never ends is ended at its deadline and said so: {took:.1f}s, {link}")
+                        child = int(pidfile.read_text())
+                        for _ in range(100):
+                            if gone(child):
+                                break
+                            time.sleep(0.05)
+                        check(gone(child), f"its whole group with it: the child it forked ({child}) is gone too")
+                    else:
+                        check(sup.link is None and took < 30 and link == {"ok": False, "exit": 1, "error": "the last word"},
+                              f"a link that writes a MiB to stderr is drained while it runs, ends by itself, and its "
+                              f"last line is said: {took:.1f}s, {link}")
+                    now = time.time()
+                    sup.tend_reports(now + 30)
+                    check(len(Path(tmp, "starts").read_text().splitlines()) == 1, f"{name}: the next try waits its minute")
+                    sup.tend_reports(now + 61)
+                    for _ in range(200):  # the new process writes its line once it runs
+                        if len(Path(tmp, "starts").read_text().splitlines()) == 2:
+                            break
+                        time.sleep(0.05)
+                    check(len(Path(tmp, "starts").read_text().splitlines()) == 2 and sup.link is not None,
+                          f"{name}: then it is tried again, as after a failure")
+                finally:
+                    sup.stop_forward()
+                check(sup.link is None, f"{name}: stopping ends the link")
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        bounded = supervisor.BoundedChild([sys.executable, "-c", FLOOD, str(Path(tmp) / "starts")], stdin_data=b"",
+                                          deadline=time.time() + 60)
+        while bounded.poll(time.time()) is None:
+            time.sleep(0.05)
+        bounded.drain.join(5)
+        check(len(bounded.tail) <= supervisor.BoundedChild.TAIL_BYTES and bounded.last_line() == "the last word",
+              f"only the tail of a flood is kept: {len(bounded.tail)} bytes")
+
+
+class Echo:
+    """A stand-in for a lane's socket: echoes what it is sent."""
+
+    def __init__(self, path: Path) -> None:
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(str(path))
+        self.server.listen(64)
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                end, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._echo, args=(end,), daemon=True).start()
+
+    @staticmethod
+    def _echo(end: socket.socket) -> None:
+        with end:
+            while data := end.recv(4096):
+                end.sendall(data)
+
+
+def test_the_relays_connections_are_bounded_and_the_lanes_keep_carrying() -> None:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Board)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    deadline = 3.0
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, Patched(reports, REQUEST_DEADLINE=deadline):
+        relay = reports.Relay(Path(tmp), INFO, {**PARENT, "port": server.server_address[1]})
+        check(relay.bind() == "", "the relay listens")
+        echo = Echo(lanes.socket_path(Path(tmp), lanes.ADMIN))
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        listener = lanes.Listener(Path(tmp), {"board_port": port}, peer_uid=lambda connection: None)
+        check(listener.bind() == "", "the board's listener, in the same process")
+        slow: list[dict] = []
+
+        def dribble(n: int) -> None:
+            seen = {"n": n, "answer": b"", "ended": None}
+            slow.append(seen)
+            with socket.socket(socket.AF_UNIX) as conn:
+                conn.connect(str(relay.path))
+                conn.settimeout(0.2)
+                begun = time.monotonic()
+                pieces = [bytes([byte]) for byte in b"GET /api/client-config HTTP/1.1\r\n" + b"X-Slow: " + b"a" * 4000]
+                if n == 0:  # a report's head in ten pieces (2 s), then its body a byte at a time: one deadline for both
+                    pieces = [b"POST /api/tickets/actions/file_report HTTP/1.1\r\nContent-Type: application/json\r\n"]
+                    pieces += [f"X-Pad-{i}: a\r\n".encode() for i in range(8)]
+                    pieces += [b"Content-Length: 60000\r\n\r\n"] + [b"x"] * 60000
+                for piece in pieces:
+                    try:
+                        conn.sendall(piece)
+                        seen["answer"] += conn.recv(4096)
+                    except TimeoutError:
+                        continue  # nothing to read yet: send the next byte
+                    except OSError:
+                        break
+                    if seen["answer"] or time.monotonic() - begun > 60:
+                        break
+                seen["ended"] = time.monotonic() - begun
+
+        threads = [threading.Thread(target=dribble, args=(n,), daemon=True) for n in range(reports.MAX_CONNECTIONS)]
+        for thread in threads:
+            thread.start()
+        time.sleep(0.5)
+        begun = time.monotonic()
+        try:
+            extra = ask(relay.path, b"GET /api/client-config HTTP/1.1\r\n\r\n")
+        except ConnectionResetError:
+            extra = b"reset: the relay closed without reading it, and its answer was lost"
+        check(extra.startswith(b"HTTP/1.1 503") and b"the relay is busy" in extra and time.monotonic() - begun < 1,
+              f"with {reports.MAX_CONNECTIONS} slow senders holding every slot, one more is refused at once: {extra!r}")
+        carried = []
+        for n in range(20):
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+                conn.sendall(f"ping {n}".encode())
+                carried.append(conn.recv(100))
+        check(carried == [f"ping {n}".encode() for n in range(20)] and listener.counts.get(lanes.ADMIN) == 20,
+              f"and meanwhile the board's lanes carry every connection: {carried[:3]}, {listener.counts}")
+        for thread in threads:
+            thread.join(deadline + 10)
+        check(len(slow) == reports.MAX_CONNECTIONS
+              and all(s["ended"] is not None and s["ended"] < deadline + 1.5 and s["answer"].startswith(b"HTTP/1.1 403")
+                      and f"the request took longer than {deadline:.0f} s".encode() in s["answer"] for s in slow),
+              f"each slow sender, the head's and the body's alike, is ended at the request's overall deadline, "
+              f"not per recv nor per part: "
+              f"{[(s['ended'], s['answer'][:80]) for s in slow]}")
+        after = ask(relay.path, b"GET /api/client-config HTTP/1.1\r\n\r\n")
+        check(after.startswith(b"HTTP/1.1 200"), f"then every slot is free again: {after[:60]!r}")
+        for raw in [b"GET / HTTP/1.1\r\n\r\n"] * (reports.MAX_CONNECTIONS + 2):
+            check(ask(relay.path, raw).startswith(b"HTTP/1.1 403"), "a refusal frees its slot")
+        check(ask(relay.path, b"GET /api/client-config HTTP/1.1\r\n\r\n").startswith(b"HTTP/1.1 200")
+              and relay.counts["busy"] == 1, f"so more refusals than slots leave none held: {relay.counts}")
+        listener.close()
+        relay.close()
+        echo.server.close()
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_host_tenant_of_the_slug_stands_the_vms_reports_down() -> None:
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        directory, status_dir, creds, registry = linked_vm(Path(tmp))
+        FakeProcess.made = []
+        killed: list = []  # a fake's pid is no process: its group is never signalled for real
+        with Patched(supervisor.subprocess, Popen=FakeProcess), Patched(reports, CREDENTIAL_ROOT=creds), \
+                Patched(team_launcher, switchyard_registry_dir=lambda: registry), \
+                Patched(supervisor.os, killpg=lambda pid, sig: killed.append((pid, sig))):
+            sup = supervisor.Supervisor(directory, status_dir)
+            sup.guest_ready = True
+            sup.tend_reports(100.0)
+            links = [p for p in FakeProcess.made if "sudo" in p.argv[-1]]
+            tunnels = [p for p in FakeProcess.made if "-R" in p.argv]
+            check(sup.relay.server is not None and len(links) == 1 and len(tunnels) == 1,
+                  "a VM with its parent and credential: the relay, its link and its -R ssh")
+            links[0].code = 1  # the first link failed, and said so; the second is still running when the tenant appears
+            sup.tend_reports(101.0)
+            sup.tend_reports(162.0)
+            links = [p for p in FakeProcess.made if "sudo" in p.argv[-1]]
+            check(len(links) == 2 and sup.record["reports"]["link"]["ok"] is False and sup.link is not None,
+                  f"a failed link said, and a second one running: {sup.record['reports']}")
+            record = {"schema": tenant_placement.REGISTRY_SCHEMA, "project": "vmp"}
+            (registry / "vmp.json").write_text(json.dumps(record))  # a host tenant of the slug, created later
+            sup.tend_reports(165.0)
+            check(sup.relay.server is not None, "asked again only every few seconds")
+            sup.tend_reports(168.0)
+            relay_state = sup.record["reports"]["relay"]
+            check(sup.relay.server is None and not (directory / reports.SOCKET_NAME).exists()
+                  and killed == [(links[1].pid, supervisor.signal.SIGKILL)] and sup.link is None,
+                  f"the relay closed and the link ended, its whole group: {killed}")
+            check(tunnels[0].code == -15 and "reports" not in sup.tunnels and "tunnel" not in sup.record["reports"],
+                  f"its -R ssh ended: {tunnels[0].code}, {sup.record['reports']}")
+            check(relay_state["state"] == "yielded" and "vmp is a tenant on this host" in relay_state["error"]
+                  and "it is the same credential that tenant holds" in relay_state["error"]
+                  and "No step revokes this VM's copy alone" in relay_state["error"]
+                  and "rotating par's binding key revokes every child's credential" in relay_state["error"]
+                  and "rm " not in relay_state["error"] and "Revoke it" not in relay_state["error"]
+                  and "link" not in sup.record["reports"],
+                  f"said as it is: the same credential, kept from crossing by this stand-down, and no file "
+                  f"removal offered as a revoke; the last link's state dropped beside it: {relay_state}")
+            made = len(FakeProcess.made)
+            for now in (240.0, 300.0, 400.0):
+                sup.tend_reports(now)
+            check(len(FakeProcess.made) == made and sup.relay.server is None,
+                  f"nothing crosses while it runs here: no link, no ssh: {[p.argv[-1] for p in FakeProcess.made[made:]]}")
+            (registry / "vmp.json").write_text(json.dumps(
+                {**record, tenant_placement.PLACEMENT_KEY: {"state": tenant_placement.ARCHIVED, "moved_to": "vm"}}))
+            sup.tend_reports(406.0)
+            check(sup.relay.server is not None and sup.record["reports"]["relay"] == {"state": "up"}
+                  and len([p for p in FakeProcess.made if "sudo" in p.argv[-1]]) == 3
+                  and len([p for p in FakeProcess.made if "-R" in p.argv]) == 2,
+                  f"once the host's copy is archived (moved into the VM), the reports resume: {sup.record['reports']}")
+            sup.stop_forward()
 
 # --- the runner --------------------------------------------------------------------------------------------------
 

@@ -266,13 +266,34 @@ passes:
 
 It refuses every other request itself. What it sends on is built from what it checked: the method, the path, the
 report token, the body, and a `Host` that is not a loopback name, so the board treats the request as proxied and
-gives it no write token. Only the status, the content type and the body come back.
+gives it no write token. Only the status, the content type and the body come back. It carries at most four
+requests at once and refuses one more at once (503), and each request's head and body must arrive within 30 seconds
+together, so a guest sending slowly cannot hold the supervisor that also carries the board's lanes.
 
 **In the guest,** once per start, the supervisor gives the tenant its credential (on stdin) and its link, through
-the admin account and the guest's own `scripts/vm_report_link.py`, which runs only in that project's own VM. The
+the admin account and the guest's own `scripts/vm_report_link.py`, which runs only in that project's own VM (a link
+still running after 5 minutes is ended and tried again a minute later, as after a failure; `status` shows it). The
 tenant's panes then carry `TICKET_BOARD_REPORT_URL` from their next launch (`switchyard restart-role`). Its registry
 record names the parent with `"placement": "host"`, so the report chain ends at that board. A full `switchyard
 upgrade` in the guest leaves that credential alone, since only the host can mint it.
+
+**A host tenant of the same slug.** The mint refuses a slug the host has a tenant of, but a tenant can be created on
+the host later, under a VM's slug (`switchyard new`, `resume-provision`, or a move back from the VM). The VM's
+credential is an HMAC of the parent board's binding key and the slug, checked by recomputing it, so it is the very
+credential that host tenant is given, and it stays valid for as long as the parent's binding key does. The guest
+already holds its own copy, written at its first link.
+
+What keeps the VM from speaking for that tenant is the supervisor. The relay is the guest's only way to the parent's
+board (passt maps nothing to the host's loopback, and the host-reach rule refuses the host's own addresses to the VM
+account), and while this host runs a tenant of the VM's slug, the supervisor stands the VM's reports down: the relay
+is closed, no link is made and the `-R` ssh ends, and `status` says why. The reports resume once that host copy is
+gone or archived.
+
+No step revokes one VM's credential. Removing its file under `/etc/switchyard/vm-report-credentials/` only stops the
+supervisor handing it to the guest again; the guest's copy stays valid. What ends it is rotating the parent board's
+binding key, which revokes every child's credential, host tenants' too, until each is minted again (no command does
+this today), or retiring the VM, so that no guest holds a copy. The host setup's `--undo` is neither: it undoes the
+whole setup and stops every VM.
 
 **Close notices.** On the host, a report closed on a commit the reporter's release does not yet contain is left for
 the next release notice to name, since ./install reads the board that closed it. A release installed in the VM cannot

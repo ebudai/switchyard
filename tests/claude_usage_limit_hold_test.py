@@ -481,10 +481,14 @@ def candidate(got: dict) -> None:
           f"at reset plus grace App is released, and the work waiting for it is delivered: {reset}")
     check(reset["keys_after_hold"] == [], f"a usage-limit menu on a pane whose hold has ended is never pressed: {reset}")
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
-    mine = (ROOT / "scripts/ticket_board/migrations/pgu1034_syrd735_held_owner_not_runnable.sql").read_text()
+    # SYRD-735 added the provider-hold reasons (pgu1034); SYRD-966 (pgu1075) reordered the reasons and carries the
+    # function now, the provider holds with it.
+    mine = (ROOT / "scripts/ticket_board/migrations/pgu1075_syrd966_stall_holds_before_owner.sql").read_text()
     start = schema.rindex("CREATE OR REPLACE FUNCTION ticket_board.board_stall_runnable(")
     check(schema[start:schema.index("$$;", schema.index("AS $$", start) + 5) + 3] in mine,
-          "schema.sql's board_stall_runnable, the one a board built from it runs, is pgu1034's")
+          "schema.sql's board_stall_runnable, the one a board built from it runs, is pgu1075's, with SYRD-735's holds")
+    check("role_provider_hold_is_current(responsible, p_now)" in mine and "role_account_hold(responsible)" in mine,
+          "and it keeps SYRD-735's provider holds")
 
 
 def main() -> int:

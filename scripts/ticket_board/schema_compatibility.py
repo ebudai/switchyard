@@ -144,6 +144,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds owner_nudge_message and replaces notify_idle_stall_nudges and notify_due_nudges with the same "
         "signatures; their nudges about an owner's ticket go to that owner instead of the Director, a kind and payload "
         "older listeners already deliver by the owner rule"),
+    "pgu1075_syrd966_stall_holds_before_owner.sql": OlderCode(
+        True, "replaces board_stall_runnable with the same signature and columns; only the order of its reasons "
+        "changes, so a held or blocked Director-stage ticket is excluded as held rather than counted"),
 }
 
 

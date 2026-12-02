@@ -281,6 +281,40 @@ def exclusions(stall: Stall) -> None:
     stall.evaluate(1)
 
 
+def held_director_work_is_not_idle_work(stall: Stall) -> None:
+    """SYRD-966 (rlg, 2026-12-02): a Director-stage ticket that is blocked or held is excluded as such, not as "its next
+    action is the Director's" -- which the idle-board digest (SYRD-793) counts -- so with every role idle and nothing
+    else to do, no digest fires. Once its blocker clears, it is the Director's next action, and the digest fires."""
+    board = stall.board
+    users = stall.ticket("user_review", "user")
+    blocked = stall.ticket("director_review", "director")
+    check(short(board.act(blocked, "set_blockers", "director", blocked_by=[users], blocked_reason="its parent")) == "ok",
+          "a Director-stage ticket blocked by one in the User's review")
+    held = stall.ticket("director_review", "director")
+    check(short(board.act(held, "set_manually_controlled", "director", manually_controlled=True)) == "ok", "held")
+    before = stall.digests()
+    stall.evaluate(100)
+    stall.evaluate(140)
+    excluded = stall.excluded()
+    check({t: excluded.get(t) for t in (blocked, held, users)} == {
+              blocked: "blocked by " + users, held: "held by the Director", users: "its next action is the User's"}
+          and stall.runnable() == [],
+          f"blocked and held Director-stage work is excluded as blocked and held, nothing runnable: {excluded}")
+    check(stall.digests() == before and not [e for e in stall.episodes() if not e["closed"]],
+          f"every role idle 40 minutes on it: no digest, no episode: {stall.episodes()}")
+    check(short(board.act(blocked, "set_blockers", "director", blocked_by=[], blocked_reason="")) == "ok", "unblocked")
+    stall.evaluate(150)
+    stall.evaluate(190)
+    open_episodes = [e for e in stall.episodes() if not e["closed"]]
+    check(stall.runnable() == [blocked] and stall.digests() == before + 1 and len(open_episodes) == 1
+          and [(t["ticket"], t["evidence"]) for t in open_episodes[0]["tickets"]]
+          == [(blocked, "no role is working, and its next action is the Director's")],
+          f"its blocker cleared, it is the Director's next action, and the idle board's digest names it: "
+          f"{stall.runnable()} {open_episodes}")
+    stall.settle([users, blocked, held])
+    stall.evaluate(191)
+
+
 def counted_stages(stall: Stall) -> None:
     """Every admitted stage counts, with its owner responsible; a review lane counts its current ticket only."""
     tickets = {
@@ -485,7 +519,8 @@ def main() -> int:
         board = Board(cluster, "stall", full())
         try:
             stall = Stall(board)
-            for case in (episode_lifecycle, exclusions, counted_stages, listener_pass, status_surfaces):
+            for case in (episode_lifecycle, exclusions, held_director_work_is_not_idle_work, counted_stages,
+                         listener_pass, status_surfaces):
                 if chosen(case.__name__):
                     case(stall)
         finally:

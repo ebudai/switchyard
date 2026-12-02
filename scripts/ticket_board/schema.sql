@@ -28546,9 +28546,10 @@ BEGIN
             responsible := 'director';
         END IF;
         IF why IS NULL THEN
+            -- SYRD-966: a hold is a hold whoever owns the ticket. Checked after the owner, a Director-stage ticket that
+            -- was blocked, held, parked or waiting read as "its next action is the Director's" -- the reason the
+            -- idle-board digest (SYRD-793) counts as work waiting on the Director -- and fired a false "Board idle".
             why := CASE
-                WHEN responsible = 'director' THEN 'its next action is the Director''s'
-                WHEN kinds->>responsible = 'user' THEN 'its next action is the User''s'
                 WHEN r.manually_controlled THEN 'held by the Director'
                 WHEN r.parked THEN 'parked'
                 WHEN ticket_board.ticket_has_unresolved_blockers(r.id) THEN
@@ -28560,13 +28561,15 @@ BEGIN
                     'waiting on ' || r.awaiting_role || ', the User, until the wait is cleared'
                 WHEN ticket_board.ticket_awaiting_role_is_active(r.awaiting_role, r.awaiting_since_at, p_now) THEN
                     'waiting on ' || r.awaiting_role
+                WHEN ticket_board.ticket_reminders_snoozed(r.id, p_now) THEN 'its reminders are snoozed'
+                WHEN responsible = 'director' THEN 'its next action is the Director''s'
+                WHEN kinds->>responsible = 'user' THEN 'its next action is the User''s'
                 -- SYRD-735: an owner whose provider is out of quota cannot move it until the reset, when its hold
                 -- delivers the work; the hold's own notice told the Director (SYRD-644). The question the reminders ask.
                 WHEN ticket_board.role_account_hold(responsible) IS NOT NULL THEN
                     responsible || '''s provider account is held after a safety refusal, until it is cleared'
                 WHEN ticket_board.role_provider_hold_is_current(responsible, p_now) THEN
                     responsible || '''s provider is out of quota, and its work waits for the reset'
-                WHEN ticket_board.ticket_reminders_snoozed(r.id, p_now) THEN 'its reminders are snoozed'
                 WHEN btrim(coalesce(r.queued_for_assignee, '')) <> '' THEN
                     'queued for ' || r.queued_for_assignee || ' behind ' || coalesce(nullif(r.queued_behind_ticket, ''), 'its work')
                 -- SYRD-595's episode is this ticket's one recipient: its owner while being

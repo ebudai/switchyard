@@ -154,15 +154,36 @@ def scenario() -> dict:
             # minutes on -- past the 45 s grace, inside the 30-minute cadence -- by neither producer.
             board.sql("UPDATE ticket_board.work_pause_roles SET resumed_notice_at = resumed_notice_at - interval '5 minutes' "
                       "WHERE resumed_notice_at IS NOT NULL;")
+            # SYRD-972: the bar is the told role's alone. PGU-21, the inspector's in inspection two hours, and the
+            # inspector was told nothing at the resume.
+            ticket("PGU-21", "inspection", "inspector")
+            board.sql("UPDATE ticket_board.ticket_notification_state SET entered_current_state_at = clock_timestamp() "
+                      "- interval '2 hours', last_nudged_at = NULL, nudge_count = 0 WHERE ticket_id = 'PGU-21';")
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")  # its own hand-off notice, not a nudge
+            seen["the inspector was told at a resume"] = board.sql(
+                "SELECT count(*) FROM ticket_board.work_pause_roles WHERE role = 'inspector' AND resumed_notice_at IS NOT NULL;")
             queued = as_role("listener", f"SELECT ticket_board.notify_idle_stall_nudges('{idle_since}'::jsonb)", listener)
             seen["nudge after the resume notice"] = (queued, json.loads(board.sql(
                 "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id)), '[]')::text "
                 "FROM ticket_board.ticket_notification_queue;")))
+            inspector_idle = json.dumps({"inspector": "2026-01-01T00:00:00Z"})
+            as_role("listener", f"SELECT ticket_board.notify_idle_stall_nudges('{inspector_idle}'::jsonb)", listener)
+            seen["another owner, idle-stall"] = json.loads(board.sql(
+                "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id)), '[]')::text "
+                "FROM ticket_board.ticket_notification_queue;"))
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            board.sql("UPDATE ticket_board.ticket_notification_state SET last_nudged_at = NULL, nudge_count = 0 "
+                      "WHERE ticket_id = 'PGU-21';")
             board.sql("SELECT ticket_board.notify_due_nudges();")
             seen["backstop after the resume notice"] = json.loads(board.sql(
                 "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id)), '[]')::text "
                 "FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-1';"))
+            seen["another owner, backstop"] = json.loads(board.sql(
+                "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id)), '[]')::text "
+                "FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-21';"))
             board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            board.sql("SET session_replication_role = replica; UPDATE ticket_board.tickets SET state = 'cancelled', "
+                      "assignee = 'unassigned' WHERE id = 'PGU-21';")  # put down: the later cases are as they were
             board.sql("UPDATE ticket_board.ticket_notification_state SET last_nudged_at = NULL, nudge_count = 0 "
                       "WHERE ticket_id = 'PGU-1';")
             board.sql("UPDATE ticket_board.work_pause_roles SET resumed_notice_at = resumed_notice_at - interval '26 minutes' "
@@ -311,6 +332,11 @@ def main() -> int:
     check(got["nudge after the resume notice"] == (0, []),
           f"SYRD-962/968: main, told to carry on at the resume five minutes ago (past the grace, inside the cadence), "
           f"is not nudged as well: {got['nudge after the resume notice']}")
+    check(got["the inspector was told at a resume"] == "0"
+          and got["another owner, idle-stall"] == [["nudge", "inspector", "PGU-21"]]
+          and got["another owner, backstop"] == [["nudge", "inspector", "PGU-21"]],
+          f"SYRD-972: the bar is the told role's alone -- the inspector, told nothing, idle on PGU-21 two hours, is "
+          f"nudged by each producer meanwhile: {got['another owner, idle-stall']} {got['another owner, backstop']}")
     check(got["backstop after the resume notice"] == [],
           f"SYRD-968: nor by pg_cron's backstop, PGU-1 two hours in its stage: {got['backstop after the resume notice']}")
     queued, rows = got["nudge queued"]

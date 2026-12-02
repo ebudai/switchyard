@@ -188,19 +188,23 @@ def test_an_older_checkout_installed_after_a_newer_one_was_announced() -> None:
         repo = Path(tmp_name)
         r, m, a = history(repo)
 
-        def install(new: str, boards: dict[str, list[str]]) -> tuple[list[str], str]:
+        def install(new: str, boards: dict[str, list[str]], upgrade_only: bool = False) -> tuple[list[str], str]:
             told: list[str] = []
             line = rn.run(new=new, repo=repo, user="", tenants=lambda: ([SimpleNamespace(project=p, database=p)
                                                                          for p in boards], []),
                           registered=lambda p: True, current_release=lambda p: r,
                           tell_board=lambda db, n, c, text: told.append(db) or "told",
                           subjects_for=lambda x, y: [], commits_for=lambda x, y: [], reports_on=lambda db: [],
-                          announced_on=lambda db: boards[db])
+                          announced_on=lambda db: boards[db], upgrade_only=upgrade_only,
+                          told_before=lambda db, n: False)
             return told, line
 
-        told, line = install(m, {"sapi": [a, r], "otto": []})
-        check(told == ["otto"] and f"sapi (told of {a[:12]}, which already contains it)" in line,
-              f"M installed after A was announced: sapi is not told of M, a board told of nothing is: {told} {line}")
+        # SYRD-956: ./install's run and root's timer (--pending, every five minutes since SYRD-940) alike.
+        for upgrade_only in (False, True):
+            told, line = install(m, {"sapi": [a, r], "otto": []}, upgrade_only)
+            check(told == ["otto"] and f"sapi (told of {a[:12]}, which already contains it)" in line,
+                  f"upgrade_only={upgrade_only}: M installed after A was announced: sapi is not told of M, a board "
+                  f"told of nothing is: {told} {line}")
         told, line = install(a, {"sapi": [m]})
         check(told == ["sapi"], f"installs in commit order behave as now: A after M is told: {told} {line}")
         told, line = install(m, {"sapi": [m, a]})
@@ -269,6 +273,13 @@ def test_an_older_checkout_on_a_real_board() -> None:
             line = install(m)
             check(f"told of {a[:12]}, which already contains it" in line and " told 0 Directors" in line,
                   f"M, installed after, is read against the board's own record and not told: {line}")
+            # SYRD-956: and root's timer, through main(["--pending"])'s own wiring, with root's reads stood in: the
+            # installed release M, its manifest's checkout, root's tenant and registry records and the unit's release;
+            # the board's own reads and write as the database superuser go to this board.
+            timer = timer_run(m, repo, r, psql)
+            check(timer["upgrade_only"] is True and f"told of {a[:12]}, which already contains it" in timer["line"]
+                  and " told 0 Directors" in timer["line"] and timer["printed"] == "",
+                  f"the timer's run after M's install skips M too, and its journal is quiet: {timer}")
             sent = [m_ for t, m_ in board.one_pass() if "is installed on this host" in m_]
             check(len(sent) == 1 and f"Release {a} is installed" in sent[0] and f"which runs {r}." in sent[0],
                   f"the pass delivers A once, naming what runs: {sent}")
@@ -287,6 +298,51 @@ def test_an_older_checkout_on_a_real_board() -> None:
         finally:
             cur.running_release = saved
             board.close()
+
+
+def timer_run(new: str, repo: Path, running: str, psql) -> dict:
+    """`release_notice.main(["--pending"])` as root's service runs it (SYRD-940/956), with root's own reads stood in;
+    run() itself is the real one, given a runner for the board's own psql. What it was asked, answered and printed."""
+    import io
+    from contextlib import redirect_stdout
+
+    from scripts import database_auth_transition as transition
+    from scripts.ticket_board import board_identity
+
+    seen: dict = {}
+    real_run = rn.run
+
+    def run(**kw):
+        seen["upgrade_only"] = kw.get("upgrade_only")
+        seen["line"] = real_run(**kw, tell_board=lambda db, n, c, text: rn.tell(db, n, c, text, runner=psql),
+                                announced_on=lambda db: rn.announced(db, runner=psql),
+                                told_before=lambda db, n: rn.already_told(db, n, runner=psql),
+                                subjects_for=lambda x, y: [], commits_for=lambda x, y: [], reports_on=lambda db: [])
+        return seen["line"]
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as registry_name:
+        registry = Path(registry_name)
+        (registry / "pgu.json").write_text("{}")
+        saved = {(rn, "run"): rn.run, (rn, "installed_release"): rn.installed_release,
+                 (rn, "manifest_source"): rn.manifest_source, (rn.os, "geteuid"): rn.os.geteuid,
+                 (transition, "REGISTRY"): transition.REGISTRY, (transition, "root_tenants"): transition.root_tenants,
+                 (board_identity, "effective_unit"): board_identity.effective_unit}
+        try:
+            rn.run = run
+            rn.os.geteuid = lambda: 0
+            rn.installed_release = lambda shared_root: new
+            rn.manifest_source = lambda shared_root, commit: (repo, "")
+            transition.REGISTRY = registry
+            transition.root_tenants = lambda **kw: ([SimpleNamespace(project="pgu", database="board")], [])
+            board_identity.effective_unit = lambda project: SimpleNamespace(release_commit=running)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                seen["rc"] = rn.main(["--pending"])
+            seen["printed"] = out.getvalue().strip()
+        finally:
+            for (owner, name), value in saved.items():
+                setattr(owner, name, value)
+    return seen
 
 
 def test_sapis_day_on_a_real_board() -> None:

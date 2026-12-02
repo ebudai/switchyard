@@ -20671,6 +20671,19 @@ RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board
          ORDER BY tr.id DESC LIMIT 1));
 $$;
 
+-- SYRD-953: the ticket a Director notice about the project -- not about a ticket -- hangs on: the one waiting on the
+-- Director, else the newest open ticket, else the newest ticket. The notice is judged by its own kind, never by the
+-- ticket that carries it; with the Router the default assignee (SYRD-941) a quiet board has no ticket on the Director,
+-- and a release notice found no anchor and told nobody. NULL only on a board with no ticket at all.
+CREATE OR REPLACE FUNCTION ticket_board.director_notice_anchor()
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT coalesce(
+        ticket_board.provider_hold_anchor('director'),
+        (SELECT t.id FROM ticket_board.tickets t WHERE NOT ticket_board.ticket_turn_terminal(t.id)
+          ORDER BY t.updated_at DESC NULLS LAST, t.ticket_number DESC LIMIT 1),
+        (SELECT t.id FROM ticket_board.tickets t ORDER BY t.updated_at DESC NULLS LAST, t.ticket_number DESC LIMIT 1));
+$$;
+
 -- The ticket's owner, when that role's provider is held now: whom a Director
 -- alert about the ticket is about, for the listener, which may not resolve an
 -- owner itself.
@@ -20943,6 +20956,7 @@ REVOKE ALL ON FUNCTION ticket_board.role_provider_hold_is_current(text, timestam
 REVOKE ALL ON FUNCTION ticket_board.role_provider_hold_until(text, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.ticket_turn_terminal(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.provider_hold_anchor(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.director_notice_anchor() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.provider_held_ticket_owner(text, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.end_provider_hold(bigint, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.release_provider_hold(bigint, timestamptz) FROM PUBLIC;
@@ -24178,7 +24192,8 @@ BEGIN
                              coalesce(nullif(c->>'ticket', ''), 'no ticket')), '; ' ORDER BY (c->>'pid')::bigint)
       INTO listed FROM jsonb_array_elements(p_commands) c;
     anchor := coalesce((SELECT nullif(c->>'ticket', '') FROM jsonb_array_elements(p_commands) c
-                         WHERE nullif(c->>'ticket', '') IS NOT NULL LIMIT 1), ticket_board.provider_hold_anchor(p_role));
+                         WHERE nullif(c->>'ticket', '') IS NOT NULL LIMIT 1), ticket_board.provider_hold_anchor(p_role),
+                       ticket_board.director_notice_anchor());  -- SYRD-953: the report is the Director's
     IF anchor IS NOT NULL THEN
         notice := ticket_board.enqueue_notification(
             anchor, 'ticket_update', 'director',
@@ -26859,7 +26874,8 @@ RETURNS text LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket
 -- superuser alone -- root, through `runuser -u postgres` on the board's own database, named by root's provisioning
 -- record -- and no board role: rbac.sql grants it to none. It upgrades nothing; it queues one Director notice, as any
 -- Director notice, held while the pane is busy. 'told', 'already' when this release was told before, or 'no_anchor'
--- when the board has no ticket to carry a Director notice (nothing is recorded, so a later install tells it).
+-- when the board has no ticket at all to carry a Director notice (nothing is recorded, so a later install tells it).
+-- SYRD-953: it hangs on director_notice_anchor, so a board with no ticket on the Director is told all the same.
 -- SYRD-870 (pgu1058): the message is kept with the record, so this board's listener can tell which upstream reports
 -- the notice named.
 DECLARE anchor text; queued bigint;
@@ -26874,7 +26890,7 @@ BEGIN
     IF EXISTS (SELECT FROM ticket_board.release_notices r WHERE r.commit = p_commit) THEN
         RETURN 'already';
     END IF;
-    anchor := ticket_board.provider_hold_anchor('director');
+    anchor := ticket_board.director_notice_anchor();  -- SYRD-953: about the project, not a ticket
     IF anchor IS NULL THEN
         RETURN 'no_anchor';
     END IF;
@@ -27081,7 +27097,7 @@ BEGIN
         VALUES (p_upstream, p_ticket, p_close_key, p_state, coalesce(p_commit, ''), false);
         RETURN 'recorded';
     END IF;
-    anchor := ticket_board.provider_hold_anchor('director');
+    anchor := ticket_board.director_notice_anchor();  -- SYRD-953: about the project, not a ticket
     IF anchor IS NULL THEN
         RETURN 'no_anchor';
     END IF;

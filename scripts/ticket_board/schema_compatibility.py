@@ -136,6 +136,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces resume_work with the same signature and result keys: after telling a stop's interrupted and told "
         "roles as before, it also tells each other role holding active, runnable work, once, recording it in "
         "work_pause_roles; older code calls it exactly as before and reads the same answer"),
+    "pgu1073_syrd953_director_notice_anchor.sql": OlderCode(
+        True, "adds director_notice_anchor and replaces note_release_available, note_report_closed and "
+        "report_work_pause_background with the same signatures and answers; each queues its notice on a fallback "
+        "ticket where it answered no_anchor before; older code calls them exactly as before"),
 }
 
 

@@ -754,8 +754,11 @@ def main() -> int:
           and all("listener_claim" in events and ({"send", "send_unconfirmed"} & set(events)) for _n, events in after["escalation_traces"]),
           f"every escalation, whatever its text, has its claim and send recorded: {after['escalation_traces']}")
 
-    # 5. The owner writes on it: the episode closes as progress, and the Director hears nothing.
-    check(director(after["progress"]["told"]) == [] and after["progress"]["episodes"][0]["closed"] == "progress",
+    # 5. The owner writes on it: the episode closes as progress, and the Director hears no stall escalation. (SYRD-951:
+    #    the idle-stall nudge about an owner idle on its ticket is the Director's and now reaches it; it was dropped as
+    #    stale before, which is how this read as "the Director hears nothing".)
+    check([row for row in director(after["progress"]["told"]) if not row[3].startswith("NUDGE ")] == []
+          and after["progress"]["episodes"][0]["closed"] == "progress",
           f"the owner's own comment closes it as progress: {after['progress']}")
 
     f, fb = after["functions"], before["functions"]

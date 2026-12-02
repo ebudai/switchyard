@@ -630,8 +630,13 @@ def scenario(root: Path) -> dict:
         run_pass()
         resume("fourth over")
         run_pass()
-        check("inspector" in told_resumed["told"] and not [m for m in sent_to("inspector") if m.startswith("WORK RESUMED")],
+        overtaken = f"WORK RESUMED (pause {told_resumed['pause']} ended)"
+        check("inspector" in told_resumed["told"] and not [m for m in sent_to("inspector") if m.startswith(overtaken)],
               f"a resume notice overtaken by a later pause is not sent: {sent_to('inspector')}")
+        # SYRD-951: the later pause -- a drain -- tells the inspector, which holds work, of its own resume, once.
+        later = [m for m in sent_to("inspector") if m.startswith("WORK RESUMED") and not m.startswith(overtaken)]
+        check(len(later) == 1 and f"pause {told_resumed['pause'] + 1} ended" in later[0],
+              f"and the drain that overtook it tells it of its own resume, once: {sent_to('inspector')}")
         seen["stop"] = "ok"
 
         # ---------------------------------------------------------------- clocks

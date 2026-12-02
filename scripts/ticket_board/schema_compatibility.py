@@ -132,6 +132,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces the eight-argument note_composer_hold with the same signature and result: an episode closes as "
         "draft_changed only on two different drafts read, and one with no draft takes the first read; older code calls "
         "it, or the four-argument wrapper, exactly as before"),
+    "pgu1072_syrd951_resume_tells_active_owners.sql": OlderCode(
+        True, "replaces resume_work with the same signature and result keys: after telling a stop's interrupted and told "
+        "roles as before, it also tells each other role holding active, runnable work, once, recording it in "
+        "work_pause_roles; older code calls it exactly as before and reads the same answer"),
 }
 
 

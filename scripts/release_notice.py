@@ -83,6 +83,8 @@ After=postgresql.service
 
 [Service]
 Type=oneshot
+# SYRD-952: a release older than SYRD-940 made current (a rollback) has no --pending: the run is skipped, not failed.
+ExecCondition=/usr/bin/grep -q -F -e --pending /opt/switchyard/current/scripts/release_notice.py
 ExecStart=/usr/bin/python3 -I -B /opt/switchyard/current/scripts/release_notice.py --pending
 TimeoutStartSec=600
 """

@@ -373,6 +373,48 @@ def test_the_installed_release_is_read_only_as_root_keeps_it() -> None:
         cases["a directory, not a link"] = read()
         check(all(v.startswith("refused") for v in cases.values()), f"each refused: {cases}")
         (root / "current").rmdir()
+        # SYRD-952: a relative link is read as root wrote it -- inside releases/ only.
+        (root / "current").symlink_to(Path("..") / "elsewhere" / NEW)
+        relative_out = read()
+        (root / "current").unlink()
+        (root / "current").symlink_to(Path("releases") / NEW)
+        relative_in = read()
+        check(relative_out.startswith("refused") and "not one of" in relative_out and relative_in == NEW,
+              f"a relative current that leaves releases/ is refused, a relative releases/<commit> taken: "
+              f"{relative_out} / {relative_in}")
+        # ... and nothing its group may write either: the shared root, releases/, the release, the manifest.
+        group = {}
+        for name, path, mode in (("the shared root", root, 0o775), ("releases/", root / "releases", 0o775),
+                                 ("the release", release, 0o775), ("the manifest", release / rn.MANIFEST, 0o664)):
+            os.chmod(path, mode)
+            group[name] = read()
+            os.chmod(path, 0o644 if path.name == rn.MANIFEST else 0o755)
+        check(all(v.startswith("refused") and "only root may change" in v for v in group.values()) and read() == NEW,
+              f"a group-writable tree is refused, each part of it: {group}")
+        # The manifest names the checkout whose history root trusts: its own owner and mode decide, even inside a
+        # release only root may change.
+        os.chmod(release / rn.MANIFEST, 0o646)
+        others_write = read()
+        os.chmod(release / rn.MANIFEST, 0o644)
+        real_lstat = rn.os.lstat
+        manifest_path = str(release / rn.MANIFEST)
+
+        def lstat(path, *a, **k):
+            info = real_lstat(path, *a, **k)
+            if str(path) == manifest_path:
+                fields = list(info)
+                fields[4] = me + 1  # st_uid: another account's file
+                return os.stat_result(fields)
+            return info
+        rn.os.lstat = lstat
+        try:
+            foreign = read()
+        finally:
+            rn.os.lstat = real_lstat
+        check(others_write.startswith("refused") and foreign.startswith("refused") and rn.MANIFEST in foreign
+              and read() == NEW,
+              f"a manifest others may write, or another account owns, is refused: {others_write} / {foreign}")
+        (root / "current").unlink()
         (root / "current").symlink_to(release)
         repo, user = rn.manifest_source(root, NEW)
         import pwd
@@ -448,12 +490,79 @@ def test_the_timers_run_and_installs_run_are_wired_apart() -> None:
     check(len(seen.get("timers", [])) == 1, f"only ./install's run lays the timer down: {seen.get('timers')}")
 
 
+def test_the_timers_journal_says_who_was_not_told() -> None:
+    """SYRD-952: the timer's run prints to its journal only what matters -- whom it told, and each tenant it could not
+    tell, with why; a run that told nobody and could tell everyone it looked at says nothing."""
+    import io
+    from contextlib import redirect_stdout
+
+    lines = {
+        "told one": "switchyard: told 1 Director release x is ready: sapi",
+        "not told": "switchyard: told 0 Directors release x is ready; not told: sapi (no ticket to carry a Director notice)",
+        "nothing to do": "switchyard: told 0 Directors release x is ready; skipped sapi (already told) (already on it, "
+                         "past it, or told)",
+    }
+    printed = {}
+    saved = {name: getattr(rn, name) for name in ("run", "installed_release", "manifest_source")}
+    saved_euid = rn.os.geteuid
+    try:
+        rn.os.geteuid = lambda: 0
+        rn.installed_release = lambda shared_root: NEW
+        rn.manifest_source = lambda shared_root, commit: (Path("/home/eric/switchyard"), "eric")
+        for name, line in lines.items():
+            rn.run = lambda line=line, **kw: line
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rn.main(["--pending"])
+            printed[name] = out.getvalue().strip()
+    finally:
+        for name, value in saved.items():
+            setattr(rn, name, value)
+        rn.os.geteuid = saved_euid
+    check(printed["told one"] == lines["told one"] and printed["not told"] == lines["not told"]
+          and printed["nothing to do"] == "",
+          f"the journal: who was told, who could not be and why; nothing when there was nothing to say: {printed}")
+
+
+def test_a_rollback_past_the_timer_is_quiet() -> None:
+    """SYRD-952: root's service runs current's release_notice.py --pending; a release older than SYRD-940 made current
+    has no --pending. The service's ExecCondition skips the run then (systemd: exit 1-254 skips, never fails), and runs
+    it for a release that has it. Proved with the release before SYRD-940's own script, and this one's."""
+    import os
+    import shlex
+    import subprocess
+    import tempfile
+
+    condition = next((line.split("=", 1)[1] for line in rn.SERVICE_TEXT.splitlines()
+                      if line.startswith("ExecCondition=")), "")
+    start = next((line.split("=", 1)[1] for line in rn.SERVICE_TEXT.splitlines() if line.startswith("ExecStart=")), "")
+    script = "/opt/switchyard/current/scripts/release_notice.py"
+    check(condition.endswith(script) and start.endswith(f"{script} --pending"),
+          f"the condition asks the very script the service runs: {condition} / {start}")
+    old = subprocess.run(["git", "-C", str(ROOT), "show", "694b9b04^:scripts/release_notice.py"], capture_output=True,
+                         text=True, check=True).stdout
+    results = {}
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        for name, text in (("older than SYRD-940", old), ("this release", (ROOT / "scripts" / "release_notice.py").read_text()),
+                           ("no script at all", None)):
+            path = Path(tmp) / name.replace(" ", "-") / "release_notice.py"
+            path.parent.mkdir()
+            if text is not None:
+                path.write_text(text)
+            argv = shlex.split(condition.replace(script, str(path)))
+            results[name] = subprocess.run(argv, capture_output=True).returncode
+    check("--pending" not in old and 1 <= results["older than SYRD-940"] <= 254 and results["this release"] == 0
+          and 1 <= results["no script at all"] <= 254,
+          f"an older current skips the run quietly, this release runs it, a missing script skips too: {results}")
+
+
 def main() -> int:
     for test in (test_who_is_told, test_the_notice_is_bounded, test_the_notice_names_the_reports_it_resolves,
                  test_root_reads_the_commits_between, test_a_board_older_than_release_notices_says_so,
                  test_not_root_tells_nobody_and_fails_nothing, test_a_board_started_later_is_told_of_a_real_upgrade_once,
                  test_the_installed_release_is_read_only_as_root_keeps_it, test_install_lays_down_roots_timer_once, test_the_timers_run_and_installs_run_are_wired_apart,
-                 test_the_board_records_it_once_and_only_root_may):
+                 test_the_board_records_it_once_and_only_root_may, test_the_timers_journal_says_who_was_not_told,
+                 test_a_rollback_past_the_timer_is_quiet):
         test()
     print(f"release_notice_test: {CHECKS} checks ok")
     return 0

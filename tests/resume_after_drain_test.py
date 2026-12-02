@@ -150,12 +150,22 @@ def scenario() -> dict:
             board.sql("UPDATE ticket_board.ticket_notification_state SET entered_current_state_at = clock_timestamp() "
                       "- interval '2 hours', last_nudged_at = NULL, nudge_count = 0 WHERE ticket_id = 'PGU-1';")
             idle_since = json.dumps({"main": "2026-01-01T00:00:00Z"})
-            # SYRD-962: main was told to carry on at the resume moments ago; within a cadence of that it is not nudged.
+            # SYRD-962: main was told to carry on at the resume; within a cadence of that it is not nudged. SYRD-968: five
+            # minutes on -- past the 45 s grace, inside the 30-minute cadence -- by neither producer.
+            board.sql("UPDATE ticket_board.work_pause_roles SET resumed_notice_at = resumed_notice_at - interval '5 minutes' "
+                      "WHERE resumed_notice_at IS NOT NULL;")
             queued = as_role("listener", f"SELECT ticket_board.notify_idle_stall_nudges('{idle_since}'::jsonb)", listener)
             seen["nudge after the resume notice"] = (queued, json.loads(board.sql(
                 "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id)), '[]')::text "
                 "FROM ticket_board.ticket_notification_queue;")))
-            board.sql("UPDATE ticket_board.work_pause_roles SET resumed_notice_at = resumed_notice_at - interval '31 minutes' "
+            board.sql("SELECT ticket_board.notify_due_nudges();")
+            seen["backstop after the resume notice"] = json.loads(board.sql(
+                "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id)), '[]')::text "
+                "FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-1';"))
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            board.sql("UPDATE ticket_board.ticket_notification_state SET last_nudged_at = NULL, nudge_count = 0 "
+                      "WHERE ticket_id = 'PGU-1';")
+            board.sql("UPDATE ticket_board.work_pause_roles SET resumed_notice_at = resumed_notice_at - interval '26 minutes' "
                       "WHERE resumed_notice_at IS NOT NULL;")
             queued = as_role("listener", f"SELECT ticket_board.notify_idle_stall_nudges('{idle_since}'::jsonb)", listener)
             seen["nudge queued"] = (queued, json.loads(board.sql(
@@ -299,8 +309,10 @@ def main() -> int:
           f"a stop's resume: main, which it interrupted, once; audit, which it never touched but holds PGU-4, once: "
           f"{resume} {notices}")
     check(got["nudge after the resume notice"] == (0, []),
-          f"SYRD-962: main, told to carry on at the resume, is not nudged as well within a cadence of it: "
-          f"{got['nudge after the resume notice']}")
+          f"SYRD-962/968: main, told to carry on at the resume five minutes ago (past the grace, inside the cadence), "
+          f"is not nudged as well: {got['nudge after the resume notice']}")
+    check(got["backstop after the resume notice"] == [],
+          f"SYRD-968: nor by pg_cron's backstop, PGU-1 two hours in its stage: {got['backstop after the resume notice']}")
     queued, rows = got["nudge queued"]
     check(queued == 1 and [r[:3] for r in rows] == [["nudge", "main", "PGU-1"]]
           and rows[0][3].startswith("NUDGE PGU-1 -- PGU-1: it is yours in in_progress and your pane has been idle on it.")

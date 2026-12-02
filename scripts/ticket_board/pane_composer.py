@@ -232,3 +232,30 @@ def composer_text(lines: list[str], cursor_x: int, cursor_y: int) -> str | None:
         rows = _draft_rows_above(lines, cursor_y, lines[cursor_y][:cursor_x]) + [cursor_y]
     texts = [_text(lines[r][:cursor_x]) if r == cursor_y else _text(lines[r]) for r in rows]
     return "\n".join(text for text in texts if text)
+
+
+#: SYRD-944: a composer that scrolled shows the end of what was typed; at least this much of it to count as only that
+#: (delivery_proof.TAIL_MIN_LETTERS, the same rule).
+TAIL_MIN_LETTERS = 64
+
+
+def holds_only(shown: str, typed: str) -> bool:
+    """Whether a composer showing `shown` holds `typed` and nothing else: compared without whitespace, because the
+    composer wraps what was typed into it; or, in a composer that scrolled, its end, `TAIL_MIN_LETTERS` long."""
+    seen, sent = "".join(shown.split()), "".join(typed.split())
+    return seen == sent or (len(seen) >= TAIL_MIN_LETTERS and sent.endswith(seen))
+
+
+def verdict(capture: str, cursor_x: int, cursor_y: int, typed: str = "") -> str:
+    """For directorctl, right before it types and again before it presses Enter (SYRD-944): 'empty', 'draft' (the
+    composer holds text -- with `typed`, anything besides it), 'typed' (exactly `typed`), or 'unknown'."""
+    if not capture:
+        return "unknown"
+    lines = capture.splitlines()
+    if not typed:
+        held = composing(lines, cursor_x, cursor_y)
+        return "unknown" if held is None else "draft" if held else "empty"
+    text = composer_text(lines, cursor_x, cursor_y)
+    if text is None:
+        return "unknown"
+    return "empty" if text == "" else "typed" if holds_only(text, typed) else "draft"

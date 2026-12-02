@@ -212,13 +212,32 @@ def run_with_env(args, **kwargs):
     kwargs["env"] = merged
     return original_run(args, **kwargs)
 
+# SYRD-944: the listener's send never types into the Director's half-written message: directorctl holds it (75),
+# typing nothing, where it used to deliver anyway after its bounded wait.
 try:
     subprocess.run = run_with_env
-    DirectorctlSender(str(directorctl))("pgu-director:0.0", payload)
+    try:
+        DirectorctlSender(str(directorctl))("pgu-director:0.0", payload)
+    except subprocess.CalledProcessError as exc:
+        assert exc.returncode == 75, f"the listener's send is held, not failed: {exc.returncode} {exc.stderr}"
+    else:
+        raise AssertionError("the listener's send typed into the Director's draft")
 finally:
     subprocess.run = original_run
 PY
 
+if grep -q -- "-l PGU-219 -- Busy director bounded delivery" "$TMUX_LOG"; then
+    echo "FAIL: the listener's send typed into the Director's draft" >&2
+    cat "$TMUX_LOG" >&2
+    exit 1
+fi
+
+# directorctl run by hand (no DIRECTORCTL_HOLD_DRAFT) keeps its bounded wait: a pane-to-Director escalation is
+# delivered after it rather than starved (SYRD-219).
+printf '0\n' >"$CAPTURE_COUNT"
+PATH="$TMPDIR_T:$PATH" TMUX_LOG_PATH="$TMUX_LOG" TMUX_CAPTURE_COUNT_PATH="$CAPTURE_COUNT" DIRECTORCTL_ENTER_DELAY=0 \
+  DIRECTORCTL_DIRECTOR_TYPING_MAX_ATTEMPTS=0 TICKET_BOARD_PROJECT=pgu \
+  "$CANONICAL_DIRECTORCTL" send pgu-director:0.0 "PGU-219 -- Busy director bounded delivery" >/dev/null 2>&1 || true
 if ! grep -q -- "-l PGU-219 -- Busy director bounded delivery" "$TMUX_LOG"; then
     echo "FAIL: busy director bounded delivery did not send payload" >&2
     cat "$TMUX_LOG" >&2

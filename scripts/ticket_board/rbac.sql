@@ -781,4 +781,10 @@ GRANT EXECUTE ON FUNCTION ticket_board.project_completion_status() TO ticket_boa
 GRANT EXECUTE ON FUNCTION ticket_board.note_project_idle(integer, integer, timestamptz) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.project_incomplete_notice_is_current(jsonb) TO ticket_board_listener;
 
+-- SYRD-944: a draft splice is told to the Director by the listener alone.
+REVOKE ALL ON ticket_board.draft_splices FROM PUBLIC;
+GRANT SELECT ON ticket_board.draft_splices TO ticket_board_service;
+REVOKE EXECUTE ON FUNCTION ticket_board.note_draft_splice(bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.note_draft_splice(bigint, text) TO ticket_board_listener;
+
 COMMIT;

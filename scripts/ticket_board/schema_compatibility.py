@@ -124,6 +124,10 @@ DECLARED: dict[str, OlderCode] = {
         "insert into analysis, unassigned, on a board with an active Router, when the board service set the "
         "new_ticket_placement setting (older code never does) or the ticket is a tenant's report, which then lands "
         "with the Router as the Director's route would; older code's own creations are otherwise inserted as before"),
+    "pgu1069_syrd944_draft_splice.sql": OlderCode(
+        True, "adds the draft_splices table and the listener-only note_draft_splice that writes it and queues one "
+        "Director ticket_update; older code calls neither, and an older listener delivers such a notice already "
+        "queued as any Director update"),
 }
 
 

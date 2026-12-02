@@ -9,6 +9,10 @@ readonly PASTE_THRESHOLD=200
 readonly DIRECTOR_SHORT_PAYLOAD_MAX=200
 readonly DEFAULT_CAPTURE_LINES=20
 readonly SUBMIT_VERIFY_ATTEMPTS=2
+# SYRD-944: under DIRECTORCTL_HOLD_DRAFT=1 (the listener's sends), a composer holding a draft is never typed into
+# (exit 75, nothing typed), and a draft begun between the typing and the Enter is never submitted (exit 76, no Enter).
+readonly HOLD_DRAFT_EXIT=75
+readonly DRAFT_SPLICED_EXIT=76
 readonly SUBMIT_VERIFY_BACKOFF_MS=250
 readonly STAGED_PAYLOAD_RETENTION_MINUTES=60
 readonly DEFAULT_TICKET_NOTIFICATION_JOURNAL="/tmp/pgu-ticket-notification-journal.jsonl"
@@ -277,6 +281,7 @@ submission_appears_complete() {
 verify_submission() {
     local target="$1"
     local before_capture="$2"
+    local payload="${3:-}"
     local attempt
     local backoff_ms="$SUBMIT_VERIFY_BACKOFF_MS"
     local after_capture
@@ -288,6 +293,9 @@ verify_submission() {
             return 0
         fi
         if [ "$attempt" -lt "$SUBMIT_VERIFY_ATTEMPTS" ]; then
+            if holds_drafts && [ "$(composer_verdict "$target" "$payload")" != "typed" ]; then
+                break  # SYRD-944: Enter again only on the notice alone, never on a draft begun since
+            fi
             exit_copy_mode_if_needed "$target"
             role_tmux "$target" send-keys -t "$(exact_tmux_target "$target")" Enter
         fi
@@ -379,20 +387,82 @@ stage_payload_file() {
     printf '%s' "$staged_path"
 }
 
+holds_drafts() {
+    [ "${DIRECTORCTL_HOLD_DRAFT:-}" = "1" ]
+}
+
+# SYRD-944: what the target's composer holds, read by the listener's own rule (ticket_board/pane_composer.py) from the
+# cursor and a capture: empty, draft, typed (exactly the given text) or unknown.
+composer_verdict() {
+    local target="$1"
+    local typed="${2:-}"
+    local script_dir cursor capture
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [ ! -f "$script_dir/ticket_board/pane_composer.py" ]; then
+        capture="$(role_tmux "$target" capture-pane -p -t "$(exact_tmux_target "$target")" 2>/dev/null && printf x)" \
+            || { printf 'unknown'; return 0; }
+        capture="${capture%x}"
+        [ -n "$capture" ] || { printf 'unknown'; return 0; }
+        # A copy installed on its own (install-directorctl) has no reader beside it: the ruled composer's rule, as
+        # is_director_typing reads it, where a composer is ruled; elsewhere it says nothing it cannot see.
+        printf '%s\n' "$capture" | python3 -I -B -c '
+import re, sys
+typed, lines = sys.argv[1], sys.stdin.read().splitlines()
+rules = [i for i, line in enumerate(lines) if line.count("\u2500") >= 40]
+if len(rules) < 2:
+    print("unknown" if typed else "empty")
+    raise SystemExit
+content = re.sub(r"^[\u276f\s>*-]+", "", "\n".join(lines[rules[-2] + 1:rules[-1]]), flags=re.MULTILINE)
+seen, sent = "".join(content.split()), "".join(typed.split())
+print("empty" if not seen else "typed" if typed and seen == sent else "draft")' "$typed" 2>/dev/null || printf 'unknown'
+        return 0
+    fi
+    # The listener's own rule reads the cursor too; one it cannot read is a composer it cannot read.
+    cursor="$(role_tmux "$target" display-message -p -t "$(exact_tmux_target "$target")" '#{cursor_x} #{cursor_y}' 2>/dev/null)" \
+        || { printf 'unknown'; return 0; }
+    capture="$(role_tmux "$target" capture-pane -p -t "$(exact_tmux_target "$target")" 2>/dev/null && printf x)" \
+        || { printf 'unknown'; return 0; }
+    # A real pane always captures its rows, blank or not: nothing at all is no composer that can be read.
+    capture="${capture%x}"
+    [ -n "$capture" ] || { printf 'unknown'; return 0; }
+    # shellcheck disable=SC2086 # the cursor is two numbers
+    printf '%s\n' "$capture" | python3 -I -B -c '
+import sys
+sys.path.append(sys.argv[1])
+import pane_composer
+print(pane_composer.verdict(sys.stdin.read(), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4] if len(sys.argv) > 4 else ""))
+' "$script_dir/ticket_board" $cursor "$typed" 2>/dev/null || printf 'unknown'
+}
+
 submit_short_line() {
     local target="$1"
     local payload="$2"
     local settle_delay_ms
     local before_capture
+    local verdict
 
     settle_delay_ms="$(compute_settle_delay_ms "${#payload}")"
     exit_copy_mode_if_needed "$target"
+    if holds_drafts; then
+        # The last look before the keys: a draft, or a composer that cannot be read, is never typed into.
+        verdict="$(composer_verdict "$target")"
+        if [ "$verdict" != "empty" ]; then
+            echo "directorctl: $target's composer holds a draft ($verdict); nothing typed" >&2
+            exit "$HOLD_DRAFT_EXIT"
+        fi
+    fi
     role_tmux "$target" send-keys -t "$(exact_tmux_target "$target")" -l "$payload"
     sleep_milliseconds "$settle_delay_ms"
     before_capture="$(capture_raw_pane "$target")"
+    if holds_drafts && [ "$(composer_verdict "$target" "$payload")" = "draft" ]; then
+        # Someone began typing between that look and the keys: the composer holds their text with the notice in it.
+        # Enter would submit both; the draft is left as it is, for them, and the splice is said.
+        echo "directorctl: $target's composer took a draft as well as the notice; Enter not pressed" >&2
+        exit "$DRAFT_SPLICED_EXIT"
+    fi
     exit_copy_mode_if_needed "$target"
     role_tmux "$target" send-keys -t "$(exact_tmux_target "$target")" Enter
-    verify_submission "$target" "$before_capture"
+    verify_submission "$target" "$before_capture" "$payload"
 }
 
 record_ticket_notification() {
@@ -559,7 +629,8 @@ send_payload() {
     local attempt=1
     local max_attempts
     max_attempts="$(director_typing_max_attempts)"
-    while is_director_typing "$target"; do
+    # SYRD-944: the listener's sends hold a draft outright (submit_short_line), never "deliver anyway".
+    while ! holds_drafts && is_director_typing "$target"; do
         if [ "$max_attempts" -ge 0 ] && [ "$attempt" -gt "$max_attempts" ]; then
             echo "watchdog/directorctl: director still appears to be typing after $max_attempts attempts; delivering anyway" >&2
             forced_delivery=1

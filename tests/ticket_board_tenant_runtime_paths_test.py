@@ -195,7 +195,7 @@ def test_git_archive_release_directorctl_is_executable_and_delivers() -> None:
             "#!/bin/sh\n"
             "case \"$1\" in\n"
             "  capture-pane) printf 'Working\\n' ;;\n"
-            "  display-message) printf '0\\n' ;;\n"
+            "  display-message) case \"$*\" in *cursor_x*) printf '0 0\\n' ;; *) printf '0\\n' ;; esac ;;\n"
             "  send-keys) printf '%s\\n' \"$*\" >>\"$TMUX_LOG\" ;;\n"
             "esac\n",
             encoding="utf-8",

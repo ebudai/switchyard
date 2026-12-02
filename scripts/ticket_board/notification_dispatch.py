@@ -16,6 +16,13 @@ from .tmux_target import exact_tmux_target
 
 DEFAULT_DIRECTORCTL_SEND_TIMEOUT_SECONDS = 10.0
 DEFAULT_DIRECTORCTL = directorctl_path(__file__)
+#: SYRD-944: directorctl's answers under DIRECTORCTL_HOLD_DRAFT=1 -- the composer held a draft, so nothing was typed;
+#: a draft was begun under the notice's own keys, so Enter was not pressed.
+HOLD_DRAFT_EXIT = 75
+DRAFT_SPLICED_EXIT = 76
+#: A notice a draft holds waits as for an active pane (the listener's PANE_BUSY_REQUEUE_ERROR, the same words).
+DRAFT_HOLD_ERROR = "pane busy"
+DRAFT_SPLICED_EVENT = "draft_spliced"
 
 
 @dataclass(frozen=True)
@@ -61,6 +68,7 @@ class DirectorctlSender:
         env = os.environ.copy()
         env["DIRECTORCTL_DIRECTOR_TYPING_MAX_ATTEMPTS"] = str(self.director_typing_max_attempts)
         env["DIRECTORCTL_DIAGNOSTICS"] = "1"
+        env["DIRECTORCTL_HOLD_DRAFT"] = "1"  # SYRD-944: never typed into a draft, never "delivering anyway"
         proc = subprocess.run(
             [self.directorctl_bin, "send", target, message],
             check=True,
@@ -302,6 +310,26 @@ class NotificationDispatch:
         self.ledger.forget(notification_id)
         return True
 
+    def _hold_for_draft(self, conn: Any, *, notification_id: int, ticket_id: str, target_role: str, kind: str,
+                        target: str, attempts: int, phase: str, spliced: bool = False) -> bool:
+        """SYRD-944: a composer holding someone's draft is never typed into; the notice waits, as for an active pane.
+
+        A draft begun under the notice's own keys -- directorctl saw it before Enter, and pressed none -- holds the
+        notice's text now: the Director is told once, naming the pane, so the person knows to look at what they wrote.
+        Nothing here touches the draft."""
+        self.ledger.trace(conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind,
+                          event=DRAFT_SPLICED_EVENT if spliced else "gate_defer", pane_busy=True,
+                          busy_reason="human_composing", region_digest="", detail={"phase": phase, "target": target})
+        if spliced:
+            try:
+                conn.execute("SELECT ticket_board.note_draft_splice(%s::bigint, %s::text)", (notification_id, target))
+            except Exception as exc:  # the hold must never depend on its own report
+                self.logger.warning("Failed to tell the Director of a draft spliced in %s: %s", target, exc)
+        self.logger.info("Notification %s for %s held: %s's composer holds a draft (%s)", notification_id, ticket_id,
+                         target, phase)
+        self.ledger.requeue(conn, notification_id, attempts, DRAFT_HOLD_ERROR)
+        return False
+
     def _await_submission(self, target: str, since: float) -> tuple[bool | None, str]:
         """Wait, bounded, for the recipient's own hooks to record a turn.
 
@@ -339,12 +367,20 @@ class NotificationDispatch:
         # SYRD-565: submission is read from the composer itself, before and after.
         gate = delivery_proof.gate_of(self)
         composer_text_before = delivery_proof.read_composer(gate, target) if gate is not None else None
+        held = dict(conn=conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind,
+                    target=target, attempts=attempts)
+        if composer_text_before:  # SYRD-944: the last read before the keys holds a draft: nothing is typed
+            return self._hold_for_draft(**held, phase="send_check")
         send_started_at = self.wall_clock()
         try:
             sender_result = self.sender()(target, display_message(message))
             if isinstance(sender_result, dict):
                 directorctl_diagnostic = sender_result
         except (subprocess.SubprocessError, OSError) as exc:
+            code = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else None
+            if code in (HOLD_DRAFT_EXIT, DRAFT_SPLICED_EXIT):  # SYRD-944: directorctl's own last look
+                return self._hold_for_draft(**held, phase="directorctl_check" if code == HOLD_DRAFT_EXIT
+                                            else DRAFT_SPLICED_EVENT, spliced=code == DRAFT_SPLICED_EXIT)
             if isinstance(exc, subprocess.CalledProcessError):
                 stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout
                 directorctl_diagnostic = parse_directorctl_diagnostic(stdout if isinstance(stdout, str) else None)

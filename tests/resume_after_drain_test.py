@@ -116,6 +116,13 @@ def scenario() -> dict:
                 "ticket_board.ticket_serial_waiting('PGU-11')::text;")
             board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
 
+            # SYRD-967: PGU-1 waits on main, its own owner (`await-role PGU-1 --role main`: the next action is main's).
+            # A wait naming the owner itself is no wait on another role: main is still told.
+            board.sql("UPDATE ticket_board.ticket_notification_state SET awaiting_role = 'main', "
+                      "awaiting_since_at = clock_timestamp() WHERE ticket_id = 'PGU-1';")
+            seen["PGU-1 waits on its owner"] = board.sql(
+                "SELECT ticket_board.ticket_awaiting_role_is_active(awaiting_role, awaiting_since_at, clock_timestamp()) "
+                "|| ' ' || awaiting_role FROM ticket_board.ticket_notification_state WHERE ticket_id = 'PGU-1';")
             # A drain, then its resume.
             drain = as_role("director", "SELECT ticket_board.pause_work('drain', 'reboot')")
             resume = as_role("director", "SELECT ticket_board.resume_work('back')")
@@ -123,6 +130,9 @@ def scenario() -> dict:
                              resumed_notices())
             sent = board.one_pass()
             seen["drain delivered"] = [(t, m[:160]) for t, m in sent if "WORK RESUMED" in m]
+            # The wait cleared before the cases after: an awaited ticket is not nudged, and the stop's case is its own.
+            board.sql("UPDATE ticket_board.ticket_notification_state SET awaiting_role = '', awaiting_since_at = NULL "
+                      "WHERE ticket_id = 'PGU-1';")
 
             # A stop: main interrupted by it (as the listener records), audit holds active work it never touched.
             board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
@@ -268,11 +278,13 @@ def main() -> int:
     check(got["parked and person-blocked"] == "<none> true false",
           f"backlog notifies nobody; PGU-11's person blocker is unresolved, and it waits in no serial queue: "
           f"{got['parked and person-blocked']}")
+    check(got["PGU-1 waits on its owner"] == "true main",
+          f"SYRD-967: PGU-1's active wait names main, its own owner: {got['PGU-1 waits on its owner']}")
     drain, resume, notices = got["drain"]
     check(isinstance(resume, dict) and resume.get("mode") == "drain" and resume.get("told") == ["main"]
           and notices == [["main", "PGU-1", str(resume["pause"])]],
           f"a drain's resume tells main, idle owner of PGU-1, once, on PGU-1; not app (blocked only), not ops (waiting on "
-          f"the Director), not audit (its PGU-5 under manual control), not the Director, not about the queued PGU-3: {resume} {notices}")
+          f"the Director), not audit (its PGU-5 under manual control), not the Director, not about the queued PGU-3; PGU-1, waiting on main itself, still main's (SYRD-967): {resume} {notices}")
     check(not any(n[1] in ("PGU-10", "PGU-11") for n in notices) and "app" not in resume.get("told", [])
           and "inspector" not in resume.get("told", []),
           f"SYRD-961: not app for its parked backlog PGU-10, not inspector for PGU-11 blocked on a person: {resume} "

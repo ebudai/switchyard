@@ -128,6 +128,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds the draft_splices table and the listener-only note_draft_splice that writes it and queues one "
         "Director ticket_update; older code calls neither, and an older listener delivers such a notice already "
         "queued as any Director update"),
+    "pgu1070_syrd946_composer_read_no_evidence.sql": OlderCode(
+        True, "replaces the eight-argument note_composer_hold with the same signature and result: an episode closes as "
+        "draft_changed only on two different drafts read, and one with no draft takes the first read; older code calls "
+        "it, or the four-argument wrapper, exactly as before"),
 }
 
 

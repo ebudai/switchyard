@@ -15614,7 +15614,9 @@ BEGIN
         END IF;
         RETURN;
     END IF;
-    IF FOUND AND ep.draft_sha256 IS DISTINCT FROM v_sha THEN
+    -- SYRD-946: only a different draft read is a new stall. A read that failed (NULL) is no evidence: the episode keeps
+    -- its draft and its clock; an episode with none yet takes the first one read (the join below), without closing.
+    IF FOUND AND ep.draft_sha256 IS NOT NULL AND v_sha IS NOT NULL AND ep.draft_sha256 <> v_sha THEN
         PERFORM ticket_board.close_composer_hold(ep.id, 'draft_changed', q.ticket_id);
     END IF;
     INSERT INTO ticket_board.composer_hold_episodes AS e
@@ -15629,7 +15631,10 @@ BEGIN
                                 ELSE e.notification_ids || q.id END,
         ticket_ids = CASE WHEN q.ticket_id = ANY(e.ticket_ids) THEN e.ticket_ids
                           ELSE e.ticket_ids || q.ticket_id END,
-        target = coalesce(EXCLUDED.target, e.target)
+        target = coalesce(EXCLUDED.target, e.target),
+        draft_sha256 = coalesce(e.draft_sha256, EXCLUDED.draft_sha256),
+        draft_length = CASE WHEN e.draft_sha256 IS NULL THEN EXCLUDED.draft_length ELSE e.draft_length END,
+        draft_excerpt = CASE WHEN e.draft_sha256 IS NULL THEN EXCLUDED.draft_excerpt ELSE e.draft_excerpt END
     RETURNING * INTO ep;
     IF ep.alerted_at IS NOT NULL OR now_at - ep.held_since < p_alert_after THEN
         RETURN;

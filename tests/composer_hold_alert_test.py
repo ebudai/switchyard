@@ -344,6 +344,86 @@ def scenario(root: Path) -> dict:
             composer[targets["app"]] = ""
             one_pass()
 
+            def draft_of(role: str):
+                try:
+                    return json.loads(sql("SELECT coalesce(json_agg(json_build_array(draft_length, draft_excerpt) "
+                                          "ORDER BY id), '[]')::text FROM ticket_board.composer_hold_episodes "
+                                          f"WHERE target_role = '{role}' AND cleared_at IS NULL;"))
+                except AssertionError:
+                    return None
+
+            def done(ticket: str) -> None:
+                fixture.post_json(base, f"/api/tickets/{ticket}/actions/force_move",
+                                  {"state": "done", "assignee": "unassigned"}, caller="director")
+                one_pass()
+
+            # 8. SYRD-946: someone typing is never reported, whatever the edit: one character replaced every pass,
+            #    the length the same, for longer than the window.
+            done("PGU-907")
+            before = len(episodes("app") or [])
+            composer[targets["app"]] = "abcdefghij"
+            route("PGU-908", "app")
+            one_pass()
+            for n in range(4):
+                backdate("app", 2)
+                composer[targets["app"]] = "abcdefghij"[:n] + "WXYZ"[n] + "abcdefghij"[n + 1:]
+                one_pass()
+            seen["same_length"] = [(episodes("app") or [])[before:], director_heard("PGU-908")]
+            composer[targets["app"]] = ""
+            one_pass()
+
+            # 9. ... and a draft longer than the 40-character excerpt, edited only after character 40.
+            done("PGU-908")
+            before = len(episodes("app") or [])
+            composer[targets["app"]] = "x" * 41 + "a"
+            route("PGU-909", "app")
+            one_pass()
+            for n in range(4):
+                backdate("app", 2)
+                composer[targets["app"]] = "x" * 41 + "abcde"[: n + 2]
+                one_pass()
+            seen["past_excerpt"] = [(episodes("app") or [])[before:], director_heard("PGU-909")]
+            composer[targets["app"]] = ""
+            one_pass()
+
+            # 10. A read that fails is no evidence: a draft that never changes, its reads failing every other pass,
+            #     is one stall, told once after the window.
+            done("PGU-906")
+            before = len(episodes("ops") or [])
+            composer[targets["ops"]] = "stuck draft"
+            route("PGU-910", "ops")
+            one_pass()
+            for n in range(4):
+                backdate("ops", 2)
+                (unreadable.add if n % 2 == 0 else unreadable.discard)(targets["ops"])
+                one_pass()
+            unreadable.discard(targets["ops"])
+            one_pass()
+            seen["flaky_reads"] = [(episodes("ops") or [])[before:], director_heard("PGU-910"), draft_of("ops")]
+            composer[targets["ops"]] = ""
+            one_pass()
+
+            # 11. At the upgrade: an episode already told of, with no draft (SYRD-570's), meets its first draft: it
+            #     takes it, stays open and told, and the Director hears no "its draft changed".
+            done("PGU-909")
+            before = len(episodes("app") or [])
+            unreadable.add(targets["app"])
+            composer[targets["app"]] = "an old draft"
+            route("PGU-911", "app")
+            one_pass()
+            backdate("app", 6)
+            one_pass()
+            unreadable.discard(targets["app"])
+            one_pass()
+            one_pass()
+            seen["adopted"] = [(episodes("app") or [])[before:], director_heard("PGU-911"), draft_of("app")]
+            # The draft it took is the one it now holds to: a different one is a new stall.
+            composer[targets["app"]] = "an old draft, edited"
+            one_pass()
+            seen["adopted_then_changed"] = (episodes("app") or [])[before:]
+            composer[targets["app"]] = ""
+            one_pass()
+
             new = ("note_composer_hold(bigint, text, boolean, interval)",
                    "note_composer_hold(bigint, text, boolean, interval, text, integer, text, text)",
                    "close_composer_hold(bigint, text, text)", "composer_hold_notice_left()")
@@ -610,6 +690,31 @@ def candidate(after: dict) -> None:
           and len(rearmed[1]) == 3 and "has ended: its draft changed, so someone is at it" in rearmed[1][1]
           and '32 characters, "I am writing a long reply, still".' in rearmed[1][2] and rearmed[2] == 0 and rearmed[3] == [],
           f"it changes after the alert (said so), then sits again: a new stall, told again; never typed over: {rearmed}")
+
+    # 8-11. SYRD-946.
+    same = after["same_length"]
+    check(len(same[0]) == 5 and [e[1] for e in same[0]] == [False] * 5
+          and [e[2] for e in same[0]] == ["draft_changed"] * 4 + [""] and same[1] == [],
+          f"one character replaced every pass, the length the same, past the window: a new stall each time, never "
+          f"reported: {same}")
+    past = after["past_excerpt"]
+    check(len(past[0]) == 5 and [e[1] for e in past[0]] == [False] * 5
+          and [e[2] for e in past[0]] == ["draft_changed"] * 4 + [""] and past[1] == [],
+          f"a draft edited only past its 40-character excerpt, every pass past the window: never reported: {past}")
+    flaky = after["flaky_reads"]
+    check(len(flaky[0]) == 1 and flaky[0][0][1] is True and flaky[0][0][2] == "" and len(flaky[1]) == 1
+          and 'has not changed in that time: 11 characters, "stuck draft"' in flaky[1][0]
+          and flaky[2] == [[11, "stuck draft"]],
+          f"a fixed draft whose reads fail every other pass: one stall, its draft kept, told once after the window: "
+          f"{flaky}")
+    adopted = after["adopted"]
+    check(len(adopted[0]) == 1 and adopted[0][0][1] is True and adopted[0][0][2] == "" and len(adopted[1]) == 1
+          and "cannot be read" in adopted[1][0] and adopted[2] == [[12, "an old draft"]],
+          f"an episode told of with no draft takes the first draft read: open, told once, no 'draft changed': "
+          f"{adopted}")
+    changed = after["adopted_then_changed"]
+    check([e[2] for e in changed] == ["draft_changed", ""],
+          f"and holds to it: a different draft then is a new stall: {changed}")
 
 
 if __name__ == "__main__":

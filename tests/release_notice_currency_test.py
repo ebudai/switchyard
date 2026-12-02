@@ -171,6 +171,124 @@ def test_root_skips_a_release_the_deployed_one_contains() -> None:
           and argvs[1][0] == "git", f"as root, the ancestry is read as the checkout's owner, never as root: {argvs}")
 
 
+def history(repo: Path, n: int = 3) -> list[str]:
+    """A real checkout with `n` commits in a line, oldest first."""
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    heads = []
+    for k in range(n):
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", f"c{k}"], check=True)
+        heads.append(subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
+    return heads
+
+
+def test_an_older_checkout_installed_after_a_newer_one_was_announced() -> None:
+    """SYRD-943: sapi runs R; A (newer) was announced and is held; then M, R < M < A, is installed. M is not news."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp_name:
+        repo = Path(tmp_name)
+        r, m, a = history(repo)
+
+        def install(new: str, boards: dict[str, list[str]]) -> tuple[list[str], str]:
+            told: list[str] = []
+            line = rn.run(new=new, repo=repo, user="", tenants=lambda: ([SimpleNamespace(project=p, database=p)
+                                                                         for p in boards], []),
+                          registered=lambda p: True, current_release=lambda p: r,
+                          tell_board=lambda db, n, c, text: told.append(db) or "told",
+                          subjects_for=lambda x, y: [], commits_for=lambda x, y: [], reports_on=lambda db: [],
+                          announced_on=lambda db: boards[db])
+            return told, line
+
+        told, line = install(m, {"sapi": [a, r], "otto": []})
+        check(told == ["otto"] and f"sapi (told of {a[:12]}, which already contains it)" in line,
+              f"M installed after A was announced: sapi is not told of M, a board told of nothing is: {told} {line}")
+        told, line = install(a, {"sapi": [m]})
+        check(told == ["sapi"], f"installs in commit order behave as now: A after M is told: {told} {line}")
+        told, line = install(m, {"sapi": [m, a]})
+        check(told == [] and f"told of {a[:12]}" in line and f"told of {m[:12]}" not in line,
+              f"the release itself among those announced is not the reason; the one containing it is: {line}")
+        told, line = install(m, {"sapi": ["e" * 40]})
+        check(told == ["sapi"], f"an announced release the checkout cannot place tells as before: {told} {line}")
+    argvs = []
+
+    def runner(argv, **_kwargs):
+        argvs.append(argv)
+        return SimpleNamespace(returncode=0, stdout=f"{'a' * 40}\nnot a commit\n{'b' * 40}\n", stderr="")
+    got = rn.announced("sapi_ticket_board", runner=runner)
+    check(got == ["a" * 40, "b" * 40] and argvs[0][:4] == ["runuser", "-u", "postgres", "--"]
+          and argvs[0][-2:] == ["-c", rn.ANNOUNCED_SQL] and "dbname=sapi_ticket_board" in argvs[0][-3]
+          and "ORDER BY noticed_at DESC" in rn.ANNOUNCED_SQL,
+          f"the board's announced releases, newest first, read as the database superuser: {got} {argvs}")
+    check(rn.announced("x", runner=lambda *a, **k: SimpleNamespace(returncode=2, stdout=f"{'a' * 40}\n", stderr="no"))
+          == [], "a board that cannot say names none")
+
+    def broken(*_a, **_k):
+        raise OSError("no psql")
+    check(rn.announced("x", runner=broken) == [], "nor one psql cannot reach")
+
+
+def test_an_older_checkout_on_a_real_board() -> None:
+    """The same order on a real board and the listener's real pass: A's held notice is delivered; with the history
+    unreadable, M is told and the board's order rule drops A, as before (the fallback)."""
+    import user_review_serial_release_test as urs
+    from tmux_bus_isolation import isolate_tmux_bus
+
+    isolate_tmux_bus()
+    import ticket_board_write_api_test as fixture
+    from temporary_cluster import temporary_cluster
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp_name, \
+            temporary_cluster(prefix="syrd943-", shutdown="immediate") as cluster:
+        repo = Path(tmp_name)
+        r, m, a = history(repo)
+        admin = urs.build_board(fixture, cluster, ROOT, "board")
+        board = urs.Board(fixture, cluster, admin, "board", "a")
+        saved = cur.running_release
+        try:
+            board.app.apply_workflow(urs.workflow(ROOT), expected_revision=0, dry_run=False, caller_role="director")
+            fixture.seed_postgres_ticket(admin, "PGU-1", title="PGU-1", state="analysis", assignee="director",
+                                         commit_exempt=True)
+            board.one_pass()
+            cur.running_release = lambda: r
+
+            def psql(command, **kwargs):
+                start = command.index("psql")
+                return subprocess.run([part if not part.startswith("host=") else admin for part in command[start:]],
+                                      **kwargs)
+
+            def install(new: str, readable: bool = True) -> str:
+                return rn.run(new=new, repo=repo if readable else repo / "missing", user="",
+                              tenants=lambda: ([SimpleNamespace(project="pgu", database="board")], []),
+                              registered=lambda p: True, current_release=lambda p: r,
+                              tell_board=lambda db, n, c, text: rn.tell(db, n, c, text, runner=psql),
+                              subjects_for=lambda x, y: [], commits_for=lambda x, y: [], reports_on=lambda db: [],
+                              announced_on=lambda db: rn.announced(db, runner=psql))
+
+            # No pass between the installs: A is told and held, as while the Director's pane is away.
+            line = install(a)
+            check(" told 1 Director " in line, f"A, newer, is told: {line}")
+            line = install(m)
+            check(f"told of {a[:12]}, which already contains it" in line and " told 0 Directors" in line,
+                  f"M, installed after, is read against the board's own record and not told: {line}")
+            sent = [m_ for t, m_ in board.one_pass() if "is installed on this host" in m_]
+            check(len(sent) == 1 and f"Release {a} is installed" in sent[0] and f"which runs {r}." in sent[0],
+                  f"the pass delivers A once, naming what runs: {sent}")
+            # The fallback: a release the history cannot place is told, and the order rule decides as before.
+            held, unplaced = "f" * 40, "d" * 40
+            check(" told 1 Director " in install(held), "another release told, and held")
+            line = install(unplaced, readable=False)
+            check(" told 1 Director " in line, f"a release with no history to place it is told, as before: {line}")
+            board.one_pass()
+            drops = json.loads(board.sql(
+                "SELECT coalesce(json_agg(detail->>'release_premise' ORDER BY id), '[]') FROM "
+                "ticket_board.notification_trace WHERE kind = 'release_available' AND event = 'drop' "
+                "AND detail->>'release_premise' IS NOT NULL;"))
+            check(f"a later release, {unplaced[:12]}, was announced since" in drops,
+                  f"and the held one it followed is dropped by today's order rule: {drops}")
+        finally:
+            cur.running_release = saved
+            board.close()
+
+
 def test_sapis_day_on_a_real_board() -> None:
     import user_review_serial_release_test as urs
     from tmux_bus_isolation import isolate_tmux_bus
@@ -237,6 +355,7 @@ def test_sapis_day_on_a_real_board() -> None:
 def main() -> int:
     for test in (test_the_rules, test_the_listener_knows_its_own_release, test_only_release_notices_are_judged_so,
                  test_the_text_names_what_runs_now, test_root_skips_a_release_the_deployed_one_contains,
+                 test_an_older_checkout_installed_after_a_newer_one_was_announced, test_an_older_checkout_on_a_real_board,
                  test_sapis_day_on_a_real_board):
         test()
     print(f"release_notice_currency_test: {CHECKS} checks ok")

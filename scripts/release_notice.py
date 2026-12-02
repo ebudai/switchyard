@@ -11,7 +11,10 @@ which reads only files root owns):
 * its current release is the one its board unit runs, as root proves it (`board_identity.effective_unit`): never a
   tenant-configured path or URL;
 * a tenant already on the installed release is skipped, and so is one whose release already contains it, by ancestry
-  in the installing checkout (SYRD-918: an older checkout installed is not news); one whose board cannot be proved is
+  in the installing checkout (SYRD-918: an older checkout installed is not news), and one whose board was already
+  told of a release that contains it (SYRD-943: an older checkout installed after a newer one was announced would
+  otherwise supersede the newer one's held notice, and the Director would hear of the older one alone; a history
+  that cannot say tells as before, and the board's own order rule decides); one whose board cannot be proved is
   listed as not told, with the reason, and nothing about the install fails;
 * any other is told through its own board: `ticket_board.note_release_available`, the one write root makes, which only
   the database superuser may run, on the database root's provision record names (`runuser -u postgres`). The board
@@ -96,6 +99,8 @@ WantedBy=timers.target
 #: The manifest root writes into each release it installs: its commit and the checkout it came from.
 MANIFEST = ".switchyard-release.json"
 ALREADY_SQL = "SELECT EXISTS (SELECT FROM ticket_board.release_notices WHERE commit = :'commit');\n"
+#: The releases a board was told of, newest first (SYRD-943): one that contains the release installed makes it no news.
+ANNOUNCED_SQL = "SELECT commit FROM ticket_board.release_notices ORDER BY noticed_at DESC LIMIT 20;"
 
 
 def _root_only(path: Path, what: str, *, owner_uid: int, directory: bool) -> os.stat_result:
@@ -170,6 +175,20 @@ def already_told(database: str, new: str, *, runner: Callable[..., Any] = subpro
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0 and str(done.stdout).strip() == "t"
+
+
+def announced(database: str, *, runner: Callable[..., Any] = subprocess.run) -> list[str]:
+    """The releases `database`'s board recorded being told of, newest first, read as the database superuser; [] when
+    it cannot say, which tells as before (SYRD-943)."""
+    command = ["runuser", "-u", "postgres", "--", "env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
+               "PGPASSFILE=/dev/null", "PGSERVICEFILE=/dev/null", "psql", "-X", "-w", "-At", "-v", "ON_ERROR_STOP=1",
+               f"host={SOCKET_DIR} dbname={database}", "-c", ANNOUNCED_SQL]
+    try:
+        done = runner(command, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.strip() for line in str(done.stdout).splitlines() if COMMIT.fullmatch(line.strip())] \
+        if done.returncode == 0 else []
 
 
 def ensure_timer(*, unit_dir: Path | None = None, runner: Callable[..., Any] = subprocess.run) -> str:
@@ -317,7 +336,8 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
         commits_for: Callable[[str, str], list[str]] | None = None,
         reports_on: Callable[[str], list[tuple[str, str, str]]] = closed_reports,
         contained_for: Callable[[str, str], bool | None] | None = None,
-        upgrade_only: bool = False, told_before: Callable[[str, str], bool] | None = None) -> str:
+        upgrade_only: bool = False, told_before: Callable[[str, str], bool] | None = None,
+        announced_on: Callable[[str], list[str]] = announced) -> str:
     """Tell every registered tenant behind `new`; the one line ./install ends with. `upgrade_only` (the timer's run,
     SYRD-940): only a tenant `new` is a real upgrade for, its release contained in `new`, and not one already told."""
     told, skipped, not_told = [], [], []
@@ -354,6 +374,13 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
                     f"{project} (runs {current[:12]}, which {new[:12]} does not contain)" if upgrade is False
                     else f"{project} (cannot prove {new[:12]} is newer than its {current[:12]}: no history to say)")
                 continue
+        # SYRD-943: nor one its board was told of a release that contains (an older checkout installed after a newer one
+        # was announced); the same ancestry, and a history that cannot say tells as before.
+        covering = next((later for later in announced_on(database) if later != new and contained(later, new) is True),
+                        None)
+        if covering:
+            skipped.append(f"{project} (told of {covering[:12]}, which already contains it)")
+            continue
         subjects = (subjects_for or (lambda old, fresh: changes(repo, old, fresh, user=user)))(current, new)
         if closed is None:
             closed = []

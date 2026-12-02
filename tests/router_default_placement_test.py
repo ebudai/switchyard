@@ -74,6 +74,29 @@ def cli(board: Board, caller: str, *argv: str) -> tuple:
     return (ticket.get("state"), ticket.get("assignee"))
 
 
+def directorctl(board: Board, *argv: str) -> tuple:
+    """`directorctl ticket-create` itself, run as the Director runs it, against the board (SYRD-954); (state,
+    assignee) of the ticket it made, or its refusal."""
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith(rig.PANE_ENV_PREFIXES)}
+    env["TICKET_BOARD_WRITE_TOKEN"] = board.server.write_token
+    done = subprocess.run(["bash", str(ROOT / "scripts" / "directorctl"), "ticket-create", "--board-url", board.base,
+                           "--title", "from directorctl", "--body", "b", *argv],
+                          capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=120)
+    if done.returncode != 0:
+        return ("refused", (done.stdout + done.stderr)[-300:])
+    ticket = json.loads(done.stdout.strip().splitlines()[-1])
+    return (ticket.get("state"), ticket.get("assignee"))
+
+
+def intake(board: Board, decision: str) -> dict:
+    fixture.TEST_WRITE_TOKEN = board.server.write_token
+    return fixture.post_json(board.base, "/api/tickets/actions/set_report_intake",
+                             {"backlog_requests": decision, "reason": "the Director decides reports"},
+                             caller="director", expect=200)
+
+
 def queued(board: Board, ticket: str) -> list:
     return json.loads(board.sql("SELECT coalesce(json_agg(json_build_array(target_role, kind) ORDER BY id), '[]')::text "
                                 f"FROM ticket_board.ticket_notification_queue WHERE ticket_id = '{ticket}';"))
@@ -153,6 +176,29 @@ def scenario() -> dict:
         finally:
             board.close()
 
+        # SYRD-954: a report's Backlog request, on a Router board, under each intake policy; and directorctl.
+        reports = Board(cluster, "reports", example(router=True))
+        try:
+            reports.one_pass()
+            asked = {}
+            for decision in ("backlog", "triage"):
+                intake(reports, decision)
+                filed = reports.app.file_report(title=f"deferred, {decision}", body="b", origin_project="otto",
+                                                requested_stage="backlog")
+                plain_report = reports.app.file_report(title=f"no request, {decision}", body="b",
+                                                       origin_project="otto")
+                asked[decision] = {"requested": (filed["state"], filed["assignee"]),
+                                   "said": [text for who, text in comments(reports, filed["id"])
+                                            if who == "ticket_board_service"],
+                                   "not requested": (plain_report["state"], plain_report["assignee"])}
+            seen["report requests"] = asked
+            seen["directorctl"] = {"plain": directorctl(reports),
+                                   "--state analysis": directorctl(reports, "--state", "analysis"),
+                                   "--assignee main": directorctl(reports, "--assignee", "main"),
+                                   "--state backlog": directorctl(reports, "--state", "backlog")}
+        finally:
+            reports.close()
+
         gated = Board(cluster, "gated", plan_gate.with_plan_gate(example(router=True), owner="main"))
         try:
             ticket = create(gated, "director", title="no deliverable yet")
@@ -163,6 +209,7 @@ def scenario() -> dict:
 
         plain = Board(cluster, "plain", example(router=False))
         try:
+            seen["directorctl, no router"] = directorctl(plain)
             made = {"default": create(plain, "director"), "main": create(plain, "main"),
                     "report": plain.app.file_report(title="r", body="b", origin_project="otto")}
             seen["no router"] = {k: (v.get("state"), v.get("assignee")) if "id" in v else v for k, v in made.items()}
@@ -198,6 +245,22 @@ def main() -> int:
                                 "assignee director": ("analysis", "director")},
           f"--draft (the draft stage's owner, as before), --state backlog, --state analysis, --assignee main (a direct route), --assignee director: "
           f"{got['deviations']}")
+    honoured, kept = got["report requests"]["backlog"], got["report requests"]["triage"]
+    check(honoured["requested"] == ("backlog", "unassigned") and honoured["not requested"] == (impl, "router")
+          and len(honoured["said"]) == 1 and "honours that request" in honoured["said"][0],
+          f"a report asking for Backlog, where the intake policy honours it: in backlog, unassigned, never the "
+          f"Router's (a report asking nothing still is): {honoured}")
+    check(kept["requested"] == (impl, "router") and kept["not requested"] == (impl, "router")
+          and len(kept["said"]) == 1 and "requested Backlog" in kept["said"][0]
+          and "keeps reports in Triage" in kept["said"][0],
+          f"where the policy keeps reports in triage: a Backlog request gets the default like any report, and the "
+          f"request is still written on it: {kept}")
+    check(got["directorctl"] == {"plain": (impl, "router"), "--state analysis": ("analysis", "unassigned"),
+                                 "--assignee main": (impl, "main"), "--state backlog": ("backlog", "unassigned")}
+          and got["directorctl, no router"] == ("analysis", "unassigned"),
+          f"directorctl ticket-create places as create-ticket does: naming no state, the Router's; --state analysis "
+          f"triage; --assignee main a direct route; --state backlog backlog; with no Router, triage: "
+          f"{got['directorctl']} {got['directorctl, no router']}")
     check("ok" in got["override while held"] and got["after override"] == [impl, "app"],
           f"the Director reassigns a ticket the Router holds: {got['override while held']} {got['after override']}")
     check("ok" in got["router pick"] and "ok" in got["override after pick"] and got["after correction"] == [impl, "ops"],

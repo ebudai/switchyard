@@ -773,7 +773,7 @@ cmd_ticket_create() {
     local title=""
     local body=""
     local assignee="unassigned"
-    local state="analysis"
+    local state=""  # SYRD-954: none unless asked, so the board places it, as create-ticket does (SYRD-941)
     local screenshot=""
     local blocked_by=""
     local blocked_reason=""
@@ -856,7 +856,8 @@ options:
   --title <title>          Required ticket title
   --body <body>            Required ticket body
   --assignee <role>        Ticket assignee (default: unassigned)
-  --state <state>          Initial state (default: analysis)
+  --state <state>          Initial state (default: none; the board places it: with the Router where one runs,
+                           else in analysis)
   --screenshot <path>      Optional attached screenshot path
   --blocked-by <ids>       Comma/space-separated blocker ticket IDs
   --blocked-reason <text>  Reason the ticket is blocked
@@ -934,7 +935,7 @@ ticket = TicketBoardWriteClient(board_url, "director").create_ticket(
     body=body,
     screenshot=screenshot,
     assignee=assignee,
-    state=state,
+    state=state or None,  # SYRD-954: only a state the Director chose
     blocked_by=blocked_by,
     blocked_reason=blocked_reason,
     implementation=implementation,

@@ -229,6 +229,49 @@ def test_a_same_account_role_is_reached_directly_and_not_locked() -> None:
         assert [call for call in tenant.calls if "set-option" in call] == [], tenant.calls
 
 
+def _as_caller(name: str):
+    """This process, as the account `name` (current_user_name), for the attach's own decision."""
+    import contextlib
+    from unittest import mock
+
+    from scripts import presentation_display_session, team_launcher as launcher
+
+    stack = contextlib.ExitStack()
+    for module in {id(launcher): launcher, id(presentation_controller.team_launcher): presentation_controller.team_launcher,
+                   id(presentation_display_session.team_launcher): presentation_display_session.team_launcher}.values():
+        stack.enter_context(mock.patch.object(module, "current_user_name", lambda name=name: name))
+    return stack
+
+
+def test_a_shared_account_tenant_is_attached_as_its_owner_from_another_account() -> None:
+    """SYRD-964 (rlg, 2026-12-02): every role of a shared-account tenant runs as its owner. Attached by root (under
+    switchyard's sudo) or by another user, the attach reached tmux as that caller -- an empty server, "no sessions"
+    -- though the status read had gone to the owner. It reaches the session as the owner now, through the same
+    grant-shaped argv, and locks it first; the owner attaching its own tenant keeps the plain path, unlocked."""
+    with tempfile.TemporaryDirectory(prefix="attach-shared-account.") as tmp:
+        config = _config(Path(tmp), run_as_user="porter-owner")
+        for caller in ("root", "eric"):
+            tenant = _Tenant()
+            with _as_caller(caller):
+                _result, captured, _printed = _attach(config, "app", runner=tenant)
+            argv = captured[0]
+            assert argv[:7] == ["env", "TMUX=", "/usr/bin/sudo", "-n", "-u", "porter-owner", "/usr/bin/tmux"], (caller, argv)
+            assert argv[7:9] == ["attach", "-f"] and argv[-2:] == ["-t", "=porter-app"], (caller, argv)
+            locks = [call for call in tenant.calls if "set-option" in call]
+            assert set(presentation_controller.display_lock_options()) <= {(c[-2], c[-1]) for c in locks}, (caller, locks)
+            assert all(call[:3] == ["sudo", "-u", "porter-owner"] and "=porter-app:" in call for call in locks), locks
+        tenant = _Tenant()
+        with _as_caller("porter-owner"):
+            _result, captured, _printed = _attach(config, "app", runner=tenant)
+        assert captured[0][:3] == ["env", "TMUX=", "tmux"] and "/usr/bin/sudo" not in captured[0], captured[0]
+        assert [call for call in tenant.calls if "set-option" in call] == [], tenant.calls
+        # A display slot, which runs as the owner, is unchanged whoever runs the code that renders it.
+        role = next(r for r in config.roles if r.role == "app")
+        with _as_caller("root"):
+            slot = presentation_controller.worker_attach_argv(config, role, observer=False)
+        assert slot[:3] == ["env", "TMUX=", "tmux"], slot
+
+
 def test_a_second_watcher_does_not_resize_what_the_first_one_shows() -> None:
     """A display slot already showing the role must keep its geometry (SYRD-27)."""
     with tempfile.TemporaryDirectory(prefix="attach-observer.") as tmp:

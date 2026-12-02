@@ -176,18 +176,23 @@ def worker_attach_argv(
     role: team_launcher.RoleConfig,
     *,
     observer: bool,
+    caller: str | None = None,
 ) -> list[str]:
     """The one argv that attaches a terminal to a role's live worker session.
 
     Display slots and `switchyard attach` share it deliberately. It is the only
     place that decides whether reaching a worker crosses a Unix account, and a
-    second copy of that decision is a second thing to get wrong.
+    second copy of that decision is a second thing to get wrong. `caller` is the
+    account running the attach: a display slot runs as the project owner (the
+    default); `switchyard attach` names whoever ran it -- root under sudo, or the
+    User's own account -- so a shared-account tenant is reached as its owner
+    rather than in the caller's empty tmux (SYRD-964).
 
     `TMUX=` is cleared because the caller may itself be inside tmux, and tmux
     refuses to nest without it.
     """
     argv = ["env", "TMUX="]
-    if _proxy_crosses_account(config, role):
+    if _attach_crosses_account(config, role, caller):
         # Historical migrated tenants keep one tmux server per role.  The
         # project owner crosses that boundary through the preinstalled
         # role-control grant, which permits only tmux as the configured role
@@ -209,12 +214,20 @@ def worker_attach_argv(
     return argv
 
 
+def _attach_crosses_account(
+    config: team_launcher.ProjectConfig, role: team_launcher.RoleConfig, caller: str | None = None
+) -> bool:
+    """Whether the account attaching (`caller`, else the project owner) is not the one the worker runs as."""
+    worker_account = team_launcher.role_run_as_user(config, role)
+    owner_account = (config.run_as_user or team_launcher.current_user_name()).strip()
+    return bool(worker_account and worker_account != (caller or owner_account).strip())
+
+
 def _proxy_crosses_account(
     config: team_launcher.ProjectConfig, role: team_launcher.RoleConfig
 ) -> bool:
-    worker_account = team_launcher.role_run_as_user(config, role)
-    owner_account = (config.run_as_user or team_launcher.current_user_name()).strip()
-    return bool(worker_account and worker_account != owner_account)
+    """A display slot's crossing: it runs as the project owner."""
+    return _attach_crosses_account(config, role)
 
 
 def _proxy_command(

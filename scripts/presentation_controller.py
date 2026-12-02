@@ -27,6 +27,7 @@ from scripts.presentation_display_session import (
     _configure_recovery_hook,
     _proxy_client_flags,
     _proxy_command,
+    _attach_crosses_account,
     _proxy_crosses_account,
     _recovery_hook_index,
     _recovery_instruction,
@@ -1190,7 +1191,8 @@ def attach_role_command(
             f"nothing to attach to.{resume} Use "
             f"`switchyard present {config.project} recover {role.role}` to start it."
         )
-    if _proxy_crosses_account(config, role):
+    caller = team_launcher.current_user_name()  # SYRD-964: root under sudo, the User, or the owner itself
+    if _attach_crosses_account(config, role, caller):
         # This caller is not the account the worker runs as. Attaching hands
         # them that session's key tables, so without this they could press
         # prefix-c for a shell as the worker's account -- the privileged parent
@@ -1208,7 +1210,7 @@ def attach_role_command(
     # worker so the pane fills it; alongside a display slot it must not resize
     # what that slot shows (SYRD-27).
     observer = _worker_has_independent_client(role, presentation_ttys=set(), runner=owner_runner)
-    argv = worker_attach_argv(config, role, observer=observer)
+    argv = worker_attach_argv(config, role, observer=observer, caller=caller)
     attach = attacher or (lambda command: subprocess.run(command).returncode)
     print_func(f"switchyard: attaching to {config.project} role {role.role}; detach with Ctrl-b d")
     status_code = attach(argv)

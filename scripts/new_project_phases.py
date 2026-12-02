@@ -1158,7 +1158,7 @@ def _launch_new_project_panes(
             print_func=print_func,
         )
     # The new board, once it answers: opened in the desktop the window went to, or its address said (SYRD-680).
-    launcher.present_project_board(resolved_slug, config=config, print_func=print_func,
+    launcher.present_project_board(resolved_slug, config=config, print_func=print_func, new_project=True,
                                    **({"desktop": False} if launch_deferred else {}))
     if resolved_layout_mode == launcher.LAYOUT_MODE_VIEWER:
         if include_designer:

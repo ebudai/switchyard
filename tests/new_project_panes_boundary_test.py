@@ -391,7 +391,8 @@ def test_a_deferred_launch_opens_nothing() -> None:
         check(got == 0, f"a deferred launch still finishes with 0: {got!r}")
         check(world.names() == ["begin", "staging", "time", "time_ns", "resolve", "warnings", "present", "finish"],
               f"no launch, no layout, no announcement, no records -- and the launcher's file never read: {world.names()}")
-        check(world.log[-2][1:] == ("s374", {"config": world.log[1][1], "print_func": said.append, "desktop": False}),
+        check(world.log[-2][1:] == ("s374", {"config": world.log[1][1], "print_func": said.append, "new_project": True,
+                                             "desktop": False}),
               f"SYRD-680: no window opened, so the new board's address is said rather than a tab opened: {world.log[-2]}")
 
 

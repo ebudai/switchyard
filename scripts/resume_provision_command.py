@@ -221,7 +221,7 @@ def _finish_provision_after_packet(
     )
     if start_roles:
         # The first launch of an interrupted `switchyard new`: its board's tab, once (SYRD-680).
-        launcher.present_project_board(slug, config=config, print_func=print_func)
+        launcher.present_project_board(slug, config=config, print_func=print_func, new_project=True)  # SYRD-942
     return 0
 
 

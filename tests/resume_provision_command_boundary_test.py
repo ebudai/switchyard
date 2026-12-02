@@ -364,8 +364,10 @@ def test_desktop_access_then_the_launch_then_readiness() -> None:
               f"the roles counted are the configured ones: {fx.said[-1]}")
         present = fx.log[10]
         check(present[1] == SLUG and present[2]["config"].name == "configured config"
-              and present[2]["print_func"] == fx.said.append and len(present[2]) == 2,
-              f"SYRD-680: once ready, the board's tab, for the configuration launched: {present}")
+              and present[2]["print_func"] == fx.said.append and present[2].get("new_project") is True
+              and len(present[2]) == 3,
+              f"SYRD-680: once ready, the board's tab, for the configuration launched, as a new project's "
+              f"(SYRD-942): {present}")
 
         fx.log.clear(); fx.said.clear()
         # Reached through a symlinked directory, as an installed layout can be:

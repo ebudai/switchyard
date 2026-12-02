@@ -745,14 +745,21 @@ cannot be what a cross-account tab executes.
 
 ## The board's tab
 
-A launch opens the project's board in the operator's browser once the board
-answers. That happens after `switchyard new`, after the first launch that an
-interrupted `new` completes through `resume-provision`, and after each later
-`switchyard <slug>`, `switchyard start <slug>` or `team-launcher <slug> start`
-(SYRD-680). Nothing else opens one. That includes upgrades, cutovers, recoveries,
-the listener's demand starts and a board service restart: they run the same
-launch internals, which never open a tab. One command opens at most one tab per
-project.
+A new project's board opens in the operator's browser once the board answers.
+That happens after `switchyard new`, and after the launch that completes an
+interrupted `new` through `resume-provision` (SYRD-680, SYRD-942).
+
+Every later launch opens nothing. That means `switchyard <slug>`, `switchyard
+start <slug>`, `team-launcher <slug> start`, and the same start through the
+control bridge. Each still waits for the board, then prints its address on one
+line, `switchyard: <slug>'s board: http://127.0.0.1:<port>/`, and says so if the
+board did not answer in time. The board is one click away on that line. No flag
+opens a tab otherwise.
+
+Upgrades, cutovers, recoveries, the listener's demand starts and a board service
+restart neither open a tab nor print the address: they run the same launch
+internals, which never present the board. One command presents a project's board
+at most once.
 
 - **The address** is the loopback port named in root's own unit,
   `/etc/systemd/system/<slug>-ticket-board.service`. A board with no root unit
@@ -760,7 +767,8 @@ project.
   the URL is rebuilt from scheme, host and port, so no path, query or credential
   rides along.
 - **Readiness** means `/api/build` answers, within 30 seconds. A board that never
-  answers is reported with its address, and the launch still succeeds.
+  answers is reported with its address, and the launch still succeeds. That holds
+  for a later launch's printed line too.
 - **The desktop** is the one the presentation window goes to, reached the same
   way and run as the same account, never as root. Over the control bridge, the
   caller's own process opens the tab, because the owner account has no screen.
@@ -768,7 +776,9 @@ project.
   or no `xdg-open`): the address is printed instead.
 
 `team-launcher <slug> start --dry-run` puts the address and the intended action
-in its plan, under `board_tab`, and opens nothing.
+in its plan, under `board_tab`, and opens nothing. A later launch's action is
+"print the address (not a new project)"; a new project's is "open (new
+project)".
 
 ## Attaching to a role
 

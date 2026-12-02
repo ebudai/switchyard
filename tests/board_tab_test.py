@@ -90,11 +90,12 @@ def desktop(prefix=("env", "WAYLAND_DISPLAY=wayland-0"), refusal: str = "", me: 
 
 
 def present(cfg=None, *, browser=None, ready=lambda _url: True, euid=1000, which=lambda *_a, **_k: "/usr/bin/xdg-open",
-            **kwargs):
+            new_project=True, **kwargs):
+    """The tab as a new project's launch presents it (SYRD-942: only a new project's opens), unless told otherwise."""
     said: list[str] = []
     answer = board_tab.present_project_board(
         "p680", config=cfg, address=lambda _p: (PORT, "P680"), ready=ready, popen=browser or Browser(),
-        which=which, geteuid=lambda: euid, print_func=said.append, **kwargs)
+        which=which, geteuid=lambda: euid, print_func=said.append, new_project=new_project, **kwargs)
     return answer, said
 
 
@@ -278,14 +279,53 @@ def test_a_dry_run_reports_and_changes_nothing() -> None:
         asked: list[str] = []
         answer, said = present(config(), browser=browser, dry_run=True, ready=lambda url: asked.append(url) or True)
         check(answer == "dry-run" and browser.calls == [] and asked == []
-              and said == [f"switchyard: dry run: p680's board {URL}: would open one tab in desktop-owner's browser "
-                           "with xdg-open once the board answers, within 30 s; nothing was opened"],
+              and said == [f"switchyard: dry run: p680's board {URL}: would open (new project): one tab in "
+                           "desktop-owner's browser with xdg-open once the board answers, within 30 s; nothing was "
+                           "opened"],
               f"the dry run names the address and the action, asks nothing and opens nothing: {said}")
         answer, _said = present(config(), browser=browser)
         check(answer == "opened" and len(browser.calls) == 1, "and does not use up the real launch's one tab")
-        plan = board_tab.board_tab_plan("p680", config=config(desktop=False), address=lambda _p: (PORT, "P680"))
+        plan = board_tab.board_tab_plan("p680", config=config(desktop=False), address=lambda _p: (PORT, "P680"),
+                                        new_project=True)
         check(plan == {"url": URL, "action": "print the address: the project has no desktop access"},
-              f"a headless dry run says it would print: {plan}")
+              f"a headless new project's dry run says it would print: {plan}")
+        plan = board_tab.board_tab_plan("p680", config=config(), address=lambda _p: (PORT, "P680"))
+        check(plan == {"url": URL, "action": "print the address (not a new project), once the board answers or "
+                                             "within 30 s"},
+              f"SYRD-942: a later launch's dry run, desktop or not, says it would print the address: {plan}")
+        board_tab._PRESENTED.clear()  # another command
+        answer, said = present(config(), browser=browser, dry_run=True, new_project=False)
+        check(answer == "dry-run" and len(browser.calls) == 1 and said == [
+              f"switchyard: dry run: p680's board {URL}: would print the address (not a new project), once the board "
+              "answers or within 30 s; nothing was opened"], f"and its dry run says so: {said}")
+
+
+def test_a_later_launch_prints_the_address_and_opens_nothing() -> None:
+    """SYRD-942, the User: "when a project is launched, it only opens the board in the browser if its a new project"."""
+    for answered in (True, False):
+        with desktop() as asked:
+            browser = Browser()
+            waited: list[str] = []
+            answer, said = present(config(), browser=browser, new_project=False,
+                                   ready=lambda url, a=answered: waited.append(url) or a)
+            line = f"switchyard: p680's board: {URL}" + ("" if answered else
+                   " (it did not answer within 30 s; `switchyard status p680` shows when it is up)")
+            check(answer == "printed" and browser.calls == [] and asked == [] and said == [line],
+                  f"answered={answered}: a desktop project's later launch opens nothing, reaches for no desktop, and "
+                  f"prints the address on one line: {said} {browser.calls} {asked}")
+            check(waited == [URL], f"answered={answered}: after the board's readiness wait, as before: {waited}")
+            again, said = present(config(), browser=browser, new_project=False)
+            check(again == "skipped" and said == [], f"once per command, as before: {said}")
+    with desktop():
+        browser = Browser()
+        answer, said = present(None, browser=browser, gui_user="eric", desktop=True, new_project=False)
+        check(answer == "printed" and browser.calls == [] and said == [f"switchyard: p680's board: {URL}"],
+              f"the bridge's caller on a later start, too: {said}")
+        said = []
+        board_tab._PRESENTED.clear()
+        answer = board_tab.present_project_board("p680", config=config(), address=lambda _p: (PORT, "P680"),
+                                                 ready=lambda _u: True, popen=browser, print_func=said.append)
+        check(answer == "printed" and browser.calls == [], f"and a caller naming nothing is a later launch: {said}")
 
 
 def test_the_real_path_end_to_end_with_a_stand_in_xdg_open() -> None:
@@ -333,7 +373,7 @@ def test_the_real_path_end_to_end_with_a_stand_in_xdg_open() -> None:
                 for _ in range(2):
                     answer = board_tab.present_project_board(
                         "p680", config=cfg, address=lambda _p: (port, "P680"),
-                        which=lambda *_a, **_k: str(opener), print_func=said.append)
+                        which=lambda *_a, **_k: str(opener), print_func=said.append, new_project=True)
                 deadline = __import__("time").monotonic() + 10
                 while not record.exists() and __import__("time").monotonic() < deadline:
                     __import__("time").sleep(0.05)
@@ -389,7 +429,8 @@ def test_switchyard_slug_presents_after_a_successful_launch_only() -> None:
                 code = switchyard_dispatch.switchyard_main(argv)
                 check(code == launched, f"{argv}: the launch's own answer is returned: {code}")
             check(len(calls) == 2 * expected and all(c == ("p680", {"config": cfg}) for c in calls),
-                  f"launch {launched}: `switchyard p680` and `switchyard start p680` each present {expected}: {calls}")
+                  f"launch {launched}: `switchyard p680` and `switchyard start p680` each present {expected}, as a "
+                  f"later launch (no new_project, so the address is printed): {calls}")
 
 
 def test_switchyard_new_presents_the_new_board_once() -> None:
@@ -417,7 +458,8 @@ def test_switchyard_new_presents_the_new_board_once() -> None:
                 stages=SimpleNamespace(begin=lambda _n: None, finish=lambda: None), config_path=Path("/x/p680.json"),
                 report_summary="", config=config(), first_run_auth_report=None, launch_deferred=deferred,
                 launch_runner=lambda *a, **k: None)
-            expected = {"config": config(), "print_func": said.append} | ({"desktop": False} if deferred else {})
+            expected = ({"config": config(), "print_func": said.append, "new_project": True}
+                        | ({"desktop": False} if deferred else {}))
             check(code == 0 and len(calls) == 1 and calls[0][0] == "p680" and calls[0][1] == expected,
                   f"deferred={deferred}: the new board is presented once"
                   + (", by address, since no window opened" if deferred else "") + f": {calls}")
@@ -446,7 +488,7 @@ def test_the_bridge_caller_presents_after_its_window_for_a_start_only() -> None:
             except SystemExit:
                 pass
             check(len(calls) == expected and all(c[0] == "p680" and c[1]["gui_user"] == "eric" and c[1]["desktop"]
-                                                 is access for c in calls),
+                                                 is access and "new_project" not in c[1] for c in calls),
                   f"{operation} with window {window}: the caller presents {expected}, with a tab only where the tenant "
                   f"has desktop access ({access}): {calls}")
 
@@ -464,8 +506,8 @@ def test_team_launcher_start_presents_and_its_dry_run_plans() -> None:
                 code = launcher_dispatch.main(argv)
             except SystemExit as exc:  # a parser or resolver this argv does not satisfy
                 raise AssertionError(f"team-launcher {argv} did not reach the launch: {exc}") from None
-            check(code == 0 and len(calls) == expected,
-                  f"dry_run={dry_run}: an explicit start presents {expected}: {calls}")
+            check(code == 0 and len(calls) == expected and all("new_project" not in c[1] for c in calls),
+                  f"dry_run={dry_run}: an explicit start presents {expected}, as a later launch: {calls}")
 
 
 def test_only_explicit_commands_present_the_board() -> None:
@@ -489,7 +531,7 @@ def test_only_explicit_commands_present_the_board() -> None:
 def test_the_dry_run_plan_names_the_tab() -> None:
     from scripts import launch_phases
 
-    cfg = SimpleNamespace(project="p680", board_url="", desktop_access={"mode": "headless"}, roles=[],
+    cfg = SimpleNamespace(project="p680", board_url="", desktop_access={"mode": "wayland"}, roles=[],
                           run_as_user="p680-agent", repository=None)
     out = io.StringIO()
     with mock.patch.object(board_tab, "board_url", lambda *_a, **_k: (URL, "")), redirect_stdout(out), ExitStack() as s:
@@ -499,8 +541,9 @@ def test_the_dry_run_plan_names_the_tab() -> None:
                             "visible_roles_for_viewer": lambda _c: []}.items():
             s.enter_context(mock.patch.object(team_launcher, name, value))
         planned = plan_of(launch_phases, cfg)
-    check(planned.get("board_tab") == {"url": URL, "action": "print the address: the project has no desktop access"},
-          f"`team-launcher <p> start --dry-run` says what it would do with the tab: {planned}")
+    check(planned.get("board_tab") == {"url": URL, "action": "print the address (not a new project), once the board "
+                                                             "answers or within 30 s"},
+          f"`team-launcher <p> start --dry-run` on a desktop project says it would print the address: {planned}")
 
 
 def plan_of(launch_phases, cfg) -> dict:

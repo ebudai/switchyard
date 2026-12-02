@@ -1,7 +1,12 @@
-"""Opening a project's board in a browser tab once an explicit launch has brought it up (SYRD-680).
+"""Opening a new project's board in a browser tab, and saying any other launch's board address (SYRD-680, SYRD-942).
 
 An operator who ran `switchyard new` or `switchyard <slug>` used to have to ask for the board's address. Now
-the command that owns the screen opens it, once, after the board answers:
+the command that owns the screen opens it, once, after the board answers -- **for a new project only**. The User
+(2026-11-29): "when a project is launched, it only opens the board in the browser if its a new project." So
+`switchyard new`, and the launch that completes an interrupted one (`resume-provision`), open the tab
+(`new_project=True`); every later launch -- `switchyard <slug>`, `switchyard start <slug>`, `team-launcher <slug>
+start`, and the bridged one -- waits for the board as before and prints its address on one line, saying whether it
+answered, one click away. No flag opens it otherwise.
 
 - **Which address.** `board_url` takes the port root's own unit names
   (`board_identity.unit_board_address`), because the tenant can rewrite its configuration and this opens a page
@@ -92,16 +97,19 @@ def wait_for_board(url: str, *, timeout: float = BOARD_READY_TIMEOUT_SECONDS,
 
 
 def board_tab_plan(project: str, *, config: Any = None, gui_user: str = "", desktop: bool | None = None,
-                   address: Callable[[str], tuple[int, str]] | None = None) -> dict[str, Any]:
+                   address: Callable[[str], tuple[int, str]] | None = None, new_project: bool = False) -> dict[str, Any]:
     """What `present_project_board` would do, changing nothing: for a dry run."""
     url, problem = board_url(project, config=config, address=address)
     if not url:
         return {"url": None, "action": f"none: the board's address is not known ({problem})"}
+    if not new_project:
+        return {"url": url, "action": "print the address (not a new project), once the board answers or within "
+                                      f"{BOARD_READY_TIMEOUT_SECONDS:.0f} s"}
     if not (_desktop(config) if desktop is None else desktop):
         return {"url": url, "action": "print the address: the project has no desktop access"}
     user = gui_user or _gui_user(config)
-    return {"url": url, "action": f"open one tab in {user or 'the desktop'}'s browser with xdg-open once the board "
-                                  f"answers, within {BOARD_READY_TIMEOUT_SECONDS:.0f} s"}
+    return {"url": url, "action": f"open (new project): one tab in {user or 'the desktop'}'s browser with xdg-open "
+                                  f"once the board answers, within {BOARD_READY_TIMEOUT_SECONDS:.0f} s"}
 
 
 def present_project_board(
@@ -112,13 +120,15 @@ def present_project_board(
     desktop: bool | None = None,
     dry_run: bool = False,
     address: Callable[[str], tuple[int, str]] | None = None,
+    new_project: bool = False,
     ready: Callable[[str], bool] = wait_for_board,
     popen: Callable[..., Any] = subprocess.Popen,
     which: Callable[..., str | None] = shutil.which,
     geteuid: Callable[[], int] = os.geteuid,
     print_func: Callable[[str], None] = print,
 ) -> str:
-    """Open the project's board once, in the desktop session that owns its presentation, or print its address.
+    """Open a new project's board once, in the desktop session that owns its presentation, or print its address;
+    for any other launch (`new_project` false), print its address once the board answers or the wait ends (SYRD-942).
 
     Never raises for a board or desktop problem and never fails the launch: what happened is said, and the
     answer -- "opened", "printed", "skipped" or "dry-run" -- is returned for the caller's tests.
@@ -130,7 +140,8 @@ def present_project_board(
     if project in _PRESENTED:
         return "skipped"
     if dry_run:
-        plan = board_tab_plan(project, config=config, gui_user=gui_user, desktop=desktop, address=address)
+        plan = board_tab_plan(project, config=config, gui_user=gui_user, desktop=desktop, address=address,
+                              new_project=new_project)
         print_func(f"switchyard: dry run: {project}'s board {plan['url'] or ''}: would {plan['action']}; "
                    "nothing was opened")
         return "dry-run"
@@ -138,6 +149,12 @@ def present_project_board(
     url, problem = board_url(project, config=config, address=address)
     if not url:
         print_func(f"switchyard: {project}'s board address is not known, so no tab was opened: {problem}")
+        return "printed"
+    if not new_project:  # SYRD-942: a later launch says where the board is, and opens nothing
+        answered = ready(url)
+        print_func(f"switchyard: {project}'s board: {url}" + ("" if answered else
+                   f" (it did not answer within {BOARD_READY_TIMEOUT_SECONDS:.0f} s; `switchyard status {project}` "
+                   "shows when it is up)"))
         return "printed"
     if not (_desktop(config) if desktop is None else desktop):
         print_func(f"switchyard: {project}'s board: {url}")

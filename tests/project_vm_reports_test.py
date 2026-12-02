@@ -532,7 +532,8 @@ def test_the_guests_setup_ends_at_its_deadline_and_its_stderr_is_drained() -> No
                         sup.tend_setup(time.time())
                     took, said = time.time() - begun, sup.record.get("lanes_setup", {})
                     if name == "hang":
-                        check(sup.setup is None and took < deadline + 5 and not sup.guest_ready
+                        # SYRD-959: no sooner than its deadline either, which runs from the setup's start.
+                        check(sup.setup is None and deadline - 0.05 <= took < deadline + 5 and not sup.guest_ready
                               and said == {"ok": False, "error": "the guest's setup did not finish in 1 s; ended, and "
                                                                  "tried again in 30 s"},
                               f"a setup that never ends is ended at its deadline and said so: {took:.1f}s, {said}")
@@ -562,6 +563,52 @@ def test_the_guests_setup_ends_at_its_deadline_and_its_stderr_is_drained() -> No
                 finally:
                     sup.stop_forward()
                 check(sup.setup is None and gone(running), f"{name}: stopping ends the setup, its group with it")
+
+
+SLOW_SETUP = r"""
+import sys, time
+with open(sys.argv[1], "a") as out:
+    out.write("started\n")
+taken = sys.stdin.read()
+time.sleep(1.5)
+with open(sys.argv[2], "w") as out:
+    out.write(taken)
+"""
+
+
+def test_a_guest_setup_that_succeeds_within_its_deadline_makes_the_guest_ready() -> None:
+    """SYRD-959: a setup that takes several polls and exits 0, under the real SETUP_DEADLINE, polled with the wall clock
+    as the loop polls it: the guest is ready, the lanes' setup ok, no timeout said -- its deadline runs from its start."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        directory, status_dir, creds, registry = linked_vm(Path(tmp))
+        (directory / "key.pub").write_text("ssh-ed25519 AAAA probe\n")
+        starts, given = Path(tmp) / "starts", Path(tmp) / "given"
+        argv = [sys.executable, "-c", SLOW_SETUP, str(starts), str(given)]
+        with Patched(reports, CREDENTIAL_ROOT=creds), Patched(team_launcher, switchyard_registry_dir=lambda: registry), \
+                Patched(supervisor, guest_setup_argv=lambda *a: argv), \
+                Patched(lanes, guest_setup_script=lambda *a: "the guest's setup\n"):
+            sup = supervisor.Supervisor(directory, status_dir)
+            sup.tunnels[lanes.ADMIN] = {"state": {"state": "up"}, "process": None}
+            try:
+                begun = time.time()
+                sup.tend_setup(begun)
+                polls = 0
+                while sup.setup is not None and time.time() - begun < 30:
+                    time.sleep(0.25)
+                    polls += 1
+                    sup.tend_setup(time.time())
+                took, said = time.time() - begun, sup.record.get("lanes_setup", {})
+                check(supervisor.SETUP_DEADLINE == 300.0 and sup.setup is None and sup.guest_ready is True
+                      and said.get("ok") is True and set(said) == {"ok", "at"} and begun + 1.5 <= said["at"] <= begun + 30
+                      and 1.5 <= took < 30 and polls >= 4,
+                      f"a setup that takes {took:.2f}s over {polls} polls and exits 0: the guest ready, the lanes' setup "
+                      f"ok, no timeout said: {sup.guest_ready} {said}")
+                check(given.read_text() == "the guest's setup\n", "it was handed the guest's setup script on stdin")
+                sup.tend_setup(time.time() + 3600)
+                check(sup.setup is None and len(starts.read_text().splitlines()) == 1,
+                      "a ready guest's setup is not run again")
+            finally:
+                sup.stop_forward()
 
 
 class Echo:

@@ -510,7 +510,9 @@ scripts/ticket-board-install-pane-hooks install
 That command copies the standalone writer to
 `~/.local/bin/ticket-board-pane-idle-hook` and writes managed entries to:
 
-- Claude: `~/.claude/settings.json`
+- Claude: `~/.claude/settings.json`, which also gets `promptSuggestionEnabled: false` and `spinnerTipsEnabled: false`
+  (no suggested next prompt in the input box, no tips under the spinner) where the owner has not set them; an
+  explicit value is kept
 - Codex: `~/.codex/hooks.json`
 - Agy/Gemini config tree: `~/.gemini/config/hooks.json`
 

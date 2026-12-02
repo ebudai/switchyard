@@ -202,6 +202,12 @@ def _merge_tool_activity_hooks(config: dict[str, Any], cli: str, hook_bin: Path,
         _merge_hook_entries(config, event, entries)
 
 
+#: SYRD-945, the User: "claude code should default to show prompt off in its /config", "and show tips off as well".
+#: Claude Code's /config "Prompt suggestions" and its spinner tips, by the keys 2.1.332 reads (each on unless false).
+#: Set only where the owner has not: an explicit value, on or off, is theirs and kept.
+CLAUDE_QUIET_DEFAULTS = {"promptSuggestionEnabled": False, "spinnerTipsEnabled": False}
+
+
 def _install_claude_hooks(home: Path, hook_bin: Path, permission_hook: Path, guard: Path) -> Path:
     path = home / ".claude" / "settings.json"
     config = _load_json(path)
@@ -324,6 +330,8 @@ def _install_claude_hooks(home: Path, hook_bin: Path, permission_hook: Path, gua
         [_hook_entry(_shell_command([permission_hook]))],
     )
     _merge_tool_activity_hooks(config, "claude", hook_bin, state_dir, session_dir, guard)
+    for key, value in CLAUDE_QUIET_DEFAULTS.items():
+        config.setdefault(key, value)
     _write_json(path, config)
     return path
 

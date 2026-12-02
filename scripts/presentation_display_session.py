@@ -24,6 +24,11 @@ DIRECTOR_ROLE = "director"
 #: table that was never created is deliberate and sufficient -- a lookup that
 #: finds nothing is what makes the client incapable of a tmux command.
 DISPLAY_KEY_TABLE = "switchyard-display"
+# SYRD-969: a crossing `switchyard attach` reaches the worker through a session of its own, grouped with the worker's
+# (the same windows), whose root table binds only Ctrl-b, to a table that binds only d, to detach-client.
+ATTACH_KEY_TABLE = "switchyard-attach"
+ATTACH_DETACH_TABLE = "switchyard-attach-detach"
+ATTACH_DETACH_KEYS = "Ctrl-b d"
 
 
 
@@ -159,6 +164,47 @@ def display_lock_commands(session: str) -> tuple[list[str], ...]:
     )
 
 
+def locked_attach_commands(role: team_launcher.RoleConfig, session: str) -> tuple[list[str], ...]:
+    """`tmux` argv, run as the worker's account, that make `session` the place a crossing attach lands (SYRD-969).
+
+    The worker's own session keeps exactly what a display slot gave it: its options are every client's, a display
+    slot's nested client among them, so a detach key there would be a display slot's too. This session is grouped
+    with the worker's -- the same windows -- and has options of its own: no prefix, so the global prefix table and its
+    shell-opening bindings are unreachable, and a root table holding one binding, Ctrl-b, to a table holding one, d,
+    to detach-client. Nothing else is bound, so nothing else runs a command as the worker's account. The session goes
+    when its client detaches (destroy-unattached, set once it is attached: set before, tmux removes it at once).
+    """
+    target = _exact_tmux_target(f"{session}:")
+    return (
+        ["tmux", "new-session", "-d", "-t", _exact_tmux_target(role.tmux_session), "-s", session],
+        *(["tmux", "set-option", "-t", target, option, value]
+          for option, value in (("prefix", "None"), ("prefix2", "None"), ("key-table", ATTACH_KEY_TABLE))),
+        ["tmux", "bind-key", "-T", ATTACH_KEY_TABLE, "C-b", "switch-client", "-T", ATTACH_DETACH_TABLE],
+        ["tmux", "bind-key", "-T", ATTACH_DETACH_TABLE, "d", "detach-client"],
+        ["tmux", "set-hook", "-t", target, "client-attached", f"set-option -t {target} destroy-unattached on"],
+    )
+
+
+def prepare_locked_attach(
+    config: team_launcher.ProjectConfig,
+    role: team_launcher.RoleConfig,
+    *,
+    caller: str,
+    runner: Callable[..., subprocess.CompletedProcess[Any]],
+    token: str,
+) -> tuple[str, Callable[..., subprocess.CompletedProcess[Any]]]:
+    """Make a crossing attach's own session on the worker's server, as the worker's account; its name and the runner
+    that reaches that server. Raises RuntimeError, naming why, when tmux refuses any step."""
+    worker = team_launcher.role_run_as_user(config, role)
+    run = runner if caller == worker else team_launcher._owner_process_runner(owner_user=worker, runner=runner)
+    session = f"{role.tmux_session}-attach-{token}"
+    for args in locked_attach_commands(role, session):
+        done = run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if done.returncode != 0:
+            raise RuntimeError(str(getattr(done, "stderr", "") or "").strip() or f"{args[1]} failed")
+    return session, run
+
+
 def _proxy_client_flags(observer: bool) -> str:
     # A display slot is the worker's only client in the ordinary presentation
     # topology, so it must keep sizing that worker: otherwise the worker stops
@@ -177,6 +223,7 @@ def worker_attach_argv(
     *,
     observer: bool,
     caller: str | None = None,
+    session: str | None = None,
 ) -> list[str]:
     """The one argv that attaches a terminal to a role's live worker session.
 
@@ -188,15 +235,20 @@ def worker_attach_argv(
     User's own account -- so a shared-account tenant is reached as its owner
     rather than in the caller's empty tmux (SYRD-964).
 
+    `session` is the session to attach, the worker's own unless a crossing
+    attach made one of its own (SYRD-969, `prepare_locked_attach`).
+
     `TMUX=` is cleared because the caller may itself be inside tmux, and tmux
     refuses to nest without it.
     """
     argv = ["env", "TMUX="]
     if _attach_crosses_account(config, role, caller):
-        # Historical migrated tenants keep one tmux server per role.  The
-        # project owner crosses that boundary through the preinstalled
-        # role-control grant, which permits only tmux as the configured role
-        # account: no root shell and no arbitrary program.
+        # The caller is not the worker's account. Historical migrated tenants
+        # keep one tmux server per role, and the project owner crosses that
+        # boundary through the preinstalled role-control grant, which permits
+        # only tmux as the configured role account: no root shell and no
+        # arbitrary program. Root under sudo, or another account, reaching a
+        # shared-account tenant's owner takes the same path (SYRD-964).
         argv.extend(
             [
                 "/usr/bin/sudo", "-n", "-u",
@@ -209,7 +261,7 @@ def worker_attach_argv(
         # authority projects) keep the zero-artifact direct path.
         argv.append("tmux")
     argv.extend(
-        ["attach", "-f", _proxy_client_flags(observer), "-t", _exact_tmux_target(role.tmux_session)]
+        ["attach", "-f", _proxy_client_flags(observer), "-t", _exact_tmux_target(session or role.tmux_session)]
     )
     return argv
 

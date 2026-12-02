@@ -27,7 +27,9 @@ from scripts.presentation_display_session import (
     _configure_recovery_hook,
     _proxy_client_flags,
     _proxy_command,
+    ATTACH_DETACH_KEYS,
     _attach_crosses_account,
+    prepare_locked_attach,
     _proxy_crosses_account,
     _recovery_hook_index,
     _recovery_instruction,
@@ -1191,30 +1193,27 @@ def attach_role_command(
             f"nothing to attach to.{resume} Use "
             f"`switchyard present {config.project} recover {role.role}` to start it."
         )
-    caller = team_launcher.current_user_name()  # SYRD-964: root under sudo, the User, or the owner itself
+    caller = team_launcher.current_user_name()  # SYRD-964/969: the effective account -- root under sudo, never SUDO_USER
+    session, detach = None, "the tmux prefix (Ctrl-b by default), then d"
     if _attach_crosses_account(config, role, caller):
-        # This caller is not the account the worker runs as. Attaching hands
-        # them that session's key tables, so without this they could press
-        # prefix-c for a shell as the worker's account -- the privileged parent
-        # shell this command exists to avoid. Idempotent, and the same options
-        # a display slot already applies to the same session (SYRD-76).
-        for lock_args in display_lock_commands(role.tmux_session):
-            lock = owner_runner(lock_args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-            if lock.returncode != 0:
-                detail = str(getattr(lock, "stderr", "") or "").strip()
-                raise SystemExit(
-                    f"switchyard: could not secure {config.project} role {role.role} before "
-                    f"attaching, so it was not attached{': ' + detail if detail else ''}"
-                )
+        # This caller is not the worker's account: it lands in a session of its own, grouped with the worker's, whose
+        # only binding detaches -- never prefix-c, a shell as the worker's account (SYRD-76, SYRD-969).
+        try:
+            session, session_runner = prepare_locked_attach(config, role, caller=caller, runner=runner, token=str(os.getpid()))
+        except RuntimeError as exc:
+            raise SystemExit(f"switchyard: could not secure {config.project} role {role.role} before attaching, so it was not attached: {exc}")
+        detach = ATTACH_DETACH_KEYS
     # Sizing follows whoever else is watching: alone, this terminal sizes the
     # worker so the pane fills it; alongside a display slot it must not resize
     # what that slot shows (SYRD-27).
     observer = _worker_has_independent_client(role, presentation_ttys=set(), runner=owner_runner)
-    argv = worker_attach_argv(config, role, observer=observer, caller=caller)
+    argv = worker_attach_argv(config, role, observer=observer, caller=caller, session=session)
     attach = attacher or (lambda command: subprocess.run(command).returncode)
-    print_func(f"switchyard: attaching to {config.project} role {role.role}; detach with Ctrl-b d")
+    print_func(f"switchyard: attaching to {config.project} role {role.role}; detach with {detach}")
     status_code = attach(argv)
     if status_code != 0:
+        if session:  # never attached, so its own hook never armed: remove it here
+            session_runner(["tmux", "kill-session", "-t", f"={session}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         raise SystemExit(
             f"switchyard: attaching to {config.project} role {role.role} failed (exit {status_code})"
         )

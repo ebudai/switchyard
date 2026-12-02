@@ -19,6 +19,9 @@ import fcntl
 import shutil
 import struct
 import termios
+import time
+from types import SimpleNamespace
+from typing import Any
 
 from team_launcher_test_helpers import *
 from tmux_socket_cleanup import (
@@ -207,14 +210,7 @@ def test_crossing_accounts_goes_through_the_role_control_grant_and_locks_it() ->
         argv = captured[0]
         assert argv[:3] == ["env", "TMUX=", "/usr/bin/sudo"], argv
         assert argv[3:7] == ["-n", "-u", "porter-app", "/usr/bin/tmux"], argv
-        locks = [call for call in tenant.calls if "set-option" in call]
-        locked = {(call[-2], call[-1]) for call in locks}
-        assert set(presentation_controller.display_lock_options()) <= locked, locks
-        # Every lock is aimed at the worker's own session, not the operator's.
-        assert all("=porter-app:" in call for call in locks), locks
-        # And it reached that session as the account that owns it, not as this
-        # caller, who by construction cannot set options on it.
-        assert all(call[:3] == ["sudo", "-u", "porter-app"] for call in locks), locks
+        _assert_locked_attach(tenant, argv, worker="porter-app", account="porter-app")
 
 
 def test_a_same_account_role_is_reached_directly_and_not_locked() -> None:
@@ -256,20 +252,138 @@ def test_a_shared_account_tenant_is_attached_as_its_owner_from_another_account()
                 _result, captured, _printed = _attach(config, "app", runner=tenant)
             argv = captured[0]
             assert argv[:7] == ["env", "TMUX=", "/usr/bin/sudo", "-n", "-u", "porter-owner", "/usr/bin/tmux"], (caller, argv)
-            assert argv[7:9] == ["attach", "-f"] and argv[-2:] == ["-t", "=porter-app"], (caller, argv)
-            locks = [call for call in tenant.calls if "set-option" in call]
-            assert set(presentation_controller.display_lock_options()) <= {(c[-2], c[-1]) for c in locks}, (caller, locks)
-            assert all(call[:3] == ["sudo", "-u", "porter-owner"] and "=porter-app:" in call for call in locks), locks
+            assert argv[7:9] == ["attach", "-f"], (caller, argv)
+            _assert_locked_attach(tenant, argv, worker="porter-app", account="porter-owner")
         tenant = _Tenant()
         with _as_caller("porter-owner"):
             _result, captured, _printed = _attach(config, "app", runner=tenant)
         assert captured[0][:3] == ["env", "TMUX=", "tmux"] and "/usr/bin/sudo" not in captured[0], captured[0]
-        assert [call for call in tenant.calls if "set-option" in call] == [], tenant.calls
+        assert captured[0][-2:] == ["-t", "=porter-app"], captured[0]
+        assert [call for call in tenant.calls if "set-option" in call or "new-session" in call] == [], tenant.calls
+        assert "detach with the tmux prefix (Ctrl-b by default), then d" in _printed, _printed
         # A display slot, which runs as the owner, is unchanged whoever runs the code that renders it.
         role = next(r for r in config.roles if r.role == "app")
         with _as_caller("root"):
             slot = presentation_controller.worker_attach_argv(config, role, observer=False)
         assert slot[:3] == ["env", "TMUX=", "tmux"], slot
+
+
+def _assert_locked_attach(tenant, argv, *, worker: str, account: str) -> None:
+    """SYRD-969: a crossing attach lands in a session of its own, grouped with the worker's, locked but for one
+    detach binding, all made as the worker's account; the worker's own session is not touched."""
+    from scripts import presentation_display_session as pds
+
+    session = argv[-1].lstrip("=")
+    assert session.startswith(f"{worker}-attach-") and argv[-2] == "-t", argv
+    made = [call for call in tenant.calls if call[:3] == ["sudo", "-u", account] and call[4:5] == ["tmux"]]
+    role = SimpleNamespace(tmux_session=worker)
+    assert [call[4:] for call in made if call[5] in ("new-session", "set-option", "bind-key", "set-hook")] == \
+        list(pds.locked_attach_commands(role, session)), made
+    assert not [call for call in tenant.calls if f"={worker}:" in call], tenant.calls
+    assert pds.locked_attach_commands(role, session)[0][-4:] == ["-t", f"={worker}", "-s", session]
+
+
+def test_the_caller_is_the_effective_account_whatever_sudo_user_says() -> None:
+    """SYRD-969 (Audit's MY_SUDOUSER): an owner running `sudo switchyard attach` is root, and is answered as root --
+    the session reached as the owner, locked -- however SUDO_USER names the owner; read as SUDO_USER, it got plain
+    tmux as root: "no sessions" again."""
+    from unittest import mock
+
+    with tempfile.TemporaryDirectory(prefix="attach-sudo-user.") as tmp:
+        config = _config(Path(tmp), run_as_user="porter-owner")
+        tenant = _Tenant()
+        with mock.patch.dict(os.environ, {"SUDO_USER": "porter-owner", "USER": "porter-owner",
+                                          "LOGNAME": "porter-owner"}), _as_caller("root"):
+            _result, captured, printed = _attach(config, "app", runner=tenant)
+        assert captured[0][:6] == ["env", "TMUX=", "/usr/bin/sudo", "-n", "-u", "porter-owner"], captured[0]
+        assert "detach with Ctrl-b d" in printed, printed
+        with mock.patch.dict(os.environ, {"SUDO_USER": "porter-owner"}), \
+                mock.patch.object(team_launcher.os, "geteuid", lambda: 0):
+            assert team_launcher.current_user_name() == "root", team_launcher.current_user_name()
+
+
+def test_a_locked_attach_detaches_on_ctrl_b_d_and_nothing_else_runs() -> None:
+    """SYRD-969, against a real tmux: the crossing attach's own session, its client on a real pty. Ctrl-b c opens no
+    window (no shell as the worker's account); Ctrl-b d detaches, the command returns 0, and the session is gone; the
+    worker session's options and the display slots' key table are as they were."""
+    if shutil.which("tmux") is None:
+        return
+    with tempfile.TemporaryDirectory(prefix="attach-locked-tmux.") as tmp:
+        root = Path(tmp)
+        tmux_tmp = root / "tmux"
+        tmux_tmp.mkdir(mode=0o700)
+        config = _config(root, run_as_user="porter-owner")
+        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+        env["TMUX_TMPDIR"] = str(tmux_tmp)
+        env["TERM"] = "xterm-256color"
+        socket = private_tmux_socket(tmux_tmp)
+        assert_private_tmux_socket(socket, tmux_tmp)
+
+        def tmux(*args: str, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+            return subprocess.run(private_tmux_args(socket, list(args)), env=env, text=True, **kwargs)
+
+        def local(argv: list[str]) -> list[str]:
+            # This host cannot become porter-owner: the account hop is taken off, and the rest runs as built.
+            argv = list(argv)
+            if argv[:2] == ["sudo", "-u"]:
+                argv = argv[4:] if argv[3:4] == ["-H"] else argv[3:]
+            if argv[2:4] == ["/usr/bin/sudo", "-n"]:
+                argv = argv[:2] + ["tmux"] + argv[7:]
+            return argv
+
+        def runner(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+            kwargs.pop("env", None)
+            return subprocess.run(local(args), env=env, **kwargs)
+
+        try:
+            tmux("new-session", "-d", "-s", "porter-app", "-x", "80", "-y", "24", "sh", "-c", "exec sleep 600",
+                 check=True)
+            seen: dict = {}
+
+            def attacher(argv: list[str]) -> int:
+                master, slave = os.openpty()
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+                client = subprocess.Popen(local(argv), env=env, stdin=slave, stdout=slave, stderr=slave,
+                                          start_new_session=True)
+                os.close(slave)
+                session = argv[-1].lstrip("=")
+                deadline = time.time() + 20
+                while time.time() < deadline and not seen.get("attached"):
+                    listing = tmux("list-clients", "-F", "#{client_session}", stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL).stdout or ""
+                    seen["attached"] = session in listing.split()
+                    time.sleep(0.2)
+                os.write(master, b"\x02c")
+                time.sleep(0.8)
+                seen["windows"] = tmux("list-windows", "-t", "=porter-app", "-F", "#I", stdout=subprocess.PIPE).stdout.split()
+                os.write(master, b"\x02d")
+                try:
+                    return client.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    seen["still attached after Ctrl-b d"] = True
+                    client.kill()
+                    return client.wait(timeout=10) or 99
+                finally:
+                    os.close(master)
+
+            with _as_caller("root"):
+                try:
+                    result = presentation_controller.attach_role_command(
+                        config, role_name="app", runner=runner, attacher=attacher, print_func=lambda _line: None)
+                except SystemExit as exc:  # a refusal, or an attach that failed: judged below, not a crash
+                    result = str(exc)
+            time.sleep(0.5)
+            sessions = tmux("list-sessions", "-F", "#S", stdout=subprocess.PIPE).stdout.split()
+            display_keys = tmux("list-keys", "-T", presentation_controller.DISPLAY_KEY_TABLE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL).stdout.strip()
+            worker_table = tmux("show-options", "-v", "-t", "=porter-app:", "key-table", stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL).stdout.strip()
+            assert seen.get("attached") and result == 0, (seen, result)
+            assert seen["windows"] == ["0"], f"Ctrl-b c opened a window as the worker's account: {seen['windows']}"
+            assert sessions == ["porter-app"], f"the attach's own session is gone on detach: {sessions}"
+            assert display_keys == "" and worker_table == "", (display_keys, worker_table)
+        finally:
+            kill_private_tmux_server(socket, tmux_tmp, env)
 
 
 def test_a_second_watcher_does_not_resize_what_the_first_one_shows() -> None:

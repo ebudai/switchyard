@@ -103,6 +103,16 @@ def scenario() -> dict:
             seen["waiting on the Director"] = board.sql(
                 "SELECT ticket_board.ticket_awaiting_role_is_active(awaiting_role, awaiting_since_at, clock_timestamp()) "
                 "FROM ticket_board.ticket_notification_state WHERE ticket_id = 'PGU-6';")
+            # SYRD-961: app also holds PGU-10, parked in backlog, a stage that notifies nobody; and inspector also holds
+            # PGU-11, outside any serial queue, blocked on a person (operator:eric) -- no local ticket behind it.
+            ticket("PGU-10", "backlog", "app")
+            ticket("PGU-11", "inspection", "inspector")
+            board.sql("INSERT INTO ticket_board.ticket_blockers (ticket_id, blocker_ticket_id, position) "
+                      "VALUES ('PGU-11', 'operator:eric', 0);")
+            seen["parked and person-blocked"] = board.sql(
+                "SELECT coalesce(ticket_board.transition_target_role('backlog', 'app'), '<none>') || ' ' || "
+                "ticket_board.ticket_has_unresolved_blockers('PGU-11')::text || ' ' || "
+                "ticket_board.ticket_serial_waiting('PGU-11')::text;")
             board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
 
             # A drain, then its resume.
@@ -147,6 +157,37 @@ def scenario() -> dict:
             sent = board.one_pass()
             seen["moved nudge"] = [m for t, m in sent if "NUDGE" in m]
 
+            # SYRD-961: a Director nudge, still current, queued; then its ticket put under manual control, or blocked.
+            # The holds stand above the Director's bypass: the nudge is dropped, not delivered. (Unheld, it goes.)
+            def nudge_then(label: str, hold: str, undo: str) -> list:
+                board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+                board.sql("SELECT ticket_board.enqueue_notification('PGU-1', 'nudge', 'director', 'NUDGE PGU-1 -- "
+                          f"{label}', jsonb_build_object('kind', 'nudge', 'id', 'PGU-1', 'title', 'PGU-1', "
+                          "'state', 'in_progress', 'assignee', 'main', 'target_role', 'director', 'message', "
+                          f"'NUDGE PGU-1'), 'nudge:PGU-1:director:{label}');")
+                if hold:
+                    board.sql(hold)
+                drops = int(board.sql("SELECT count(*) FROM ticket_board.notification_trace WHERE kind = 'nudge' "
+                                      "AND event = 'drop';"))
+                sent = board.one_pass()
+                after = int(board.sql("SELECT count(*) FROM ticket_board.notification_trace WHERE kind = 'nudge' "
+                                      "AND event = 'drop';"))
+                left = board.sql("SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE kind = 'nudge';")
+                if undo:
+                    board.sql(undo)
+                return [[t for t, m in sent if "NUDGE" in m], after - drops, left]
+
+            seen["nudge, unheld"] = nudge_then("unheld", "", "")
+            seen["nudge, then manual"] = nudge_then("manual",
+                "BEGIN; SELECT set_config('ticket_board.caller_role', 'director', true); UPDATE ticket_board.tickets "
+                "SET manually_controlled = true WHERE id = 'PGU-1'; COMMIT;",
+                "BEGIN; SELECT set_config('ticket_board.caller_role', 'director', true); UPDATE ticket_board.tickets "
+                "SET manually_controlled = false WHERE id = 'PGU-1'; COMMIT;")
+            seen["nudge, then blocked"] = nudge_then("blocked",
+                "INSERT INTO ticket_board.ticket_blockers (ticket_id, blocker_ticket_id, position) "
+                "VALUES ('PGU-1', 'operator:eric', 0);",
+                "DELETE FROM ticket_board.ticket_blockers WHERE ticket_id = 'PGU-1';")
+
         finally:
             board.close()
     return seen
@@ -159,11 +200,18 @@ def main() -> int:
     blocked_key = "inspector's blocked work not serial-waiting"
     check(got[blocked_key] == "f", f"PGU-7 is blocked outside any serial queue: {got[blocked_key]}")
     check(got["waiting on the Director"] == "t", f"PGU-6 waits on the Director: {got['waiting on the Director']}")
+    check(got["parked and person-blocked"] == "<none> true false",
+          f"backlog notifies nobody; PGU-11's person blocker is unresolved, and it waits in no serial queue: "
+          f"{got['parked and person-blocked']}")
     drain, resume, notices = got["drain"]
     check(isinstance(resume, dict) and resume.get("mode") == "drain" and resume.get("told") == ["main"]
           and notices == [["main", "PGU-1", str(resume["pause"])]],
           f"a drain's resume tells main, idle owner of PGU-1, once, on PGU-1; not app (blocked only), not ops (waiting on "
           f"the Director), not audit (its PGU-5 under manual control), not the Director, not about the queued PGU-3: {resume} {notices}")
+    check(not any(n[1] in ("PGU-10", "PGU-11") for n in notices) and "app" not in resume.get("told", [])
+          and "inspector" not in resume.get("told", []),
+          f"SYRD-961: not app for its parked backlog PGU-10, not inspector for PGU-11 blocked on a person: {resume} "
+          f"{notices}")
     check(len(got["drain delivered"]) == 1 and got["drain delivered"][0][0] == "pgu-main:0.0"
           and "Carry on with PGU-1" in got["drain delivered"][0][1],
           f"and it is delivered to main's pane: {got['drain delivered']}")
@@ -180,6 +228,13 @@ def main() -> int:
           and got["nudge dropped"] == [],
           f"and the Director is told, not the nudge dropped as stale: {got['nudge delivered']} {got['nudge dropped']}")
     check(got["moved nudge"] == [], f"once the ticket is someone else's, that nudge is not current: {got['moved nudge']}")
+    check(got["nudge, unheld"] == [["pgu-director:0.0"], 0, "0"],
+          f"SYRD-961: a current Director nudge, unheld, is delivered: {got['nudge, unheld']}")
+    for hold in ("manual", "blocked"):
+        held = got[f"nudge, then {hold}"]
+        check(held == [[], 1, "0"],
+              f"SYRD-961: queued, then its ticket {'put under manual control' if hold == 'manual' else 'blocked'}: "
+              f"the nudge is dropped, not delivered: {held}")
     print(f"resume_after_drain_test: {CHECKS} checks ok")
     return 0
 

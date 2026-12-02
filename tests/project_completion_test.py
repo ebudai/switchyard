@@ -279,6 +279,38 @@ def scenario() -> dict:
         seen["status end"] = status()
         seen["page"] = browser(base, status)
 
+        # --- SYRD-949: Audit's SYRD-924 survivors -----------------------------------------------------------------
+        # A stage the declared workflow does not declare is work: a ticket the board cannot place never reads as empty.
+        seen["an undeclared stage is work"] = sql("SELECT ticket_board.project_stage_is_work('nobody_declared_this');")
+        seen["a declared terminal stage is not"] = sql("SELECT ticket_board.project_stage_is_work('shipped');")
+        write("director", {"completed": False, "reason": "reopened for SYRD-949"})
+        one_pass()
+        settle(5)
+        one_pass()  # a spell, and its notice
+        try:
+            # The board's own writes never put a ticket there; one left behind (a stage a workflow change dropped, a
+            # restore) is placed here with the triggers off for this one statement, as the database superuser.
+            sql("BEGIN; SET LOCAL session_replication_role = replica; "
+                "UPDATE ticket_board.tickets SET state = 'nobody_declared_this' WHERE id = 'PGU-45'; COMMIT;")
+            seen["undeclared ticket placed"] = True
+        except AssertionError as exc:
+            seen["undeclared ticket placed"] = f"refused: {str(exc)[-160:]}"
+        if seen["undeclared ticket placed"] is True:
+            seen["a ticket in an undeclared stage"] = (int(sql("SELECT (ticket_board.project_work_counts()->>'active')::int;")),
+                                                       one_pass(), episodes()[-1])
+            sql("BEGIN; SET LOCAL session_replication_role = replica; "
+                "UPDATE ticket_board.tickets SET state = 'shipped' WHERE id = 'PGU-45'; COMMIT;")
+            one_pass()
+            settle(5)
+            one_pass()  # the spell again
+        # The escalation waits for the grace too: a ticket that moved between a parking and a terminal stage just now
+        # holds it back, though its 30 minutes are up, until the grace has passed again.
+        due_escalation()
+        move("PGU-41", "dropped")
+        seen["due, a move within the grace"] = (one_pass(), episodes()[-1], len(user_events()))
+        settle(2)
+        seen["due, the grace passed"] = (one_pass(), episodes()[-1], len(user_events()))
+
         # --- a board with no ticket at all, and the migration on a fresh board ------------------------------------
         fresh = another_board(fixture, cluster, ROOT, "fresh", migrate)
         fresh_listener = fixture.conninfo(cluster.socket_dir, cluster.port, "fresh", "ticket_board_listener")
@@ -304,6 +336,19 @@ def scenario() -> dict:
         migrate(fixture, old, ROOT)
         seen["migrated"] = json.loads(fixture.psql(old_service, "SELECT ticket_board.project_completion_status()::text;").strip())
         seen["migrated tickets"] = fixture.psql(old, "SELECT count(*) FROM ticket_board.tickets;").strip()
+        # SYRD-949: on a board with no declared workflow, the Director is refused marking it complete, at the database.
+        def old_as(caller: str, statement: str) -> str:
+            try:
+                return "ok: " + fixture.psql(old_service, f"BEGIN; SELECT set_config('ticket_board.caller_role', "
+                                                          f"'{caller}', true); {statement}; COMMIT;").strip()
+            except AssertionError as exc:
+                return f"refused: {exc}"
+        seen["undeclared board"] = fixture.psql(old, "SELECT ticket_board.declared_workflow() IS NULL;").strip()
+        seen["undeclared: the Director marks it complete"] = old_as(
+            "director", "SELECT ticket_board.set_project_completed(true, 'the Director says so')")
+        seen["undeclared: still not complete"] = fixture.psql(old, "SELECT completed FROM ticket_board.project_completion;").strip()
+        seen["undeclared: the User marks it complete"] = old_as(
+            "user", "SELECT ticket_board.set_project_completed(true, 'the User says so')")
         server.shutdown()
         server.server_close()
     return seen
@@ -500,6 +545,28 @@ def main() -> int:
     check(nt["episode"] and nt["no_anchor"] is True and not nt["notification"] and got["no ticket, queued"] == "0",
           f"a board with no ticket at all: recorded, nothing to hang a notice on: {nt}")
     check(got["no ticket, escalated"]["escalated"] is True, "and the User is still told")
+    # SYRD-949
+    check(got["undeclared board"] == "t" and got["undeclared: the Director marks it complete"].startswith("refused: ")
+          and "only the User marks a project complete" in got["undeclared: the Director marks it complete"]
+          and got["undeclared: still not complete"] == "f",
+          f"with no declared workflow, the Director is refused marking it complete, at the database, and told only the "
+          f"User may: {got['undeclared: the Director marks it complete'][-200:]}")
+    check(got["undeclared: the User marks it complete"].startswith("ok: "),
+          f"while the User may: {got['undeclared: the User marks it complete'][-200:]}")
+    check(got["an undeclared stage is work"] == "t" and got["a declared terminal stage is not"] == "f",
+          f"a stage the workflow does not declare counts as work: {got['an undeclared stage is work']}")
+    if got["undeclared ticket placed"] is True:
+        active, told, last = got["a ticket in an undeclared stage"]
+        check(active == 1 and told == [] and last[0] == "work",
+              f"a ticket in it is work: the spell ends, no notice: {got['a ticket in an undeclared stage']}")
+    else:
+        check(False, f"a ticket could not be placed in an undeclared stage: {got['undeclared ticket placed']}")
+    told, last, n = got["due, a move within the grace"]
+    check(last[0] is None and last[3] is False, f"its 30 minutes up, but a ticket moved within the grace: not yet "
+                                               f"escalated: {got['due, a move within the grace']}")
+    told, last2, n2 = got["due, the grace passed"]
+    check(last2[0] is None and last2[3] is True and n2 == n + 1,
+          f"once the grace has passed again, escalated: {got['due, the grace passed']}")
     check(got["old has none"] == "t", "main's board has no flag")
     m = got["migrated"]
     check(m["completed"] is False and m["active"] == 1 and m["backlog"] == 1 and m["closed"] == 1

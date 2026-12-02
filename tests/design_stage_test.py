@@ -281,8 +281,9 @@ def exercise_board(board: Board, label: str) -> None:
     check((board.ticket("PGU-1")["state"], board.ticket("PGU-1")["assignee"]) == ("design", "designer"),
           f"{label}: the designer owns design work: {board.ticket('PGU-1')}")
     check(("designer", "transition") in board.queued("PGU-1"), f"{label}: and is told it is waiting")
-    check(("designer", "idle_reminder") in board.remind("PGU-1", "designer"),
-          f"{label}: an idle designer is reminded like any owner")
+    reminded = board.remind("PGU-1", "designer")
+    check(("designer", "nudge") in reminded,
+          f"{label}: an idle designer is reminded like any owner, in its own pane (SYRD-962): {reminded}")
 
     board.block("PGU-1", True)
     said = str(board.act("PGU-1", "submit_design", "designer", expect=400))

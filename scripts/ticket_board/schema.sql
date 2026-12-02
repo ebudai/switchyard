@@ -24317,7 +24317,8 @@ BEGIN
             candidates.nudge_count,
             candidates.dedupe_key,
             candidates.owner_role,
-            candidates.target_role
+            candidates.target_role,
+            candidates.owner_nudge
         FROM (
             SELECT
                 t.id,
@@ -24329,9 +24330,15 @@ BEGIN
                 ns.entered_current_state_at,
                 ns.last_nudged_at,
                 ns.nudge_count,
-                'nudge:' || t.id || ':director' AS dedupe_key,
+                -- SYRD-962 (Audit's kick-back): the backstop's nudge about an owner's ticket follows the idle-stall
+                -- nudge to the owner -- same target, dedupe and text. The listener delivers it only to an idle pane
+                -- with an empty composer, so a wedged pane holds it; the PRIORITY escalation it counts toward stays
+                -- the Director's. Addressed to the Director it was dropped with nobody told, and spent the owner's
+                -- cadence besides.
+                'nudge:' || t.id || ':' || ticket_board.nudge_target_role(t.state, t.assignee) AS dedupe_key,
                 ticket_board.nudge_target_role(t.state, t.assignee) AS owner_role,
-                'director' AS target_role,
+                ticket_board.nudge_target_role(t.state, t.assignee) AS target_role,
+                true AS owner_nudge,
                 CASE t.state
                     WHEN 'inspection' THEN 2
                     WHEN 'audit' THEN 4
@@ -24384,6 +24391,12 @@ BEGIN
                   p_now,
                   p_cadence
               )
+              -- SYRD-962: and, as there, not on top of a resume notice within a cadence of it.
+              AND NOT EXISTS (
+                  SELECT 1 FROM ticket_board.work_pause_roles wr
+                   WHERE wr.role = ticket_board.nudge_target_role(t.state, t.assignee)
+                     AND wr.resumed_notice_at > p_now - p_cadence
+              )
 
             UNION ALL
 
@@ -24400,6 +24413,7 @@ BEGIN
                 'nudge:' || t.id || ':director' AS dedupe_key,
                 'director' AS owner_role,
                 'director' AS target_role,
+                false AS owner_nudge,
                 CASE t.state
                     WHEN 'analysis' THEN 0
                     WHEN 'backlog' THEN 6
@@ -24481,7 +24495,10 @@ BEGIN
                 'state', candidate.state,
                 'assignee', candidate.assignee,
                 'target_role', target_role,
-                'message', ticket_board.nudge_message(candidate.id, candidate.title, candidate.state, candidate.assignee)
+                'message', CASE WHEN candidate.owner_nudge
+                                THEN ticket_board.owner_nudge_message(candidate.id, candidate.title, candidate.state)
+                                ELSE ticket_board.nudge_message(candidate.id, candidate.title, candidate.state,
+                                                                candidate.assignee) END
             );
             RAISE WARNING 'wedged-pane nudge backstop fired for % targeting % (%s since transition)',
                 candidate.id,
@@ -24791,6 +24808,18 @@ BEGIN
 END;
 $$;
 
+-- SYRD-962: the idle-stall nudge, in the idle owner's own pane: its ticket, and what to do -- carry on from where it
+-- last recorded it was, or record why it cannot.
+CREATE OR REPLACE FUNCTION ticket_board.owner_nudge_message(p_ticket_id text, p_title text, p_state text)
+RETURNS text
+LANGUAGE sql
+STABLE
+AS $$
+    SELECT 'NUDGE ' || p_ticket_id || ' -- ' || p_title || ': it is yours in ' || p_state || ' and your pane has been '
+           || 'idle on it. Carry on from where you last recorded it on the ticket, or record on the ticket why you '
+           || 'cannot.';
+$$;
+
 CREATE OR REPLACE FUNCTION ticket_board.notify_idle_stall_nudges(
     p_idle_since_by_role jsonb,
     p_now timestamptz DEFAULT clock_timestamp(),
@@ -24835,7 +24864,8 @@ BEGIN
             candidates.work_observed_at,
             candidates.dedupe_key,
             candidates.owner_role,
-            candidates.target_role
+            candidates.target_role,
+            candidates.owner_nudge
         FROM (
             SELECT
                 t.id,
@@ -24853,9 +24883,12 @@ BEGIN
                         THEN (p_work_observed_at_by_role ->> ticket_board.nudge_target_role(t.state, t.assignee))::timestamptz
                     ELSE NULL
                 END AS work_observed_at,
-                'nudge:' || t.id || ':director' AS dedupe_key,
+                -- SYRD-962 (the User, 2026-12-02: "Remind the role"): the idle owner's own pane is nudged; the Director
+                -- gets only the PRIORITY escalation below, once the nudges go unanswered.
+                'nudge:' || t.id || ':' || ticket_board.nudge_target_role(t.state, t.assignee) AS dedupe_key,
                 ticket_board.nudge_target_role(t.state, t.assignee) AS owner_role,
-                'director' AS target_role,
+                ticket_board.nudge_target_role(t.state, t.assignee) AS target_role,
+                true AS owner_nudge,
                 CASE t.state
                     WHEN 'inspection' THEN 2
                     WHEN 'audit' THEN 4
@@ -24911,6 +24944,12 @@ BEGIN
                   p_now,
                   p_cadence
               )
+              -- SYRD-962: a role a resume told to carry on (SYRD-951) is not nudged as well within a cadence of it.
+              AND NOT EXISTS (
+                  SELECT 1 FROM ticket_board.work_pause_roles wr
+                   WHERE wr.role = ticket_board.nudge_target_role(t.state, t.assignee)
+                     AND wr.resumed_notice_at > p_now - p_cadence
+              )
 
             UNION ALL
 
@@ -24933,6 +24972,7 @@ BEGIN
                 'nudge:' || t.id || ':director' AS dedupe_key,
                 'director' AS owner_role,
                 'director' AS target_role,
+                false AS owner_nudge,
                 CASE t.state
                     WHEN 'analysis' THEN 0
                     WHEN 'backlog' THEN 6
@@ -25016,7 +25056,10 @@ BEGIN
                 'state', candidate.state,
                 'assignee', candidate.assignee,
                 'target_role', target_role,
-                'message', ticket_board.nudge_message(candidate.id, candidate.title, candidate.state, candidate.assignee)
+                'message', CASE WHEN candidate.owner_nudge
+                                THEN ticket_board.owner_nudge_message(candidate.id, candidate.title, candidate.state)
+                                ELSE ticket_board.nudge_message(candidate.id, candidate.title, candidate.state,
+                                                                candidate.assignee) END
             );
         END IF;
 

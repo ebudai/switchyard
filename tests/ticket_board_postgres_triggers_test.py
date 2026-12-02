@@ -3074,15 +3074,15 @@ WHERE ticket_id = 'PGU-20';
                 """
 SELECT jsonb_build_object('target_role', target_role, 'message', message, 'state', payload->>'state')::text
 FROM ticket_board.ticket_notification_queue
-WHERE ticket_id = 'PGU-21' AND kind = 'nudge' AND target_role = 'director'
+WHERE ticket_id = 'PGU-21' AND kind = 'nudge' AND target_role = 'inspector'
 ORDER BY id DESC
 LIMIT 1;
 """,
             ).stdout
         )
-        assert inspection_nudge == {
-            "target_role": "director",
-            "message": "NUDGE PGU-21 -- Inspection notify ready for inspection",
+        assert inspection_nudge == {  # SYRD-962: the backstop's nudge follows to the owner
+            "target_role": "inspector",
+            "message": "NUDGE PGU-21 -- Inspection notify: it is yours in inspection and your pane has been idle on it. Carry on from where you last recorded it on the ticket, or record on the ticket why you cannot.",
             "state": "inspection",
         }, inspection_nudge
         psql(conninfo, "UPDATE ticket_board.tickets SET state = 'audit', commit_hash = '2020202' WHERE id = 'PGU-20';")
@@ -3588,9 +3588,9 @@ FROM (
             ).stdout
         )
         assert idle_stall_nudges == {
-            "PGU-3081": {
+            "PGU-3081": {  # SYRD-962: the idle owner's own nudge
                 "state": "in_progress",
-                "queued": {"nudge:director": 1},
+                "queued": {"nudge:research": 1},
                 "last_nudged": True,
                 "nudge_count": 1,
             },
@@ -3624,9 +3624,9 @@ FROM (
                 "last_nudged": False,
                 "nudge_count": 0,
             },
-            "PGU-4532": {
+            "PGU-4532": {  # SYRD-962: the idle owner's own nudge
                 "state": "audit",
-                "queued": {"nudge:director": 1},
+                "queued": {"nudge:audit": 1},
                 "last_nudged": True,
                 "nudge_count": 1,
             },
@@ -3680,7 +3680,7 @@ WHERE ns.ticket_id = 'PGU-3084';
             ).stdout
         )
         assert work_evidence_suppressed_escalation == {
-            "queued": {"nudge:director": 1},
+            "queued": {"nudge:inspector": 1},  # SYRD-962: the idle owner's own nudge, not the escalation
             "nudge_count": 1,
         }, work_evidence_suppressed_escalation
         psql(
@@ -3824,7 +3824,7 @@ LIMIT 1;
         }, inspection_escalation
         escalation_nudge_copies = psql(
             conninfo,
-            "SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-21' AND kind = 'nudge' AND target_role = 'director';",
+            "SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-21' AND kind = 'nudge' AND target_role = 'inspector';",
         ).stdout.strip()
         assert escalation_nudge_copies == "0", escalation_nudge_copies
 

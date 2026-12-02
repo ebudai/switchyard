@@ -9,7 +9,8 @@ real board, with the real server and listener (a stand-in sender):
   blocked is told nothing; a role queued behind its own active ticket is told of the active one alone;
 * a stop: a role it interrupted is told exactly once (not again by the new rule), and a role it never touched that holds
   active work is told too;
-* the idle-stall nudge for an idle owner of runnable work is delivered to the Director.
+* the idle-stall nudge for an idle owner of runnable work is delivered to that owner (SYRD-962, the User's decision);
+  the Director gets the PRIORITY escalation once the nudges go unanswered, and no nudge of its own.
 """
 from __future__ import annotations
 
@@ -134,37 +135,91 @@ def scenario() -> dict:
             seen["stop"] = (str(stop)[:80], interrupted, resume if isinstance(resume, dict) else str(resume)[:300],
                             [n for n in resumed_notices() if n[2] == pause_id])
 
-            # 2026-12-01's idle stall: main idle on PGU-1 past the grace. The nudge is the Director's, and is delivered.
+            # 2026-12-01's idle stall: main idle on PGU-1 past the grace. The nudge is main's own (SYRD-962), and is delivered.
             board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
             board.sql("UPDATE ticket_board.ticket_notification_state SET entered_current_state_at = clock_timestamp() "
                       "- interval '2 hours', last_nudged_at = NULL, nudge_count = 0 WHERE ticket_id = 'PGU-1';")
             idle_since = json.dumps({"main": "2026-01-01T00:00:00Z"})
+            # SYRD-962: main was told to carry on at the resume moments ago; within a cadence of that it is not nudged.
+            queued = as_role("listener", f"SELECT ticket_board.notify_idle_stall_nudges('{idle_since}'::jsonb)", listener)
+            seen["nudge after the resume notice"] = (queued, json.loads(board.sql(
+                "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id)), '[]')::text "
+                "FROM ticket_board.ticket_notification_queue;")))
+            board.sql("UPDATE ticket_board.work_pause_roles SET resumed_notice_at = resumed_notice_at - interval '31 minutes' "
+                      "WHERE resumed_notice_at IS NOT NULL;")
             queued = as_role("listener", f"SELECT ticket_board.notify_idle_stall_nudges('{idle_since}'::jsonb)", listener)
             seen["nudge queued"] = (queued, json.loads(board.sql(
-                "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id)), '[]')::text "
+                "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id, message)), '[]')::text "
                 "FROM ticket_board.ticket_notification_queue;")))
             sent = board.one_pass()
             seen["nudge delivered"] = [(t, m[:120]) for t, m in sent if "NUDGE" in m]
             seen["nudge dropped"] = json.loads(board.sql(
                 "SELECT coalesce(json_agg(detail->>'reason'), '[]')::text FROM ticket_board.notification_trace "
                 "WHERE kind = 'nudge' AND event = 'drop';"))
+            # SYRD-962 (Audit's kick-back): pg_cron's backstop, notify_due_nudges, on PGU-1 two hours in its stage: its
+            # nudge reaches main, the owner -- not the Director, where it was dropped with nobody told -- and nothing is
+            # dropped; the idle-stall producer right after adds nothing (one clock, one dedupe).
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            board.sql("UPDATE ticket_board.ticket_notification_state SET entered_current_state_at = clock_timestamp(), "
+                      "last_nudged_at = NULL, nudge_count = 0;")
+            board.sql("UPDATE ticket_board.ticket_notification_state SET entered_current_state_at = clock_timestamp() "
+                      "- interval '2 hours' WHERE ticket_id = 'PGU-1';")
+            drops_before = int(board.sql("SELECT count(*) FROM ticket_board.notification_trace WHERE kind = 'nudge' "
+                                         "AND event = 'drop';"))
+            board.sql("SELECT ticket_board.notify_due_nudges();")
+            due_rows = json.loads(board.sql(
+                "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id, message)), '[]')::text "
+                "FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-1';"))
+            sent = board.one_pass()
+            again = as_role("listener", f"SELECT ticket_board.notify_idle_stall_nudges('{idle_since}'::jsonb)", listener)
+            seen["due nudge"] = (due_rows, [(t, m[:60]) for t, m in sent if "NUDGE PGU-1" in m],
+                                 int(board.sql("SELECT count(*) FROM ticket_board.notification_trace WHERE kind = 'nudge' "
+                                               "AND event = 'drop';")) - drops_before, again)
+
+            # SYRD-962: the nudges go unanswered -- two sent, nothing done since -- and the Director gets the PRIORITY
+            # escalation, not a nudge.
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            board.sql("UPDATE ticket_board.ticket_notification_state SET nudge_count = 2, last_nudged_at = clock_timestamp() "
+                      "- interval '31 minutes', last_activity_at = clock_timestamp() - interval '3 hours' "
+                      "WHERE ticket_id = 'PGU-1';")
+            queued = as_role("listener", f"SELECT ticket_board.notify_idle_stall_nudges('{idle_since}'::jsonb)", listener)
+            rows = json.loads(board.sql("SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id)), '[]')::text "
+                                        "FROM ticket_board.ticket_notification_queue;"))
+            sent = board.one_pass()
+            seen["unanswered"] = (queued, rows, [(t, m[:80]) for t, m in sent if "PRIORITY" in m or "NUDGE" in m])
+
+            # SYRD-962: work no one can do now nudges nobody: app's PGU-2 (blocked) and PGU-10 (parked in backlog),
+            # ops's PGU-12 (manual control; its PGU-6 waits on the Director), inspector's PGU-7 and PGU-11 (blocked).
+            # audit's PGU-4, active, is nudged: the control. (One nudge per owner: audit's manual PGU-5 hides behind it.)
+            ticket("PGU-12", "in_progress", "ops")
+            board.sql("BEGIN; SELECT set_config('ticket_board.caller_role', 'director', true); "
+                      "UPDATE ticket_board.tickets SET manually_controlled = true WHERE id = 'PGU-12'; COMMIT;")
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            board.sql("UPDATE ticket_board.ticket_notification_state SET entered_current_state_at = clock_timestamp() "
+                      "- interval '2 hours', last_nudged_at = NULL, nudge_count = 0;")
+            idle_all = json.dumps({role: "2026-01-01T00:00:00Z" for role in ("app", "audit", "inspector", "ops")})
+            as_role("listener", f"SELECT ticket_board.notify_idle_stall_nudges('{idle_all}'::jsonb)", listener)
+            seen["held work nudges nobody"] = json.loads(board.sql(
+                "SELECT coalesce(json_agg(json_build_array(kind, target_role, ticket_id) ORDER BY ticket_id), '[]')::text "
+                "FROM ticket_board.ticket_notification_queue;"))
+
             # A nudge about the ticket as it was -- another assignee -- is not current: dropped, nobody misled.
             board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
-            board.sql("SELECT ticket_board.enqueue_notification('PGU-1', 'nudge', 'director', 'NUDGE PGU-1 -- as it was', "
+            board.sql("SELECT ticket_board.enqueue_notification('PGU-1', 'nudge', 'app', 'NUDGE PGU-1 -- as it was', "
                       "jsonb_build_object('kind', 'nudge', 'id', 'PGU-1', 'title', 'PGU-1', 'state', 'in_progress', "
-                      "'assignee', 'app', 'target_role', 'director', 'message', 'NUDGE PGU-1 -- as it was'), "
-                      "'nudge:PGU-1:director');")
+                      "'assignee', 'app', 'target_role', 'app', 'message', 'NUDGE PGU-1 -- as it was'), "
+                      "'nudge:PGU-1:app');")
             sent = board.one_pass()
             seen["moved nudge"] = [m for t, m in sent if "NUDGE" in m]
 
-            # SYRD-961: a Director nudge, still current, queued; then its ticket put under manual control, or blocked.
-            # The holds stand above the Director's bypass: the nudge is dropped, not delivered. (Unheld, it goes.)
+            # SYRD-961, moved to the owner by SYRD-962: an owner's nudge, still current, queued; then its ticket put under
+            # manual control, or blocked. The holds stand: the nudge is dropped, not delivered. (Unheld, it goes.)
             def nudge_then(label: str, hold: str, undo: str) -> list:
                 board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
-                board.sql("SELECT ticket_board.enqueue_notification('PGU-1', 'nudge', 'director', 'NUDGE PGU-1 -- "
+                board.sql("SELECT ticket_board.enqueue_notification('PGU-1', 'nudge', 'main', 'NUDGE PGU-1 -- "
                           f"{label}', jsonb_build_object('kind', 'nudge', 'id', 'PGU-1', 'title', 'PGU-1', "
-                          "'state', 'in_progress', 'assignee', 'main', 'target_role', 'director', 'message', "
-                          f"'NUDGE PGU-1'), 'nudge:PGU-1:director:{label}');")
+                          "'state', 'in_progress', 'assignee', 'main', 'target_role', 'main', 'message', "
+                          f"'NUDGE PGU-1'), 'nudge:PGU-1:main:{label}');")
                 if hold:
                     board.sql(hold)
                 drops = int(board.sql("SELECT count(*) FROM ticket_board.notification_trace WHERE kind = 'nudge' "
@@ -183,10 +238,20 @@ def scenario() -> dict:
                 "SET manually_controlled = true WHERE id = 'PGU-1'; COMMIT;",
                 "BEGIN; SELECT set_config('ticket_board.caller_role', 'director', true); UPDATE ticket_board.tickets "
                 "SET manually_controlled = false WHERE id = 'PGU-1'; COMMIT;")
+            # SYRD-962: a nudge addressed to the Director about main's ticket (as notify_due_nudges, pg_cron's backstop,
+            # queues it) is no longer the Director's: dropped.
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            board.sql("SELECT ticket_board.enqueue_notification('PGU-1', 'nudge', 'director', 'NUDGE PGU-1 -- the timer', "
+                      "jsonb_build_object('kind', 'nudge', 'id', 'PGU-1', 'title', 'PGU-1', 'state', 'in_progress', "
+                      "'assignee', 'main', 'target_role', 'director', 'message', 'NUDGE PGU-1 -- the timer'), "
+                      "'nudge:PGU-1:director');")
+            sent = board.one_pass()
+            seen["a Director nudge about main's ticket"] = [t for t, m in sent if "NUDGE" in m]
             seen["nudge, then blocked"] = nudge_then("blocked",
                 "INSERT INTO ticket_board.ticket_blockers (ticket_id, blocker_ticket_id, position) "
                 "VALUES ('PGU-1', 'operator:eric', 0);",
                 "DELETE FROM ticket_board.ticket_blockers WHERE ticket_id = 'PGU-1';")
+
 
         finally:
             board.close()
@@ -221,20 +286,42 @@ def main() -> int:
           and sorted(resume.get("told", [])) == ["audit", "main"],
           f"a stop's resume: main, which it interrupted, once; audit, which it never touched but holds PGU-4, once: "
           f"{resume} {notices}")
+    check(got["nudge after the resume notice"] == (0, []),
+          f"SYRD-962: main, told to carry on at the resume, is not nudged as well within a cadence of it: "
+          f"{got['nudge after the resume notice']}")
     queued, rows = got["nudge queued"]
-    check(queued == 1 and rows == [["nudge", "director", "PGU-1"]],
-          f"the idle-stall nudge for main idle on PGU-1 is the Director's: {got['nudge queued']}")
-    check(len(got["nudge delivered"]) == 1 and got["nudge delivered"][0][0] == "pgu-director:0.0"
+    check(queued == 1 and [r[:3] for r in rows] == [["nudge", "main", "PGU-1"]]
+          and rows[0][3].startswith("NUDGE PGU-1 -- PGU-1: it is yours in in_progress and your pane has been idle on it.")
+          and "Carry on from where you last recorded it on the ticket, or record on the ticket why you cannot." in rows[0][3],
+          f"SYRD-962: past that, the idle-stall nudge for main idle on PGU-1 is main's own, naming its ticket and what to "
+          f"do: {got['nudge queued']}")
+    check(len(got["nudge delivered"]) == 1 and got["nudge delivered"][0][0] == "pgu-main:0.0"
           and got["nudge dropped"] == [],
-          f"and the Director is told, not the nudge dropped as stale: {got['nudge delivered']} {got['nudge dropped']}")
+          f"and main's pane is told, the nudge not dropped: {got['nudge delivered']} {got['nudge dropped']}")
     check(got["moved nudge"] == [], f"once the ticket is someone else's, that nudge is not current: {got['moved nudge']}")
-    check(got["nudge, unheld"] == [["pgu-director:0.0"], 0, "0"],
-          f"SYRD-961: a current Director nudge, unheld, is delivered: {got['nudge, unheld']}")
+    check(got["nudge, unheld"] == [["pgu-main:0.0"], 0, "0"],
+          f"SYRD-961/962: a current owner's nudge, unheld, is delivered to the owner: {got['nudge, unheld']}")
+    timer_key = "a Director nudge about main's ticket"
+    check(got[timer_key] == [], f"SYRD-962: a nudge addressed to the Director about main's ticket is not delivered: "
+                                f"{got[timer_key]}")
     for hold in ("manual", "blocked"):
         held = got[f"nudge, then {hold}"]
         check(held == [[], 1, "0"],
               f"SYRD-961: queued, then its ticket {'put under manual control' if hold == 'manual' else 'blocked'}: "
               f"the nudge is dropped, not delivered: {held}")
+    due_rows, due_sent, due_drops, again = got["due nudge"]
+    check([r[:3] for r in due_rows] == [["nudge", "main", "PGU-1"]]
+          and due_rows[0][3].startswith("NUDGE PGU-1 -- PGU-1: it is yours in in_progress") and len(due_sent) == 1
+          and due_sent[0][0] == "pgu-main:0.0" and due_drops == 0 and again == 0,
+          f"SYRD-962: pg_cron's backstop nudges main, the owner, in its own pane; nothing dropped with nobody told; the "
+          f"idle-stall producer adds nothing on top: {got['due nudge']}")
+    queued, rows, sent = got["unanswered"]
+    check(queued == 1 and rows == [["escalation", "director", "PGU-1"]] and len(sent) == 1
+          and sent[0][0] == "pgu-director:0.0" and sent[0][1].startswith("PRIORITY PGU-1 -- PGU-1 appears stuck for main"),
+          f"SYRD-962: the nudges unanswered, the Director gets the PRIORITY escalation, and no nudge: {got['unanswered']}")
+    check(got["held work nudges nobody"] == [["nudge", "audit", "PGU-4"]],
+          f"SYRD-962: blocked, parked and manual work nudges nobody; active work is nudged to its owner: "
+          f"{got['held work nudges nobody']}")
     print(f"resume_after_drain_test: {CHECKS} checks ok")
     return 0
 

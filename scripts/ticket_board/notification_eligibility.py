@@ -734,12 +734,9 @@ SELECT EXISTS (
         ) and not required_final_review_handoff:
             return False
 
-        if kind == "nudge" and target_role == "director":
-            # SYRD-951: the idle-stall nudge is the Director's (routed there since "Route discretionary nudges to
-            # director"). Its ticket being still where, and whose, it was about is checked above, as is every hold;
-            # judged by the owner's stage instead it never matched the Director, and every one was dropped while
-            # nobody was told.
-            return True
+        # SYRD-962: no nudge is the Director's by bypass any more. The idle-stall nudge goes to the idle owner, and
+        # this rule matches it; a nudge addressed to the Director about work it does not own (notify_due_nudges') is
+        # dropped here, as it was before SYRD-951 -- the Director gets the PRIORITY escalation instead.
         current_target_role = self._current_target_role(kind, current_state, current_assignee)
         return current_target_role == target_role if getattr(self, "workflow", None) else current_target_role is None or current_target_role == target_role
 

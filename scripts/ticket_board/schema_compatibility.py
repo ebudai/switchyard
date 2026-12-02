@@ -140,6 +140,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds director_notice_anchor and replaces note_release_available, note_report_closed and "
         "report_work_pause_background with the same signatures and answers; each queues its notice on a fallback "
         "ticket where it answered no_anchor before; older code calls them exactly as before"),
+    "pgu1074_syrd962_idle_nudges_to_owner.sql": OlderCode(
+        True, "adds owner_nudge_message and replaces notify_idle_stall_nudges and notify_due_nudges with the same "
+        "signatures; their nudges about an owner's ticket go to that owner instead of the Director, a kind and payload "
+        "older listeners already deliver by the owner rule"),
 }
 
 

@@ -146,6 +146,46 @@ def completion_scenario() -> dict:
     return seen
 
 
+def finished_board_scenario() -> dict:
+    """SYRD-963: a board whose every ticket is finished (a completed project): the anchor's last fallback, the newest
+    ticket, carries the release, and the listener delivers it on that done carrier."""
+    from scripts.ticket_board import release_notice_currency as cur
+
+    seen: dict = {}
+    with temporary_cluster(prefix="s963", shutdown="immediate") as cluster:
+        board = Board(cluster, "finished", example(router=True))
+        saved = cur.running_release
+        try:
+            cur.running_release = lambda: CURRENT
+            board.one_pass()
+            for tid in ("PGU-1", "PGU-2"):
+                fixture.seed_postgres_ticket(board.admin, tid, title=f"finished {tid}", state="done",
+                                             assignee="unassigned", commit_exempt=True)
+            board.sql("BEGIN; SET LOCAL session_replication_role = replica; UPDATE ticket_board.tickets SET updated_at = "
+                      "clock_timestamp() + interval '1 hour' WHERE id = 'PGU-2'; COMMIT;")
+            seen["open tickets"] = board.sql(
+                "SELECT count(*) FROM ticket_board.tickets t WHERE NOT ticket_board.ticket_turn_terminal(t.id);")
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            board.sent.clear()
+            board.busy.clear()
+
+            def tell() -> str:
+                return board.sql(f"SELECT ticket_board.note_release_available('{NEW}', '{CURRENT}', "
+                                 f"'Release {NEW} is installed on this host and ready for pgu, which runs {CURRENT}.');")
+            seen["told"] = tell()
+            seen["queued"] = queued(board, "release_available")
+            drops = int(board.sql("SELECT count(*) FROM ticket_board.notification_trace WHERE event = 'drop';"))
+            sent = board.one_pass()
+            seen["delivered"] = [(t, m[:60]) for t, m in sent if "is installed on this host" in m]
+            seen["dropped"] = int(board.sql("SELECT count(*) FROM ticket_board.notification_trace WHERE event = 'drop';")) - drops
+            seen["again"] = tell()
+            seen["queued again"] = queued(board, "release_available")
+        finally:
+            cur.running_release = saved
+            board.close()
+    return seen
+
+
 def main() -> int:
     got = scenario()
     anchor_key = "director's anchor"
@@ -173,6 +213,14 @@ def main() -> int:
     check(done[anchor_key] == "none" and done["idle"].get("notification") and done["queued"]
           and done["queued"][0] == ["director", "PGU-1"],
           f"the completion notice, the same case: the Director told, on the board's ticket: {done}")
+    finished = finished_board_scenario()
+    check(finished["open tickets"] == "0" and finished["told"] == "told" and finished["queued"] == [["director", "PGU-2"]],
+          f"SYRD-963: a board whose every ticket is finished: told, one Director release_available, on the newest "
+          f"finished ticket: {finished}")
+    check(len(finished["delivered"]) == 1 and finished["delivered"][0][0] == "pgu-director:0.0" and finished["dropped"] == 0,
+          f"delivered to the Director's pane on that done carrier, nothing dropped: {finished}")
+    check(finished["again"] == "already" and finished["queued again"] == [],
+          f"and a second tell of it is already, nothing queued: {finished}")
     print(f"director_notice_anchor_test: {CHECKS} checks ok")
     return 0
 

@@ -14,6 +14,8 @@ readonly SUBMIT_VERIFY_ATTEMPTS=2
 readonly HOLD_DRAFT_EXIT=75
 readonly DRAFT_SPLICED_EXIT=76
 readonly SUBMIT_VERIFY_BACKOFF_MS=250
+# SYRD-957: the file a staged notice points at, while this send holds it; a held send (75) removes it.
+STAGED_PAYLOAD_PATH=""
 readonly STAGED_PAYLOAD_RETENTION_MINUTES=60
 readonly DEFAULT_TICKET_NOTIFICATION_JOURNAL="/tmp/pgu-ticket-notification-journal.jsonl"
 readonly DEFAULT_TICKET_BOARD_URL="http://127.0.0.1:8770"
@@ -448,6 +450,9 @@ submit_short_line() {
         verdict="$(composer_verdict "$target")"
         if [ "$verdict" != "empty" ]; then
             echo "directorctl: $target's composer holds a draft ($verdict); nothing typed" >&2
+            # SYRD-957: nothing points at a held notice's file, so it goes now, not at the retention's hour. A splice
+            # (76) keeps its file: the pointer is in the person's composer, and may yet be submitted.
+            [ -z "$STAGED_PAYLOAD_PATH" ] || rm -f -- "$STAGED_PAYLOAD_PATH"
             exit "$HOLD_DRAFT_EXIT"
         fi
     fi
@@ -655,6 +660,7 @@ send_payload() {
     if payload_requires_pointer "$payload"; then
         delivery_mode="staged"
         staged_path="$(stage_payload_file "$payload" "$target")"
+        STAGED_PAYLOAD_PATH="$staged_path"
         local first_line
         first_line="$(echo "$payload" | head -n 1)"
         first_line="$(echo "$first_line" | sed -E 's/[[:space:]]+/ /g;s/^[[:space:]]+//;s/[[:space:]]+$//' | cut -c1-120)"

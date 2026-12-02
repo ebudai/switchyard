@@ -40,6 +40,7 @@ from tmux_socket_cleanup import (end_isolated_tmux_server, isolated_tmux_socket_
 CHECKS = 0
 NOTICE = "SYRD-1 -- a board notice entered Implementation"
 DRAFT = "please look at the deploy before"
+LONG_NOTICE = ("SYRD-2 -- a role's notice, long enough to be staged: " + "the ticket's whole summary goes on " * 8).strip()
 COMPOSER = ROOT / "tests" / "fixtures" / "syrd944_composer.py"
 DIRECTORCTL = ROOT / "scripts" / "directorctl"
 TARGET = "pgu-director:0.0"
@@ -55,15 +56,20 @@ def check(condition: object, detail: str) -> None:
 class Pane:
     """A private tmux server whose pgu-director pane runs the stand-in composer."""
 
-    def __init__(self, scratch: Path, splice: str = "", command: str = "") -> None:
+    def __init__(self, scratch: Path, splice: str = "", command: str = "", session: str = "pgu-director",
+                 width: int = 120) -> None:
         self.scratch, self.splice, self.command = scratch, splice, command
+        self.session, self.width = session, width  # SYRD-957: a role's pane, wide enough for a staged pointer
+        self.pane = f"={session}:0.0"
+        self.tmpdir = scratch / f"tmp-{time.monotonic_ns()}"  # where directorctl stages, to count what it leaves
+        self.tmpdir.mkdir()
         self.submitted_path = scratch / f"submitted-{time.monotonic_ns()}.txt"
         self.server = own_isolated_tmux_server(f"syrd944-{os.getpid()}-{time.monotonic_ns() % 100000}")
 
     def __enter__(self) -> "Pane":
         command = self.command or (f"{sys.executable} -I {COMPOSER} {self.submitted_path} "
                                    f"{json.dumps(self.splice) if self.splice else ''}")
-        run_isolated_tmux(self.server, ["-f", "/dev/null", "new-session", "-d", "-s", "pgu-director", "-x", "120",
+        run_isolated_tmux(self.server, ["-f", "/dev/null", "new-session", "-d", "-s", self.session, "-x", str(self.width),
                                         "-y", "20", command], check=True, timeout=10)
         if not self.command:
             self.wait_for("Stand-in composer")
@@ -78,7 +84,7 @@ class Pane:
         return run_isolated_tmux(self.server, list(args), capture_output=True, text=True, timeout=10)
 
     def screen(self) -> str:
-        return self.tmux("capture-pane", "-p", "-t", "=pgu-director:0.0").stdout
+        return self.tmux("capture-pane", "-p", "-t", self.pane).stdout
 
     def wait_for(self, text: str, wait: float = 5.0) -> bool:
         deadline = time.monotonic() + wait
@@ -89,11 +95,11 @@ class Pane:
         return False
 
     def type(self, text: str) -> None:
-        self.tmux("send-keys", "-t", "=pgu-director:0.0", "-l", text)
+        self.tmux("send-keys", "-t", self.pane, "-l", text)
         self.wait_for(text)
 
     def clear(self) -> None:
-        self.tmux("send-keys", "-t", "=pgu-director:0.0", "C-u")
+        self.tmux("send-keys", "-t", self.pane, "C-u")
         time.sleep(0.2)
 
     def submitted(self) -> list[str]:
@@ -109,9 +115,14 @@ class Pane:
             env["TMUX_TMPDIR"] = os.environ["TMUX_TMPDIR"]
         if hold:
             env["DIRECTORCTL_HOLD_DRAFT"] = "1"
+        env["TMPDIR"] = str(self.tmpdir)
         return env
 
-    def send(self, *, hold: bool = True, tool: Path = DIRECTORCTL, refuse: str = "") -> subprocess.CompletedProcess:
+    def staged(self) -> list[str]:
+        return sorted(path.name for path in self.tmpdir.glob("directorctl_payload.*.txt"))
+
+    def send(self, *, hold: bool = True, tool: Path = DIRECTORCTL, refuse: str = "", target: str = TARGET,
+             notice: str = NOTICE) -> subprocess.CompletedProcess:
         env = self.env(hold=hold)
         if refuse:  # a tmux that will not say where the cursor is, or captures nothing
             wrap = self.scratch / f"refuse-{refuse}"
@@ -123,7 +134,7 @@ class Pane:
                 + f'exec {shutil.which("tmux")} "$@"\n', encoding="utf-8")
             (wrap / "tmux").chmod(0o755)
             env["PATH"] = f"{wrap}:{env['PATH']}"
-        return subprocess.run([str(tool), "send", TARGET, NOTICE], env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run([str(tool), "send", target, notice], env=env, capture_output=True, text=True, timeout=60)
 
     def gate(self) -> SimpleNamespace:
         """The listener's composer reader, through this server: the runners delivery_proof.read_composer uses."""
@@ -207,6 +218,45 @@ def test_directorctl_never_types_into_a_draft() -> None:
             done = pane.send(hold=False)
             check(done.returncode == 0 and pane.submitted() == [DRAFT + NOTICE] and "delivering anyway" in done.stderr,
                   f"without the flag, directorctl does what sapi saw: {pane.submitted()} {done.stderr[-300:]}")
+
+
+def test_a_staged_notice_to_a_role_pane_holds_too() -> None:
+    """SYRD-957: a role's notice over 200 characters goes as `please read <file> (...)`, staged; the hold covers it,
+    and a held one leaves no file. (The Director's own notices are shortened, never staged: hence a role's pane.)"""
+    role, target = "pgu-main", "pgu-main:0.0"
+    long_notice = LONG_NOTICE
+    with tempfile.TemporaryDirectory(prefix="s957.", dir="/tmp") as raw:
+        with Pane(Path(raw), session=role, width=240) as pane:
+            pane.type(DRAFT)
+            for attempt in (1, 2):
+                done = pane.send(target=target, notice=long_notice)
+                check(done.returncode == 75 and "nothing typed" in done.stderr,
+                      f"attempt {attempt}: a long notice to a role pane holding a draft: 75, nothing typed: "
+                      f"{done.returncode} {done.stderr[-300:]}")
+                check(pane.submitted() == [] and DRAFT in pane.screen() and "please read" not in pane.screen(),
+                      f"attempt {attempt}: nothing submitted, the draft as it was: {pane.submitted()} {pane.screen()!r}")
+                check(pane.staged() == [], f"attempt {attempt}: and no payload file left behind: {pane.staged()}")
+            pane.clear()
+            done = pane.send(target=target, notice=long_notice)
+            sent = pane.submitted()
+            check(done.returncode == 0 and len(sent) == 1 and sent[0].startswith(f"please read {pane.tmpdir}/directorctl_payload.")
+                  and sent[0].endswith(f"({long_notice[:120]})"),
+                  f"once the draft is gone, it is delivered staged, as before: {done.returncode} {sent} "
+                  f"{done.stderr[-300:]}")
+            staged = pane.staged()
+            check(len(staged) == 1 and (pane.tmpdir / staged[0]).read_text(encoding="utf-8") == long_notice
+                  and staged[0] in sent[0],
+                  f"its file, the one the pointer names, holds the whole notice: {staged}")
+        # A draft begun under the pointer's keys: 76, no Enter; the pointer is in their composer, so its file stays.
+        with Pane(Path(raw), splice="Someone typing ", session=role, width=240) as pane:
+            done = pane.send(target=target, notice=long_notice)
+            staged = pane.staged()
+            check(done.returncode == 76 and "Enter not pressed" in done.stderr and pane.submitted() == []
+                  and "Someone typing please read" in pane.screen(),
+                  f"a staged notice spliced: 76, nothing submitted, their draft as it is: {done.returncode} "
+                  f"{pane.submitted()} {done.stderr[-300:]}")
+            check(len(staged) == 1 and staged[0] in pane.screen().replace("\n", ""),
+                  f"and the file its pointer names, in their composer, is kept: {staged}")
 
 
 def test_directorctl_never_submits_a_draft_begun_under_its_keys() -> None:
@@ -363,6 +413,7 @@ def main() -> int:
         raise SystemExit("draft_splice_test needs tmux")
     for test in (test_the_reader_both_sides_use, test_directorctl_never_types_into_a_draft,
                  test_directorctl_never_submits_a_draft_begun_under_its_keys,
+                 test_a_staged_notice_to_a_role_pane_holds_too,  # SYRD-957
                  test_the_listener_holds_a_draft_and_delivers_after_it, test_the_listener_on_directorctls_answers,
                  test_the_director_is_told_once_on_a_real_board):
         test()

@@ -84,6 +84,7 @@ class _Tenant:
         self.live = {f"{project}-{role}" for role in ROLES} if live is None else set(live)
         self.calls: list[list[str]] = []
         self.clients: dict[str, list[str]] = {}
+        self.fail: set[str] = set()  # SYRD-973: tmux subcommands this tenant refuses
 
     def __call__(self, args, **kwargs):
         argv = list(args)
@@ -96,6 +97,8 @@ class _Tenant:
             argv = argv[4:] if argv[3:4] == ["-H"] else argv[3:]
         if argv[:1] != ["tmux"]:
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1:2] and argv[1] in self.fail:
+            return subprocess.CompletedProcess(argv, 1, "", f"refused {argv[1]}")
         target = ""
         if "-t" in argv:
             target = argv[argv.index("-t") + 1].lstrip("=").split(":", 1)[0]
@@ -384,6 +387,50 @@ def test_a_locked_attach_detaches_on_ctrl_b_d_and_nothing_else_runs() -> None:
             assert display_keys == "" and worker_table == "", (display_keys, worker_table)
         finally:
             kill_private_tmux_server(socket, tmux_tmp, env)
+
+
+def test_a_locked_attach_that_never_happens_removes_its_session() -> None:
+    """SYRD-973: a crossing attach's own session goes whenever the attach does not happen -- an attach that exits
+    nonzero (never attached, so its hook never armed), or a setup step after new-session that fails (made, but not
+    secured: the server's prefix, no hook). Each removed as the worker's account; the setup failure refuses the attach
+    with that step's reason."""
+    with tempfile.TemporaryDirectory(prefix="attach-never.") as tmp:
+        config = _config(Path(tmp), run_as_user="porter-owner")
+
+        def made_then_killed(tenant) -> tuple[list[str], list[str]]:
+            made = [c[4:] for c in tenant.calls if c[:3] == ["sudo", "-u", "porter-owner"] and c[5:6] == ["new-session"]]
+            killed = [c[4:] for c in tenant.calls if c[:3] == ["sudo", "-u", "porter-owner"] and c[5:6] == ["kill-session"]]
+            return made, killed
+
+        tenant = _Tenant()
+        with _as_caller("root"):
+            try:
+                _attach(config, "app", runner=tenant, exit_code=1)
+            except SystemExit as exc:
+                failed = str(exc)
+            else:
+                failed = ""
+        made, killed = made_then_killed(tenant)
+        session = made[0][made[0].index("-s") + 1] if made else ""
+        assert "failed (exit 1)" in failed and session.startswith("porter-app-attach-"), (failed, made)
+        assert killed == [["tmux", "kill-session", "-t", f"={session}"]], (made, killed)
+        assert tenant.calls.index(next(c for c in tenant.calls if "kill-session" in c)) > \
+            tenant.calls.index(next(c for c in tenant.calls if "new-session" in c)), tenant.calls
+
+        tenant = _Tenant()
+        tenant.fail = {"set-hook"}
+        with _as_caller("root"):
+            try:
+                _result, captured, _printed = _attach(config, "app", runner=tenant)
+            except SystemExit as exc:
+                refused, captured = str(exc), None
+            else:
+                refused = ""
+        made, killed = made_then_killed(tenant)
+        session = made[0][made[0].index("-s") + 1] if made else ""
+        assert captured is None and "could not secure porter role app before attaching, so it was not attached: " \
+            "refused set-hook" in refused, (refused, captured)
+        assert killed == [["tmux", "kill-session", "-t", f"={session}"]] and session, (made, killed)
 
 
 def test_a_second_watcher_does_not_resize_what_the_first_one_shows() -> None:

@@ -198,9 +198,12 @@ def prepare_locked_attach(
     worker = team_launcher.role_run_as_user(config, role)
     run = runner if caller == worker else team_launcher._owner_process_runner(owner_user=worker, runner=runner)
     session = f"{role.tmux_session}-attach-{token}"
-    for args in locked_attach_commands(role, session):
+    for step, args in enumerate(locked_attach_commands(role, session)):
         done = run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         if done.returncode != 0:
+            if step:  # SYRD-973: made but not secured -- the server's prefix, no hook -- so it goes before the refusal
+                run(["tmux", "kill-session", "-t", _exact_tmux_target(session)], stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL)
             raise RuntimeError(str(getattr(done, "stderr", "") or "").strip() or f"{args[1]} failed")
     return session, run
 

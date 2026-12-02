@@ -128,7 +128,9 @@ def _finish_provision_after_packet(
             )
             return 1
         print_func(f"switchyard: {slug} is already registered at {registry_path}")
+        was_registered = True
     else:
+        was_registered = False
         try:
             registry_path = launcher._register_switchyard_project(
                 verified, config_dir=config_dir, registry_dir=registry_dir
@@ -174,6 +176,17 @@ def _finish_provision_after_packet(
             )
             return 1
         config = configured
+        # SYRD-955: whether this run completes an interrupted `new` -- the project unregistered until now, or a role
+        # not running -- read before the launch starts them, as readiness reads it after. A project already
+        # registered with every role running is a later launch: its board's address is printed, no tab opens again.
+        completes_new = True
+        if was_registered:
+            targets, targets_unread = launcher.owner_tmux_targets(config, runner=runner)
+            assignments, assignments_unread = launcher.read_runtime_assignment_details(config)
+            uid = launcher.uid_for_user(config.run_as_user)
+            completes_new = bool(targets_unread or assignments_unread) or not all(
+                launcher.pane_liveness(config, role, tmux_targets=targets, assignments=assignments, owner_uid=uid).live
+                for role in config.roles)
         launched = launcher.launch_project(
             config,
             config_path=verified,
@@ -220,8 +233,9 @@ def _finish_provision_after_packet(
         "registered with the board."
     )
     if start_roles:
-        # The first launch of an interrupted `switchyard new`: its board's tab, once (SYRD-680).
-        launcher.present_project_board(slug, config=config, print_func=print_func, new_project=True)  # SYRD-942
+        # The first launch of an interrupted `switchyard new`: its board's tab, once (SYRD-680); any other, its
+        # address (SYRD-942, SYRD-955).
+        launcher.present_project_board(slug, config=config, print_func=print_func, new_project=completes_new)
     return 0
 
 

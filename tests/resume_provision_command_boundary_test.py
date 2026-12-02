@@ -48,7 +48,8 @@ SEAMS = {
     "_finish_provision_after_packet": {n: 1 for n in (
         "uid_for_user", "verified_tenant_config", "record_tenant_config_path", "switchyard_registry_dir", "_load_json",
         "_register_switchyard_project", "install_recovered_desktop_access", "launch_project", "__file__", "TEAM_LAUNCHER_NAME",
-        "_owner_state_layout_output_path", "recovery_readiness_problems", "present_project_board")},  # SYRD-680: the tab
+        "_owner_state_layout_output_path", "recovery_readiness_problems", "present_project_board",  # SYRD-680: the tab
+        "owner_tmux_targets", "read_runtime_assignment_details", "pane_liveness")} | {"uid_for_user": 2},  # SYRD-955
     "switchyard_resume_provision_command": {n: 1 for n in (
         "_validate_project_slug", "switchyard_registry_dir", "privileged_baseline_plan_path", "partial_provision_record",
         "read_plan_no_follow", "trusted_owner_identity", "_resume_source_release", "_resume_plan_from_record", "verified_tenant_config",
@@ -407,6 +408,52 @@ def test_desktop_access_then_the_launch_then_readiness() -> None:
               and "present" not in fx.kinds() and [e for e in fx.log if e[0] == "ready"][0][1] == "checked config",
               "roles not started: no desktop access, no launch, no board tab (SYRD-680), and readiness asked about the "
               "checked configuration")
+
+
+def test_an_already_complete_project_is_a_later_launch() -> None:
+    """SYRD-955 (Audit's note on SYRD-942): resume-provision opens the board's tab only when this run completes an
+    interrupted `new` -- the project unregistered until now, or a role not running before its launch. A project already
+    registered with every role running is a later launch: its address is printed (new_project false), no tab."""
+    with tempfile.TemporaryDirectory() as tmp:
+        def case(label: str, *, registered: bool, live: tuple = (True, True), tmux_problem: str = "",
+                 assignment_problem: str = "") -> tuple:
+            fx = Finish(Path(tmp) / label.replace(" ", "-"))
+            fx.configured = SimpleNamespace(name="configured config", roles=["app", "ops"], run_as_user="p366-agent")
+            fx.desktop = (fx.configured, True)
+            if registered:
+                (fx.registry / f"{SLUG}.json").write_text("{}")
+                fx.entry = {"config_path": str(fx.verified)}
+            states = dict(zip(fx.configured.roles, live))
+            seams = dict(
+                owner_tmux_targets=lambda config, *, runner: fx.log.append(("tmux", config.name, runner)) or ("TARGETS", tmux_problem),
+                read_runtime_assignment_details=lambda config: fx.log.append(("assignments", config.name)) or ("ASSIGNED", assignment_problem),
+                pane_liveness=lambda config, role, *, tmux_targets, assignments, owner_uid: fx.log.append(
+                    ("pane", role, tmux_targets, assignments, owner_uid)) or SimpleNamespace(role=role, live=states[role]),
+            )
+            got = fx.run(seams=seams, runner="RUNNER")
+            presented = [e for e in fx.log if e[0] == "present"]
+            return got, fx, presented
+
+        got, fx, presented = case("complete", registered=True)
+        check(got == 0 and len(presented) == 1 and presented[0][2].get("new_project") is False,
+              f"registered, every role running before the launch: a later launch, its address: {presented} {fx.said}")
+        kinds = fx.kinds()
+        check(kinds.index("desktop") < kinds.index("tmux") < kinds.index("launch") and kinds.count("pane") == 2
+              and ("tmux", "configured config", "RUNNER") in fx.log and ("assignments", "configured config") in fx.log
+              and ("uid", "p366-agent") in fx.log
+              and [e for e in fx.log if e[0] == "pane"] == [("pane", "app", "TARGETS", "ASSIGNED", 1366),
+                                                           ("pane", "ops", "TARGETS", "ASSIGNED", 1366)],
+              f"read before the launch, for the configuration launched, every role, as readiness reads it: {fx.log}")
+        for label, kwargs in (("a role not running", dict(live=(True, False))),
+                              ("tmux unreadable", dict(tmux_problem="no tmux server")),
+                              ("assignments unreadable", dict(assignment_problem="board down"))):
+            got, fx, presented = case(label, registered=True, **kwargs)
+            check(got == 0 and len(presented) == 1 and presented[0][2].get("new_project") is True,
+                  f"registered, {label}: this run completes the interrupted `new`, its tab: {presented}")
+        got, fx, presented = case("unregistered", registered=False)
+        check(got == 0 and len(presented) == 1 and presented[0][2].get("new_project") is True
+              and not {"tmux", "assignments", "pane"} & set(fx.kinds()),
+              f"registered by this run: it completes the interrupted `new`, its tab, with nothing read: {fx.kinds()}")
 
 
 # --- the command --------------------------------------------------------------------------------------------------------

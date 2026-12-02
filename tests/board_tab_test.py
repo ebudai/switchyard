@@ -316,6 +316,20 @@ def test_a_later_launch_prints_the_address_and_opens_nothing() -> None:
             check(waited == [URL], f"answered={answered}: after the board's readiness wait, as before: {waited}")
             again, said = present(config(), browser=browser, new_project=False)
             check(again == "skipped" and said == [], f"once per command, as before: {said}")
+    # SYRD-955: a headless project's later launch waits for its board the same way, and says whether it answered --
+    # by its desktop argument and by its configuration alike.
+    for answered in (True, False):
+        for label, cfg, given in (("desktop=False", config(), False), ("a headless configuration", config(desktop=False), None)):
+            with desktop() as asked:
+                browser = Browser()
+                waited = []
+                answer, said = present(cfg, browser=browser, new_project=False, desktop=given,
+                                       ready=lambda url, a=answered: waited.append(url) or a)
+                line = f"switchyard: p680's board: {URL}" + ("" if answered else
+                       " (it did not answer within 30 s; `switchyard status p680` shows when it is up)")
+                check(answer == "printed" and waited == [URL] and said == [line] and browser.calls == [] and asked == [],
+                      f"{label}, answered={answered}: a headless later launch waits for its board once and says "
+                      f"whether it answered, opening nothing: {waited} {said} {browser.calls} {asked}")
     with desktop():
         browser = Browser()
         answer, said = present(None, browser=browser, gui_user="eric", desktop=True, new_project=False)

@@ -292,14 +292,23 @@ def held_director_work_is_not_idle_work(stall: Stall) -> None:
           "a Director-stage ticket blocked by one in the User's review")
     held = stall.ticket("director_review", "director")
     check(short(board.act(held, "set_manually_controlled", "director", manually_controlled=True)) == "ok", "held")
+    # SYRD-970: and snoozed, and waiting on a role -- the rest of "blocked, held, snoozed or dependency-waiting work".
+    snoozed = stall.ticket("director_review", "director")
+    check(board.as_role_sql("director", f"SELECT ticket_board.snooze_reminders(ARRAY['{snoozed}'], clock_timestamp() "
+                                        "+ interval '1 day', 'quiet please', true);") == {"ok": True}, "snoozed")
+    waiting = stall.ticket("director_review", "director")
+    check(short(board.act(waiting, "request_dependency", "director", role="main", reason="needs main's answer")) == "ok",
+          "waiting on main")
     before = stall.digests()
     stall.evaluate(100)
     stall.evaluate(140)
     excluded = stall.excluded()
-    check({t: excluded.get(t) for t in (blocked, held, users)} == {
-              blocked: "blocked by " + users, held: "held by the Director", users: "its next action is the User's"}
+    check({t: excluded.get(t) for t in (blocked, held, snoozed, waiting, users)} == {
+              blocked: "blocked by " + users, held: "held by the Director", snoozed: "its reminders are snoozed",
+              waiting: "waiting on main", users: "its next action is the User's"}
           and stall.runnable() == [],
-          f"blocked and held Director-stage work is excluded as blocked and held, nothing runnable: {excluded}")
+          f"blocked, held, snoozed and waiting Director-stage work is excluded with its hold's reason, nothing "
+          f"runnable: {excluded}")
     check(stall.digests() == before and not [e for e in stall.episodes() if not e["closed"]],
           f"every role idle 40 minutes on it: no digest, no episode: {stall.episodes()}")
     check(short(board.act(blocked, "set_blockers", "director", blocked_by=[], blocked_reason="")) == "ok", "unblocked")
@@ -311,7 +320,7 @@ def held_director_work_is_not_idle_work(stall: Stall) -> None:
           == [(blocked, "no role is working, and its next action is the Director's")],
           f"its blocker cleared, it is the Director's next action, and the idle board's digest names it: "
           f"{stall.runnable()} {open_episodes}")
-    stall.settle([users, blocked, held])
+    stall.settle([users, blocked, held, snoozed, waiting])
     stall.evaluate(191)
 
 

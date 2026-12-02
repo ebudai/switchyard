@@ -10,6 +10,10 @@ CAPTURE_MODE="$TMPDIR_T/capture-mode"
 CAPTURE_COUNT="$TMPDIR_T/capture-count"
 PANE_IN_MODE="$TMPDIR_T/pane-in-mode"
 CANONICAL_DIRECTORCTL="$TMPDIR_T/bin/directorctl"
+# SYRD-965: directorctl stages a long notice under TMPDIR; its own, so the pointer it types is known and nothing is
+# left in the host's /tmp.
+STAGE_DIR="$TMPDIR_T/stage"
+mkdir -p "$STAGE_DIR"
 : >"$TMUX_LOG"
 
 cat >"$TMPDIR_T/tmux" <<'EOF'
@@ -143,6 +147,7 @@ run_directorctl() {
     TMUX_PANE_IN_MODE_PATH="$PANE_IN_MODE" \
     DIRECTORCTL_ENTER_DELAY=0 \
     DIRECTORCTL_DIRECTOR_TYPING_MAX_ATTEMPTS=0 \
+    TMPDIR="$STAGE_DIR" \
     "$CANONICAL_DIRECTORCTL" "$@"
 }
 
@@ -191,7 +196,8 @@ if [[ "$copy_mode_stdout" != "directorctl: delivered to pgu-ops:0.0 (18 chars)" 
     echo "FAIL: copy-mode send success output mismatch: $copy_mode_stdout" >&2
     exit 1
 fi
-if ! sed -n '1p' "$TMUX_LOG" | grep -q -- "-t pgu-ops:0.0 -X cancel"; then
+# SYRD-965: directorctl names the exact target (`=session:window.pane`), as it has for a long time.
+if ! sed -n '1p' "$TMUX_LOG" | grep -q -- "-t =pgu-ops:0.0 -X cancel"; then
     echo "FAIL: copy-mode send did not cancel copy-mode before payload" >&2
     cat "$TMUX_LOG" >&2
     exit 1
@@ -209,7 +215,7 @@ if [[ "$send_file_stdout" != "directorctl: delivered to pgu-main:0.0 (22 chars, 
     echo "FAIL: send-file success output mismatch: $send_file_stdout" >&2
     exit 1
 fi
-if ! grep -q -- "please read /tmp/directorctl_payload\..* (first line)" "$TMUX_LOG"; then
+if ! grep -q -- "please read $STAGE_DIR/directorctl_payload\..* (first line)" "$TMUX_LOG"; then
     echo "FAIL: send-file did not use the staged pointer path" >&2
     cat "$TMUX_LOG" >&2
     exit 1

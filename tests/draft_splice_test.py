@@ -247,6 +247,14 @@ def test_a_staged_notice_to_a_role_pane_holds_too() -> None:
             check(len(staged) == 1 and (pane.tmpdir / staged[0]).read_text(encoding="utf-8") == long_notice
                   and staged[0] in sent[0],
                   f"its file, the one the pointer names, holds the whole notice: {staged}")
+        # SYRD-965: a composer that cannot be read holds a staged notice the same way: 75, nothing typed, no file left.
+        with Pane(Path(raw), session=role, width=240) as pane:
+            for refuse in ("cursor", "capture"):
+                done = pane.send(target=target, notice=long_notice, refuse=refuse)
+                check(done.returncode == 75 and "nothing typed" in done.stderr and pane.submitted() == []
+                      and "please read" not in pane.screen() and pane.staged() == [],
+                      f"an unreadable composer ({refuse}), a long notice: 75, nothing typed or submitted, no payload file: "
+                      f"{done.returncode} {done.stderr[-200:]} {pane.submitted()} {pane.staged()}")
         # A draft begun under the pointer's keys: 76, no Enter; the pointer is in their composer, so its file stays.
         with Pane(Path(raw), splice="Someone typing ", session=role, width=240) as pane:
             done = pane.send(target=target, notice=long_notice)

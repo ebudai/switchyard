@@ -424,6 +424,23 @@ def scenario(root: Path) -> dict:
             composer[targets["app"]] = ""
             one_pass()
 
+            # 12. SYRD-958: any episode with no draft adopts its first, not only one already told of: one opened
+            #     unreadable, its draft read 3 minutes on, keeps its clock and is told at the window, once.
+            done("PGU-910")
+            before = len(episodes("ops") or [])
+            unreadable.add(targets["ops"])
+            composer[targets["ops"]] = "fresh draft"
+            route("PGU-912", "ops")
+            one_pass()
+            backdate("ops", 3)
+            unreadable.discard(targets["ops"])
+            one_pass()
+            backdate("ops", 3)
+            one_pass()
+            seen["adopted_unalerted"] = [(episodes("ops") or [])[before:], director_heard("PGU-912"), draft_of("ops")]
+            composer[targets["ops"]] = ""
+            one_pass()
+
             new = ("note_composer_hold(bigint, text, boolean, interval)",
                    "note_composer_hold(bigint, text, boolean, interval, text, integer, text, text)",
                    "close_composer_hold(bigint, text, text)", "composer_hold_notice_left()")
@@ -715,6 +732,14 @@ def candidate(after: dict) -> None:
     changed = after["adopted_then_changed"]
     check([e[2] for e in changed] == ["draft_changed", ""],
           f"and holds to it: a different draft then is a new stall: {changed}")
+    # 12. SYRD-958.
+    fresh = after["adopted_unalerted"]
+    check(fresh[0] == [["human_composing", True, "", ["PGU-912"]]] and len(fresh[1]) == 1
+          and fresh[1][0].startswith("ops's pane (pgu-ops:0.0) has held 1 ticket notice (PGU-912) for 6 minutes, ")
+          and 'has not changed in that time: 11 characters, "fresh draft"' in fresh[1][0]
+          and fresh[2] == [[11, "fresh draft"]],
+          f"an episode opened unreadable, not yet told of, takes its first draft without closing: its clock runs on, "
+          f"and the Director is told once at the window: {fresh}")
 
 
 if __name__ == "__main__":

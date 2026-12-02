@@ -471,6 +471,10 @@ def test_the_guests_sweep_removes_images_at_their_15_minutes() -> None:
             link = directory / f"paste-{'6' * 32}.png"
             link.symlink_to(outside)
             aged(link, 30)
+            (directory / "kept").mkdir()  # SYRD-948: the handoff directory's own files only, never a subdirectory's
+            nested = directory / "kept" / f"paste-{'7' * 32}.png"
+            nested.write_bytes(b"x")
+            aged(nested, 30)
             done = subprocess.run(["/bin/bash", "-c", attach.sweep_script("vmp")], capture_output=True)
             left = sorted(p.name for p in directory.iterdir())
             check(done.returncode == 0, f"the sweep: {done}")
@@ -480,6 +484,7 @@ def test_the_guests_sweep_removes_images_at_their_15_minutes() -> None:
             check(all((directory / names[k]).exists() for k in ("not yet", "fresh", "not a paste"))
                   and link.is_symlink() and outside.exists(),
                   f"never before its 15 minutes, nothing not a handoff, and nothing through a link: {left}")
+            check(nested.exists(), "nor an expired paste-* file inside a subdirectory of it: the sweep goes one level only")
     check(attach.sweep_command("vmp") in attach.image_script("vmp", STEM, "png", None),
           "each handoff first runs the very same sweep")
 
@@ -489,10 +494,27 @@ import sys, time
 with open(sys.argv[1], "a") as out:
     out.write(sys.argv[2] + "\n")
 if sys.argv[3] == "hang":
+    import os
+    child = os.fork()
+    if child == 0:  # in the sweep's own group: it must end with it
+        time.sleep(3600)
+        os._exit(0)
+    with open(sys.argv[1] + ".child", "w") as out:
+        out.write(str(child))
     time.sleep(3600)
 sys.stderr.write("swept\n")
 sys.exit(0 if sys.argv[3] == "ok" else 3)
 """
+
+
+def gone(pid: int | None) -> bool:
+    if pid is None:
+        return False
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return True
+    return state == "Z"  # killed, awaiting its reaper
 
 
 def test_the_supervisor_sweeps_the_guests_images_every_minute() -> None:
@@ -539,8 +561,17 @@ def test_the_supervisor_sweeps_the_guests_images_every_minute() -> None:
                         sup.tend_paste_sweep(begun + 61)
                         check(len(argvs) == 2 and sup.paste_sweep is not None, f"{mode}: then it sweeps again")
                 finally:
+                    in_flight = sup.paste_sweep.process.pid if sup.paste_sweep is not None else None
                     sup.stop_forward()
                 check(sup.paste_sweep is None, f"{mode}: stopping ends a sweep in flight")
+                if mode == "hang":  # SYRD-948: ended, not just forgotten -- the process and its group are gone
+                    child = int(Path(str(starts) + ".child").read_text())
+                    for _ in range(100):
+                        if gone(in_flight) and gone(child):
+                            break
+                        time.sleep(0.05)
+                    check(in_flight is not None and gone(in_flight) and gone(child),
+                          f"stopping ends the sweep in flight, its process ({in_flight}) and its group ({child})")
 
 def main() -> int:
     for name, case in sorted(globals().items()):

@@ -511,6 +511,59 @@ def test_the_guests_link_ends_at_its_deadline_and_its_stderr_is_drained() -> Non
               f"only the tail of a flood is kept: {len(bounded.tail)} bytes")
 
 
+def test_the_guests_setup_ends_at_its_deadline_and_its_stderr_is_drained() -> None:
+    """SYRD-948: the lanes' guest setup has the link's shape now: its own group, its stderr drained, a deadline."""
+    for name, script, deadline in (("hang", HANG, 1.0), ("flood", FLOOD, supervisor.SETUP_DEADLINE)):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            directory, status_dir, creds, registry = linked_vm(Path(tmp))
+            (directory / "key.pub").write_text("ssh-ed25519 AAAA probe\n")
+            pidfile, starts = Path(tmp) / "child", Path(tmp) / "starts"
+            argv = [sys.executable, "-c", script, str(starts), str(pidfile)]
+            with Patched(reports, CREDENTIAL_ROOT=creds), Patched(team_launcher, switchyard_registry_dir=lambda: registry), \
+                    Patched(supervisor, SETUP_DEADLINE=deadline, guest_setup_argv=lambda *a: argv), \
+                    Patched(lanes, guest_setup_script=lambda *a: "the guest's setup\n"):
+                sup = supervisor.Supervisor(directory, status_dir)
+                sup.tunnels[lanes.ADMIN] = {"state": {"state": "up"}, "process": None}
+                try:
+                    begun = time.time()
+                    sup.tend_setup(begun)
+                    while sup.setup is not None and time.time() - begun < 30:
+                        time.sleep(0.05)
+                        sup.tend_setup(time.time())
+                    took, said = time.time() - begun, sup.record.get("lanes_setup", {})
+                    if name == "hang":
+                        check(sup.setup is None and took < deadline + 5 and not sup.guest_ready
+                              and said == {"ok": False, "error": "the guest's setup did not finish in 1 s; ended, and "
+                                                                 "tried again in 30 s"},
+                              f"a setup that never ends is ended at its deadline and said so: {took:.1f}s, {said}")
+                        child = int(pidfile.read_text())
+                        for _ in range(100):
+                            if gone(child):
+                                break
+                            time.sleep(0.05)
+                        check(gone(child), f"its whole group with it: the child it forked ({child}) is gone too")
+                    else:
+                        check(sup.setup is None and took < 30 and not sup.guest_ready
+                              and said == {"ok": False, "exit": 1, "error": "the last word"},
+                              f"a setup that writes a MiB to stderr is drained while it runs, ends by itself, and its "
+                              f"last line is said: {took:.1f}s, {said}")
+                    now = time.time()
+                    sup.tend_setup(now + 29)
+                    check(len(starts.read_text().splitlines()) == 1 and sup.setup is None,
+                          f"{name}: the next try waits its 30 s")
+                    sup.tend_setup(now + 31)
+                    for _ in range(200):
+                        if len(starts.read_text().splitlines()) == 2:
+                            break
+                        time.sleep(0.05)
+                    check(len(starts.read_text().splitlines()) == 2 and sup.setup is not None,
+                          f"{name}: then it is tried again, as after a failure")
+                    running = sup.setup.process.pid
+                finally:
+                    sup.stop_forward()
+                check(sup.setup is None and gone(running), f"{name}: stopping ends the setup, its group with it")
+
+
 class Echo:
     """A stand-in for a lane's socket: echoes what it is sent."""
 
@@ -607,6 +660,52 @@ def test_the_relays_connections_are_bounded_and_the_lanes_keep_carrying() -> Non
             check(ask(relay.path, raw).startswith(b"HTTP/1.1 403"), "a refusal frees its slot")
         check(ask(relay.path, b"GET /api/client-config HTTP/1.1\r\n\r\n").startswith(b"HTTP/1.1 200")
               and relay.counts["busy"] == 1, f"so more refusals than slots leave none held: {relay.counts}")
+
+        # SYRD-948: one more than the slots that dribbles its head is turned away within BUSY_WAIT, not the request's
+        # deadline -- the accept thread turns it away itself, so every report behind it would wait that long.
+        holders = []
+        for _ in range(reports.MAX_CONNECTIONS):
+            holder = socket.socket(socket.AF_UNIX)
+            holder.connect(str(relay.path))
+            holder.sendall(b"GET /api/client-config HTTP/1.1\r\n")  # a head never finished: the slot stays held
+            holders.append(holder)
+        time.sleep(0.3)
+        turned: dict = {}
+
+        def head_dribbler() -> None:
+            with socket.socket(socket.AF_UNIX) as conn:
+                conn.connect(str(relay.path))
+                conn.settimeout(0.1)
+                begun = time.monotonic()
+                answer = b""
+                for byte in b"GET /api/client-config HTTP/1.1\r\nX-Slow: " + b"a" * 400:
+                    try:
+                        conn.sendall(bytes([byte]))
+                        answer += conn.recv(4096)
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        break
+                    if answer or time.monotonic() - begun > deadline + 5:
+                        break
+                turned.update(answer=answer, took=time.monotonic() - begun)
+
+        dribbler = threading.Thread(target=head_dribbler, daemon=True)
+        dribbler.start()
+        time.sleep(0.1)
+        holders.pop().close()  # a slot frees while the dribbler is being turned away
+        begun = time.monotonic()
+        prompt = ask(relay.path, b"GET /api/client-config HTTP/1.1\r\n\r\n")
+        prompt_took = time.monotonic() - begun
+        dribbler.join(deadline + 10)
+        check(turned.get("answer", b"").startswith(b"HTTP/1.1 503") and turned["took"] < reports.BUSY_WAIT + 0.7,
+              f"a fifth that dribbles its head is told 503 within BUSY_WAIT ({reports.BUSY_WAIT} s), not the "
+              f"request's {deadline:.0f} s: {turned.get('took')} {turned.get('answer', b'')[:40]!r}")
+        check(prompt.startswith(b"HTTP/1.1 200") and prompt_took < reports.BUSY_WAIT + 0.7,
+              f"and a prompt request, once a slot frees, is taken without waiting out the dribbler: "
+              f"{prompt_took:.2f}s {prompt[:40]!r}")
+        for holder in holders:
+            holder.close()
         listener.close()
         relay.close()
         echo.server.close()

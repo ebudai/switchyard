@@ -66,6 +66,10 @@ FORWARD_BACKOFF_MAX = 10.0
 #: The guest's link (SYRD-922): one ssh (ConnectTimeout 5), sudo and one short python run there. A hang guard, far
 #: past that: a link still running then is ended, its whole group, and tried again as after a failure.
 LINK_DEADLINE = 300.0
+#: The guest's side of the lanes (SYRD-948): one ssh as the admin, then accounts, keys and an sshd reload as root, in
+#: seconds. The same hang guard: a setup still running then is ended, its whole group, and tried again as after a
+#: failure, in 30 s.
+SETUP_DEADLINE = 300.0
 #: How often the supervisor asks whether this host runs a tenant of the VM's slug itself.
 HOST_COPY_EVERY = 5.0
 #: How often the guest's handed-over images past their 15 minutes are removed (SYRD-923): the guest's listener runs as
@@ -403,7 +407,7 @@ class Supervisor:
         self.tunnels: dict[str, dict] = {}
         self.listener = lanes.Listener(directory, self.info)
         self.listen_next = 0.0
-        self.setup: subprocess.Popen | None = None
+        self.setup: BoundedChild | None = None
         self.setup_next = 0.0
         self.guest_ready = False
         self.parent = reports.parent_of(self.info)
@@ -511,13 +515,17 @@ class Supervisor:
         if self.guest_ready:
             return
         if self.setup is not None:
-            if self.setup.poll() is None:
+            # SYRD-948: as the link is (SYRD-922): its stderr drained while it runs, ended with its group at its deadline.
+            if self.setup.poll(now) is None:
                 return
-            said = (self.setup.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
-            self.guest_ready = self.setup.returncode == 0
+            code = self.setup.process.returncode
+            self.guest_ready = code == 0 and not self.setup.timed_out
             self.record["lanes_setup"] = ({"ok": True, "at": now} if self.guest_ready else
-                                          {"ok": False, "exit": self.setup.returncode, "error": status.printable(
-                                              (said[-1] if said else "")[:200])})
+                                          {"ok": False, "error": f"the guest's setup did not finish in "
+                                                                 f"{SETUP_DEADLINE:.0f} s; ended, and tried again in 30 s"}
+                                          if self.setup.timed_out else
+                                          {"ok": False, "exit": code,
+                                           "error": status.printable(self.setup.last_line()[:200])})
             self.setup, self.setup_next = None, now + 30
             return
         if now < self.setup_next or self.tunnels.get(lanes.ADMIN, {}).get("state", {}).get("state") != "up":
@@ -528,10 +536,8 @@ class Supervisor:
             self.record["lanes_setup"] = {"ok": False, "error": str(refusal)[:200]}
             self.setup_next = now + 30
             return
-        self.setup = subprocess.Popen(guest_setup_argv(self.directory, self.info), stdin=subprocess.PIPE,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=die_with_supervisor)
-        self.setup.stdin.write(script.encode())
-        self.setup.stdin.close()
+        self.setup = BoundedChild(guest_setup_argv(self.directory, self.info), stdin_data=script.encode(),
+                                  deadline=now + SETUP_DEADLINE)
 
     def tend_forward(self, now: float) -> None:
         """The host's listener and every lane: the admin lane always, the others once the guest has taken them."""
@@ -648,7 +654,9 @@ class Supervisor:
         if self.paste_sweep is not None and self.paste_sweep.process.poll() is None:
             self.paste_sweep.end()
         self.paste_sweep = None
-        for process in [self.setup, *(tunnel["process"] for tunnel in self.tunnels.values())]:
+        if self.setup is not None and self.setup.process.poll() is None:
+            self.setup.end()  # its whole group (SYRD-948)
+        for process in [tunnel["process"] for tunnel in self.tunnels.values()]:
             end_process(process)
         self.tunnels, self.setup = {}, None
         for lane in [lanes.ADMIN, lanes.ROOT, *(f"user-{a}" for a in lanes.user_lanes(self.info).values())]:

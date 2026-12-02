@@ -349,6 +349,12 @@ def scenario() -> dict:
         seen["undeclared: still not complete"] = fixture.psql(old, "SELECT completed FROM ticket_board.project_completion;").strip()
         seen["undeclared: the User marks it complete"] = old_as(
             "user", "SELECT ticket_board.set_project_completed(true, 'the User says so')")
+        # SYRD-960: and only the Director may reopen it there: main is refused at the database, the flag kept.
+        seen["undeclared: main reopens"] = old_as("main", "SELECT ticket_board.set_project_completed(false, 'main says no')")
+        seen["undeclared: still complete"] = fixture.psql(old, "SELECT completed FROM ticket_board.project_completion;").strip()
+        seen["undeclared: the Director reopens"] = old_as(
+            "director", "SELECT ticket_board.set_project_completed(false, 'the Director reopens it')")
+        seen["undeclared: reopened"] = fixture.psql(old, "SELECT completed FROM ticket_board.project_completion;").strip()
         server.shutdown()
         server.server_close()
     return seen
@@ -553,6 +559,14 @@ def main() -> int:
           f"User may: {got['undeclared: the Director marks it complete'][-200:]}")
     check(got["undeclared: the User marks it complete"].startswith("ok: "),
           f"while the User may: {got['undeclared: the User marks it complete'][-200:]}")
+    # SYRD-960
+    check(got["undeclared: main reopens"].startswith("refused: ")
+          and "only the User or the Director may reopen" in got["undeclared: main reopens"]
+          and got["undeclared: still complete"] == "t",
+          f"with no declared workflow, main is refused reopening it, at the database, and it stays complete: "
+          f"{got['undeclared: main reopens'][-200:]} {got['undeclared: still complete']}")
+    check(got["undeclared: the Director reopens"].startswith("ok: ") and got["undeclared: reopened"] == "f",
+          f"while the Director may reopen it: {got['undeclared: the Director reopens'][-200:]} {got['undeclared: reopened']}")
     check(got["an undeclared stage is work"] == "t" and got["a declared terminal stage is not"] == "f",
           f"a stage the workflow does not declare counts as work: {got['an undeclared stage is work']}")
     if got["undeclared ticket placed"] is True:

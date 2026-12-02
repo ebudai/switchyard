@@ -119,6 +119,11 @@ DECLARED: dict[str, OlderCode] = {
         "user_events_after and board_diagnostics with the same signatures, adding a standing branch and a key older "
         "code never reads; an older listener judges a project_incomplete notice already queued as an ordinary Director "
         "update on its anchor ticket, and queues no more"),
+    "pgu1068_syrd941_router_default_placement.sql": OlderCode(
+        True, "adds two trigger functions and their triggers on tickets' insert; place_new_ticket acts only on an "
+        "insert into analysis, unassigned, on a board with an active Router, when the board service set the "
+        "new_ticket_placement setting (older code never does) or the ticket is a tenant's report, which then lands "
+        "with the Router as the Director's route would; older code's own creations are otherwise inserted as before"),
 }
 
 

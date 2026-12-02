@@ -481,7 +481,7 @@ def _build_parser() -> argparse.ArgumentParser:
     create.add_argument("--title", required=True)
     add_free_text_argument(create, "--body", required=True)
     create.add_argument("--assignee", default=None, help="omit to let the board place the ticket")
-    create.add_argument("--state", default="analysis")
+    create.add_argument("--state", default=None, help="omit to let the board place the ticket: the Router, where one runs (SYRD-941)")
     create.add_argument("--parent-id", default="")
     create.add_argument("--draft", action="store_true")
     create.add_argument("--screenshot")
@@ -988,7 +988,7 @@ def main(argv: list[str] | None = None) -> int:
                 body=args.body,
                 screenshot=args.screenshot,
                 assignee=args.assignee,
-                state="draft" if args.draft else args.state,
+                state="draft" if args.draft else args.state or ("analysis" if args.research else None),  # SYRD-941: research waits on start-research
                 parent_id=args.parent_id,
                 blocked_by=args.blocked_by,
                 blocked_reason=args.blocked_reason,

@@ -249,8 +249,9 @@ function renderCreatePreview() {} function setCreateStatus() {} async function r
     draft, analysis = json.loads(proc.stdout)
     check(draft["initial_state"] == "draft" and "assignee" not in draft,
           f"the served form sends a draft without an assignee: {draft}")
-    check(analysis["initial_state"] == "analysis" and analysis.get("assignee") == "unassigned",
-          f"and anything else with the one chosen: {analysis}")
+    # SYRD-941: a plain create names no state, so the board places it by its default (the Router, where one runs).
+    check("initial_state" not in analysis and analysis.get("assignee") == "unassigned",
+          f"and a plain create names no state, with the one assignee chosen: {analysis}")
 
 
 def tree_at(commit: str, into: Path) -> Path:

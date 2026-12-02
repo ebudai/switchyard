@@ -37,6 +37,8 @@ Implementation owner. That covers a route with no assignee, or naming `router`.
 - **Without Router.** A board without an active Router routes exactly as
   before.
 
+Since SYRD-941 a new ticket needs no route at all: created with no state and no assignee (any role, the board page, `file-bug`, or another project's report), it is placed in Implementation with Router by the board's insert trigger (`place_new_ticket`), and Router is told once. `--draft`, `--state backlog`, `--state analysis` and `--assignee <owner>` deviate as asked; a plan-gated board, or a Router that is not running, leaves it in triage with the board's reason on it.
+
 ## Authority
 
 Router never holds a generic Director capability. Its authority is two

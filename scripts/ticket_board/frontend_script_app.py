@@ -274,7 +274,7 @@ SCRIPT_APP = """    function ticketBoardWriteToken() {
       const payload = {
         title: titleInput.value,
         body: bodyInput.value,
-        initial_state: createDraftInput.checked ? 'draft' : (createBacklogInput.checked ? 'backlog' : 'analysis'),
+        initial_state: createDraftInput.checked ? 'draft' : (createBacklogInput.checked ? 'backlog' : undefined),  // SYRD-941: none, the board's default
         screenshot: state.pendingCreateScreenshots[0] || null,
         screenshots: state.pendingCreateScreenshots,
         needs_user_signoff: needsUserInput.checked,

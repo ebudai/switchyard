@@ -23,7 +23,8 @@ def main() -> int:
     assert 'id="createStateInput"' not in MARKUP
     assert "const createDraftInput = document.getElementById('createDraftInput');" in SCRIPT_CORE
     assert "const createBacklogInput = document.getElementById('createBacklogInput');" in SCRIPT_CORE
-    assert "initial_state: createDraftInput.checked ? 'draft' : (createBacklogInput.checked ? 'backlog' : 'analysis')" in SCRIPT_APP
+    # SYRD-941: neither box ticked names no state, so the board's default applies (the Router, where one runs).
+    assert "initial_state: createDraftInput.checked ? 'draft' : (createBacklogInput.checked ? 'backlog' : undefined)" in SCRIPT_APP
     assert "createDraftInput.checked = false;" in SCRIPT_APP
     assert "createBacklogInput.checked = false;" in SCRIPT_APP
     assert "createDraftInput.addEventListener('keydown', submitCreateOnEnter);" in SCRIPT_APP

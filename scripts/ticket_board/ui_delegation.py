@@ -496,6 +496,9 @@ def begin_request() -> None:
     """Every request starts with no confirmation pending: a kept-alive connection serves its next request on
     the same thread, and a confirmation one request did not spend must never be spent by another."""
     _pending.set(None)
+    from . import new_ticket_placement
+
+    new_ticket_placement.begin()  # SYRD-941: nor what another request's create asked
 
 
 def consume_pending(conn: Any, caller_role: str) -> None:

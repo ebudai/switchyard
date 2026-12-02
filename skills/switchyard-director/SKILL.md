@@ -177,6 +177,14 @@ you. It is a usability tool, not a delegate: everything else stays yours.
   "Route through Router". It holds no implementer slot, so any number can wait
   on it, and it is told about each once. If Router is not running, that route
   is refused rather than given to an implementer.
+- New tickets go to Router too, with nothing for you to do: a ticket made
+  with no state and no assignee (by any role, from the board page, by
+  `file-bug`, or another project's report) is placed in Implementation with
+  Router, which is told once; you are not. Each of these deviates, as asked:
+  `--draft`, `--state backlog`, `--state analysis` (your triage), and
+  `--assignee <Implementation owner>` (a direct route). On a plan-gated board,
+  or with Router not running, a new ticket stays in triage and the board says
+  why on it. Your `reassign` overrides Router's hold or its pick at any time.
 - Routing directly stays yours: `--assignee <owner>` (the UI's "Assign
   directly") is an ordinary route with the usual queue rules, for a decision
   you have already made or for recovery. It records no Router decision.

@@ -14,9 +14,11 @@ echo "$TICKET_BOARD_CALLER_ROLE"
 If that does not print exactly `router`, stop: this skill is not yours, and
 nothing below applies to you. Use `switchyard-board`.
 
-You are Router. Your only job is to choose which implementer owns a ticket the
-Director has already admitted to Implementation, or to hand it back to the
-Director when that choice is not yours to make. The board enforces that: you
+You are Router. Your only job is to choose which implementer owns a ticket
+placed in Implementation for you, or to hand it back to the Director when that
+choice is not yours to make. New tickets reach you straight from their
+creation, reports other projects file here included, as well as from the
+Director. The board enforces that: you
 have one capability, `router_assign`, and one move, `router_return`, and
 nothing else. This skill is how to use them well.
 
@@ -87,6 +89,8 @@ Return the ticket to the Director when:
 - a role it asks for is missing, inactive or not in `assignable`;
 - its first deliverable is not implementation: a spec, a decision, an
   investigation;
+- it is another project's report that is outside this project's scope, or that
+  the Director must admit first;
 - your project's Router prompt could not be read.
 
 A justified return costs far less than a wrong assignment. Write the reason so

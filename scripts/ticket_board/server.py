@@ -66,7 +66,7 @@ from .operation_role_policy import (
     TASK_ROLES,
 )
 from .peer_identity import SessionIdentity
-from . import break_glass, extension_operations, pull_queue, report_closure, report_confirmation, report_follow_up, test_tier, ui_delegation
+from . import break_glass, extension_operations, new_ticket_placement, pull_queue, report_closure, report_confirmation, report_follow_up, test_tier, ui_delegation
 from .workflow_config import DIRECTOR_IDENTIFYING_CAPABILITIES, LEGACY_ASSIGNEE_SCOPED_OPERATIONS
 
 LOGGER = logging.getLogger(__name__)
@@ -399,7 +399,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
                 raise PermissionError(f"{caller_role} cannot call {operation} for ticket assigned to {ticket.get('assignee')}")
 
     def create_ticket_from_payload(self, payload: dict[str, object], caller_role: str | None = None) -> dict[str, object]:
-        state = str(payload.get("initial_state", payload.get("state", "analysis"))).strip() or "analysis"
+        state = new_ticket_placement.requested_state(payload)  # SYRD-941: and whether it named a state or an assignee
         implementation = str(payload.get("implementation", ""))
         audit_prompt = str(payload.get("audit_prompt", ""))
         parent_id = str(payload.get("parent_id", "")).strip().upper()
@@ -631,7 +631,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
                 screenshot=payload.get("screenshot"),  # type: ignore[arg-type]
                 screenshots=payload.get("screenshots"),  # type: ignore[arg-type]
                 assignee=str(payload.get("assignee", "unassigned")),
-                state="analysis",
+                state=new_ticket_placement.requested_state(payload, fixed="analysis"),  # SYRD-941
                 blocked_by=payload.get("blocked_by"),  # type: ignore[arg-type]
                 implementation="",
                 audit_prompt="",

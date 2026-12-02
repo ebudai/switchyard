@@ -928,6 +928,12 @@ implementer owns work the Director has admitted to Implementation, or hands it
 back to the Director's triage with a reason. Router can do nothing else, and it
 holds no implementer slot, so any number of tickets can wait on it.
 
+On such a project a new ticket goes straight to Router when you name no state
+and no assignee: `create-ticket`, `file-bug` and another project's report alike.
+`--draft`, `--state backlog`, `--state analysis` and `--assignee <owner>` keep
+their meaning; with Router not running, or on a plan-gated board, the ticket
+stays in triage and the board says why on it.
+
 If Router (or anyone) gives you a ticket that belongs to another implementation
 specialty, or that needs a Director decision first, do not proceed because the
 error is rare. Use `implementer_kick_back` with a one-sentence reason:

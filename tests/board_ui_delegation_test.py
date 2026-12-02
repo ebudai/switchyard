@@ -767,7 +767,10 @@ def identity_cases(root: Path) -> dict:
             state: lines((state, user_uid, 50122583)) for state in ("02", "03", "06", "07", "08", "09", "0A", "0B", "0C")}
         seen["peer: an owned line in a held client state"] = {
             state: lines((state, user_uid, 50122583)) for state in ("01", "04", "05")}
-        seen["peer: an owner without an inode"] = lines(("01", user_uid, 0))
+        # SYRD-947: in every held-client state -- above all FIN_WAIT1 (04), where a closed client's orphan keeps its own
+        # real uid, and FIN_WAIT2 (05) -- a line without an inode names nobody.
+        seen["peer: an owner without an inode"] = {state: lines((state, user_uid, 0)) for state in ("01", "04", "05")}
+        seen["peer: uid without an inode"] = user_uid
         # The kernel's own tables, not fabricated ones: a client holding its end is named; one that sent and closed is not.
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))
@@ -941,8 +944,10 @@ def main() -> int:
     check(i["peer: an owned line in a held client state"] == {s: i["the user"]["host_uid"] for s in ("01", "04", "05")},
           f"ESTABLISHED, and FIN_WAIT1/FIN_WAIT2 of a client that shut down writing but holds its end, name the owner: "
           f"{i['peer: an owned line in a held client state']}")
-    check(i["peer: an owner without an inode"] is None,
-          f"a line without an inode is no socket anyone holds, whatever uid it shows: {i['peer: an owner without an inode']}")
+    check(i["peer: uid without an inode"] != 0
+          and i["peer: an owner without an inode"] == {"01": None, "04": None, "05": None},
+          f"a line without an inode is no socket anyone holds, whatever uid it shows ({i['peer: uid without an inode']}), "
+          f"in ESTABLISHED, FIN_WAIT1 (a closed client's orphan) and FIN_WAIT2 alike: {i['peer: an owner without an inode']}")
     check(i["peer: kernel tables, client held"] == i["peer: this process"]
           and i["peer: kernel tables, client closed"] is None,
           f"the kernel's own tables: a held client is its account's ({i['peer: kernel tables, client held']}), "

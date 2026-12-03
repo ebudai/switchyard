@@ -25,6 +25,15 @@ normal resume preflight then checks agy still has it. Taken only when:
   read without following a link, and only up to `MAX_BYTES`.
 
 Each decision, taken or not, is kept in the pane's resume history.
+
+SYRD-950: a role that has a record follows agy's own switch too. rlg's designer (2026-11-29) was recorded on the
+conversation its first SessionStart opened; two minutes later agy moved to another in the same worktree, and every hook
+after reported it and was refused ("kept ... refused"): the hook takes a switch only from a provider it can see as the
+pane's own, and on that agy it could not. Its 2026-12-01 launch resumed the stale record. Now, at a start, when the
+record is agy's and agy's map, written since, names another conversation for the worktree that this pane's own hooks
+reported and the record refused, agy filing it under the worktree and still holding it, that conversation becomes the
+record (`followed_agy_switch`). When the hooks refused such a switch and it cannot be taken, the start says so
+(`agy_switch_refused`), and the Director is told (scripts/fresh_start_note.py).
 """
 
 from __future__ import annotations
@@ -101,6 +110,7 @@ def adopt_agy_last_conversation(role: RoleConfig, session_dir: Path) -> None:
         return
     name = launcher.session_file_name(role.target)
     if launcher.session_id_for_role(role, session_dir):
+        follow_agy_switch(role, session_dir)
         return
     path = agy_conversation_root_for_session_dir(session_dir) / LAST_CONVERSATIONS
     mapping, written_at, unread = _read_map(path)
@@ -152,3 +162,71 @@ def adopt_agy_last_conversation(role: RoleConfig, session_dir: Path) -> None:
     _decided(role, session_dir, "", "adopted_agy_map",
              f"team-launcher: {role.role} has no recorded session; agy last opened {session_id} in "
              f"{role.workdir} ({path}), so that is the one to resume if agy still has it (SYRD-622)", session_id)
+
+
+def _refused_switches(role: RoleConfig, session_dir: Path, recorded: str) -> dict[str, int]:
+    """The conversations this pane's own hooks reported while its record stayed on `recorded`, and how often."""
+    from scripts.resume_history import read_resume_history
+
+    seen: dict[str, int] = {}
+    for entry in read_resume_history(role.target, session_dir):
+        refused = str(entry.get("refused") or "")
+        if (entry.get("by") == "hook" and entry.get("event") == "kept" and entry.get("session_id") == recorded
+                and str(entry.get("source") or "").startswith(AGY_HOOK_SOURCE_PREFIX) and refused):
+            seen[refused] = seen.get(refused, 0) + 1
+    return seen
+
+
+def follow_agy_switch(role: RoleConfig, session_dir: Path) -> None:
+    """With an agy record, take the conversation agy moved to in the role's worktree, which the pane's hooks reported
+    and the record refused; or, when such a refusal cannot be taken, say so (SYRD-950)."""
+    from scripts import team_launcher as launcher
+    from scripts.provider_resume import agy_conversation_root_for_session_dir, agy_conversation_store_exists
+    from scripts.role_sessions import _decided
+
+    name = launcher.session_file_name(role.target)
+    record = _session_record_at_path_for_role(role, session_dir / name) or {}
+    recorded, source = str(record.get("session_id") or ""), str(record.get("source") or "")
+    if not recorded or not (source.startswith(AGY_HOOK_SOURCE_PREFIX) or source == SOURCE):
+        return
+    refused = _refused_switches(role, session_dir, recorded)
+    if not refused:
+        return  # nothing says the pane's own agy moved
+    path = agy_conversation_root_for_session_dir(session_dir) / LAST_CONVERSATIONS
+    mapping, written_at, unread = _read_map(path)
+    named = _conversation_for(mapping, role.workdir) if mapping is not None else ""
+    moved = max(refused, key=refused.get)
+    why = ""
+    if mapping is None:
+        why = f"agy's conversation map {path} was not read ({unread})"
+    elif named not in refused:
+        why = f"agy's map names {named or 'nothing'} for {role.workdir}, not a conversation the hooks reported"
+    elif not CONVERSATION_ID_RE.fullmatch(named):
+        why = f"agy's map names {named!r}, which is not a conversation id"
+    elif written_at <= float(record.get("updated_at") or 0):
+        why = f"agy's map was last written before {recorded} was recorded"
+    else:
+        moved = named
+        from scripts.session_provenance import agy_workspaces
+
+        root = path.parent.parent
+        workspaces = agy_workspaces(root, named) if agy_conversation_store_exists(named, root=root) else None
+        own = Path(role.workdir).expanduser().resolve(strict=False)
+        if workspaces is None:
+            why = f"agy no longer holds {named}"
+        elif not any(Path(w).resolve(strict=False) == own for w in workspaces):
+            why = f"agy files {named} under {', '.join(workspaces) or 'no workspace'}, not {role.workdir}"
+    if why:
+        _decided(role, session_dir, "", "agy_switch_refused",
+                 f"team-launcher: {role.role}'s agy moved from {recorded} to {moved} in its worktree; its hooks reported "
+                 f"it {refused.get(moved, 0)} time(s) and its record refused it, and it is not taken: {why}; resuming "
+                 f"{recorded}", recorded)
+        return
+    launcher._write_private_json_atomic(session_dir / name, {
+        "target": role.target, "session_id": named, "updated_at": time.time(), "source": SOURCE,
+        "payload": {"workdir": role.workdir, "map": str(path), "map_written_at": written_at, "previous": recorded,
+                    "refused_by_hook": refused[named]},
+    })
+    _decided(role, session_dir, "", "followed_agy_switch",
+             f"team-launcher: {role.role}'s agy moved from {recorded} to {named} in {role.workdir} ({path}); its hooks "
+             f"reported it {refused[named]} time(s) and its record refused it; resuming {named} (SYRD-950)", named)

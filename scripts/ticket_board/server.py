@@ -335,7 +335,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
                     process_pid=session.pid,
                     process_start_time=session.start_time,
                     process_uid=credentials.uid,
-                    expected_generation=int(previous["generation"]) if previous else 0,
+                    expected_generation=int(previous["generation"]) if previous else 0, resume_note=payload.get("resume_note"),
                 )
             derived = str(existing["role"])
         else:

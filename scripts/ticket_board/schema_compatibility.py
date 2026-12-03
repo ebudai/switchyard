@@ -147,6 +147,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1075_syrd966_stall_holds_before_owner.sql": OlderCode(
         True, "replaces board_stall_runnable with the same signature and columns; only the order of its reasons "
         "changes, so a held or blocked Director-stage ticket is excluded as held rather than counted"),
+    "pgu1076_syrd950_fresh_start_reports.sql": OlderCode(
+        True, "adds the fresh_start_reports table and note_fresh_start, which only the new board service's registration "
+        "calls; older code never calls it, and an older listener delivers such a Director notice already queued as "
+        "any Director update"),
 }
 
 

@@ -787,4 +787,10 @@ GRANT SELECT ON ticket_board.draft_splices TO ticket_board_service;
 REVOKE EXECUTE ON FUNCTION ticket_board.note_draft_splice(bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.note_draft_splice(bigint, text) TO ticket_board_listener;
 
+-- SYRD-950: a fresh start's note is recorded by the board service's registration alone.
+REVOKE ALL ON ticket_board.fresh_start_reports FROM PUBLIC;
+GRANT SELECT ON ticket_board.fresh_start_reports TO ticket_board_service;
+REVOKE EXECUTE ON FUNCTION ticket_board.note_fresh_start(text, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.note_fresh_start(text, jsonb) TO ticket_board_service;
+
 COMMIT;

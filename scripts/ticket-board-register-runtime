@@ -11,6 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 
 from ticket_board.write_client import UnixHTTPConnection
+from fresh_start_note import take
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,15 +29,18 @@ def main(argv: list[str] | None = None) -> int:
         command.pop(0)
     if not command:
         parser.error("a runtime command is required after --")
-    payload = json.dumps(
-        {
-            "role": args.role,
-            "runtime": args.runtime,
-            "target": args.target,
-            "worktree": os.path.abspath(args.worktree),
-            "session_dir": os.path.abspath(os.path.expanduser(args.session_dir)),
-        }
-    ).encode("utf-8")
+    request = {
+        "role": args.role,
+        "runtime": args.runtime,
+        "target": args.target,
+        "worktree": os.path.abspath(args.worktree),
+        "session_dir": os.path.abspath(os.path.expanduser(args.session_dir)),
+    }
+    # SYRD-950: a fresh start that left a conversation behind says so to the board, which tells the Director once.
+    note = take(args.target, args.session_dir)
+    if note is not None:
+        request["resume_note"] = note
+    payload = json.dumps(request).encode("utf-8")
     connection = UnixHTTPConnection(args.socket, timeout=10)
     try:
         connection.request(

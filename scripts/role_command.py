@@ -254,6 +254,10 @@ def cli_command_for_role(
         env["TICKET_BOARD_PANE_STATE_DIR"] = str(pane_state_dir.expanduser())
     if session_id:
         env["TICKET_BOARD_PANE_SESSION_ID"] = session_id
+    if session_id:
+        from scripts.fresh_start_note import resuming
+
+        resuming(role, session_dir)  # SYRD-950: an earlier start's fresh-start note is not about this one
     if role.target.startswith("pgu-"):
         env.setdefault("PGU_PANE_TARGET", role.target)
         env.setdefault("PGU_TICKET_BOARD_PANE_SESSION_DIR", str(session_dir.expanduser()))

@@ -140,6 +140,9 @@ def _decided(role: RoleConfig, session_dir: Path, entry: str, event: str, messag
 
     if message:
         print(message, file=sys.stderr)
+    from scripts.fresh_start_note import noted
+
+    noted(role, session_dir, event, session_id, message)  # SYRD-950: before this start's own entry is written
     record_resume_decision(role, session_dir, event, entry=entry, session_id=session_id, detail=message)
 
 

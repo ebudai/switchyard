@@ -151,6 +151,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds the fresh_start_reports table and note_fresh_start, which only the new board service's registration "
         "calls; older code never calls it, and an older listener delivers such a Director notice already queued as "
         "any Director update"),
+    "pgu1077_syrd974_nudges_wait_out_provider_holds.sql": OlderCode(
+        True, "adds nudge_owner_held and replaces notify_idle_stall_nudges and notify_due_nudges with the same "
+        "signatures; they queue no owner nudge for a role under a provider hold, which older listeners never needed"),
 }
 
 

@@ -294,6 +294,67 @@ def scenario() -> dict:
                 "DELETE FROM ticket_board.ticket_blockers WHERE ticket_id = 'PGU-1';")
 
 
+            # SYRD-974: an owner's nudge waits out its provider hold -- neither producer nudges a role under a quota
+            # hold (standing, past its deadline but not yet released, released or ended within ten minutes) or an
+            # account hold; ended eleven minutes ago, it is nudged again (the control).
+            import os
+            import subprocess
+            import sys
+
+            runtime = board.sql("SELECT r->>'runtime' FROM jsonb_array_elements(ticket_board.declared_workflow()->'roles') r "
+                                "WHERE r->>'name' = 'main';") or "claude"
+            sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
+            try:
+                ticks = int(Path(f"/proc/{sleeper.pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+                row = board.app.register_runtime_assignment(
+                    role="main", runtime=runtime, target="pgu-main:0.0", worktree="/tmp/w", session_dir="/tmp/s",
+                    process_pid=sleeper.pid, process_start_time=ticks, process_uid=os.getuid(), expected_generation=0)
+                generation = int(row["generation"])
+                # The ticket main's serial slot holds now (the held-nudge cases above moved it from PGU-1).
+                focus = board.reservation("main")
+                seen["focus"] = focus
+                board.sql("UPDATE ticket_board.work_pause_roles SET resumed_notice_at = resumed_notice_at - interval '2 hours' "
+                          "WHERE resumed_notice_at IS NOT NULL;")
+
+                def nudged() -> list:
+                    out = []
+                    for producer in ("idle", "due"):
+                        board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+                        board.sql("UPDATE ticket_board.ticket_notification_state SET entered_current_state_at = "
+                                  "clock_timestamp() - interval '2 hours', last_nudged_at = NULL, nudge_count = 0 "
+                                  f"WHERE ticket_id = '{focus}';")
+                        if producer == "idle":
+                            as_role("listener", f"SELECT ticket_board.notify_idle_stall_nudges('{idle_since}'::jsonb)", listener)
+                        else:
+                            board.sql("SELECT ticket_board.notify_due_nudges();")
+                        out.append(json.loads(board.sql(
+                            "SELECT coalesce(json_agg(json_build_array(kind, target_role)), '[]')::text "
+                            f"FROM ticket_board.ticket_notification_queue WHERE ticket_id = '{focus}';")))
+                    return out
+
+                def quota(state: str, deadline: str, released: str = "NULL", ended: str = "NULL") -> list:
+                    board.sql("DELETE FROM ticket_board.provider_quota_holds;")
+                    board.sql("INSERT INTO ticket_board.provider_quota_holds (role, runtime, generation, state, evidence, "
+                              "evidence_at, deadline, released_at, ended_at, end_reason) VALUES ('main', "
+                              f"'{runtime}', {generation}, '{state}', '{{}}'::jsonb, clock_timestamp() - interval '1 hour', "
+                              f"{deadline}, {released}, {ended}, {'NULL' if ended == 'NULL' else chr(39) + 'new_session' + chr(39)});")
+                    return nudged()
+
+                now = "clock_timestamp()"
+                seen["held"] = {
+                    "standing": quota("held", f"{now} + interval '30 minutes'"),
+                    "past its deadline, unreleased": quota("held", f"{now} - interval '1 minute'"),
+                    "released 5 minutes ago": quota("released", f"{now} - interval '6 minutes'", f"{now} - interval '5 minutes'"),
+                    "ended 5 minutes ago": quota("ended", f"{now} - interval '6 minutes'", ended=f"{now} - interval '5 minutes'"),
+                    "ended 11 minutes ago": quota("ended", f"{now} - interval '12 minutes'", ended=f"{now} - interval '11 minutes'"),
+                }
+                board.sql("DELETE FROM ticket_board.provider_quota_holds;")
+                held = as_role("director", f"SELECT ticket_board.hold_provider_account('{runtime}', 'a suspected account')::text")
+                seen["held"]["account hold"] = nudged()
+                seen["account hold made"] = str(held)[:200]
+            finally:
+                sleeper.kill()
+                sleeper.wait()
         finally:
             board.close()
     return seen
@@ -372,6 +433,13 @@ def main() -> int:
     check(got["held work nudges nobody"] == [["nudge", "audit", "PGU-4"]],
           f"SYRD-962: blocked, parked and manual work nudges nobody; active work is nudged to its owner: "
           f"{got['held work nudges nobody']}")
+    nudge = [["nudge", "main"]]
+    check(got["held"] == {"standing": [[], []], "past its deadline, unreleased": [[], []],
+                          "released 5 minutes ago": [[], []], "ended 5 minutes ago": [[], []],
+                          "ended 11 minutes ago": [nudge, nudge], "account hold": [[], []]},
+          f"SYRD-974: neither producer nudges an owner under a provider hold -- quota (standing, past its deadline, "
+          f"released or ended within ten minutes) or account -- and, its hold long over, it is nudged: {got['held']} "
+          f"{got.get('account hold made')} focus={got.get('focus')}")
     print(f"resume_after_drain_test: {CHECKS} checks ok")
     return 0
 

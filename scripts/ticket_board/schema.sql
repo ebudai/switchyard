@@ -24289,6 +24289,22 @@ REVOKE ALL ON FUNCTION ticket_board.work_pause_status() FROM PUBLIC;
 
 -- SYRD-756: idle-owner clocks do not run while work is paused (identical to migrations/pgu1037_syrd756_paused_idle_clocks.sql).
 
+-- SYRD-974: whether an owner's nudge must wait out its provider hold -- skipped, never queued: a quota hold hands its
+-- held work over once at its reset (SYRD-644), and a nudge queued meanwhile went out beside it, a second attempt that
+-- renewed the hold. role_provider_hold_is_current (a pause, an account hold, a quota hold before its deadline or
+-- released within ten minutes), or a quota hold past its deadline the listener has not released yet, or one that ended
+-- within ten minutes for this registration (a new session, a normal turn end): it starts over on its own, as after a
+-- release.
+CREATE OR REPLACE FUNCTION ticket_board.nudge_owner_held(p_role text, p_now timestamptz)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT coalesce(ticket_board.role_provider_hold_is_current(p_role, p_now), false) OR EXISTS (
+        SELECT FROM ticket_board.provider_quota_holds h
+        JOIN ticket_board.role_runtime_assignments a ON a.role = h.role AND a.generation = h.generation
+        WHERE h.role = p_role
+          AND (h.state = 'held' OR (h.state = 'ended' AND h.ended_at > p_now - interval '10 minutes')));
+$$;
+REVOKE ALL ON FUNCTION ticket_board.nudge_owner_held(text, timestamptz) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION ticket_board.notify_due_nudges(
     p_now timestamptz DEFAULT clock_timestamp(),
     p_cadence interval DEFAULT interval '30 minutes',
@@ -24391,6 +24407,7 @@ BEGIN
                   p_now,
                   p_cadence
               )
+              AND NOT ticket_board.nudge_owner_held(ticket_board.nudge_target_role(t.state, t.assignee), p_now)  -- SYRD-974
               -- SYRD-962: and, as there, not on top of a resume notice within a cadence of it.
               AND NOT EXISTS (
                   SELECT 1 FROM ticket_board.work_pause_roles wr
@@ -24944,6 +24961,7 @@ BEGIN
                   p_now,
                   p_cadence
               )
+              AND NOT ticket_board.nudge_owner_held(ticket_board.nudge_target_role(t.state, t.assignee), p_now)  -- SYRD-974
               -- SYRD-962: a role a resume told to carry on (SYRD-951) is not nudged as well within a cadence of it.
               AND NOT EXISTS (
                   SELECT 1 FROM ticket_board.work_pause_roles wr

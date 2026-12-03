@@ -170,10 +170,14 @@ def launcher_scenario() -> dict:
 
             designer = roles["designer"]
 
-            def agy_case(recorded: str, moved: str, *, hold_moved: bool, hooks: int) -> dict:
+            def agy_case(recorded: str, moved: str, *, hold_moved: bool, hooks: int, refused: str = "",
+                         map_names: str = "", map_age: float = 0.0, moved_cwd: str = "") -> dict:
                 converse(designer, recorded)
                 if hold_moved:
-                    converse(designer, moved)
+                    if moved_cwd:
+                        agy_conversation(agy_root, moved, moved_cwd)  # agy files it under another worktree
+                    else:
+                        converse(designer, moved)
                 (own(designer) / launcher.session_file_name(designer.target)).write_text(json.dumps(
                     {"target": designer.target, "session_id": recorded, "updated_at": time.time() - 100,
                      "source": "gemini.SessionStart", "payload": {"cwd": designer.workdir}}) + "\n", encoding="utf-8")
@@ -181,11 +185,13 @@ def launcher_scenario() -> dict:
                 history.unlink(missing_ok=True)  # each case its own history
                 for n in range(hooks):
                     append_resume_history(history, {"by": "hook", "event": "kept", "session_id": recorded,
-                                                    "refused": moved, "source": "gemini.PostInvocation",
+                                                    "refused": refused or moved, "source": "gemini.PostInvocation",
                                                     "target": designer.target, "launched": ""})
                 cache = agy_root / "cache" / "last_conversations.json"
                 cache.parent.mkdir(parents=True, exist_ok=True)
-                cache.write_text(json.dumps({designer.workdir: moved}), encoding="utf-8")
+                cache.write_text(json.dumps({designer.workdir: map_names or moved}), encoding="utf-8")
+                if map_age:
+                    os.utime(cache, (time.time() - map_age, time.time() - map_age))  # written before the record
                 started = start(designer)
                 rec_path = own(designer) / launcher.session_file_name(designer.target)
                 rec = json.loads(rec_path.read_text()) if rec_path.exists() else {"session_id": None, "source": None}
@@ -197,6 +203,14 @@ def launcher_scenario() -> dict:
             seen["agy moved, refused by the hooks"] = agy_case(sid(21), sid(22), hold_moved=True, hooks=3)
             seen["agy moved, no longer held"] = agy_case(sid(23), sid(24), hold_moved=False, hooks=2)
             seen["agy map alone"] = agy_case(sid(25), sid(26), hold_moved=True, hooks=0)
+            # SYRD-975: each guard keeps a conversation that is not the role's own from becoming its record -- said, not
+            # taken: the hooks refused one conversation while agy's map names another; agy's map predates the record;
+            # agy files the conversation under another worktree; agy's map names something that is not an id.
+            seen["guard: map names another"] = agy_case(sid(31), sid(32), hold_moved=True, hooks=2, refused=sid(33))
+            seen["guard: map older"] = agy_case(sid(34), sid(35), hold_moved=True, hooks=2, map_age=1000.0)
+            seen["guard: other worktree"] = agy_case(sid(36), sid(37), hold_moved=True, hooks=2,
+                                                     moved_cwd=str(work / "worktrees" / "elsewhere"))
+            seen["guard: not an id"] = agy_case(sid(38), "not-a-conversation", hold_moved=False, hooks=2)
 
             # The store does not hold it: fresh, and the note says so.
             role = roles["designer2"]
@@ -397,6 +411,15 @@ def main() -> int:
           and f"no longer holds {sid(24)}" in stands["note"]["detail"],
           f"a refused switch that cannot be taken: it resumes the record, and the note -- kept though the pane resumed "
           f"-- says so: {stands}")
+    for key, recorded, why in (("guard: map names another", sid(31), f"names {sid(32)} for"),
+                               ("guard: map older", sid(34), "was last written before"),
+                               ("guard: other worktree", sid(36), f"files {sid(37)} under"),
+                               ("guard: not an id", sid(38), "'not-a-conversation', which is not a conversation id")):
+        case = got[key]
+        check(case["resumed"] == recorded and case["record"][0] == recorded and not case["followed"] and case["note"]
+              and case["note"]["event"] == "agy_switch_refused" and case["note"]["session_id"] == recorded
+              and why in case["note"]["detail"],
+              f"SYRD-975, {key}: the record is resumed, nothing taken, and the refusal said with its reason: {case}")
     alone = got["agy map alone"]
     check(alone["resumed"] == sid(25) and alone["record"][0] == sid(25) and not alone["followed"] and alone["note"] is None,
           f"agy's map naming another conversation, which no hook of this pane reported: the record stands: {alone}")

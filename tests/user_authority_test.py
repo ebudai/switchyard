@@ -6,8 +6,10 @@ role's pane could sign off a User Review, mark the project complete or answer an
 board with the shipped workflow and the real HTTP server (identity read through ui_user_identity, the kernel's answer
 stood in by the suites' seam, tests/board_ui_user_record.py):
 
-* each in-scope action -- user_sign_off, user_send_to_director, set_project_completed, pause_work and resume_work, and
-  the User's comment on an operator-blocked ticket -- asked by a role pane's connection with the page's write token, or
+* each in-scope action -- user_sign_off, user_send_to_director, set_project_completed, pause_work and resume_work, the
+  User's comment on an operator-blocked ticket or a wait on the User, and (SYRD-977) ask_director, hold_provider_account,
+  clear_provider_account_hold, the legacy user_reopen, and a custom workflow's move shared between the User and another
+  role -- asked by a role pane's connection with the page's write token, or
   by a closed client's orphaned socket (the kernel names nobody, SYRD-921), is refused, saying why, and nothing changes;
 * the User's desktop connection, and the User's own tailnet login through Tailscale Serve, are admitted;
 * an action any role may take (a comment on a ticket with no operator wait) is unchanged.
@@ -47,14 +49,21 @@ def scenario() -> dict:
     seen: dict = {}
     who = {"uid": None}
     with temporary_cluster(prefix="s976", shutdown="immediate") as cluster, tempfile.TemporaryDirectory() as tmp:
-        board = Board(cluster, "authority", example(router=False))
+        document = example(router=False)
+        # A custom workflow's move shared between the User and another role (SYRD-977): asked as the User over HTTP, it
+        # is the User's decision as much as a move only the User makes.
+        document["transitions"].append({
+            "from": "user_review", "to": "user_feedback", "action": "shared_send_back", "label": "Send back (shared)",
+            "actors": ["user", "director"], "primitive": "move", "owner_scoped": False, "require_commit": False,
+            "require_reason": True, "clear_signoffs": [], "allow_no_code": False})
+        board = Board(cluster, "authority", document)
         saved_trust = ui_delegation.TRUST_HEADER_ROLES
         try:
             trust_board_ui_users(Path(tmp) / "registry", [{"account": "eric", "uid": DESKTOP, "tailnet_login": LOGIN}],
                                  accounts={"eric": DESKTOP})
             identity.tcp_peer_uid = lambda connection, tables=None: who["uid"]  # the kernel's answer, stood in
             identity.TAILNET_PROXY_UIDS = frozenset({PROXY})
-            for tid in ("PGU-1", "PGU-2", "PGU-3", "PGU-4"):
+            for tid in ("PGU-1", "PGU-2", "PGU-3", "PGU-4", "PGU-10", "PGU-11", "PGU-12", "PGU-13", "PGU-14"):
                 fixture.seed_postgres_ticket(board.admin, tid, title=tid, state="user_review", assignee="user",
                                              commit_exempt=True)
             for tid in ("PGU-5", "PGU-6", "PGU-7", "PGU-8", "PGU-9"):
@@ -69,18 +78,18 @@ def scenario() -> dict:
                           f"awaiting_role = 'user', awaiting_since_at = clock_timestamp() WHERE ticket_id = '{tid}'; "
                           "ALTER TABLE ticket_board.ticket_notification_state ENABLE TRIGGER "
                           "ticket_notification_state_user_wait_guard;")
-            port = board.server.server_port
+            target = {"port": board.server.server_port, "token": board.server.write_token}  # which board's server
             ui_delegation.TRUST_HEADER_ROLES = False  # production: only the User over HTTP, and now only the User's own
 
             def post(path: str, payload: dict, mode: str) -> tuple[int, str]:
                 who["uid"] = {"pane": PANE, "orphaned": None, "desktop": DESKTOP, "tailnet": PROXY,
                               "pane as tailnet": PANE}[mode]
                 headers = {"Content-Type": "application/json", "X-Ticket-Board-Caller-Role": "user",
-                           "X-Ticket-Board-Write-Token": board.server.write_token}
+                           "X-Ticket-Board-Write-Token": target["token"]}
                 if mode in ("tailnet", "pane as tailnet"):  # the latter: a local account sending the proxy's headers
                     headers.update({"Host": "board.example.ts.net", "X-Forwarded-Proto": "https",
                                     "Tailscale-User-Login": LOGIN})
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+                conn = http.client.HTTPConnection("127.0.0.1", target["port"], timeout=30)
                 try:
                     body = json.dumps(payload)
                     conn.request("POST", path, body=body, headers={**headers, "Content-Length": str(len(body))})
@@ -98,6 +107,13 @@ def scenario() -> dict:
             def completed() -> str:
                 return board.sql("SELECT coalesce((SELECT completed::text FROM ticket_board.project_completion), 'none');")
 
+            def questions(tid: str) -> str:
+                return board.sql(f"SELECT count(*) FROM ticket_board.ticket_uat_questions WHERE ticket_id = '{tid}';")
+
+            def held() -> str:
+                return board.sql("SELECT count(*) FROM ticket_board.provider_account_holds WHERE runtime = 'codex' "
+                                 "AND cleared_at IS NULL;")
+
             def paused() -> str:
                 return board.sql("SELECT count(*) FROM ticket_board.work_pauses WHERE ended_at IS NULL;")
 
@@ -110,6 +126,10 @@ def scenario() -> dict:
                  {"text": "approved, and now is a good time"}, comments, ("PGU-5", "PGU-6")),
                 ("add_comment on a wait on the User", "/api/tickets/{}/actions/add_comment",
                  {"text": "here is my answer"}, comments, ("PGU-8", "PGU-9")),
+                ("ask_director", "/api/tickets/{}/actions/ask_director", {"question": "Is this the right schedule?"},
+                 questions, ("PGU-10", "PGU-11")),
+                ("a move shared by the User and the Director", "/api/tickets/{}/actions/shared_send_back",
+                 {"reason": "not yet"}, state, ("PGU-12", "PGU-13")),
             )
             for name, path, payload, measure, (first, second) in ticket_actions:
                 before = measure(first)
@@ -121,6 +141,48 @@ def scenario() -> dict:
                               "unchanged": before == after_refusals,
                               "admitted": {m: s for m, (s, _b) in admitted.items()},
                               "changed": (measure(first) != before, measure(second) != before)}
+
+            # A provider account's safety hold: the User holds and clears it from their own connection; a pane, never.
+            hold, clear = "/api/tickets/actions/hold_provider_account", "/api/tickets/actions/clear_provider_account_hold"
+            refused_hold = {m: post(hold, {"runtime": "codex", "reason": "a pane says so"}, m) for m in ("pane", "orphaned")}
+            after_refused_hold = held()
+            desktop_hold = post(hold, {"runtime": "codex", "reason": "the User suspects it"}, "desktop")[0]
+            after_desktop_hold = held()
+            refused_clear = {m: post(clear, {"runtime": "codex", "reason": "a pane says it is fine"}, m)
+                             for m in ("pane", "orphaned")}
+            after_refused_clear = held()
+            seen["provider account hold"] = {
+                "refused hold": {m: (s, b[:400]) for m, (s, b) in refused_hold.items()}, "after": after_refused_hold,
+                "desktop hold": desktop_hold, "after desktop": after_desktop_hold,
+                "refused clear": {m: (s, b[:400]) for m, (s, b) in refused_clear.items()}, "after clear refused": after_refused_clear,
+                "tailnet clear": post(clear, {"runtime": "codex", "reason": "the User confirmed it"}, "tailnet")[0],
+                "after tailnet": held()}
+
+            # The legacy board's reopen: no declared transition admits it here, so only the gate is the question --
+            # the pane is refused by it, the User's desktop passes it to the board's own answer.
+            before = state("PGU-14")
+            refused = post("/api/tickets/PGU-14/actions/user_reopen", {"reason": "a pane"}, "pane")
+            seen["user_reopen"] = {"pane": (refused[0], refused[1][:400]), "unchanged": state("PGU-14") == before,
+                                   "desktop": post("/api/tickets/PGU-14/actions/user_reopen", {"reason": "the User"},
+                                                   "desktop")}
+
+            # And on a legacy board, where the User's reopen is a real move: the pane is refused, the desktop reopens.
+            from tests.ticket_board_ui_harness import BoardHarness, ticket_payload
+            legacy = [ticket_payload(tid, tid, state="user_review", assignee="director", needs_user_signoff=True)
+                      for tid in ("PGU-20", "PGU-21")]
+            with BoardHarness(legacy) as harness:
+                saved = dict(target)
+                target.update(port=harness.server.server_port, token=harness.server.write_token)
+                try:
+                    pane = post("/api/tickets/PGU-20/actions/user_reopen", {"reason": "a pane"}, "pane")
+                    after_pane = harness.ticket("PGU-20")["state"]
+                    desktop = post("/api/tickets/PGU-20/actions/user_reopen", {"reason": "the User"}, "desktop")[0]
+                    tailnet = post("/api/tickets/PGU-21/actions/user_reopen", {"reason": "the User"}, "tailnet")[0]
+                    seen["legacy user_reopen"] = {"pane": (pane[0], pane[1][:400]), "after pane": after_pane,
+                                                  "desktop": desktop, "tailnet": tailnet,
+                                                  "after": [harness.ticket(t)["state"] for t in ("PGU-20", "PGU-21")]}
+                finally:
+                    target.update(saved)
 
             project = "/api/tickets/actions/set_project_completed"
             refused = {m: post(project, {"completed": True, "reason": "a pane says so"}, m) for m in ("pane", "orphaned")}
@@ -155,7 +217,7 @@ def main() -> int:
     got = scenario()
     why = "is the User's own decision, taken only from the User's desktop browser or their own tailnet login"
     for name in ("user_sign_off", "user_send_to_director", "add_comment on an operator wait",
-                 "add_comment on a wait on the User"):
+                 "add_comment on a wait on the User", "ask_director", "a move shared by the User and the Director"):
         case = got[name]
         pane, orphaned = case["refused"]["pane"], case["refused"]["orphaned"]
         posing = case["refused"]["pane as tailnet"]
@@ -167,6 +229,21 @@ def main() -> int:
               f"{name}: a closed client's orphaned socket is refused too, and nothing changed: {orphaned} {case}")
         check(case["admitted"] == {"desktop": 200, "tailnet": 200} and case["changed"] == (True, True),
               f"{name}: the User's desktop connection and the User's tailnet login are admitted: {case}")
+    hold = got["provider account hold"]
+    check(all(s == 403 and why in b for s, b in hold["refused hold"].values()) and hold["after"] == "0"
+          and hold["desktop hold"] == 200 and hold["after desktop"] == "1",
+          f"hold_provider_account: refused for the pane and the orphaned socket; the User holds it from the desktop: {hold}")
+    check(all(s == 403 and why in b for s, b in hold["refused clear"].values()) and hold["after clear refused"] == "1"
+          and hold["tailnet clear"] == 200 and hold["after tailnet"] == "0",
+          f"clear_provider_account_hold: a pane never clears the safety hold; the User clears it from the phone: {hold}")
+    legacy = got["legacy user_reopen"]
+    check(legacy["pane"][0] == 403 and why in legacy["pane"][1] and legacy["after pane"] == "user_review"
+          and legacy["desktop"] == 200 and legacy["tailnet"] == 200 and legacy["after"] == ["analysis", "analysis"],
+          f"legacy board: a pane's user_reopen is refused, nothing changed; the User reopens from the desktop and the phone: {legacy}")
+    reopen = got["user_reopen"]
+    check(reopen["pane"][0] == 403 and why in reopen["pane"][1] and reopen["unchanged"]
+          and why not in reopen["desktop"][1],
+          f"user_reopen: the pane is refused by the gate, nothing changed; the User's desktop passes it: {reopen}")
     project = got["set_project_completed"]
     check(all(s == 403 and why in b for s, b in project["refused"].values()) and project["after refusals"] != "true"
           and project["desktop"] == 200 and project["after desktop"] == "true"

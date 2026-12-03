@@ -176,9 +176,9 @@ def _same_origin(handler: Any) -> None:
 
 
 #: SYRD-976: what only the User decides -- the legacy board's User Review moves and the operations below; a declared
-#: workflow's user-kind moves are found in it (`_user_decides`) -- each refused over HTTP unless
-#: the request is the User's own (`user_authority_refusal`). A role takes none of these under its own name; the
-#: control role takes those it may through its socket.
+#: workflow's moves with a user-kind actor, alone or shared (SYRD-977), are found in it (`_user_decides`) -- each
+#: refused over HTTP unless the request is the User's own (`user_authority_refusal`). A role takes none of these under
+#: its own name; the control role takes those it may through its socket.
 USER_AUTHORITY_OPERATIONS = frozenset({"user_sign_off", "user_reopen", "ask_director",
                                        "set_project_completed", "pause_work", "resume_work", "hold_provider_account",
                                        "clear_provider_account_hold"})
@@ -207,9 +207,8 @@ def _user_decides(handler: Any, operation: str, ticket_id: str | None) -> bool:
     users = {r["name"] for r in cfg.get("roles", []) if r.get("kind") == "user"} or {"user"}
     if operation in USER_AUTHORITY_OPERATIONS:
         return True
-    if any(t.get("action") == operation and set(t.get("actors") or []) and set(t["actors"]) <= users
-           for t in cfg.get("transitions", [])):
-        return True  # the user-kind role's own move
+    if any(t.get("action") == operation and set(t.get("actors") or []) & users for t in cfg.get("transitions", [])):
+        return True  # a move the user-kind role makes, alone or shared with another role (SYRD-977)
     if operation == "add_comment" and ticket_id:
         # The User's word, where it carries authority: an answer to an operator wait (SYRD-725), or to a wait on the User.
         try:

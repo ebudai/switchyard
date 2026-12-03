@@ -175,6 +175,63 @@ def _same_origin(handler: Any) -> None:
         raise PermissionError("a board UI confirmation must come from this board's own page")
 
 
+#: SYRD-976: what only the User decides -- the legacy board's User Review moves and the operations below; a declared
+#: workflow's user-kind moves are found in it (`_user_decides`) -- each refused over HTTP unless
+#: the request is the User's own (`user_authority_refusal`). A role takes none of these under its own name; the
+#: control role takes those it may through its socket.
+USER_AUTHORITY_OPERATIONS = frozenset({"user_sign_off", "user_reopen", "ask_director",
+                                       "set_project_completed", "pause_work", "resume_work", "hold_provider_account",
+                                       "clear_provider_account_hold"})
+
+
+def user_authority_refusal(handler: Any) -> str:
+    """Why this HTTP request is not the User's own, or '' (SYRD-976): the User's desktop connection, by the kernel's
+    account of its client end, or the User's own tailnet login through this host's Tailscale Serve."""
+    if handler.role_authority is not None or TRUST_HEADER_ROLES:
+        return ""  # the socket is the roles'; in-process fixtures stand in for the User as for the panes
+    if ui_user_identity.proxied(handler.headers):
+        return ui_user_identity.tailnet_refusal(handler.connection, handler.headers)
+    users = ui_user_identity.configured()
+    if users.problem:
+        return users.problem
+    uid = ui_user_identity.tcp_peer_uid(handler.connection)
+    if uid is not None and uid in users.uids:
+        return ""
+    return (f"this connection belongs to {ui_user_identity._account(uid)}, not the User's desktop account "
+            f"({', '.join(ui_user_identity._account(u) for u in sorted(users.uids))})")
+
+
+def _user_decides(handler: Any, operation: str, ticket_id: str | None) -> bool:
+    """Whether this action, taken as the User, is a decision only the User makes (SYRD-976)."""
+    cfg = getattr(handler.app, "workflow_configuration", lambda: None)() or {}
+    users = {r["name"] for r in cfg.get("roles", []) if r.get("kind") == "user"} or {"user"}
+    if operation in USER_AUTHORITY_OPERATIONS:
+        return True
+    if any(t.get("action") == operation and set(t.get("actors") or []) and set(t["actors"]) <= users
+           for t in cfg.get("transitions", [])):
+        return True  # the user-kind role's own move
+    if operation == "add_comment" and ticket_id:
+        # The User's word, where it carries authority: an answer to an operator wait (SYRD-725), or to a wait on the User.
+        try:
+            ticket = handler.app.get_ticket(str(ticket_id).strip().upper())
+        except (KeyError, LookupError, ValueError):
+            return False  # no such ticket: the action's own checks say so
+        return (any(str(b).startswith("operator:") for b in ticket.get("blocked_by") or [])
+                or str(ticket.get("awaiting_role") or "") in users)
+    return False
+
+
+def require_user_authority(handler: Any, operation: str, caller: str, ticket_id: str | None) -> None:
+    """Refuse a decision only the User makes, asked over HTTP by anyone but the User's own connection (SYRD-976)."""
+    if caller != "user" or not _user_decides(handler, operation, ticket_id):
+        return
+    why = user_authority_refusal(handler)
+    if why:
+        raise PermissionError(f"{operation} is the User's own decision, taken only from the User's desktop browser or "
+                              f"their own tailnet login; {why}. Nothing was changed. A role acts under its own name, "
+                              "through the board's socket.")
+
+
 def http_role(handler: Any, role: str) -> str:
     """The role an HTTP request acts as: the User, whatever else its header names."""
     if role != "user" and not TRUST_HEADER_ROLES:
@@ -432,6 +489,7 @@ def ticket_version(app: Any, ticket_id: str) -> str:
 def authority_for(handler: Any, operation: str, caller: str, ticket_id: str | None, payload: dict[str, Any]) -> str:
     """The role an action's permission is checked against: the caller's own, or the control role's for the
     User's confirmed board-UI action, whose grant this request then consumes in the action's own transaction."""
+    require_user_authority(handler, operation, caller, ticket_id)  # SYRD-976: before anything runs
     token = handler.headers.get(DELEGATION_HEADER, "").strip()
     if not token:
         _pending.set(None)

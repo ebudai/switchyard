@@ -32,9 +32,12 @@ def check(condition: object, detail: str) -> None:
 
 
 def test_every_declared_suite_exists() -> None:
-    declared = [*(s for suites in sweep_requirements.HOST_ONLY.values() for s in suites), *sweep_requirements.LOAD_SENSITIVE]
+    host = [s for suites in sweep_requirements.HOST_ONLY.values() for s in suites]
+    load = list(sweep_requirements.LOAD_SENSITIVE)
+    declared = [*host, *load]
     missing = [s for s in declared if not (HERE / f"{s}.py").exists() and not (HERE / f"{s}.sh").exists()]
-    check(not missing and len(declared) == len(set(declared)),
+    # Once in each list: a suite may need the host and be load-sensitive there too (uat_panel_browser_test, SYRD-976).
+    check(not missing and len(host) == len(set(host)) and len(load) == len(set(load)),
           f"every declared suite is a suite of this tree, declared once: missing {missing}")
 
 

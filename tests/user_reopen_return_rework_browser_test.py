@@ -71,9 +71,17 @@ def main() -> int:
             needs_user_signoff=True,
         )
     ]
-    with BoardHarness(tickets) as harness:
-        with sync_playwright() as playwright:
-            run_browser_check(playwright, harness)
+    import tempfile
+
+    from tests.board_ui_user_record import trust_board_ui_users
+
+    with tempfile.TemporaryDirectory(prefix="syrd976-reopen.") as registry:
+        # SYRD-976: the User's reopen is the User's own decision, taken only from the User's own connection: the page
+        # is the approved desktop account's, as the UAT browser suites' is.
+        trust_board_ui_users(Path(registry), [{"account": "board-ui-user", "uid": 4242424}], peer_uid=4242424)
+        with BoardHarness(tickets) as harness:
+            with sync_playwright() as playwright:
+                run_browser_check(playwright, harness)
     print("user_reopen_return_rework_browser_test: ok")
     return 0
 

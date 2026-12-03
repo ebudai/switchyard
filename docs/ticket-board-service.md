@@ -700,6 +700,12 @@ it only while root owns it. Until an operator-run upgrade records one, the board
 UI lends nothing and says an operator must configure an approved board UI user.
 See `docs/syrd-598-board-ui-delegation.md`.
 
+The User's own decisions are the User's alone (SYRD-976): a User Review sign-off or Send to Director (any move only
+the user-kind role makes), marking the project complete, Ask Director, pausing or resuming work, a provider account
+hold, and a comment answering an operator wait or a wait on the User are accepted over HTTP only from the approved
+desktop account's own connection or the User's own tailnet login; any other local process, a role's pane included,
+is refused even with the page's write token, and is told why.
+
 ### The User's phone, over Tailscale Serve (SYRD-718)
 
 The User's phone reaches the board through this host's Tailscale Serve, which

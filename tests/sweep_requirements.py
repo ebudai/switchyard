@@ -61,6 +61,18 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
     "root-owned host files": (
         "board_ui_record_test",
         "team_launcher_installed_release_deploy_test",
+        # The board UI user's record must be root's to the board, every directory above it included, and inside bwrap
+        # `/` is not ("the project record is not trusted: / is not owned by root"): the page is then nobody's. Since
+        # SYRD-976 that refuses the User's own decisions, not only the Director operations the page is lent.
+        "board_ui_delegation_browser_test",
+        "router_role_browser_test",
+        "tailnet_uat_browser_test",
+        "uat_accept_note_browser_test",
+        "uat_large_paste_browser_test",
+        "uat_link_browser_test",
+        "uat_panel_browser_test",
+        "user_authority_test",
+        "user_reopen_return_rework_browser_test",
     ),
     # --tmpfs /run hides it.
     "the system bus": (

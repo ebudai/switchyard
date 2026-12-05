@@ -7,7 +7,8 @@ exhausted episode written as escalation leaves one. Main runs first, from a git 
 and tests, then this tree; the same steps on each:
 
 - no episode: the endpoint answers exactly {"alert": null, "open": null}, the banner keeps `hidden`, and it takes no
-  room: the board starts where the banner would have been;
+  room: taking it out of the page moves the board not at all (SYRD-983: measured so, not from the scroll area's top,
+  since SYRD-756's work-pause row sits above the banner);
 - every alert class the page has, on an element carrying `hidden`, takes no room either: the shared alert rule
   cannot beat `hidden`;
 - an exhausted episode: after a reload the banner shows its title, the attempts and the recovery steps, inside the
@@ -43,9 +44,15 @@ LAYOUT = """() => {
   const next = document.getElementById('errorBox');
   return { hidden: banner.hidden, display: getComputedStyle(banner).display, height: box.height, width: box.width,
            right: box.right, text: banner.textContent, children: banner.children.length,
-           // The board starts where the banner sits: nothing between the scroll area's top and the board.
-           gap: board.top - banner.parentElement.getBoundingClientRect().top - parseFloat(
-             getComputedStyle(banner.parentElement).paddingTop || '0'),
+           // The room the banner takes: how far the board moves up when the banner is taken out of the page. What
+           // sits above it stays (the work-pause row, SYRD-756), so this is the banner's alone (SYRD-983).
+           gap: (() => {
+             const mark = document.createComment('banner');
+             banner.replaceWith(mark);
+             const without = document.getElementById('board').getBoundingClientRect().top;
+             mark.replaceWith(banner);
+             return board.top - without;
+           })(),
            error: next.hidden, viewport: window.innerWidth };
 }"""
 #: Each alert class the page uses, on a hidden element in the banner's place: the room each takes.
@@ -184,6 +191,8 @@ def before(got: dict) -> None:
         none_answer(got[f"{device} none"], f"main, {device}")
         check(got[f"{device} none"]["display"] == "grid" and got[f"{device} none"]["height"] > 0,
               f"main, {device}: yet it is a box above the board: {got[f'{device} none']}")
+        check(got[f"{device} none"]["gap"] >= got[f"{device} none"]["height"] > 0,
+              f"main, {device}: taking it out moves the board up by at least its height: {got[f'{device} none']}")
 
 
 def candidate(got: dict) -> None:
@@ -193,7 +202,7 @@ def candidate(got: dict) -> None:
             none_answer(seen, f"{device}, {state}")
             check(seen["display"] == "none" and seen["height"] == 0 and seen["width"] == 0,
                   f"{device}, {state}: the hidden banner takes no room: {seen}")
-            check(abs(seen["gap"]) < 1, f"{device}, {state}: the board starts where the banner would be: {seen}")
+            check(abs(seen["gap"]) < 1, f"{device}, {state}: taking the banner out moves the board not at all: {seen}")
         check(got[f"{device} classes"] == [["none", 0]] * len(CLASSES),
               f"{device}: no alert class beats hidden: {dict(zip(CLASSES, got[f'{device} classes']))}")
         shown = got[f"{device} alert"]

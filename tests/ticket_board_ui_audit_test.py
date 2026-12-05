@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.board_ui_user_record import trust_board_ui_users
+from tests.browser_launch import launch
 from tests.board_ui_stub import blockers_op, cancel_op, field, stub_board_ui
 from tests.ticket_board_ui_harness import (
     BoardHarness,
@@ -20,6 +22,10 @@ from tests.ticket_board_ui_harness import (
     ticket_payload,
     wait_for_ticket_field,
 )
+
+
+#: The approved board UI user's uid, as root records it; every page connection is taken to be this account's.
+UI_UID = 4242983
 
 
 def detail_field(modal: Any, label: str) -> Any:
@@ -274,7 +280,7 @@ def seed_tickets() -> list[dict[str, Any]]:
 
 def run_desktop_audit(playwright: Any, harness: BoardHarness) -> None:
     upload_source = harness.make_png("upload-source.png")
-    browser = playwright.chromium.launch(headless=True)
+    browser = launch(playwright)
     try:
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         # SYRD-598: the confirmations' grants need the board's database; tests/board_ui_stub.py stands in.
@@ -632,7 +638,9 @@ def run_desktop_audit(playwright: Any, harness: BoardHarness) -> None:
 
         close_detail(page)
         modal = open_detail(page, "PGU-507")
-        modal.get_by_role("button", name="Sign Off").click()
+        # The User's sign-off is the UAT panel's Accept, confirmed (SYRD-629 replaced the Sign Off button).
+        modal.locator("[data-uat-panel='PGU-507'] [data-uat-decision='accept']").click()
+        page.locator(".board-ui-dialog [data-board-ui-confirm]").click()
         wait_for_ticket_field(page, harness.url, "PGU-507", "ticket.user_signoff && ticket.state === 'director_review'")
         page.locator(".card.card-signed-off", has=page.locator(".card-id", has_text="PGU-507")).wait_for(timeout=5000)
 
@@ -663,7 +671,7 @@ def run_desktop_audit(playwright: Any, harness: BoardHarness) -> None:
 
 
 def run_mobile_audit(playwright: Any, harness: BoardHarness) -> None:
-    browser = playwright.chromium.launch(headless=True)
+    browser = launch(playwright)
     try:
         page = browser.new_page(viewport={"width": 390, "height": 740}, is_mobile=True)
         page.goto(harness.url, wait_until="domcontentloaded")
@@ -700,6 +708,9 @@ def main() -> int:
         )
         return 0
     with BoardHarness(seed_tickets()) as harness:
+        # The page is the User's desktop browser, as root's record names it: since SYRD-976 the User's own decisions
+        # (the UAT panel's Accept among them) are refused from any other connection (SYRD-983).
+        trust_board_ui_users(harness.root / "registry", [{"account": "board-ui-user", "uid": UI_UID}], peer_uid=UI_UID)
         with sync_playwright() as playwright:
             run_desktop_audit(playwright, harness)
             run_mobile_audit(playwright, harness)

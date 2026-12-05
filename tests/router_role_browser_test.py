@@ -23,6 +23,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
+import browser_launch  # noqa: E402
 import router_role_board_test as rb  # noqa: E402
 from blocked_by_frontend_browser_test import load_playwright  # noqa: E402
 from board_ui_user_record import trust_board_ui_users  # noqa: E402
@@ -40,21 +41,8 @@ def check(condition: object, detail: str) -> None:
 
 
 def launch(playwright):
-    """Playwright's own browser, or the headless shell this host has installed; never a skip."""
-    try:
-        return playwright.chromium.launch(headless=True)
-    except Exception as exc:
-        if "Executable doesn't exist" not in str(exc):
-            raise
-        # A throwaway HOME has no browsers; the account's own home (not $HOME) is where they were installed.
-        import pwd
-        roots = [Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])] if os.environ.get("PLAYWRIGHT_BROWSERS_PATH") else []
-        roots += [Path.home() / ".cache/ms-playwright", Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache/ms-playwright"]
-        shells = sorted(shell for root in roots for shell in root.glob(
-            "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell"))
-        if not shells:
-            raise
-        return playwright.chromium.launch(headless=True, executable_path=str(shells[-1]))
+    """Playwright's own browser, or the headless shell this host has installed; never a skip (tests/browser_launch)."""
+    return browser_launch.launch(playwright)
 
 
 def enabled_buttons(page) -> dict[str, bool]:

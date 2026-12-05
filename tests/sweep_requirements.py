@@ -68,6 +68,7 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
         "board_ui_delegation_browser_test",
         "router_role_browser_test",
         "tailnet_uat_browser_test",
+        "ticket_board_ui_audit_test",  # its User accepts a ticket from the UAT panel (SYRD-983)
         "uat_accept_note_browser_test",
         "uat_large_paste_browser_test",
         "uat_link_browser_test",

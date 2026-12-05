@@ -381,22 +381,11 @@ def settled(page, condition: str) -> bool:
 def browser(base: str, status) -> dict:
     """The board page, as the User sees it: the header's badge, and the switch sent as the User."""
     from tests.attachment_lightbox_browser_test import load_playwright
+    from tests.browser_launch import launch
 
     out: dict = {}
     with load_playwright()() as playwright:
-        try:
-            chromium = playwright.chromium.launch(headless=True)
-        except Exception as exc:  # a throwaway HOME has no browsers: the account's own home has them (as router_role's)
-            if "Executable doesn't exist" not in str(exc):
-                raise
-            import pwd
-            roots = [Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])] if os.environ.get("PLAYWRIGHT_BROWSERS_PATH") else []
-            roots += [Path.home() / ".cache/ms-playwright", Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache/ms-playwright"]
-            shells = sorted(shell for root in roots for shell in root.glob(
-                "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell"))
-            if not shells:
-                raise
-            chromium = playwright.chromium.launch(headless=True, executable_path=str(shells[-1]))
+        chromium = launch(playwright)  # a throwaway HOME has no browsers: the installed headless shell then
         try:
             page = chromium.new_page(viewport={"width": 1280, "height": 900})
             page.goto(base + "/", wait_until="domcontentloaded")

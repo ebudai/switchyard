@@ -224,6 +224,7 @@ class InMemoryTicketBoardApp:
         needs_audit: bool = True,
         needs_inspection: bool = False,
         regression: bool = False,
+        test_tier: dict[str, Any] | None = None,  # the server passes one since SYRD-836; this board keeps none
         blocked_by: list[str] | None = None,
         blocked_reason: str = "",
         state: str = "analysis",

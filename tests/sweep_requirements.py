@@ -34,6 +34,7 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
         "owner_runtime_dir_test",
         "presentation_state_boundary_test",
         "project_state_acl_boundary_test",
+        "project_vm_ipv6_test",
         "projection_identity_test",
         "release_bytecode_boundary_test",
         "release_layout_imports_test",

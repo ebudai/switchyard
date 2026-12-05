@@ -171,6 +171,15 @@ ROUTES = ("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tW
           "enp9s0\t0002A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n")
 RESOLV = ("nameserver 127.0.0.53\nnameserver 100.100.100.100\nnameserver fe80::1%enp9s0\n"
           "nameserver 192.0.2.53\nnameserver 2001:db8::53\nsearch home\n")
+#: `/proc/net/if_inet6` as the kernel writes it: enp9s0 with a global address beside its link-local one.
+INET6 = ("00000000000000000000000000000001 01 80 10 80       lo\n"
+         "fe800000000000000000000000000010 02 40 20 80   enp9s0\n"
+         "20010db8000000000000000000000010 02 40 00 00   enp9s0\n"
+         "fd7a115ca1e000000000000000000001 05 80 00 80 tailscale0\n")
+#: This host's own shape (SYRD-980): a link-local address alone on the outside interface; the tailnet's elsewhere.
+LINK_LOCAL_ONLY = ("00000000000000000000000000000001 01 80 10 80       lo\n"
+                   "fe800000000000000000000000000010 02 40 20 80   enp9s0\n"
+                   "fd7a115ca1e000000000000000000001 05 80 00 80 tailscale0\n")
 
 #: Runs the real runner's `_supervise`, with a short power-off wait for the cases that wait it out, and the host's
 #: routes and resolver files pointed at the case's own.
@@ -193,6 +202,7 @@ from ticket_board import board_identity  # the host's board units, as the case p
 board_identity.UNIT_DIR, board_identity.TRUSTED_OWNER_UID, board_identity.ANCHOR = Path({units!r}), os.getuid(), Path({anchor!r})
 project_vm_supervisor.ROUTE_TABLE = Path({routes!r})
 project_vm_supervisor.RESOLV_FILES = (Path({resolv!r}),)
+project_vm_supervisor.IF_INET6 = Path({inet6!r})
 raise SystemExit(project_vm.main(sys.argv[1:]))
 '''
 
@@ -207,7 +217,7 @@ class Rig:
     """A state dir with one VM as `create` leaves it, a status dir, and the stand-ins on PATH."""
 
     def __init__(self, tmp: Path, slug: str = "vmp", *, memlock_mib: int = MEMLOCK_MIB, wait: float = 2,
-                 routes: str = ROUTES, resolv: str = RESOLV, forward_ports: tuple = (),
+                 routes: str = ROUTES, resolv: str = RESOLV, inet6: str = INET6, forward_ports: tuple = (),
                  board_ui_users: list | None = None) -> None:
         self.tmp, self.slug = tmp, slug
         self.state, self.status_dir, self.bin = tmp / "s", tmp / "st", tmp / "bin"
@@ -226,6 +236,7 @@ class Rig:
         (self.directory / "key.pub").write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTheLanesOnly vmp\n")
         (tmp / "route").write_text(routes)
         (tmp / "resolv.conf").write_text(resolv)
+        (tmp / "if_inet6").write_text(inet6)
         for name, text in (("qemu-system-x86_64", FAKE_QEMU), ("ssh", FAKE_SSH), ("passt", FAKE_PASST)):
             (self.bin / name).write_text(f"#!{sys.executable}\n{text}")
             (self.bin / name).chmod(0o755)
@@ -234,6 +245,7 @@ class Rig:
         self.wrapper = tmp / "wrap.py"
         self.wrapper.write_text(WRAPPER.format(scripts=str(SCRIPTS), wait=wait, log=str(self.log),
                                                routes=str(tmp / "route"), resolv=str(tmp / "resolv.conf"),
+                                               inet6=str(tmp / "if_inet6"),
                                                units=str(self.units), anchor=str(tmp)))
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(self.log),
                     "LANG": "C.UTF-8", "TMPDIR": str(tmp), "SWITCHYARD_PROJECT_REGISTRY_DIR": str(self.registry)}
@@ -355,11 +367,23 @@ def test_qemu_runs_with_free_page_reporting_and_its_network_through_passt() -> N
     check(netdevs == [f"stream,id=n0,server=off,addr.type=unix,addr.path={directory / 'passt.sock'}"],
           f"the guest's one network is passt's socket, never slirp (which hands it the host's loopback): {netdevs}")
     check(not [w for w in argv if "hostfwd" in w or w.startswith("user,")], "no slirp anywhere in qemu's argv")
-    passt = supervisor.passt_argv(directory, info, "enp9s0", ["192.0.2.53", "2001:db8::53"])
+    passt = supervisor.passt_argv(directory, info, "enp9s0", ["192.0.2.53", "2001:db8::53"], True)
     pairs = {passt[i]: passt[i + 1] for i in range(len(passt) - 1) if passt[i].startswith("-")}
     check(pairs.get("--map-host-loopback") == "none", "passt maps nothing to the host's loopback")
-    check(pairs.get("--outbound-if4") == "enp9s0" and pairs.get("--outbound-if6") == "enp9s0",
+    check(pairs.get("--outbound-if4") == "enp9s0" and pairs.get("--outbound-if6") == "enp9s0"
+          and "--ipv4-only" not in passt,
           "every connection passt makes for the guest is bound to the outside interface (no host loopback, no tailnet)")
+    # SYRD-980: an outside interface with no usable IPv6, where passt refuses --outbound-if6.
+    alone = supervisor.passt_argv(directory, info, "enp9s0", ["192.0.2.53"], False)
+    check(alone[:alone.index("--dns")] == ["passt", "--foreground", "--quiet", "--socket", str(directory / "passt.sock"),
+                                           "--map-host-loopback", "none", "--ipv4-only", "--outbound-if4", "enp9s0"]
+          and "--outbound-if6" not in alone and alone[alone.index("--dns"):] == passt[passt.index("--dns"):][:2] + [
+              "-t", "127.0.0.1/40022:22"],
+          f"no usable IPv6: the guest is IPv4 only, bound to the outside interface, with the same DNS and ssh: {alone}")
+    for ipv6 in (True, False):
+        made = supervisor.passt_argv(directory, info, "enp9s0", ["192.0.2.53"], ipv6)
+        check(("--ipv4-only" in made) != ("--outbound-if6" in made) and made.count("--outbound-if4") == 1,
+              f"never IPv6 on and unbound (it would reach the host's own addresses): ipv6={ipv6} {made}")
     check(pairs.get("-t") == "127.0.0.1/40022:22" and passt.count("-t") == 1 and "-u" not in passt,
           "the guest's ssh, and nothing else, is forwarded in, on the host's 127.0.0.1 only")
     check([passt[i + 1] for i, w in enumerate(passt) if w == "--dns"] == ["192.0.2.53", "2001:db8::53"]
@@ -424,7 +448,9 @@ def test_no_network_that_keeps_the_guest_off_the_host_means_no_vm() -> None:
               "through tailscale0", False),
              ({"resolv": "nameserver 127.0.0.53\n"}, {}, "no upstream DNS server", False),
              ({}, {"FAKE_PASST_NOSOCK": "1"}, "passt, the guest's network, did not start (exit 1): passt: cannot open "
-                                              "the tap device", True))
+                                              "the tap device", True),
+             ({"inet6": LINK_LOCAL_ONLY, "resolv": "nameserver 2001:db8::53\n"}, {},
+              "enp9s0 has no usable IPv6, and the host names no IPv4 upstream DNS server", False))
     for options, env, why, passt_ran in cases:
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             rig = Rig(Path(tmp), **options)
@@ -572,9 +598,9 @@ def test_a_running_vm_reports_and_stops_when_the_guest_powers_off() -> None:
               and [passt[i + 1] for i, w in enumerate(passt) if w == "--dns"] == ["192.0.2.53", "2001:db8::53"],
               f"passt is bound to the default route's interface (lowest metric, not tailscale0) with the upstream "
               f"DNS servers (not the stub, the tailnet's or a link-local one): {passt}")
-        check(record["network"] == {"via": "passt", "outbound": "enp9s0", "dns": ["192.0.2.53", "2001:db8::53"],
-                                    "host_loopback": "none"}, f"the record says how the guest is networked: "
-                                                             f"{record.get('network')}")
+        check(record["network"] == {"via": "passt", "outbound": "enp9s0", "ipv6": True,
+                                    "dns": ["192.0.2.53", "2001:db8::53"], "host_loopback": "none"},
+              f"the record says how the guest is networked: {record.get('network')}")
         forward = [json.loads(line[4:]) for line in rig.lines("ssh ")]
         process.send_signal(signal.SIGTERM)
         code, out = finish(process)

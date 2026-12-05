@@ -130,7 +130,12 @@ So the guest's network is passt, never slirp, with:
   host's, its tailnet address included, where the tailnet proxy in front of the boards listens. Measured on this host:
   a socket bound to the outside interface got no answer from `127.0.0.1` and `ENETUNREACH` from the tailnet address,
   where an unbound socket reached both. It still reaches the internet, and other machines on the LAN as any machine
-  there can;
+  there can. **Where that interface has no usable IPv6, the guest is IPv4 only** (SYRD-980): `--ipv4-only
+  --outbound-if4 <interface>`, and only the IPv4 DNS servers. Usable means a global-scope address on the interface
+  (a ULA counts) that is not deprecated, tentative or failed. That is passt's own test: with a link-local address
+  alone, with or without an IPv6 default route, or with a deprecated one, `--outbound-if6` exits 1 with "External
+  interface not usable". IPv6 is never left on and unbound, which would carry the guest's IPv6 to the host's own
+  addresses;
 - **an nft rule for the VM account** (SYRD-919, the host setup's `switchyard-project-vm-host-reach.service`): passt runs
   as that account, and none of its connections may go to an address of the host's own but loopback. Without it, a
   bound socket still reaches the host's own LAN address: measured through passt in a kit VM, a guest's root that
@@ -146,9 +151,10 @@ So the guest's network is passt, never slirp, with:
 - `-t 127.0.0.1/<ssh port>:22`: the guest's ssh, and nothing else, forwarded in.
 
 The supervisor refuses to start a VM, with the reason in its status record, when the host's default route goes
-through `lo` or a tailnet interface, or when no upstream DNS server is named. The outside interface is read when the
-VM starts, so a VM started on one network and left running after the host moves to another (Wi-Fi to Ethernet, say)
-has no network until it restarts. If passt ends, the guest is asked to power off and the unit restarts the VM.
+through `lo` or a tailnet interface, when no upstream DNS server is named, or, where the guest is IPv4 only, when
+none of them is IPv4. The outside interface and its IPv6 are read when the VM starts, so a host that gains IPv6 gives
+it to the guest at the VM's next start, and a VM started on one network and left running after the host moves to
+another (Wi-Fi to Ethernet, say) has no network until it restarts. If passt ends, the guest is asked to power off and the unit restarts the VM.
 
 ## The board from the host
 
@@ -337,7 +343,8 @@ Each VM's supervisor rewrites `/var/lib/switchyard-vm-status/<slug>.json` (mode 
 - the last start, and the last stop with how it ended;
 - whether the board answered `GET /api/build` through the forward, its build id, and its ticket prefix;
 - the forward's state, each lane's, and how many connections each carried or handed over;
-- how the guest is networked (passt, its outside interface, its DNS servers);
+- how the guest is networked (passt, its outside interface, whether it has IPv6 (`"ipv6": true|false`), its DNS
+  servers);
 - the limits from `/proc/<qemu>/limits` and the cgroup.
 
 `status` reports a VM as up only when its record is current. A record from before the host's last boot, one whose

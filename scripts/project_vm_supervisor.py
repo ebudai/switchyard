@@ -12,8 +12,9 @@
   round 1). passt maps nothing to the host's loopback (`--map-host-loopback none`), and every connection it makes
   for the guest is bound to the interface of the host's default route (`--outbound-if4/6`), which cannot reach the
   host's loopback or its tailnet addresses either (measured: ENETUNREACH and no answer, where an unbound socket
-  reached both). The guest's DNS is the host's upstream servers, since the host's own stub is on its loopback. The
-  guest's ssh is passt's inbound forward on the host's 127.0.0.1;
+  reached both). Where that interface has no usable IPv6, passt refuses `--outbound-if6`, so the guest is IPv4 only
+  (`--ipv4-only`), never IPv6 unbound (SYRD-980). The guest's DNS is the host's upstream servers, since the host's
+  own stub is on its loopback. The guest's ssh is passt's inbound forward on the host's 127.0.0.1;
 - serves the board's port on the host's 127.0.0.1 at the same number, because the board's UI confirmations require
   `Host: 127.0.0.1:<its own port>` (`ui_delegation._same_origin`), and carries each connection into the guest's own
   loopback (where the board listens) down the lane its host owner picks, so the guest's board still knows root
@@ -102,6 +103,9 @@ def qemu_argv(directory: Path, info: dict) -> list[str]:
 
 #: Where the host's default route and upstream DNS servers are read from (tests point them at files of their own).
 ROUTE_TABLE = Path("/proc/net/route")
+IF_INET6 = Path("/proc/net/if_inet6")
+#: if_inet6 flags of an address passt will not use, or that may yet go: deprecated, tentative, failed DAD (SYRD-980).
+UNUSABLE_IPV6_FLAGS = 0x20 | 0x40 | 0x08
 RESOLV_FILES = (Path("/run/systemd/resolve/resolv.conf"), Path("/etc/resolv.conf"))
 #: Interfaces the guest's connections are never bound to: from them the host's own services are in reach.
 REFUSED_INTERFACES = ("lo", "tailscale")
@@ -131,6 +135,28 @@ def outbound_interface() -> str:
     return interface
 
 
+def outbound_ipv6(interface: str) -> bool:
+    """Whether `interface` has IPv6 that passt will bind the guest's connections to: a global-scope address on it
+    that is not deprecated, tentative or failed. passt's own test, measured (SYRD-980): with only a link-local address
+    -- a default route or not -- or a deprecated one, `--outbound-if6` exits 1, "External interface not usable". A file
+    that cannot be read (IPv6 off in the kernel) is no IPv6."""
+    try:
+        lines = IF_INET6.read_text().splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 6 or fields[5] != interface:
+            continue
+        try:
+            scope, flags = int(fields[3], 16), int(fields[4], 16)
+        except ValueError:
+            continue
+        if scope == 0 and not flags & UNUSABLE_IPV6_FLAGS:
+            return True
+    return False
+
+
 def upstream_dns() -> list[str]:
     """The host's upstream DNS servers: never one on its loopback (the stub) or the tailnet's (100.64.0.0/10)."""
     import ipaddress
@@ -156,9 +182,18 @@ def upstream_dns() -> list[str]:
                          f"({', '.join(map(str, RESOLV_FILES))})")
 
 
-def passt_argv(directory: Path, info: dict, interface: str, dns: list[str]) -> list[str]:
+def guest_dns(dns: list[str], ipv6: bool) -> list[str]:
+    """The upstream servers the guest can reach: without IPv6, the IPv4 ones only."""
+    return dns if ipv6 else [server for server in dns if ":" not in server]
+
+
+def passt_argv(directory: Path, info: dict, interface: str, dns: list[str], ipv6: bool) -> list[str]:
+    """Every connection bound to `interface`: both families, or IPv4 alone where it has no usable IPv6. Never IPv6
+    on and unbound, which would let the guest's IPv6 reach the host's own addresses (SYRD-919, SYRD-980)."""
+    families = ["--outbound-if4", interface, "--outbound-if6", interface] if ipv6 else \
+        ["--ipv4-only", "--outbound-if4", interface]
     return ["passt", "--foreground", "--quiet", "--socket", str(directory / "passt.sock"),
-            "--map-host-loopback", "none", "--outbound-if4", interface, "--outbound-if6", interface,
+            "--map-host-loopback", "none", *families,
             *(word for server in dns for word in ("--dns", server)),
             "-t", f"127.0.0.1/{info['ssh_port']}:22"]
 
@@ -446,9 +481,16 @@ class Supervisor:
             interface, dns = outbound_interface(), upstream_dns()
         except NetworkRefusal as refusal:
             return f"no network for the guest: {refusal}"
+        # SYRD-980: read at each start, as the interface is, so a host that gains IPv6 gives it at the next.
+        ipv6 = outbound_ipv6(interface)
+        dns = guest_dns(dns, ipv6)
+        if not dns:
+            return (f"no network for the guest: {interface} has no usable IPv6, and the host names no IPv4 "
+                    "upstream DNS server")
         sock = self.directory / "passt.sock"
         sock.unlink(missing_ok=True)
-        self.passt = subprocess.Popen(passt_argv(self.directory, self.info, interface, dns), stdin=subprocess.DEVNULL,
+        self.passt = subprocess.Popen(passt_argv(self.directory, self.info, interface, dns, ipv6),
+                                      stdin=subprocess.DEVNULL,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=die_with_supervisor)
         deadline = time.monotonic() + 15
         while not sock.exists() and self.passt.poll() is None and time.monotonic() < deadline:
@@ -459,7 +501,8 @@ class Supervisor:
             self.passt.wait()
             said = (self.passt.stderr.read() or b"").decode("utf-8", "replace").strip()[-300:]
             return f"passt, the guest's network, did not start (exit {self.passt.returncode}): {said}"
-        self.record["network"] = {"via": "passt", "outbound": interface, "dns": dns, "host_loopback": "none"}
+        self.record["network"] = {"via": "passt", "outbound": interface, "ipv6": ipv6, "dns": dns,
+                                  "host_loopback": "none"}
         return ""
 
     def stop_network(self) -> None:

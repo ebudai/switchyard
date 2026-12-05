@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.ticket_board.app import STATES
+from tests.browser_launch import launch  # noqa: E402 - Playwright's build, or the installed headless shell
 from tests.ticket_board_ui_harness import BoardHarness, load_playwright, ticket_payload
 
 GATE_FLAGS = ("needs_audit", "needs_inspection", "needs_user_signoff")
@@ -53,7 +54,7 @@ def build_ticket_matrix() -> list[dict[str, Any]]:
 
 
 def run_browser_check(playwright: object, harness: BoardHarness, expected_ids: list[str]) -> None:
-    browser = playwright.chromium.launch(headless=True)
+    browser = launch(playwright)
     try:
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.goto(harness.url, wait_until="domcontentloaded")

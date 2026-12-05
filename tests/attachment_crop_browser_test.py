@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.browser_launch import launch  # noqa: E402 - Playwright's build, or the installed headless shell
 from tests.ticket_board_ui_harness import BoardHarness, load_playwright, ticket_payload, wait_for_ticket_field
 
 
@@ -37,7 +38,7 @@ def run_browser_check(playwright: object) -> None:
         )
         harness.app._refresh_blockers()
 
-        browser = playwright.chromium.launch(headless=True)
+        browser = launch(playwright)
         try:
             page = browser.new_page(viewport={"width": 1280, "height": 900})
             page.goto(harness.url, wait_until="domcontentloaded")

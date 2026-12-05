@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 
+from tests.browser_launch import launch  # noqa: E402 - Playwright's build, or the installed headless shell
 from tests.ticket_board_ui_harness import BoardHarness, load_playwright, ticket_payload  # noqa: E402
 from scripts.ticket_board.server import TicketBoardEventHub  # noqa: E402
 
@@ -109,7 +110,7 @@ def run_browser_check(playwright: object) -> None:
     tickets = [ticket_payload(TICKET_ID, title="first title", state="analysis", assignee="director")]
     with BoardHarness(tickets) as harness:
         gate = GatedSnapshot(harness.app)
-        browser = playwright.chromium.launch(headless=True)
+        browser = launch(playwright)
         page = browser.new_page()
         try:
             page.goto(harness.url, wait_until="networkidle")

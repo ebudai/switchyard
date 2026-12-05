@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.browser_launch import launch  # noqa: E402 - Playwright's build, or the installed headless shell
 from scripts.ticket_board.app import ASSIGNEES, STATES, iso_now
 from scripts.ticket_board.server import DirectorNotifier, TicketBoardServer
 
@@ -94,7 +95,7 @@ def ticket_payload(
 
 
 def run_browser_check(playwright: object, server_port: int) -> None:
-    browser = playwright.chromium.launch(headless=True)
+    browser = launch(playwright)
     try:
         page = browser.new_page(viewport={"width": 1440, "height": 960})
         page.goto(f"http://127.0.0.1:{server_port}/", wait_until="domcontentloaded")

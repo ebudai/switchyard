@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -137,6 +138,27 @@ def ticket_payload(
     }
 
 
+class NoPostgres:
+    """The in-memory board's stand-in for a database connection (SYRD-986). The page polls read-only status routes
+    -- project completion, the work pause, the plan -- that first ask whether their board function exists; this says
+    it does not, so each gives its own answer for a board older than it (not available, not paused, no plan) instead
+    of an AttributeError per poll. Any other statement is refused, loudly: this board keeps nothing in Postgres."""
+
+    def __enter__(self) -> "NoPostgres":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def execute(self, sql: str, params: Any = None) -> "NoPostgres":
+        if not re.fullmatch(r"\s*SELECT to_regprocedure\(.+\) IS NOT NULL( AS present)?\s*", sql, re.S):
+            raise RuntimeError(f"the in-memory board has no Postgres to run: {sql.strip()[:120]}")
+        return self
+
+    def fetchone(self) -> dict[str, bool]:
+        return {"present": False}
+
+
 class InMemoryTicketBoardApp:
     store_backend = "memory"
 
@@ -187,6 +209,10 @@ class InMemoryTicketBoardApp:
                 )
             )
         return tuple(rows)
+
+    def _pg_connect(self) -> NoPostgres:
+        """No database: a status route that asks for its board function is told there is none (`NoPostgres`)."""
+        return NoPostgres()
 
     def list_screenshots(self) -> list[dict[str, str]]:
         paths = sorted(self.frame_dir.glob("*.png"), key=lambda item: item.stat().st_mtime, reverse=True)

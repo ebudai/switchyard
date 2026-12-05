@@ -25,6 +25,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from tests.browser_launch import launch  # noqa: E402 - Playwright's build, or the installed headless shell
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 
@@ -92,7 +94,7 @@ class PublicationBoardApp(DirectorEditBoardApp):
 
 
 def run_browser_check(playwright: object, server_port: int, app: PublicationBoardApp) -> None:
-    browser = playwright.chromium.launch(headless=True)
+    browser = launch(playwright)
     try:
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         resolve = {"operation": "resolve_publication", "label": "Resolve the publication request", "mode": "delegated",

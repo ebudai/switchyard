@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.ticket_board.frontend import HTML
+from tests.browser_launch import launch  # noqa: E402 - Playwright's build, or the installed headless shell
 from tests.ticket_board_ui_harness import BoardHarness, load_playwright, ticket_payload, wait_for_ticket_field
 
 
@@ -26,7 +27,7 @@ def open_ticket(page: Any, ticket_id: str) -> Any:
 def run_success_check(playwright: Any) -> None:
     tickets = [ticket_payload("PGU-515", "Draft release button", state="draft", assignee="unassigned")]
     with BoardHarness(tickets) as harness:
-        browser = playwright.chromium.launch(headless=True)
+        browser = launch(playwright)
         try:
             page = browser.new_page(viewport={"width": 1280, "height": 900})
             page_errors: list[str] = []
@@ -56,7 +57,7 @@ def run_success_check(playwright: Any) -> None:
 def run_rbac_reject_check(playwright: Any) -> None:
     tickets = [ticket_payload("PGU-516", "Draft release forbidden", state="draft", assignee="unassigned")]
     with BoardHarness(tickets) as harness:
-        browser = playwright.chromium.launch(headless=True)
+        browser = launch(playwright)
         try:
             page = browser.new_page(viewport={"width": 1280, "height": 900})
             page_errors: list[str] = []

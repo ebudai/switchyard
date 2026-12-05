@@ -22,6 +22,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from browser_launch import launch  # Playwright's build, or the installed headless shell (SYRD-986)
+
 ROOT = Path(__file__).resolve().parents[1]
 BEFORE = "16b8f0681008a1fbd4b4544e21216ffc0c439804"
 CHECKS = 0
@@ -53,7 +55,7 @@ def scenario(tree: Path) -> dict:
         opened = "() => document.querySelector('.detail-modal')?.textContent.match(/PGU-[0-9]+/)?.[0] || ''"
         try:
             with base.load_playwright()() as playwright:
-                browser = playwright.chromium.launch(headless=True)
+                browser = launch(playwright)
                 try:
                     for name, fragment in (("linked", "#ticket=PGU-5"), ("missing", "#ticket=PGU-99"),
                                            ("garbage", "#ticket=PGU-5%3Cimg%3E"), ("other", "#board=PGU-5"),

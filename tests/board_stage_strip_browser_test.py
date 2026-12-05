@@ -32,6 +32,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from browser_launch import launch  # Playwright's build, or the installed headless shell (SYRD-986)
+
 ROOT = Path(__file__).resolve().parents[1]
 #: Main's commit this ticket is cut from: the before-run's tree.
 BEFORE = "ee27a35ed5879443e7b1a76e901c847110e16e1e"
@@ -195,7 +197,7 @@ def scenario(root: Path) -> dict:
         url = f"http://127.0.0.1:{server.server_port}/"
         try:
             with load_playwright()() as playwright:
-                browser = playwright.chromium.launch(headless=True)
+                browser = launch(playwright)
 
                 def open_page(width: int, height: int, scale: float) -> object:
                     page = browser.new_context(viewport={"width": width, "height": height},

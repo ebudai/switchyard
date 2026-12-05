@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 from scripts.ticket_board.app import ASSIGNEES, STATES, iso_now
 from scripts.ticket_board.frontend import HTML
 from scripts.ticket_board.server import DirectorNotifier, TicketBoardServer
+from tests.browser_launch import launch  # noqa: E402 - Playwright's build, or the installed headless shell
 from tests.board_ui_stub import REFUSAL, manual_control_op, stub_board_ui
 
 
@@ -106,7 +107,7 @@ class ManualControlBoardApp:
 
 
 def run_browser_check(playwright: object, server_port: int, app: ManualControlBoardApp) -> None:
-    browser = playwright.chromium.launch(headless=True)
+    browser = launch(playwright)
     try:
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.goto(f"http://127.0.0.1:{server_port}/", wait_until="domcontentloaded")

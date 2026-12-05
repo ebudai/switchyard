@@ -65,12 +65,14 @@ CLAUDE_IDLE = "claude.Notification.idle_prompt"
 
 
 class Descendant:
-    def __init__(self, pid: int, started_at: float, *, detached: bool, burning: bool) -> None:
+    def __init__(self, pid: int, started_at: float, *, detached: bool, burning: bool, session: int | None = None) -> None:
         self.pid = pid
         self.started_at = started_at
         self.detached = detached
         self.burning = burning
         self.cpu = 0
+        #: A detached child's session: its own, or another detached child's (a sweep's later process, SYRD-987).
+        self.session = session if session is not None else pid
 
 
 class TurnProcessTree:
@@ -87,8 +89,8 @@ class TurnProcessTree:
         self.living: dict[int, Descendant] = {}
         self.pending: list[Any] = []
 
-    def start(self, pid: int, *, detached: bool = True, burning: bool = False) -> None:
-        self.living[pid] = Descendant(pid, self.clock[0], detached=detached, burning=burning)
+    def start(self, pid: int, *, detached: bool = True, burning: bool = False, session: int | None = None) -> None:
+        self.living[pid] = Descendant(pid, self.clock[0], detached=detached, burning=burning, session=session)
 
     def exit(self, pid: int) -> None:
         self.living.pop(pid, None)
@@ -121,7 +123,7 @@ class TurnProcessTree:
                     child.pid,
                     RUNTIME_PID,
                     child.cpu,
-                    child.pid if child.detached else PANE_SESSION,
+                    child.session if child.detached else PANE_SESSION,
                     child.started_at,
                 )
             )
@@ -519,6 +521,71 @@ def test_a_human_at_the_composer_still_wins() -> None:
         assert busy is True, reason
         assert reason == "human_composing", reason
         assert reason != STALE_PRIOR_TURN_CHILD_WORK
+
+
+CLAUDE_STOP = "claude.Stop"
+
+
+def test_a_run_still_starting_processes_after_its_stop_holds_past_the_idle_prompt() -> None:
+    """SYRD-987: Claude's idle prompt, a minute after the Stop, does not move the turn's end past the run's processes.
+
+    SYRD-981's sweep (Audit, 2026-12-05): started inside the turn, its next process after the Stop, then quiet. Dated
+    from the prompt's own write, every process read as older than the turn's end, the quiet run as stale leftovers,
+    and SYRD-983's handoff was typed into the wait. Dated from the Stop, the run is a finished turn's session that
+    has started something since: a finished turn's work, held as such (SYRD-583), SYRD-212's bound and all.
+    """
+    with TemporaryStateDir() as state_dir:
+        pane = Pane(state_dir)
+        pane.tree.start(7000, detached=True, burning=False)
+        pane.advance(3.0)
+        pane.turn_ended(CLAUDE_STOP)
+        stopped_at = pane.clock[0]
+        pane.advance(2.0)
+        pane.tree.start(7001, detached=True, burning=False, session=7000)
+        pane.advance(60.0)
+        pane.turn_ended()
+        pane.advance(30.0)
+
+        busy, reason = pane.verdict()
+        assert busy is True, reason
+        assert reason == PRIOR_TURN_CHILD_WORK, reason
+        state = pane.gate.state_store.read(pane.target)
+        assert state is not None and state.source == CLAUDE_IDLE and state.turn_ended_at == stopped_at, state
+        assert set(pane.tree.living) == {7000, 7001}, pane.tree.living
+
+
+def test_a_run_wholly_older_than_its_stop_is_stale_after_the_idle_prompt_too() -> None:
+    """SYRD-101 unchanged: what the turn left, all of it older than the Stop and quiet, is a finished turn's leftovers."""
+    with TemporaryStateDir() as state_dir:
+        pane = Pane(state_dir)
+        pane.tree.start(7100, detached=True, burning=False)
+        pane.tree.start(7101, detached=True, burning=False, session=7100)
+        pane.advance(3.0)
+        pane.turn_ended(CLAUDE_STOP)
+        pane.advance(60.0)
+        pane.turn_ended()
+        pane.advance(7200.0)
+
+        busy, reason = pane.verdict()
+        assert busy is False, reason
+        assert reason == STALE_PRIOR_TURN_CHILD_WORK, reason
+
+
+def test_what_started_after_the_stop_reads_as_it_did_before_the_idle_prompt() -> None:
+    """The prompt changes nothing the Stop had said: a session of its own started after the turn's end is not that
+    turn's leftovers, before the prompt or after it (SYRD-58's guarantee)."""
+    with TemporaryStateDir() as state_dir:
+        pane = Pane(state_dir)
+        pane.turn_ended(CLAUDE_STOP)
+        pane.advance(5.0)
+        pane.tree.start(7200, detached=True, burning=False)
+        pane.advance(30.0)
+        before = pane.verdict()
+        pane.turn_ended()
+        pane.advance(30.0)
+
+        assert before == (True, "pane_child_work"), before
+        assert pane.verdict() == before, pane.verdict()
 
 
 def main() -> int:

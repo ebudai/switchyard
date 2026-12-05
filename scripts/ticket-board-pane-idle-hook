@@ -492,13 +492,10 @@ def _write_state(state_dir: str | Path, target: str, state: str, *, source: str 
         "updated_at": written_at,
         "source": source,
     }
-    # When the latest turn STARTED, carried across the writes after it, so
-    # the notification listener can tell that a notice it sent started a turn
-    # even if the turn has already ended when it looks. Same rule as
-    # notify_listener.hook_turn_started_at; a test holds the two together
-    # (SYRD-268).
-    # The provider process that took the turn (SYRD-644): what the screen shows
-    # after it is that process's answer, never a replacement's.
+    # When the latest turn STARTED, carried across the writes after it, so the notification listener can tell that a
+    # notice it sent started a turn even if the turn has already ended when it looks. Same rule as
+    # notify_listener.hook_turn_started_at; a test holds the two together (SYRD-268). The provider process that took
+    # the turn (SYRD-644): what the screen shows after it is that process's answer, never a replacement's.
     if normalized_state == "busy" and source.rsplit(".", 1)[-1] in TURN_START_EVENTS:
         payload["turn_started_at"] = written_at
         identity = _pane_root_identity(os.getpid())
@@ -506,21 +503,25 @@ def _write_state(state_dir: str | Path, target: str, state: str, *, source: str 
             payload["turn_process"] = {"pane_pid": identity[0], "pane_start_time": identity[1]}
     elif isinstance(previous, dict) and previous.get("turn_started_at") is not None:
         payload["turn_started_at"] = previous["turn_started_at"]
-    # Never carried: every write is a fresh statement of what is in flight, so
-    # the next hook after the work ends -- a turn start, a Stop with nothing
-    # running, a new session -- clears it (SYRD-538).
+    # When the turn Claude's idle prompt restates ENDED, its Stop's: PaneHookState.turn_ended_at's rule (SYRD-987).
+    if normalized_state == "idle" and source == "claude.Notification.idle_prompt" and isinstance(previous, dict) \
+            and previous.get("state") == "idle":
+        ended = previous.get("turn_ended_at", previous.get("updated_at") if previous.get("source") in (
+            "claude.Stop", "claude.StopFailure") else None)
+        if isinstance(ended, (int, float)) and not isinstance(ended, bool) and 0 < ended <= written_at:
+            payload["turn_ended_at"] = ended
+    # Never carried: every write is a fresh statement of what is in flight, so the next hook after the work ends -- a
+    # turn start, a Stop with nothing running, a new session -- clears it (SYRD-538).
     if background_work and normalized_state == "idle":
         payload["background_work"] = background_work
-    # The pane's latest SessionStart, carried across later writes like
-    # turn_started_at: the board's only evidence of which conversation a pane
-    # holds -- the session record keeps the launch session on purpose (SYRD-540).
+    # The pane's latest SessionStart, carried across later writes like turn_started_at: the board's only evidence of
+    # which conversation a pane holds -- the session record keeps the launch session on purpose (SYRD-540).
     if session_start:
         payload["last_session_start"] = session_start
     elif isinstance(previous, dict) and isinstance(previous.get("last_session_start"), dict):
         payload["last_session_start"] = previous["last_session_start"]
-    # The checkout as the latest turn ended, carried the same way: how the board
-    # sees a returned ticket's worktree made ready again before it hands the
-    # ticket back (SYRD-540).
+    # The checkout as the latest turn ended, carried the same way: how the board sees a returned ticket's worktree made
+    # ready again before it hands the ticket back (SYRD-540).
     if checkout:
         payload["last_checkout"] = checkout
     elif isinstance(previous, dict) and isinstance(previous.get("last_checkout"), dict):
@@ -531,8 +532,7 @@ def _write_state(state_dir: str | Path, target: str, state: str, *, source: str 
         payload[REFUSAL_FIELD] = refusal
     elif isinstance(previous, dict) and isinstance(previous.get(REFUSAL_FIELD), dict):
         payload[REFUSAL_FIELD] = previous[REFUSAL_FIELD]
-    # Which Hermes runs are in flight (SYRD-556). Every Hermes write passes it;
-    # any other source has no Hermes runs to record.
+    # Which Hermes runs are in flight (SYRD-556). Every Hermes write passes it; any other source has none to record.
     if hermes_runs is not None:
         payload["hermes_runs"] = hermes_runs
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")

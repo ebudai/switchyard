@@ -29,7 +29,7 @@ SYRD-984 (Audit, 2026-12-05): a reviewer's turn ended waiting on its own suite
 run for a ticket it still held; Claude's idle prompt then wrote idle again,
 after every process of the run had started, and the quiet run read as a
 finished turn's stale leftovers -- so another ticket's handoff was typed into
-the wait. Work for a ticket the role still owns holds, quiet or cycling, past
+the wait (the prompt keeps the Stop's time now: SYRD-987). Work for a ticket the role still owns holds, quiet or cycling, past
 SYRD-212's bound too; once that ticket leaves the role's hands it is a lapsed
 lease again and the handoff goes out at once.
 """
@@ -502,9 +502,9 @@ def scenario(root: Path, full: bool) -> dict:
                                    f"FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'ticket_board.{new}'::regprocedure "
                                    "AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner;")
 
-            # 10. SYRD-984, live: Audit holds PGU-600 in its stage, and its last turn ended on that ticket's suite run --
-            #     a process started before the turn end, one after it, then quiet. Claude's idle prompt writes idle
-            #     again later, so the turn end the gate reads is after every process of the run. PGU-601 enters Audit.
+            # 10. SYRD-984: Audit holds PGU-600 in its stage, and its last turn ended on that ticket's suite run, every
+            #     process of it started before the turn end and quiet since. Claude's idle prompt writes idle again
+            #     later (it carries the Stop's time: SYRD-987). PGU-601 enters Audit.
             def audit_held(ticket: str) -> list:
                 return json.loads(sql("SELECT coalesce(json_agg(json_build_array(kind, coalesce(last_error, '')) ORDER BY id), "
                                       "'[]')::text FROM ticket_board.ticket_notification_queue "
@@ -529,12 +529,12 @@ def scenario(root: Path, full: bool) -> dict:
             def typed() -> list:
                 """Everything typed into Audit's pane since: its handoff, or a reminder about PGU-600 the board raises."""
                 return [m for t, m in sends if t == targets["audit"]][typed_before:]
-            quiet = spawn("audit", wt600, f"sleep 3; sleep 3600; for i in $(seq 300); do sleep {WAIT_SECONDS}; done")
+            quiet = spawn("audit", wt600, f"sleep 3600; for i in $(seq 300); do sleep {WAIT_SECONDS}; done")
             quiet_start = start_time(quiet)
             declare(quiet)
             one_pass()  # the listener records its lease, for Audit's work now: PGU-600
             turn_ends("audit")
-            time.sleep(1.5)  # the run's second process is a whole second older than the idle prompt's write
+            time.sleep(1.5)
             store.write(targets["audit"], "idle", source="claude.Notification.idle_prompt")
             time.sleep(1.5)
             told_before = len(director_heard())
@@ -790,8 +790,8 @@ def candidate(after: dict) -> None:
     quiet = after["owned_quiet"]
     check(quiet["held"] == [["transition", "pane busy"]] and quiet["sent"] == [] and quiet["alive"]
           and quiet["defers"] == ["prior_turn_child_work"] and quiet["leases"] == [["PGU-600", "running"]],
-          f"a quiet run for PGU-600, still Audit's, holds PGU-601 though the idle prompt moved the turn end past "
-          f"it -- a finished turn's work, not stale: {quiet}")
+          f"a quiet run for PGU-600, still Audit's, older than its turn's end, holds PGU-601 -- a finished turn's "
+          f"work, not stale: {quiet}")
     past = after["owned_quiet_past_bound"]
     check(past["held"] == [["transition", "pane busy"]] and past["sent"] == [] and past["typed"] == []
           and past["escalations"] == []

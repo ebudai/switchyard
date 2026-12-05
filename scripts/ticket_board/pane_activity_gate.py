@@ -1008,8 +1008,8 @@ class PaneActivityGate:
         return None
 
     def _trusted_idle_source_trace(self, target: str, state: PaneHookState) -> ActivityTrace | None:
-        # The runtime's own statement that its turn ended, and when. That is the
-        # line between work this turn started and what an earlier one left
+        # The runtime's own statement that its turn ended, and when -- Claude's idle prompt says its Stop's time, not its
+        # own (SYRD-987). That is the line between work this turn started and what an earlier one left
         # behind; without it the probe has no way to tell them apart (SYRD-101).
         from . import notify_listener as listener
 
@@ -1021,7 +1021,7 @@ class PaneActivityGate:
             # never received the notice that would start one (SYRD-589).
             return None
         trusted_idle_at = (
-            state.updated_at
+            (state.turn_ended_at or state.updated_at)
             if state.state == "idle" and state.source in listener.TRUSTED_IDLE_SOURCES
             else None
         )

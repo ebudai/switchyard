@@ -75,6 +75,14 @@ class PaneHookState:
     #: {at, source, pane_pid, pane_start_time} -- or None (SYRD-695). Read
     #: through tool_activity, never alone.
     tool_activity: object = None
+    #: When the turn ended that Claude's idle prompt restates (SYRD-987). The prompt writes idle again a minute or
+    #: so after the Stop, and the activity gate dates a finished turn's children against the turn's end (SYRD-101):
+    #: read from the prompt's own time, what the turn left that started in between -- a sweep's next process -- read
+    #: as older than the turn's end, and a quiet sweep as stale leftovers (SYRD-984). So the prompt carries the end
+    #: it follows: a Stop's or StopFailure's own time, or what an earlier prompt carried. None on every other record,
+    #: and on a prompt that follows anything else, whose `updated_at` is its own time. Written by the store and the
+    #: hook script alike, held together by a test; read only from the prompt that carried it.
+    turn_ended_at: float | None = None
 
 
 #: Hook events that mean a turn STARTED in the pane: a prompt was taken and the
@@ -342,6 +350,9 @@ class PaneHookStateStore:
             turn_started_at = float(raw_turn) if raw_turn is not None else None
         except (TypeError, ValueError):
             turn_started_at = None
+        # Only the idle prompt that carried it says when its turn ended (SYRD-987).
+        raw_end = parsed.get("turn_ended_at") if state == "idle" and parsed.get("source") == "claude.Notification.idle_prompt" else None
+        turn_ended_at = float(raw_end) if isinstance(raw_end, (int, float)) and not isinstance(raw_end, bool) else None
         return listener.PaneHookState(
             target=str(parsed.get("target") or target),
             state=state,
@@ -355,6 +366,7 @@ class PaneHookStateStore:
             last_refusal=parsed.get("last_refusal") if isinstance(parsed.get("last_refusal"), dict) else None,
             turn_process=parsed.get("turn_process") if isinstance(parsed.get("turn_process"), dict) else None,
             tool_activity=activity if isinstance(activity, dict) else None,
+            turn_ended_at=turn_ended_at,
         )
 
     def write(self, target: str, state: str, *, source: str = "", now: float | None = None) -> Path:
@@ -383,6 +395,13 @@ class PaneHookStateStore:
             # writer is not that process and names none of its own.
             if turn_started_at != written_at and isinstance(previous, dict) and isinstance(previous.get("turn_process"), dict):
                 payload["turn_process"] = previous["turn_process"]
+        # Claude's idle prompt keeps the time its turn ended (PaneHookState.turn_ended_at, SYRD-987).
+        if normalized_state == "idle" and source == "claude.Notification.idle_prompt" and isinstance(previous, dict) \
+                and previous.get("state") == "idle":
+            ended = previous.get("turn_ended_at", previous.get("updated_at") if previous.get("source") in (
+                "claude.Stop", "claude.StopFailure") else None)
+            if isinstance(ended, (int, float)) and not isinstance(ended, bool) and 0 < ended <= written_at:
+                payload["turn_ended_at"] = ended
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
         tmp.replace(path)

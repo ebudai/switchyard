@@ -12,8 +12,8 @@ kernel's own `stat` format and the launcher's real seams:
    a dead pid, and a reused pid with another start time, are absent; the row itself is untouched.
 4. **The successor**: ends the predecessor only after proving it is exactly the pane handed over and after the
    caller has finished; starts the role through the ordinary start path; reports complete only for a live successor
-   registration other than the predecessor; retries once; otherwise records the role stopped, with the one
-   `switchyard recover-display` action. A handoff for another project or role, or for a pane that is no longer the
+   registration other than the predecessor; tries three times, pausing first, each failure's words kept; otherwise
+   records the role stopped, with the one `switchyard recover-display` action. A handoff for another project or role, or for a pane that is no longer the
    predecessor, is refused before anything is ended, and a second successor for the same role is refused while the
    first holds it.
    **Provenance**: an executor acts only when its own parent is the named caller, still that process, inside the
@@ -220,6 +220,7 @@ def main() -> int:
     check(len(rows) == 3, "and the rows themselves are untouched")
 
     # 4. The successor.
+    started_at: list[float] = []
     def handoff(**over) -> rsr.Handoff:
         fields = dict(project="p713", role="director", config_path=str(tmp / "p713.json"),
                       provider_session="conversation-of-director", predecessor_pid=200, predecessor_start_time=5000,
@@ -228,7 +229,7 @@ def main() -> int:
         return rsr.Handoff(**fields)
 
     def run(h, assignments, *, gone_after_kill=True, start_rc=0, prepare=lambda: None, executor=450,
-            on_armed=lambda: None, on_kill=lambda: None, word=None):
+            on_armed=lambda: None, on_kill=lambda: None, word=None, session_lingers=0):
         calls.clear()
         CONVERSATION.clear()
         RESUMABLE.clear()
@@ -238,15 +239,26 @@ def main() -> int:
         (tmp / "state" / "director.successor.json").unlink(missing_ok=True)
         prepare()
         out: list[str] = []
+        killed = []
+        started_at.clear()
+        rcs = list(start_rc) if isinstance(start_rc, list) else None
 
         def runner(argv, **_kwargs):
             calls.append(list(argv))
             if argv[:2] == ["tmux", "kill-session"]:
                 on_kill()
+                killed.append(clock.monotonic())
                 if gone_after_kill:
                     proc.remove(200)
-            rc = start_rc if argv and argv[0] == "switchyard-pane" else 0
-            return types.SimpleNamespace(returncode=rc, stdout="", stderr="")
+            if argv[:2] == ["tmux", "has-session"]:  # gone `session_lingers` seconds after the kill, as a server exits
+                gone = gone_after_kill and killed and clock.monotonic() >= killed[0] + session_lingers
+                return types.SimpleNamespace(returncode=1 if gone else 0, stdout="", stderr="")
+            if argv and argv[0] == "switchyard-pane":
+                rc = rcs.pop(0) if rcs else (0 if rcs is not None else start_rc)
+                started_at.append(clock.monotonic())
+                return types.SimpleNamespace(returncode=rc, stdout=b"" if not rc else b"starting director\n",
+                                             stderr=b"" if not rc else b"server exited unexpectedly\x1b[0m\n")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
         with seams(tmp, panes, config, []), mock.patch.object(launcher, "role_process_runner_for",
                                                               lambda cfg, r, runner=None: runner):
@@ -292,12 +304,30 @@ def main() -> int:
     rc, out, record = run(handoff(), [{"process_pid": 200, "process_start_time": 5000}])
     check(rc == 1 and record.get("state") == "stopped" and record.get("recover") == "switchyard recover-display p713",
           f"only the dead predecessor registered: stopped, never complete: {rc} {record}")
-    check(calls.count(start) == 2, "after one bounded retry")
+    check(calls.count(start) == 3, "after two bounded retries")
     check(sum("recover-display" in line for line in out) == 1, f"the recovery action is said once: {out}")
 
     rc, out, record = run(handoff(), [successor], start_rc=1)
-    check(rc == 1 and record.get("state") == "stopped" and "start 2 exited 1" in record.get("reason", ""),
-          f"a start that fails twice is stopped, with why: {record}")
+    check(rc == 1 and record.get("state") == "stopped" and "start 3 exited 1" in record.get("reason", "")
+          and calls.count(start) == 3, f"a start that fails three times is stopped, with why: {record}")
+    check(record.get("starts") == [{"attempt": n, "exit": 1, "said": "server exited unexpectedly [0m | starting director"}
+                                   for n in (1, 2, 3)]
+          and sum("start 1 exited 1: server exited unexpectedly" in line for line in out) == 1,
+          f"each failed start's own words are kept, printable, in the record and the log (SYRD-981): "
+          f"{record.get('starts')} {out}")
+    check([round(b - a, 1) for a, b in zip(started_at, started_at[1:])] == [3.0, 10.0],
+          f"and each retry waits first: {started_at}")
+    rc, out, record = run(handoff(), [{}, successor], start_rc=[1, 0])
+    check(rc == 0 and record.get("state") == "complete" and calls.count(start) == 2 and "starts" not in record,
+          f"a start that fails once, then comes back, completes: {rc} {record}")
+    rc, out, record = run(handoff(), [{}, successor], session_lingers=0.5)
+    gone = [i for i, c in enumerate(calls) if c[:2] == ["tmux", "has-session"]]
+    check(rc == 0 and len(gone) >= 5 and gone[-1] < calls.index(start) and started_at[0] >= 0.5,
+          f"the first start waits for the role's tmux session to be gone, not only its process (SYRD-981): "
+          f"{started_at} {calls}")
+    rc, out, record = run(handoff(), [{}, successor], session_lingers=60)
+    check(rc == 0 and record.get("state") == "complete" and started_at and 10.0 <= started_at[0] < 11.0,
+          f"boundedly: a session that will not go is started over after its bound: {started_at}")
 
     rc, out, record = run(handoff(), [successor], gone_after_kill=False)
     check(rc == 1 and record.get("state") == "stopped" and not any(c == start for c in calls),

@@ -147,6 +147,12 @@ if all three are true:
 - its log (the unit's `StandardOutput=append:` file) says `LISTEN …
   established` after the start.
 
+A status query the owner's manager fails is asked again at the next poll, and
+only one still failing when the watch ends counts, with what the manager said
+(SYRD-981). One failed query of a listener that had started rolled back
+ocstab's deploy of 9ab72c3 on 2026-12-05, and the retry deployed the same
+release with no change.
+
 If the owner's manager will not start the unit at all, nothing the release did
 caused it. That keeps today's outcome: blocked, with nothing reverted.
 

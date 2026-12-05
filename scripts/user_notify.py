@@ -16,7 +16,10 @@ Each pass, for every project root has registered (`/etc/switchyard/projects`), i
    checked it, and against the digest of the preview the Director confirmed, and at most AD_HOC_PER_HOUR an hour
    from one board are sent; it goes at high priority only when the operator's `director_urgent` allows it.
 3. **Notice an outage**: a board whose unit has `failed`, or that is running and has not answered for
-   `outage_minutes`, is one `project_outage` event per outage.
+   `outage_minutes`, is one `project_outage` event per outage. **Notice a stopped Director** (SYRD-981): a Director
+   whose self-restart ended `stopped` (`role_self_restart`'s record, read as root following nothing) while the board
+   registers no live Director process, by root's own /proc, is one `director_stopped` event per restart. Nothing
+   else in the pane would have said so: the pane that would is the one gone.
 4. **Send** what is due, fairly across tenants (`Outbox.due`), through the configured transport
    (`user_notify_pushover`), reading the credential at each send. A provider or Tailscale outage only delays the
    phone: nothing here writes to a board, so board work never waits on it.
@@ -70,6 +73,10 @@ BOARD_WIDE = ("director_ad_hoc", "director_capacity", "project_incomplete")
 #: A board's own limit is 5 an hour; past this many in an hour the bridge sends no more from that board.
 AD_HOC_PER_HOUR = 10
 DETAIL = re.compile(r"[a-z0-9_-]{0,64}")
+#: A self-restart's transaction id (`role_self_restart.arm_successor`: secrets.token_hex(16)).
+TRANSACTION = re.compile(r"[0-9a-f]{32}")
+#: Where a tenant account's panes keep the Director's self-restart record (`role_self_restart.outcome_path`).
+RUNTIME_ROOT = Path("/run/user")
 STAMP = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}")
 
 
@@ -77,8 +84,35 @@ class Refused(RuntimeError):
     pass
 
 
+def _process_is_live(pid: int, start_time: int) -> bool:
+    """Whether that process, by pid and start time, runs now: root's own view of /proc."""
+    from scripts.ticket_board import peer_identity
+    return pid > 0 and peer_identity.session_is_live(peer_identity.SessionIdentity(pid, start_time))
+
+
 def default_reader(project: str, path: str) -> Any:
     return board_identity.board_get_for(project)("", path, ANSWER_LIMIT)
+
+
+def default_director_record(project: str, registry_dir: Path, *, runtime_root: Path = RUNTIME_ROOT) -> dict | None:
+    """The Director's last self-restart record for a registered project, or None: read as root through the
+    no-follow tenant-document reader -- no link anywhere, the file the pane-state directory's owner's or root's, one
+    link, nobody else able to write it. Anything else, a missing file included, is no record."""
+    import pwd
+
+    from scripts import team_launcher as launcher
+    try:
+        entry = json.loads((registry_dir / f"{project}.json").read_text(encoding="utf-8"))
+        account = str((entry.get("board_ui") or {}).get("tenant_user") or "")
+        slug = str(entry.get("slug") or project)
+        uid = pwd.getpwnam(account).pw_uid if account else 0
+    except (OSError, ValueError, AttributeError, KeyError):
+        return None
+    if uid == 0 or not setup.PROJECT.fullmatch(slug):
+        return None
+    path = runtime_root / str(uid) / f"{slug}-ticket-board" / "pane-state" / "director.successor.json"
+    document, _problem = launcher.read_tenant_document_no_follow(path, what="the Director's restart record")
+    return document
 
 
 def default_board_state(project: str, *, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
@@ -177,8 +211,12 @@ class Bridge:
                  address: Callable[[str], tuple[int, str]] = board_identity.unit_board_address,
                  board_state: Callable[[str], str] = default_board_state,
                  transport: Any = None, serve_status: Callable[[], dict[str, Any]] = setup.serve_status,
-                 clock: Callable[[], float] = time.time, log: Callable[..., None] = log_line) -> None:
+                 clock: Callable[[], float] = time.time, log: Callable[..., None] = log_line,
+                 director_record: Callable[[str], dict | None] | None = None,
+                 live: Callable[[int, int], bool] | None = None) -> None:
         self.paths, self.reader, self.address, self.board_state = paths, reader, address, board_state
+        self.director_record = director_record or (lambda project: default_director_record(project, paths.registry_dir))
+        self.live = live or _process_is_live
         self.outbox = outbox or store.Outbox(paths.outbox, clock=clock)
         self.transport = transport or pushover.Pushover()
         self.serve_status, self.clock, self.log = serve_status, clock, log
@@ -229,7 +267,36 @@ class Bridge:
         added = self.outbox.ingest(project, latest, events, decide)
         if added:
             self.log(event="recorded", project=project, count=added)
+        try:
+            self.notice_director_stopped(project, config)
+        except Exception as exc:  # noqa: BLE001 - this tenant's events are read; the check is tried again next pass
+            self.log(event="director_check_failed", project=project,
+                     detail=pushover.redact(pushover.clean_text(exc, 300)))
         return "ok"
+
+    def notice_director_stopped(self, project: str, config: setup.Config) -> None:
+        """One `director_stopped` event per self-restart that left the Director stopped (SYRD-981): its record says
+        so, and the board registers no Director whose process root sees live. The record only keys the event; its
+        text is the bridge's own, so nothing the tenant wrote reaches the phone."""
+        record = self.director_record(project)
+        if not isinstance(record, dict) or record.get("state") != "stopped" or record.get("role") != "director":
+            return
+        transaction = record.get("transaction")
+        if not isinstance(transaction, str) or not TRANSACTION.fullmatch(transaction):
+            return
+        answer = self.reader(project, "/api/runtime-assignments/director")
+        assignment = answer.get("assignment") if isinstance(answer, dict) else None
+        if isinstance(assignment, dict):
+            try:
+                if self.live(int(assignment.get("process_pid") or 0), int(assignment.get("process_start_time") or 0)):
+                    return  # a Director runs: recovered, by hand or otherwise
+            except (TypeError, ValueError):
+                pass
+        why = allowed(config, project, "director_stopped")
+        seq = self.outbox.add(project, f"director_stopped:{project}:{transaction}", "director_stopped",
+                              detail=project, state="suppressed" if why else "pending", reason=why)
+        if seq is not None:
+            self.log(event="director_stopped", project=project, transaction=transaction)
 
     def notice_outage(self, project: str, config: setup.Config, since: float) -> None:
         state = self.board_state(project)

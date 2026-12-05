@@ -388,7 +388,11 @@ def listener_holds(config: Any, *, runner: Callable[..., Any], config_path: Path
                    log_from: int, clock: Callable[[], float] = time.monotonic,
                    sleep: Callable[[float], None] = time.sleep) -> str:
     """'' when the started listener stays active with no restart for the watch and logged LISTEN established since
-    `log_from`; else why not, with the end of its log."""
+    `log_from`; else why not, with the end of its log.
+
+    A status query the owner's manager fails is asked again at the next poll: one failed `systemctl --user show`
+    is the manager's moment, not the listener's state, and reverted ocstab's deploy of a listener that had started
+    (SYRD-981). Only a query still failing when the watch ends counts, with what the manager said."""
     from scripts import board_services
 
     unit = board_services._listener_user_unit(config)
@@ -397,7 +401,9 @@ def listener_holds(config: Any, *, runner: Callable[..., Any], config_path: Path
         done = board_services._run_owner_user_systemctl(config, "show --property=ActiveState,SubState,NRestarts,MainPID",
                                                   unit, runner=runner, config_path=config_path)
         if done.returncode != 0:
-            return {"error": f"the owner's manager did not say how {unit} is (exit {done.returncode})"}
+            said = " ".join(str(done.stderr or done.stdout or "").split())[-300:]
+            return {"error": f"the owner's manager did not say how {unit} is (exit {done.returncode})"
+                             + (f": {said}" if said else "")}
         return dict(line.partition("=")[::2] for line in str(done.stdout).splitlines() if "=" in line)
 
     def said() -> str:
@@ -412,15 +418,21 @@ def listener_holds(config: Any, *, runner: Callable[..., Any], config_path: Path
     deadline = clock() + LISTENER_WATCH_SECONDS
     while True:
         now = sample()
-        trouble = now.get("error") or first.get("error")
-        if not trouble and (now.get("ActiveState") != "active" or now.get("NRestarts") != first.get("NRestarts")
-                            or now.get("MainPID") != first.get("MainPID")):
+        if first.get("error"):
+            first = now  # the watch starts from the first answer the manager gives
+        trouble = ""
+        if not now.get("error") and (now.get("ActiveState") != "active"
+                                     or now.get("NRestarts") != first.get("NRestarts")
+                                     or now.get("MainPID") != first.get("MainPID")):
             trouble = (f"{unit} did not hold: it is {now.get('ActiveState')}/{now.get('SubState')}, restarts "
                        f"{first.get('NRestarts')} -> {now.get('NRestarts')}, main pid {first.get('MainPID')} -> "
                        f"{now.get('MainPID')}")
         if trouble:
             break
         if clock() >= deadline:
+            if now.get("error"):
+                trouble = now["error"]
+                break
             if log is None or "established" in "".join(line for line in said().splitlines() if "LISTEN" in line):
                 return ""
             trouble = f"{unit} stayed up for {LISTENER_WATCH_SECONDS:g}s but never logged LISTEN established"

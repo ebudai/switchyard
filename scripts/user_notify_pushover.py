@@ -51,6 +51,9 @@ LABELS = {
     # SYRD-728: the Director's pane is stuck on its provider's capacity, and the board's retries are spent.
     "director_capacity": ("Director stopped", "the Director's model is at capacity and the automatic retries failed; "
                                               "see the board page for what to do"),
+    # SYRD-981: the Director's self-restart could not start it again, and nothing runs as the Director.
+    "director_stopped": ("Director stopped", "its restart failed and it is not running; on the host run: "
+                                             "switchyard recover-display {detail}"),
     "test": ("test notification", "a test from switchyard-user-notify; nothing needs you"),
     # SYRD-924: the project is not marked complete and nothing is set up, and the Director's notice changed nothing.
     "project_incomplete": ("Project incomplete", "not marked complete, and no work set up; set up work or, if it is "
@@ -103,7 +106,7 @@ def message_for(event: dict[str, Any], *, link: str = "", urgent: bool = False) 
     headline = clean_text(event.get("title"), TEXT_LIMIT)
     body = clean_text(f"{ticket} {headline} -- {action}" if ticket else action, BODY_LIMIT)
     return Message(title=title, body=body, url=link, url_title=f"Open {ticket or project}" if link else "",
-                   priority=1 if kind in ("project_outage", "director_capacity") else 0)
+                   priority=1 if kind in ("project_outage", "director_capacity", "director_stopped") else 0)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

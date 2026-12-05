@@ -251,6 +251,9 @@ switchyard restart-role <project> <role> [--while-holding <ticket>] [--dry-run]
   your recorded conversation, waits for the board to register the new process, and
   reconnects your display slots. If no successor can be armed, it
   ends nothing and prints the operator's command, `sudo switchyard restart-role <project> <role>`.
+  If three starts all fail, you are left stopped. The User's phone is told (`director_stopped`)
+  with the recovery, `switchyard recover-display <project>`, and
+  `<pane-state>/director.successor.json` keeps what each start said.
 - **After an upgrade,** restart every role this way, yours last.
 - **History.** Before this was built in, the command run from a Claude Code pane refused
   ("ambient pane session id ... does not match recorded session"). With the pane's

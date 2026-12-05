@@ -434,10 +434,15 @@ def test_watch(tmp: Path) -> None:
 
         def run(config, action, unit, **_kwargs):
             assert action.startswith("show --property=") and unit == "cerulean-ticket-board-notify-listener.service"
-            return subprocess.CompletedProcess([], 0, next(answers, last[0]), "")  # then it stays as it last was
+            answer = next(answers, last[0])  # then it stays as it last was
+            if isinstance(answer, tuple):  # (exit, stderr): the owner's manager did not answer
+                return subprocess.CompletedProcess([], answer[0], "", answer[1])
+            return subprocess.CompletedProcess([], 0, answer, "")
         return run
 
     steady = "ActiveState=active\nSubState=running\nNRestarts=4\nMainPID=900\n"
+    #: SYRD-981: ocstab's deploy reverted on one failed query of a listener that had started.
+    busy = (1, "Failed to connect to bus: Connection refused\n")
     log = tmp / "listener.log"
     saved = board_services._run_owner_user_systemctl
     try:
@@ -449,7 +454,16 @@ def test_watch(tmp: Path) -> None:
                  "INFO LISTEN ticket_board_state_transition established\n", False),
                 ("restarted between two reads, active again", [steady, steady,
                                                               "ActiveState=active\nSubState=running\nNRestarts=5\nMainPID=901\n"],
-                 "INFO LISTEN ticket_board_state_transition established\n", False)):
+                 "INFO LISTEN ticket_board_state_transition established\n", False),
+                ("one failed status query among good ones", [steady, busy, steady],
+                 "INFO LISTEN ticket_board_state_transition established\n", True),
+                ("the first status query failed", [busy, steady],
+                 "INFO LISTEN ticket_board_state_transition established\n", True),
+                ("a failed query hides no restart", [steady, busy,
+                                                    "ActiveState=active\nSubState=running\nNRestarts=5\nMainPID=901\n"],
+                 "INFO LISTEN ticket_board_state_transition established\n", False),
+                ("the manager fails throughout", [busy], "INFO LISTEN ticket_board_state_transition established\n",
+                 False)):
             log.write_text("INFO LISTEN ticket_board_state_transition established (before the start)\n")
             start = log.stat().st_size
             with log.open("a") as handle:
@@ -460,6 +474,10 @@ def test_watch(tmp: Path) -> None:
                 config, runner=None, config_path=None, log=log, log_from=start, clock=lambda: now[0],
                 sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
             check((said == "") == held, f"the watch: {label} -> {'holds' if held else 'does not hold'}: {said!r}")
+            if label == "the manager fails throughout":
+                check(said.startswith("the owner's manager did not say how cerulean-ticket-board-notify-listener.service "
+                                      "is (exit 1): Failed to connect to bus: Connection refused"),
+                      f"and says what the manager said: {said!r}")
     finally:
         board_services._run_owner_user_systemctl = saved
 

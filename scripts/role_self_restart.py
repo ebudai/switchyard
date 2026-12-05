@@ -26,8 +26,12 @@ registered as the Director, and the one process ordinarily allowed to recover th
 - **The successor.** The executor proves the predecessor is still exactly that pane, ends its session, waits for that
   process to be gone, starts the role through the ordinary start path, and waits for the board to register a live
   process other than the predecessor, recording that same conversation and running the provider's resume of it.
-  Only then is the transaction complete. A failed start is retried once; a role still not back is reported stopped, with the one action that
-  recovers it, `switchyard recover-display <project>`, said once.
+  Only then is the transaction complete. The first start waits for the role's tmux session to be gone (a start while
+  its server is still exiting fails, "server exited unexpectedly"), and a failed start is tried again after a pause,
+  three times in all, each one's own words kept in the record (SYRD-981: ocstab's two starts exited 1 and said
+  nothing anyone kept). A role still not back is reported stopped, with the one action that recovers it,
+  `switchyard recover-display <project>`, said once; the host's phone bridge tells the User of a stopped Director
+  (`user_notify.director_stopped`).
 """
 
 from __future__ import annotations
@@ -54,7 +58,13 @@ CALLER_FINISH_TIMEOUT_SECONDS = 120.0  # the rest of the caller's command -- a l
 PREDECESSOR_GONE_TIMEOUT_SECONDS = 30.0
 #: How long an armed executor waits for the launch to release it; the launch's own exit ends the wait sooner.
 RELEASE_TIMEOUT_SECONDS = 3600.0
-START_ATTEMPTS = 2
+START_ATTEMPTS = 3
+#: The pause before each start after the first (SYRD-981).
+START_RETRY_SECONDS = (3.0, 10.0)
+#: How long the first start waits for the role's tmux session to be gone after the predecessor's process is.
+SESSION_GONE_TIMEOUT_SECONDS = 10.0
+#: How much of a failed start's own output its record keeps.
+START_SAID_LIMIT = 600
 
 
 @dataclass(frozen=True)
@@ -365,6 +375,15 @@ def _board_assignment(config: ProjectConfig, role: str, *, opener: Callable[...,
     return assignment if isinstance(assignment, dict) else {}
 
 
+def _start_said(started: Any) -> str:
+    """The end of what a failed start said, stderr first: printable, one line, at most START_SAID_LIMIT."""
+    def text(value: Any) -> str:
+        return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value or "")
+    said = " | ".join(part for part in (text(started.stderr).strip(), text(started.stdout).strip()) if part)
+    said = "".join(ch if ch.isprintable() else " " for ch in said)
+    return " ".join(said.split())[-START_SAID_LIMIT:]
+
+
 def run_successor(
     handoff: Handoff,
     *,
@@ -462,8 +481,15 @@ def run_successor(
         print_func(f"switchyard: {handoff.role} is stopped: its predecessor did not end. "
                    f"Recover it with `switchyard recover-display {handoff.project}`")
         return 1
+    deadline = monotonic() + SESSION_GONE_TIMEOUT_SECONDS
+    while (role_runner(launcher.tmux_has_session_args(role), stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL).returncode == 0 and monotonic() < deadline):
+        sleep(0.1)
     reasons: list[str] = []
+    starts: list[dict[str, Any]] = []
     for attempt in range(1, START_ATTEMPTS + 1):
+        if attempt > 1:
+            sleep(START_RETRY_SECONDS[min(attempt - 2, len(START_RETRY_SECONDS) - 1)])
         started = runner(
             launcher.pane_command_args(
                 config.project, role, config_path=Path(handoff.config_path), mode="attach-or-start",
@@ -473,7 +499,11 @@ def run_successor(
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         if started.returncode != 0:
+            said = _start_said(started)
             reasons.append(f"start {attempt} exited {started.returncode}")
+            starts.append({"attempt": attempt, "exit": started.returncode, "said": said})
+            print_func(f"switchyard: {handoff.role}'s start {attempt} exited {started.returncode}: "
+                       f"{said or 'it said nothing'}")
             continue
         wait_until = monotonic() + launcher.RUNTIME_REGISTRATION_TIMEOUT_SECONDS
         while monotonic() < wait_until:
@@ -508,7 +538,8 @@ def run_successor(
         print_func(f"switchyard: {handoff.role} did not come back on its own conversation: {why}. "
                    f"Recover it with `switchyard recover-display {handoff.project}`")
         return 1
-    write("stopped", reason="; ".join(reasons), recover=f"switchyard recover-display {handoff.project}")
+    write("stopped", reason="; ".join(reasons), recover=f"switchyard recover-display {handoff.project}",
+          **({"starts": starts} if starts else {}))
     print_func(f"switchyard: {handoff.role} is stopped ({'; '.join(reasons)}). "
                f"Recover it with `switchyard recover-display {handoff.project}`")
     return 1

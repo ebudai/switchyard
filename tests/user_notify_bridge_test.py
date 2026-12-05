@@ -18,7 +18,11 @@ against a local HTTP server. Each case on its own state directory, as root's rec
 - a noisy tenant does not starve another; disable drains and records instead of sending; per-kind, per-project and
   operator filters suppress; links only to a tailnet host Serve proxies to that board, never via Funnel;
 - install never writes the configuration and leaves an enabled or disabled bridge as it was;
-- the bridge only ever GETs `/api/user-events`.
+- the bridge only ever GETs `/api/user-events`, and `/api/runtime-assignments/director` once a Director's restart
+  record says it stopped;
+- SYRD-981: a Director whose self-restart ended stopped, with no live Director registered, is one high-priority
+  `director_stopped` message per restart, naming the recovery; a live Director, another state, a malformed record or
+  an opted-out kind is none; root reads the record following no link, from the tenant's own pane-state directory.
 """
 
 from __future__ import annotations
@@ -78,6 +82,7 @@ class Boards:
         self.state: dict[str, str] = {p: "active" for p in PORTS}
         self.raw: dict[str, object] = {}
         self.asked: list[tuple[str, str]] = []
+        self.assignments: dict[str, dict] = {}  # each board's live Director, as /api/runtime-assignments/director
 
     def add(self, project: str, kind: str, ticket: str, *, detail: str = "", title: str = "", standing: bool = True,
             **override) -> dict:
@@ -112,6 +117,8 @@ class Boards:
             raise OSError(self.failing[project])
         if project in self.raw:
             return self.raw[project]
+        if path == "/api/runtime-assignments/director":
+            return self.assignments.get(project)  # None: the board's 404, no live Director registered
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
         after, limit = int(query["after"][0]), int(query["limit"][0])
         events = [e for e in self.events[project] if e["id"] > after][:limit]
@@ -153,6 +160,8 @@ class Host:
         for project in PORTS:
             (self.paths.registry_dir / f"{project}.json").write_text("{}")
         self.clock, self.boards, self.transport, self.logs = Clock(), Boards(), Transport(), []
+        self.records: dict[str, dict] = {}  # each tenant's Director restart record, as root reads it
+        self.live: set[tuple[int, int]] = set()
         if configured:
             setup.save_config(self.paths, {"enabled": enabled, "operator": "eric", "base_url": BASE})
             setup.save_credential(self.paths, [TOKEN, USER])
@@ -163,7 +172,9 @@ class Host:
                                  reader=self.boards.reader, address=self.boards.address,
                                  board_state=lambda project: self.boards.state[project],
                                  transport=transport or self.transport, serve_status=serve_status, clock=self.clock,
-                                 log=lambda **fields: self.logs.append(json.dumps(fields, sort_keys=True)))
+                                 log=lambda **fields: self.logs.append(json.dumps(fields, sort_keys=True)),
+                                 director_record=lambda project: self.records.get(project),
+                                 live=lambda pid, start: (pid, start) in self.live)
 
     def rows(self, **where) -> list[dict]:
         return [dict(r) for r in self.bridge.outbox.db.execute("SELECT * FROM outbox ORDER BY seq")
@@ -752,6 +763,81 @@ def test_push(tmp: Path) -> None:
           f"a failed test says why and is not retried later: {said[-1]}")
 
 
+def director_stopped(tmp: Path) -> None:
+    host = fresh(tmp, "director")
+    stopped = {"transaction": "a" * 32, "project": "alpha", "role": "director", "predecessor": [200, 5000],
+               "state": "stopped", "reason": "start 1 exited 1; start 2 exited 1",
+               "recover": "switchyard recover-display alpha"}
+    check(not any("runtime-assignments" in path for _p, path in host.boards.asked),
+          "with no record, no board is asked about its Director")
+    host.records["alpha"] = stopped
+    host.bridge.pass_once()
+    message = host.transport.sent[-1][0] if host.transport.sent else None
+    check(message is not None and message.title == "alpha: Director stopped" and message.priority == 1
+          and message.body == ("its restart failed and it is not running; on the host run: "
+                               "switchyard recover-display alpha")
+          and ("alpha", "/api/runtime-assignments/director") in host.boards.asked,
+          f"a stopped self-restart with no Director registered: one high-priority message naming the recovery: "
+          f"{message}")
+    for _later in range(2):
+        host.clock.now += 60
+        host.bridge.pass_once()
+    check(len(host.transport.sent) == 1 and len(host.rows(kind="director_stopped")) == 1,
+          "once per restart, however many passes, minutes apart, see it")
+    for label, record, assignment, live in (
+            ("a Director running again", stopped | {"transaction": "b" * 32},
+             {"process_pid": 300, "process_start_time": 5100}, {(300, 5100)}),
+            ("a restart that completed", stopped | {"transaction": "c" * 32, "state": "complete"}, None, set()),
+            ("one that failed with its successor live", stopped | {"transaction": "c" * 32, "state": "failed"}, None,
+             set()),
+            ("another role's record", stopped | {"transaction": "d" * 32, "role": "main"}, None, set()),
+            ("a transaction not the executor's form", stopped | {"transaction": "e" * 31 + "Z"}, None, set()),
+            ("no record at all", None, None, set())):
+        host.records["beta"] = record
+        host.boards.assignments["beta"] = {"assignment": assignment} if assignment else None
+        host.live = live
+        host.bridge.pass_once()
+        check(not host.rows(project="beta", kind="director_stopped"), f"{label}: no message")
+    host.records["beta"] = stopped | {"transaction": "f" * 32}
+    host.boards.assignments["beta"] = {"assignment": {"process_pid": 300, "process_start_time": 5100}}
+    host.live = set()
+    host.bridge.pass_once()
+    check(len(host.rows(project="beta", kind="director_stopped", state="sent")) == 1,
+          "a Director registered whose process root sees gone is stopped all the same")
+    host.records["alpha"] = stopped | {"transaction": "9" * 32}
+    host.configure(events={**setup.load_config(host.paths)["events"], "director_stopped": False})
+    host.bridge.pass_once()
+    check([(r["state"], r["reason"]) for r in host.rows(project="alpha", kind="director_stopped")]
+          == [("sent", "delivered"), ("suppressed", "director_stopped notifications are off")],
+          f"a later restart that stops is a new event; an opted-out kind is recorded suppressed, as observed: "
+          f"{host.rows(project='alpha', kind='director_stopped')}")
+
+    # Root's read of the record: the tenant's own pane-state directory, following nothing.
+    import pwd
+    me = pwd.getpwuid(os.getuid()).pw_name
+    registry, runtime = tmp / "director-registry", tmp / "director-run"
+    registry.mkdir()
+    (registry / "alpha.json").write_text(json.dumps({"slug": "alpha", "board_ui": {"tenant_user": me}}))
+    state = runtime / str(os.getuid()) / "alpha-ticket-board" / "pane-state"
+    state.mkdir(parents=True, mode=0o700)
+    record = state / "director.successor.json"
+    record.write_text(json.dumps(stopped))
+    read = lambda: bridge_mod.default_director_record("alpha", registry, runtime_root=runtime)  # noqa: E731
+    check(read() == stopped, "the tenant's record is read from its own pane-state directory")
+    record.chmod(0o666)
+    check(read() is None, "one anybody can write is no record")
+    record.chmod(0o600)
+    elsewhere = tmp / "director-elsewhere.json"
+    elsewhere.write_text(json.dumps(stopped))
+    record.unlink()
+    record.symlink_to(elsewhere)
+    check(read() is None, "a link planted at the record's name is not followed")
+    record.unlink()
+    check(read() is None, "a missing record is none")
+    (registry / "alpha.json").write_text(json.dumps({"slug": "alpha"}))
+    check(read() is None, "a project naming no tenant account has no record")
+
+
 def main() -> int:
     for key in [k for k in os.environ if k.startswith(("TICKET_BOARD_", "PGU_TICKET_BOARD_"))]:
         os.environ.pop(key)
@@ -759,7 +845,7 @@ def main() -> int:
         root = Path(tmp)
         for case in (main_has_no_bridge, first_message, replay_and_restart, provider_answers, real_post,
                      secrets_stay_secret, hostile_text, outages_and_isolation, fairness, controls, links,
-                     board_address, director_ad_hoc, install_preserves, test_push):
+                     board_address, director_ad_hoc, install_preserves, test_push, director_stopped):
             case(root)
     print(f"user_notify_bridge_test: {CHECKS} checks ok")
     return 0

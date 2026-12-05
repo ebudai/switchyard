@@ -698,10 +698,15 @@ is unchanged and resumable, ends the predecessor once the command has finished,
 and starts the role through the ordinary start path. It records the transaction
 complete in `<pane-state>/<role>.successor.json` only when the board registers
 a live process other than the predecessor, on that same conversation, resumed.
-A successor on any other conversation is recorded failed. After one retry, a
-role still not back is recorded stopped. Both records name the one action that
-recovers the role,
-`switchyard recover-display <project>`. A reload does the same. A stop ends
+A successor on any other conversation is recorded failed. The first start waits
+for the role's tmux session to be gone, since a start while its server is still
+exiting fails. A failed start is tried again after 3 seconds, then after 10, and
+the record keeps each failed start's exit and the end of what it said
+(`starts`). A role still not back after three starts is recorded stopped. Both
+records name the one action that recovers the role,
+`switchyard recover-display <project>`. A stopped Director is told to the User
+by the host's phone bridge (`director_stopped`, docs/user-notifications.md),
+since the pane that would have said so is the one gone (SYRD-981). A reload does the same. A stop ends
 the caller's own session last. The identity cutover, which stops every role
 together, refuses to run from inside a role pane and stops nothing. The board's
 current runtime assignments (`/api/runtime-assignments`) list only

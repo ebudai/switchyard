@@ -933,9 +933,10 @@ class PaneActivityGate:
                 # held as work, but named as a finished turn's, so the listener's
                 # bound and the ticket lease apply to it (SYRD-583).
                 return hold(holding, listener.PRIOR_TURN_CHILD_WORK)
-            # Everything that would have held this pane predates the turn's own
-            # idle hook, and none of it is progressing. Said out loud, with a
-            # reason of its own, so it can never be read as this turn's work.
+            # Everything that would have held this pane predates the turn's own idle hook, and none of it is progressing.
+            # Said with a reason of its own, never this turn's work; what it was is kept for the listener, which asks
+            # whether an open lease of a ticket the role still owns covers it: that work holds (SYRD-984).
+            self._holding(target, second, holding, prior_turn, "")
             return listener.ActivityTrace(False, listener.STALE_PRIOR_TURN_CHILD_WORK)
         if second.detached:
             # A descendant in a session of its own. A tool that starts a shell

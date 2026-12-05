@@ -62,6 +62,9 @@ CHILD_HOLD_REASONS = PRIOR_TURN_HOLD_REASONS | {"pane_child_work"}
 OWNER_ALREADY_ACTED = "owner_already_acted"
 PRIOR_TURN_HOLD_DELIVER = "deliver"
 PRIOR_TURN_HOLD_DISCARD = "discard"
+#: The gate's word for a finished turn's leftovers that make no progress (pane_activity_gate's own constant). Not busy,
+#: unless what is left is work for a ticket the role still owns (SYRD-984).
+STALE_PRIOR_TURN_CHILD_WORK = "stale_prior_turn_child_work"
 
 
 @dataclass(frozen=True)
@@ -174,7 +177,8 @@ class NotificationActivityHold:
                 return trace
         return ActivityTrace(pane_busy, "busy" if pane_busy else "idle")
 
-    def _activity_state_for_notification(self, kind: str, target: str, *, pre_send_recheck: bool = False) -> tuple[bool, ActivityTrace]:
+    def _activity_state_for_notification(self, kind: str, target: str, *, pre_send_recheck: bool = False,
+                                         conn: Any = None, role: str = "") -> tuple[bool, ActivityTrace]:
         """Whether this destination is working, for any kind and any role.
 
         One gate for everything. The anti-clobber gate reports a working agent
@@ -187,15 +191,75 @@ class NotificationActivityHold:
         activity gate resolves the destination's runtime from the declared
         workflow and reads that runtime's own hook state, so a role added or
         re-hosted later is covered without being named.
+
+        At the pre-send recheck, given the board connection and the role, a
+        finished turn's leftovers that belong to a ticket the role still owns
+        are that ticket's work, and hold (SYRD-984).
         """
         if pre_send_recheck:
             gate_owner = getattr(self.activity_gate(), "__self__", None)
             pre_send_full_busy = getattr(gate_owner, "pre_send_busy", None)
             if callable(pre_send_full_busy):
                 pane_busy = bool(pre_send_full_busy(target))
-                return pane_busy, self._activity_trace(target, pane_busy)
+                return self._owned_leftovers(conn, role, target, pane_busy, self._activity_trace(target, pane_busy))
         pane_busy = self.activity_gate()(target)
         return pane_busy, self._activity_trace(target, pane_busy)
+
+    def _owned_leftovers(self, conn: Any, role: str, target: str, pane_busy: bool,
+                         trace: ActivityTrace) -> tuple[bool, ActivityTrace]:
+        """A finished turn's leftovers for a ticket the role still owns hold the pane; anything else is as it was.
+
+        Live (SYRD-984): Audit's turn ended "Waiting for the sweep" on SYRD-981's
+        suite run. Claude's idle_prompt hook then wrote idle again, moving the
+        turn end past every process of the sweep, and the sweep used no CPU over
+        the gate's sample: `stale_prior_turn_child_work`, not busy, and SYRD-983's
+        handoff was typed into the wait. The sweep's execution lease was open,
+        for a ticket Audit still held. A command under such a lease is that
+        ticket's work (SYRD-616): it holds until it ends or the ticket leaves
+        the role's hands. Anything else stays what it was -- delivered past, as
+        SYRD-101 decided and SYRD-636 reports.
+        """
+        if pane_busy or conn is None or not role or trace.reason != STALE_PRIOR_TURN_CHILD_WORK:
+            return pane_busy, trace
+        gate_owner = getattr(self.activity_gate(), "__self__", None)
+        child_holders = getattr(gate_owner, "child_holders", None)
+        holders = tuple(child_holders(target) or ()) if callable(child_holders) else ()
+        owned = self._owned_tickets(conn, role, holders)
+        if not owned:
+            return pane_busy, trace
+        self.logger.info("Pane %s: a finished turn's work for %s, still %s's, holds it", target, ", ".join(owned), role)
+        return True, ChildHoldTrace(True, PRIOR_TURN_CHILD_WORK, trace.region_digest, holders)
+
+    def _owned_tickets(self, conn: Any, role: str, holders: tuple[background_child.Holder, ...]) -> list[str]:
+        """The tickets, still this role's and in a stage that is not terminal, of the holders' open execution leases.
+
+        Only an open lease (SYRD-616) says a command is the role's work for a
+        ticket. A worktree alone does not: a quiet job a queued ticket's
+        worktree left behind is SYRD-636's leftover, delivered past and
+        reported. Never fatal: an older board, or one that cannot answer, owns
+        nothing here, and every hold is what it was.
+        """
+        if conn is None or not holders:
+            return []
+        try:
+            if not background_child._one_value(conn.execute(
+                    "SELECT to_regclass('ticket_board.execution_leases') IS NOT NULL").fetchone()):
+                return []
+            rows = conn.execute(
+                "SELECT t.id, t.state, t.assignee FROM ticket_board.execution_leases l "
+                "JOIN ticket_board.tickets t ON t.id = l.ticket_id "
+                "WHERE l.role = %s AND l.ended_at IS NULL AND l.child = ANY(%s::text[])",
+                (role, [holder.key for holder in holders])).fetchall()
+        except Exception as exc:
+            self.logger.warning("Failed to read the leases behind %s: %s", [h.key for h in holders], exc)
+            return []
+        terminal, owned = self._terminal_states(), set()
+        for row in rows:
+            values = [row[name] for name in ("id", "state", "assignee")] if isinstance(row, dict) else list(row)[:3]
+            ticket, state, assignee = (value.decode() if isinstance(value, bytes) else str(value or "") for value in values)
+            if not background_child.lapsed({"id": ticket, "state": state, "assignee": assignee}, role, terminal):
+                owned.add(ticket)
+        return sorted(owned)
 
     def _should_defer_for_activity(self, activity_trace: ActivityTrace) -> bool:
         return activity_trace.busy
@@ -310,6 +374,12 @@ class NotificationActivityHold:
             # bound the recheck was counting (SYRD-583).
             if activity_trace is None or activity_trace.busy:
                 self._prior_turn_hold_started_at.pop(notification_id, None)
+            return ""
+        # A finished turn's command under an open lease of a ticket this role
+        # still owns is that ticket's work: no clock releases a handoff past
+        # it. Everything else is bounded. A long owned run is its lease's to
+        # report to the Director, and nothing is typed into the pane (SYRD-984).
+        if not lapsed and self._owned_tickets(conn, target_role, holders):
             return ""
         now = self.monotonic()
         started = self._prior_turn_hold_started_at.setdefault(notification_id, now)

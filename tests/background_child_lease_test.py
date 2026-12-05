@@ -24,6 +24,14 @@ Everything here is real except tmux's own answers and the send:
   real /proc.
 
 The before-run is main's code and SQL, in a child built from a git archive.
+
+SYRD-984 (Audit, 2026-12-05): a reviewer's turn ended waiting on its own suite
+run for a ticket it still held; Claude's idle prompt then wrote idle again,
+after every process of the run had started, and the quiet run read as a
+finished turn's stale leftovers -- so another ticket's handoff was typed into
+the wait. Work for a ticket the role still owns holds, quiet or cycling, past
+SYRD-212's bound too; once that ticket leaves the role's hands it is a lapsed
+lease again and the handoff goes out at once.
 """
 
 from __future__ import annotations
@@ -178,7 +186,8 @@ def scenario(root: Path, full: bool) -> dict:
 
         # app's and the Director's panes: each registers itself over the board's
         # socket, then becomes its provider.
-        roles = ("app", "director")
+        # SYRD-984: a reviewer too, in the full run -- it can hold two tickets in its stage, as no implementer can.
+        roles = ("app", "director", "audit") if full else ("app", "director")
         targets = {role: f"pgu-{role}:0.0" for role in roles}
         for role in roles:
             (tmp_path / f"ctl-{role}").mkdir()
@@ -195,7 +204,7 @@ def scenario(root: Path, full: bool) -> dict:
                                   "generation)), '{}')::text FROM ticket_board.role_runtime_assignments;"))
 
         deadline = time.time() + 30
-        while (len(registered()) < 2 or not (tmp_path / "panes.json").exists()) and time.time() < deadline:
+        while (len(registered()) < len(roles) or not (tmp_path / "panes.json").exists()) and time.time() < deadline:
             time.sleep(0.1)
         pane_pids = dict(zip(roles, json.loads((tmp_path / "panes.json").read_text())))
         seen["registered"] = registered()
@@ -492,6 +501,97 @@ def scenario(root: Path, full: bool) -> dict:
                                    "ELSE a.grantee::regrole::text END, '+'), '') "
                                    f"FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'ticket_board.{new}'::regprocedure "
                                    "AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner;")
+
+            # 10. SYRD-984, live: Audit holds PGU-600 in its stage, and its last turn ended on that ticket's suite run --
+            #     a process started before the turn end, one after it, then quiet. Claude's idle prompt writes idle
+            #     again later, so the turn end the gate reads is after every process of the run. PGU-601 enters Audit.
+            def audit_held(ticket: str) -> list:
+                return json.loads(sql("SELECT coalesce(json_agg(json_build_array(kind, coalesce(last_error, '')) ORDER BY id), "
+                                      "'[]')::text FROM ticket_board.ticket_notification_queue "
+                                      f"WHERE ticket_id = '{ticket}' AND target_role = 'audit' AND kind = 'transition';"))
+
+            def audit_sent(ticket: str) -> list:
+                return [m for t, m in sends if t == targets["audit"] and m.startswith(f"{ticket} -- ")]
+
+            def declare(pid: int) -> None:
+                """What `switchyard-bounded --expect 1h` writes for the session the provider's tool started."""
+                from scripts.ticket_board import execution_lease as lease
+                lease.declare(lease.lease_dir(state_dir), pid, start_time(pid), deadline=time.time() + 3600, hard=False,
+                              command="switchyard-bounded --expect 1h -- tests/sweep.py")
+
+            fixture.seed_postgres_ticket(admin, "PGU-600", title="PGU-600", state="audit", assignee="audit", commit_exempt=True)
+            wt600 = ticket_worktree(worktrees / "pgu-600-audit")
+            idle("audit")
+            # PGU-600 is Audit's work already, handed over long ago: its own notice is not this case.
+            sql("DELETE FROM ticket_board.ticket_notification_queue WHERE target_role = 'audit';")
+            typed_before = len([m for t, m in sends if t == targets["audit"]])
+
+            def typed() -> list:
+                """Everything typed into Audit's pane since: its handoff, or a reminder about PGU-600 the board raises."""
+                return [m for t, m in sends if t == targets["audit"]][typed_before:]
+            quiet = spawn("audit", wt600, f"sleep 3; sleep 3600; for i in $(seq 300); do sleep {WAIT_SECONDS}; done")
+            quiet_start = start_time(quiet)
+            declare(quiet)
+            one_pass()  # the listener records its lease, for Audit's work now: PGU-600
+            turn_ends("audit")
+            time.sleep(1.5)  # the run's second process is a whole second older than the idle prompt's write
+            store.write(targets["audit"], "idle", source="claude.Notification.idle_prompt")
+            time.sleep(1.5)
+            told_before = len(director_heard())
+            fixture.seed_postgres_ticket(admin, "PGU-601", title="PGU-601", state="analysis", assignee="director",
+                                         commit_exempt=True)
+            finish("PGU-601", state="audit", assignee="audit")
+            for _ in range(2):
+                one_pass()
+            seen["owned_quiet"] = {"held": audit_held("PGU-601"), "sent": audit_sent("PGU-601"),
+                                   "defers": defer_reasons("PGU-601"), "alive": alive(quiet, quiet_start),
+                                   "leases": json.loads(sql("SELECT coalesce(json_agg(json_build_array(ticket_id, state) "
+                                                            "ORDER BY id), '[]')::text FROM ticket_board.execution_leases "
+                                                            "WHERE role = 'audit';"))}
+            clock[0] += 16 * 60
+            one_pass()
+            seen["owned_quiet_past_bound"] = {"held": audit_held("PGU-601"), "sent": audit_sent("PGU-601"), "typed": typed(),
+                                              "escalations": escalations("PGU-601"), "told": director_heard()[told_before:],
+                                              "alive": alive(quiet, quiet_start)}
+            # 11. The run moves on to a bounded poll loop, cycling under the same lease (a finished turn's work, by
+            #     SYRD-212's name). The handoff, already older than the bound, still waits.
+            for pid in sleeps_of(quiet):
+                os.kill(pid, signal.SIGKILL)
+            turn_ends("audit")
+            one_pass(quiet)
+            clock[0] += 16 * 60
+            one_pass(quiet)
+            seen["owned_loop_past_bound"] = {"held": audit_held("PGU-601"), "sent": audit_sent("PGU-601"), "typed": typed(),
+                                             "defers": defer_reasons("PGU-601"), "escalations": escalations("PGU-601"),
+                                             "told": director_heard()[told_before:], "alive": alive(quiet, quiet_start)}
+            # 12. PGU-600 leaves Audit's hands: the run is a lapsed lease, and the handoff goes out at once.
+            finish("PGU-600")
+            sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-600';")
+            one_pass(quiet)
+            seen["owned_released"] = {"held": audit_held("PGU-601"), "sent": audit_sent("PGU-601"),
+                                      "escalations": escalations("PGU-601"), "told": director_heard()[told_before:],
+                                      "alive": alive(quiet, quiet_start),
+                                      "lease_told": [m for t, m in sends if t == targets["director"]
+                                                     and "It no longer holds audit's later work" in m] + json.loads(sql(
+                                          "SELECT coalesce(json_agg(message ORDER BY id), '[]')::text FROM "
+                                          "ticket_board.ticket_notification_queue WHERE target_role = 'director' "
+                                          "AND message LIKE '%It no longer holds audit''s later work%';"))}
+            # 13. What no open lease of a ticket the role owns covers stays as SYRD-101 left it: the run, stopped and
+            #     quiet under its lease for the finished PGU-600, and a quiet job in that worktree with no lease at all,
+            #     are a finished turn's stale work, delivered past at once, nothing escalated and nobody told.
+            os.killpg(quiet, signal.SIGSTOP)
+            leftover = spawn("audit", wt600, "sleep 3600; : syrd984-leftover")
+            leftover_start = start_time(leftover)
+            turn_ends("audit")
+            told_before = len(director_heard())
+            fixture.seed_postgres_ticket(admin, "PGU-602", title="PGU-602", state="analysis", assignee="director",
+                                         commit_exempt=True)
+            finish("PGU-602", state="audit", assignee="audit")
+            one_pass()
+            seen["unowned_quiet"] = {"held": audit_held("PGU-602"), "sent": audit_sent("PGU-602"),
+                                     "defers": defer_reasons("PGU-602"), "escalations": escalations("PGU-602"),
+                                     "told": director_heard()[told_before:],
+                                     "alive": alive(leftover, leftover_start) and alive(quiet, quiet_start)}
             if os.environ.get("SYRD583_MUTATION_SKIP_COPY_PARITY") != "1":
                 fixture.run(["createdb", "-h", str(cluster.socket_dir), "-p", str(cluster.port), "-U", "postgres", "fresh"])
                 fresh = fixture.conninfo(cluster.socket_dir, cluster.port, "fresh")
@@ -685,6 +785,36 @@ def candidate(after: dict) -> None:
     check([row[2] for row in after["background_child_alerts"]] == ["PGU-579", "PGU-590", "PGU-595", "PGU-595"],
           f"one record per child, however many notices went past it: {after['background_child_alerts']}")
     check(after["grantees"] == "ticket_board_listener", f"only the listener may note a child: {after['grantees']}")
+
+    # SYRD-984: work for a ticket the role still owns holds a later handoff, quiet or cycling, past the bound.
+    quiet = after["owned_quiet"]
+    check(quiet["held"] == [["transition", "pane busy"]] and quiet["sent"] == [] and quiet["alive"]
+          and quiet["defers"] == ["prior_turn_child_work"] and quiet["leases"] == [["PGU-600", "running"]],
+          f"a quiet run for PGU-600, still Audit's, holds PGU-601 though the idle prompt moved the turn end past "
+          f"it -- a finished turn's work, not stale: {quiet}")
+    past = after["owned_quiet_past_bound"]
+    check(past["held"] == [["transition", "pane busy"]] and past["sent"] == [] and past["typed"] == []
+          and past["escalations"] == []
+          and past["told"] == [] and past["alive"],
+          f"and past SYRD-212's fifteen minutes: nothing typed into Audit's pane at all, nothing escalated, nobody told, "
+          f"nothing stopped: {past}")
+    cycling = after["owned_loop_past_bound"]
+    check(cycling["held"] == [["transition", "pane busy"]] and cycling["typed"] == [] and cycling["escalations"] == []
+          and cycling["told"] == [] and cycling["alive"] and cycling["defers"] == ["prior_turn_child_work"],
+          f"the run, cycling now under the same lease, holds the handoff past the bound too: {cycling}")
+    released = after["owned_released"]
+    check(released["held"] == [] and len(released["sent"]) == 1
+          and [e[0] for e in released["escalations"]] == ["completed_ticket_child"]
+          and released["escalations"][0][1][0]["ticket"] == {"id": "PGU-600", "state": "done", "assignee": "unassigned"}
+          and released["told"] == [] and len(released["lease_told"]) == 1
+          and "for PGU-600, which is now done (unassigned)" in released["lease_told"][0] and released["alive"],
+          f"once PGU-600 leaves Audit's hands the run is a lapsed lease: the handoff goes out at once, once, and the "
+          f"Director hears of the run once, from its lease, nothing stopped: {released}")
+    unowned = after["unowned_quiet"]
+    check(unowned["held"] == [] and len(unowned["sent"]) == 1 and unowned["defers"] == [] and unowned["escalations"] == []
+          and unowned["told"] == [] and unowned["alive"],
+          f"quiet leftovers under no open lease of Audit's tickets are stale, as before: PGU-602 goes out at once, nothing "
+          f"escalated, nobody told: {unowned}")
     if os.environ.get("SYRD583_MUTATION_SKIP_COPY_PARITY") != "1":
         check(after["fresh_equals_migrated"] == [True, True],
               f"a schema.sql board installs exactly what the migration does: {after['fresh_equals_migrated']}")

@@ -953,7 +953,7 @@ WHERE (r.definition->>'active')::boolean
                 self.sleeper(self.pre_send_recheck_delay_seconds)
                 if self.stop_event.is_set():
                     break
-            pane_busy, activity_trace = self.activity_hold._activity_state_for_notification(kind, target, pre_send_recheck=True)
+            pane_busy, activity_trace = self.activity_hold._activity_state_for_notification(kind, target, pre_send_recheck=True, conn=conn, role=target_role)
             composer_before = self.dispatch._composer_snapshot(target)
             # The first gate's release, or the recheck's own: only it samples children (SYRD-212, SYRD-583).
             release = self.activity_hold._recheck_release(conn, release, notification_id=notification_id, ticket_id=ticket_id,

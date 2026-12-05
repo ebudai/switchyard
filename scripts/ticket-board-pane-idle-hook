@@ -510,18 +510,18 @@ def _write_state(state_dir: str | Path, target: str, state: str, *, source: str 
             "claude.Stop", "claude.StopFailure") else None)
         if isinstance(ended, (int, float)) and not isinstance(ended, bool) and 0 < ended <= written_at:
             payload["turn_ended_at"] = ended
-    # Never carried: every write is a fresh statement of what is in flight, so the next hook after the work ends -- a
-    # turn start, a Stop with nothing running, a new session -- clears it (SYRD-538).
+            background_work = background_work or (previous.get("background_work") if isinstance(
+                previous.get("background_work"), dict) else None)
+    # Fresh at every write, so the next hook after the work ends -- a turn start, a Stop with nothing running, a new
+    # session -- clears it (SYRD-538); but Claude's idle prompt restates its turn's end, list and all (SYRD-988).
     if background_work and normalized_state == "idle":
         payload["background_work"] = background_work
-    # The pane's latest SessionStart, carried across later writes like turn_started_at: the board's only evidence of
-    # which conversation a pane holds -- the session record keeps the launch session on purpose (SYRD-540).
+    # The latest SessionStart, carried like turn_started_at: the only evidence of the pane's conversation (SYRD-540).
     if session_start:
         payload["last_session_start"] = session_start
     elif isinstance(previous, dict) and isinstance(previous.get("last_session_start"), dict):
         payload["last_session_start"] = previous["last_session_start"]
-    # The checkout as the latest turn ended, carried the same way: how the board sees a returned ticket's worktree made
-    # ready again before it hands the ticket back (SYRD-540).
+    # The checkout as the latest turn ended, carried the same way: a returned ticket's worktree seen ready (SYRD-540).
     if checkout:
         payload["last_checkout"] = checkout
     elif isinstance(previous, dict) and isinstance(previous.get("last_checkout"), dict):

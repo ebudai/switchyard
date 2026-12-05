@@ -13,10 +13,14 @@ root that wrote it. It counts here only while it can still be true:
 * the recorded pane root is the role's registered provider process, by pid
   AND start time, and that process is still running -- so a provider that died
   or was restarted, or a pid the kernel has reused, ends it;
-* it is younger than a ceiling, so a hung job falls back to ordinary prompting
-  and escalation instead of silencing them forever (SYRD-403's lesson);
+* it is younger than a ceiling, counted from the turn's end, so a hung job falls
+  back to ordinary prompting and escalation instead of silencing them forever
+  (SYRD-403's lesson);
 * the hook state is still the turn end that recorded it -- any later hook write
-  (a turn start, a Stop with nothing in flight) replaces it.
+  (a turn start, a Stop with nothing in flight) replaces it. Claude's idle
+  prompt, written a minute or so after the Stop, is that turn end restated: it
+  carries the list and the turn's end, and the ceiling still runs from the Stop
+  (SYRD-988; SYRD-987's `turn_ended_at`).
 
 Nothing else counts: not a live descendant process, not a scheduled wakeup, and
 not a turn end from a runtime whose hooks do not report background work.
@@ -91,7 +95,7 @@ def why_not_working(
     process = read_process(registered.pid, proc_root=proc_root)
     if process is None or process.start_time != registered.start_time:
         return "the provider process is gone"
-    if now - state.updated_at > limit:
+    if now - (getattr(state, "turn_ended_at", None) or state.updated_at) > limit:
         return "older than the background-work limit"
     return ""
 

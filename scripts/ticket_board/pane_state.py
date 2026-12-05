@@ -402,6 +402,9 @@ class PaneHookStateStore:
                 "claude.Stop", "claude.StopFailure") else None)
             if isinstance(ended, (int, float)) and not isinstance(ended, bool) and 0 < ended <= written_at:
                 payload["turn_ended_at"] = ended
+                # And what the turn said was still running, as the hook script carries it (SYRD-988).
+                if isinstance(previous.get("background_work"), dict):
+                    payload["background_work"] = previous["background_work"]
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
         tmp.replace(path)

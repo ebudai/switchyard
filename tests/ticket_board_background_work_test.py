@@ -202,10 +202,26 @@ def test_the_real_hook_in_a_real_pane_records_the_work_and_its_provider() -> Non
             run_in_pane(hook("claude.Stop", "subagent"))
             written = run_in_pane(hook(source, payload))
             check("background_work" not in written and written["state"] == "idle", f"{why}: {written}")
+        stopped = run_in_pane(hook("claude.Stop", "subagent"))
+        # SYRD-988: Claude's idle prompt, a minute after the Stop, restates that turn end -- the work with it.
+        written = run_in_pane(hook("claude.Notification.idle_prompt", ""))
+        check(written["source"] == "claude.Notification.idle_prompt" and written["state"] == "idle"
+              and written.get("background_work") == stopped["background_work"]
+              and written.get("turn_ended_at") == stopped["updated_at"] < written["updated_at"],
+              f"the idle prompt keeps the Stop's in-flight work and its time: {written}")
+        written = run_in_pane(hook("claude.Notification.idle_prompt", ""))
+        check(written.get("background_work") == stopped["background_work"]
+              and written.get("turn_ended_at") == stopped["updated_at"], f"and so does the next prompt: {written}")
+        run_in_pane(hook("claude.Stop", "nothing"))
+        written = run_in_pane(hook("claude.Notification.idle_prompt", ""))
+        check("background_work" not in written,
+              f"a prompt after a Stop with nothing in flight carries nothing: {written}")
         run_in_pane(hook("claude.Stop", "subagent"))
         written = run_in_pane(hook("claude.UserPromptSubmit", "", state="busy"))
         check("background_work" not in written and written["state"] == "busy",
               f"the next turn's start replaces the record: {written}")
+        written = run_in_pane(hook("claude.Notification.idle_prompt", ""))
+        check("background_work" not in written, f"and a prompt after it has nothing to carry: {written}")
     finally:
         tmux("kill-server")
         shutil.rmtree(tmp, ignore_errors=True)
@@ -268,6 +284,51 @@ def test_the_gate_counts_only_live_work_of_the_registered_provider() -> None:
         check(background_work.limit_seconds({background_work.LIMIT_ENV: "120"}) == 120.0
               and background_work.limit_seconds({background_work.LIMIT_ENV: "x"}) == background_work.DEFAULT_LIMIT_SECONDS,
               "the ceiling is configurable, and a bad value keeps the default")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_the_idle_prompt_keeps_the_work_live_until_the_ceiling_from_the_stop() -> None:
+    """SYRD-988: Audit's sweep, 2026-12-05 -- a Stop with background work, then Claude's idle prompt a minute later.
+
+    The prompt's write dropped the record, and Audit counted as idle 2.5 minutes into the sweep its turn had ended
+    waiting on: its busy backoff was reset and its idle reminders could mint. The prompt restates that turn end; the
+    work stays live as long as the Stop's own record would have, and the ceiling still counts from the Stop.
+    Both writers of a pane's record -- the hook script, and the store the listener writes through -- alike.
+    """
+    tmp = Path(tempfile.mkdtemp(prefix="syrd988-gate."))
+    try:
+        proc = FakeProc(tmp)
+        proc.add(900, 1, 10, "tmux: server")
+        proc.add(4100, 900, 5000, "claude")
+        proc.add(4200, 4100, 5100, "python3")
+        registered = SessionIdentity(4100, 5000)
+        prompt = "claude.Notification.idle_prompt"
+        for writer, write_prompt in (
+                ("the hook script", lambda d: HOOK_MODULE._write_state(d, TARGET, "idle", source=prompt)),
+                ("the listener's store", lambda d: PaneHookStateStore(d).write(TARGET, "idle", source=prompt))):
+            state_dir = tmp / writer.replace(" ", "-").replace("'", "")
+            _stop(state_dir, pid=4200, proc=proc, at=time.time() - 60)
+            write_prompt(state_dir)
+            gate = _gate(state_dir, proc, registered=registered)
+            check(gate.background_work_roles([ROLE]) == {ROLE}
+                  and gate.turn_end_idle_since_by_role([ROLE]) == {} and gate.idle_since_by_role([ROLE]) == {},
+                  f"{writer}: after the idle prompt the role is still working in the background: no unresolved-turn "
+                  f"prompt, no idle reminder")
+
+            _stop(state_dir, pid=4200, proc=proc, at=time.time() - background_work.DEFAULT_LIMIT_SECONDS - 5)
+            write_prompt(state_dir)
+            gate = _gate(state_dir, proc, registered=registered)
+            check(gate.background_work_roles([ROLE]) == set() and ROLE in gate.idle_since_by_role([ROLE]),
+                  f"{writer}: a fresh prompt does not extend the ceiling: a Stop older than it is idle work again")
+
+            _stop(state_dir, pid=4200, proc=proc, at=time.time() - 60)
+            proc.remove(4100)
+            write_prompt(state_dir)
+            gate = _gate(state_dir, proc, registered=registered)
+            check(gate.background_work_roles([ROLE]) == set(),
+                  f"{writer}: carried, the record is still bound to its provider: gone, it counts for nothing")
+            proc.add(4100, 900, 5000, "claude")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -20,6 +20,8 @@ DEFAULT_DIRECTORCTL = directorctl_path(__file__)
 #: a draft was begun under the notice's own keys, so Enter was not pressed.
 HOLD_DRAFT_EXIT = 75
 DRAFT_SPLICED_EXIT = 76
+#: What directorctl says it typed, under the same flag, once the keys have gone (SYRD-979).
+TYPED_LINE = "directorctl: typed "
 #: A notice a draft holds waits as for an active pane (the listener's PANE_BUSY_REQUEUE_ERROR, the same words).
 DRAFT_HOLD_ERROR = "pane busy"
 DRAFT_SPLICED_EVENT = "draft_spliced"
@@ -77,12 +79,24 @@ class DirectorctlSender:
             text=True,
             capture_output=True,
         )
-        return parse_directorctl_diagnostic(proc.stdout)
+        typed = typed_text(proc.stdout)
+        return {**parse_directorctl_diagnostic(proc.stdout), **({"typed": typed} if typed else {})}
+
+    def submit_only(self, target: str, composer: str) -> None:
+        """Press submit while the composer still holds only this text; directorctl refuses otherwise (SYRD-979)."""
+        subprocess.run([self.directorctl_bin, "submit", target], check=True, timeout=self.timeout_seconds, text=True,
+                       capture_output=True, env={**os.environ, "DIRECTORCTL_SUBMIT_ONLY": composer})
 
     def submit(self, target: str) -> None:
         """Press submit on text already in the composer, typing nothing (SYRD-565)."""
         subprocess.run([self.directorctl_bin, "submit", target], check=True, timeout=self.timeout_seconds,
                        text=True, capture_output=True)
+
+
+def typed_text(output: str | bytes | None) -> str:
+    """What directorctl said it typed into the pane; '' when it typed nothing, or does not say (SYRD-979)."""
+    text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output or ""
+    return next((line[len(TYPED_LINE):] for line in text.splitlines() if line.startswith(TYPED_LINE)), "")
 
 
 def parse_directorctl_diagnostic(output: str | None) -> dict[str, Any]:
@@ -209,6 +223,8 @@ class NotificationDispatch:
         self.sleeper = sleeper
         self.submission_confirm_seconds = submission_confirm_seconds
         self.submission_poll_seconds = submission_poll_seconds
+        #: Panes handed a notice their CLI has not drawn yet, and until when nothing else is typed there (SYRD-979).
+        self.undrawn: dict[str, float] = {}
 
     def _composer_snapshot(self, target: str) -> ComposerSnapshot:
         gate_owner = getattr(self.activity_gate(), "__self__", None)
@@ -292,13 +308,15 @@ class NotificationDispatch:
 
     def _park_if_unsubmitted(self, conn: Any, gate: Any, before: str | None, *, notification_id: int, ticket_id: str,
                              target_role: str, kind: str, target: str, sent_at: float, reason: str, typed: str,
-                             error_output: str = "") -> bool:
+                             error_output: str = "", keys_sent: bool = False) -> bool:
         """SYRD-565: text still in the composer is never delivered; park it for the proof pass.
 
         Only the notice's own text: a turn the notice started redraws the composer row, and that is not the notice
-        left behind (SYRD-734)."""
+        left behind (SYRD-734). Or, when the send ended with its keys gone (`keys_sent`) and the composer does not show
+        them yet, by what was typed: requeued, it would be typed again behind itself (SYRD-979)."""
         after = delivery_proof.read_composer(gate, target) if gate is not None else None
-        if not delivery_proof.left_in_composer(before, after, typed):
+        shown = delivery_proof.left_in_composer(before, after, typed)
+        if not shown and not (keys_sent and gate is not None):
             return False
         self.logger.warning("Notification %s for %s is still in %s's composer (%s); parked, not delivered",
                             notification_id, ticket_id, target, reason)
@@ -306,9 +324,25 @@ class NotificationDispatch:
                           kind=kind, event=delivery_proof.UNSUBMITTED_EVENT, pane_busy=False, busy_reason=reason,
                           region_digest="", detail={"composer_length": len(after or ""),
                                                     **({"error_output": error_output[-500:]} if error_output else {})})
-        delivery_proof.park_unsubmitted(conn, notification_id, target, sent_at, after or "")
+        delivery_proof.park_unsubmitted(conn, notification_id, target, sent_at, after or "", "" if shown else typed)
+        if not shown:
+            self.undrawn[target] = self.monotonic() + delivery_proof.DRAW_GRACE_SECONDS
         self.ledger.forget(notification_id)
         return True
+
+    def park_left_alone(self, conn: Any, activity_trace: Any, *, notification_id: int, ticket_id: str, target_role: str,
+                        kind: str, target: str, message: str) -> bool:
+        """SYRD-979: a pane held only by this very notice, typed there and never submitted, is not held by a draft: the
+        proof pass finishes it. Its send left no record -- an older release's, or a listener stopped in the middle."""
+        gate = delivery_proof.gate_of(self)
+        if not activity_trace.busy or activity_trace.reason != "human_composing" or gate is None:
+            return False
+        composer = delivery_proof.read_composer(gate, target)
+        if not composer or not delivery_proof.holds_notice(composer, display_message(message)):
+            return False
+        return self._park_if_unsubmitted(conn, gate, "", notification_id=notification_id, ticket_id=ticket_id,
+                                         target_role=target_role, kind=kind, target=target, sent_at=self.wall_clock(),
+                                         reason="notice_left_alone", typed=composer)
 
     def _hold_for_draft(self, conn: Any, *, notification_id: int, ticket_id: str, target_role: str, kind: str,
                         target: str, attempts: int, phase: str, spliced: bool = False) -> bool:
@@ -371,13 +405,24 @@ class NotificationDispatch:
                     target=target, attempts=attempts)
         if composer_text_before:  # SYRD-944: the last read before the keys holds a draft: nothing is typed
             return self._hold_for_draft(**held, phase="send_check")
+        if self.undrawn.get(target, 0.0) > self.monotonic():  # SYRD-979: another notice's keys are still to be drawn
+            return self._hold_for_draft(**held, phase="undrawn")
+        typed = display_message(message)
         send_started_at = self.wall_clock()
         try:
             sender_result = self.sender()(target, display_message(message))
             if isinstance(sender_result, dict):
                 directorctl_diagnostic = sender_result
+                typed = directorctl_diagnostic.pop("typed", "") or typed
         except (subprocess.SubprocessError, OSError) as exc:
             code = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else None
+            keys = typed_text(getattr(exc, "stdout", None))  # SYRD-979: what it typed, when it got that far
+            typed = keys or typed
+            parked = dict(notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind,
+                          target=target, sent_at=send_started_at, typed=typed)
+            if code == DRAFT_SPLICED_EXIT and self._park_if_unsubmitted(conn, gate, composer_text_before, **parked,
+                                                                        reason="notice_left_alone"):
+                return False  # SYRD-979: no splice: the composer holds the notice and nothing else
             if code in (HOLD_DRAFT_EXIT, DRAFT_SPLICED_EXIT):  # SYRD-944: directorctl's own last look
                 return self._hold_for_draft(**held, phase="directorctl_check" if code == HOLD_DRAFT_EXIT
                                             else DRAFT_SPLICED_EVENT, spliced=code == DRAFT_SPLICED_EXIT)
@@ -388,10 +433,8 @@ class NotificationDispatch:
             error_output = delivery_error_output(exc)
             # directorctl can fail AFTER typing -- its own submit check gave up.
             # Requeued as a failure, the text would be typed a second time.
-            if self._park_if_unsubmitted(conn, gate, composer_text_before, notification_id=notification_id,
-                                         ticket_id=ticket_id, target_role=target_role, kind=kind, target=target,
-                                         sent_at=send_started_at, reason="sender_failed_after_input",
-                                         typed=display_message(message), error_output=error_output):
+            if self._park_if_unsubmitted(conn, gate, composer_text_before, **parked, reason="sender_failed_after_input",
+                                         error_output=error_output, keys_sent=bool(keys)):
                 return False
             if failure_reason == "tmux_target_missing":
                 self.logger.error(
@@ -446,8 +489,7 @@ class NotificationDispatch:
         composer_after = self._composer_snapshot(target)
         if self._park_if_unsubmitted(conn, gate, composer_text_before, notification_id=notification_id,
                                      ticket_id=ticket_id, target_role=target_role, kind=kind, target=target,
-                                     sent_at=send_started_at, reason="text_left_in_composer",
-                                     typed=display_message(message)):
+                                     sent_at=send_started_at, reason="text_left_in_composer", typed=typed):
             return False
         # directorctl returning 0 is not delivery: its check is what the
         # pane looks like, and a pane already busy on another turn looks
@@ -458,7 +500,7 @@ class NotificationDispatch:
         # own record the notice is unconfirmed, whatever the reason.
         submission, unconfirmed_reason = self._await_submission(target, send_started_at)
         if submission is False and gate is not None and delivery_proof.left_in_composer(
-                "", delivery_proof.read_composer(gate, target), display_message(message)) is False:
+                "", delivery_proof.read_composer(gate, target), typed) is False:
             # SYRD-565: the text left the composer and no turn has started yet --
             # a slow preflight looks exactly like this. Left it, though the row may
             # show the starting turn's own marks rather than nothing (SYRD-734). The notice is in, so it is

@@ -13,6 +13,10 @@ readonly SUBMIT_VERIFY_ATTEMPTS=2
 # (exit 75, nothing typed), and a draft begun between the typing and the Enter is never submitted (exit 76, no Enter).
 readonly HOLD_DRAFT_EXIT=75
 readonly DRAFT_SPLICED_EXIT=76
+# SYRD-979: typed, but the CLI had not drawn it whole within the guard: no Enter, and no splice. The listener finishes it.
+readonly UNDRAWN_EXIT=77
+readonly DRAW_WAIT_MS=5000
+readonly DRAW_POLL_MS=150
 readonly SUBMIT_VERIFY_BACKOFF_MS=250
 # SYRD-957: the file a staged notice points at, while this send holds it; a held send (75) removes it.
 STAGED_PAYLOAD_PATH=""
@@ -287,6 +291,8 @@ verify_submission() {
     local attempt
     local backoff_ms="$SUBMIT_VERIFY_BACKOFF_MS"
     local after_capture
+    local verdict=""
+    local pressed_at
 
     for ((attempt = 1; attempt <= SUBMIT_VERIFY_ATTEMPTS; attempt++)); do
         sleep_milliseconds "$backoff_ms"
@@ -294,14 +300,29 @@ verify_submission() {
         if submission_appears_complete "$before_capture" "$after_capture"; then
             return 0
         fi
+        if holds_drafts; then
+            verdict="$(composer_verdict "$target" "$payload")"
+            case "$verdict" in
+                empty) return 0 ;;  # SYRD-979: it left the composer; the screen was only slow to say so
+                typed) ;;
+                *) break ;;  # SYRD-944: Enter again only on the notice alone, never on a draft begun since
+            esac
+        fi
         if [ "$attempt" -lt "$SUBMIT_VERIFY_ATTEMPTS" ]; then
-            if holds_drafts && [ "$(composer_verdict "$target" "$payload")" != "typed" ]; then
-                break  # SYRD-944: Enter again only on the notice alone, never on a draft begun since
-            fi
             exit_copy_mode_if_needed "$target"
             role_tmux "$target" send-keys -t "$(exact_tmux_target "$target")" Enter
         fi
     done
+    if [ "$verdict" = "typed" ]; then
+        # SYRD-979: a CLI slow to draw is as slow to take Enter. While the composer still holds the notice alone, wait for
+        # it to go, within the draw guard, pressing nothing more.
+        pressed_at="${EPOCHREALTIME//[^0-9]/}"
+        while [ "$verdict" = "typed" ] && [ $(((${EPOCHREALTIME//[^0-9]/} - pressed_at) / 1000)) -lt "$DRAW_WAIT_MS" ]; do
+            sleep_milliseconds "$DRAW_POLL_MS"
+            verdict="$(composer_verdict "$target" "$payload")"
+        done
+        [ "$verdict" != "empty" ] || return 0
+    fi
 
     echo "warning: $target did not show a submission transition after $SUBMIT_VERIFY_ATTEMPTS Enter attempts" >&2
     return 1
@@ -412,20 +433,22 @@ import re, sys
 typed, lines = sys.argv[1], sys.stdin.read().splitlines()
 rules = [i for i, line in enumerate(lines) if line.count("\u2500") >= 40]
 if len(rules) < 2:
-    print("unknown" if typed else "empty")
+    print("unseen" if typed else "empty")
     raise SystemExit
 content = re.sub(r"^[\u276f\s>*-]+", "", "\n".join(lines[rules[-2] + 1:rules[-1]]), flags=re.MULTILINE)
 seen, sent = "".join(content.split()), "".join(typed.split())
 print("empty" if not seen else "typed" if typed and seen == sent else "draft")' "$typed" 2>/dev/null || printf 'unknown'
         return 0
     fi
-    # The listener's own rule reads the cursor too; one it cannot read is a composer it cannot read.
-    cursor="$(role_tmux "$target" display-message -p -t "$(exact_tmux_target "$target")" '#{cursor_x} #{cursor_y}' 2>/dev/null)" \
-        || { printf 'unknown'; return 0; }
-    capture="$(role_tmux "$target" capture-pane -p -t "$(exact_tmux_target "$target")" 2>/dev/null && printf x)" \
-        || { printf 'unknown'; return 0; }
-    # A real pane always captures its rows, blank or not: nothing at all is no composer that can be read.
+    # The listener's own rule reads the cursor too; one it cannot read is a composer it cannot read. Both in one tmux
+    # command sequence: read apart, a notice drawn in between was cut at the old cursor and read as a draft (SYRD-979).
+    capture="$(role_tmux "$target" display-message -p -t "$(exact_tmux_target "$target")" '#{cursor_x} #{cursor_y}' \; \
+        capture-pane -p -t "$(exact_tmux_target "$target")" 2>/dev/null && printf x)" || { printf 'unknown'; return 0; }
     capture="${capture%x}"
+    cursor="${capture%%$'\n'*}"
+    capture="${capture#"$cursor"}"
+    capture="${capture#$'\n'}"
+    # A real pane always captures its rows, blank or not: nothing at all is no composer that can be read.
     [ -n "$capture" ] || { printf 'unknown'; return 0; }
     # shellcheck disable=SC2086 # the cursor is two numbers
     printf '%s\n' "$capture" | python3 -I -B -c '
@@ -442,6 +465,7 @@ submit_short_line() {
     local settle_delay_ms
     local before_capture
     local verdict
+    local typed_at
 
     settle_delay_ms="$(compute_settle_delay_ms "${#payload}")"
     exit_copy_mode_if_needed "$target"
@@ -457,14 +481,33 @@ submit_short_line() {
         fi
     fi
     role_tmux "$target" send-keys -t "$(exact_tmux_target "$target")" -l "$payload"
-    sleep_milliseconds "$settle_delay_ms"
-    before_capture="$(capture_raw_pane "$target")"
-    if holds_drafts && [ "$(composer_verdict "$target" "$payload")" = "draft" ]; then
-        # Someone began typing between that look and the keys: the composer holds their text with the notice in it.
-        # Enter would submit both; the draft is left as it is, for them, and the splice is said.
-        echo "directorctl: $target's composer took a draft as well as the notice; Enter not pressed" >&2
-        exit "$DRAFT_SPLICED_EXIT"
+    if holds_drafts; then
+        # SYRD-979: what the pane was handed, so a send that ends early is finished or watched, never typed again.
+        printf 'directorctl: typed %s\n' "$payload"
     fi
+    sleep_milliseconds "$settle_delay_ms"
+    typed_at="${EPOCHREALTIME//[^0-9]/}"
+    while :; do
+        before_capture="$(capture_raw_pane "$target")"
+        holds_drafts || break
+        verdict="$(composer_verdict "$target" "$payload")"
+        case "$verdict" in
+            typed | unseen) break ;;
+            draft)
+                # Someone began typing between that look and the keys: the composer holds their text with the notice in
+                # it. Enter would submit both; the draft is left as it is, for them, and the splice is said.
+                echo "directorctl: $target's composer took a draft as well as the notice; Enter not pressed" >&2
+                exit "$DRAFT_SPLICED_EXIT"
+                ;;
+        esac
+        # SYRD-979: nothing yet, or only pieces of the notice: a slow CLI is still drawing it. Look again until it is
+        # whole. Enter is pressed on nothing else.
+        if [ $(((${EPOCHREALTIME//[^0-9]/} - typed_at) / 1000)) -ge "$DRAW_WAIT_MS" ]; then
+            echo "directorctl: $target has not drawn the whole notice ($verdict); Enter not pressed" >&2
+            exit "$UNDRAWN_EXIT"
+        fi
+        sleep_milliseconds "$DRAW_POLL_MS"
+    done
     exit_copy_mode_if_needed "$target"
     role_tmux "$target" send-keys -t "$(exact_tmux_target "$target")" Enter
     verify_submission "$target" "$before_capture" "$payload"
@@ -735,6 +778,16 @@ cmd_submit() {
     local target
     target="$(resolve_runtime_target "$1")"
     exit_copy_mode_if_needed "$target"
+    if [ -n "${DIRECTORCTL_SUBMIT_ONLY:-}" ]; then
+        # SYRD-979: the last look before the key. Someone may have written in that composer since the listener read it.
+        case "$(composer_verdict "$target" "$DIRECTORCTL_SUBMIT_ONLY")" in
+            typed | unseen) ;;
+            *)
+                echo "directorctl: $target's composer no longer holds only the notice; Enter not pressed" >&2
+                exit "$HOLD_DRAFT_EXIT"
+                ;;
+        esac
+    fi
     role_tmux "$target" send-keys -t "$(exact_tmux_target "$target")" Enter
 }
 

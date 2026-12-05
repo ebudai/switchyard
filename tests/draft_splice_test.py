@@ -57,8 +57,8 @@ class Pane:
     """A private tmux server whose pgu-director pane runs the stand-in composer."""
 
     def __init__(self, scratch: Path, splice: str = "", command: str = "", session: str = "pgu-director",
-                 width: int = 120) -> None:
-        self.scratch, self.splice, self.command = scratch, splice, command
+                 width: int = 120, slow: str = "") -> None:
+        self.scratch, self.splice, self.command, self.slow = scratch, splice, command, slow
         self.session, self.width = session, width  # SYRD-957: a role's pane, wide enough for a staged pointer
         self.pane = f"={session}:0.0"
         self.tmpdir = scratch / f"tmp-{time.monotonic_ns()}"  # where directorctl stages, to count what it leaves
@@ -68,7 +68,7 @@ class Pane:
 
     def __enter__(self) -> "Pane":
         command = self.command or (f"{sys.executable} -I {COMPOSER} {self.submitted_path} "
-                                   f"{json.dumps(self.splice) if self.splice else ''}")
+                                   f"{json.dumps(self.splice) if self.splice or self.slow else ''} {self.slow}")
         run_isolated_tmux(self.server, ["-f", "/dev/null", "new-session", "-d", "-s", self.session, "-x", str(self.width),
                                         "-y", "20", command], check=True, timeout=10)
         if not self.command:
@@ -130,7 +130,9 @@ class Pane:
             (wrap / "tmux").write_text(
                 "#!/bin/sh\n"
                 + ('case "$*" in *cursor_x*) exit 1 ;; esac\n' if refuse == "cursor" else "")
-                + ('[ "$1" = capture-pane ] && exit 0\n' if refuse == "capture" else "")
+                # The cursor and the screen come in one tmux command (SYRD-979): this one answers the cursor alone.
+                + ('case "$*" in *cursor_x*capture-pane*) echo "2 3"; exit 0 ;; *capture-pane*) exit 0 ;; esac\n'
+                   if refuse == "capture" else "")
                 + f'exec {shutil.which("tmux")} "$@"\n', encoding="utf-8")
             (wrap / "tmux").chmod(0o755)
             env["PATH"] = f"{wrap}:{env['PATH']}"

@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import subprocess
 from typing import Any
 
@@ -42,6 +44,14 @@ SUBMIT_SETTLE_SECONDS = 1.0
 #: How much of a notice's end a scrolled composer must show to be holding that notice, whitespace aside. Hermes
 #: 0.15.2 showed the last 1,021 of a 2,710-letter notice; a short draft or a passing word is far below this.
 TAIL_MIN_LETTERS = 64
+
+#: SYRD-979: a notice typed into a CLI too slow to have drawn it is parked by what was typed, not by what the composer
+#: showed: this prefix, then the sha256 of its letters. Until it has had this long to appear, a composer showing nothing,
+#: or a piece of it, is still drawing.
+TYPED_PREFIX = "letters:"
+DRAW_GRACE_SECONDS = 60.0
+#: A staged notice's pointer, as directorctl types it, whitespace aside.
+STAGED_POINTER = re.compile(r"pleaseread(/\S*/directorctl_payload\.\w{6}\.txt)\((.*)\)")
 
 UNSUBMITTED_EVENT = "send_unsubmitted"
 RECEIPT_PENDING = "receipt_pending"
@@ -85,6 +95,24 @@ def _letters(text: str) -> str:
     return "".join(text.split())
 
 
+def typed_mark(text: str) -> str:
+    """How a parked notice is known by what was typed, however the composer wraps it (SYRD-979)."""
+    return TYPED_PREFIX + sha(_letters(text))
+
+
+def holds_notice(composer: str, message: str) -> bool:
+    """Whether a composer holds exactly this notice as directorctl types it: itself, the Director's shortened form, or a
+    pointer to a file still there (SYRD-979). A person's text, or anything besides it, is never that."""
+    shown, text = _letters(composer), " ".join(message.split())
+    if not shown:
+        return False
+    if shown in (_letters(text), _letters(text[:197] + "...") if len(text) > 200 else ""):
+        return True
+    pointer = STAGED_POINTER.fullmatch(shown)
+    first = " ".join(message.split("\n", 1)[0].split())[:120]
+    return bool(pointer) and bool(first) and pointer[2] == _letters(first) and os.path.isfile(pointer[1])
+
+
 def left_in_composer(before: str | None, after: str | None, typed: str = "") -> bool | None:
     """Did this send leave text in the composer? None when that cannot be told.
 
@@ -111,10 +139,12 @@ def left_in_composer(before: str | None, after: str | None, typed: str = "") -> 
     return shown == sent or (len(shown) >= TAIL_MIN_LETTERS and sent.endswith(shown))
 
 
-def park_unsubmitted(conn: Any, notification_id: int, target: str, sent_at: float, composer: str) -> None:
+def park_unsubmitted(conn: Any, notification_id: int, target: str, sent_at: float, composer: str,
+                     typed: str = "") -> None:
     conn.execute(
         "SELECT ticket_board.record_unsubmitted_notification(%s::bigint, %s::text, to_timestamp(%s), %s::text, %s::interval)",
-        (notification_id, target, sent_at, sha(composer), f"{UNSUBMITTED_PARK_SECONDS:g} seconds"),
+        (notification_id, target, sent_at, typed_mark(typed) if typed else sha(composer),
+         f"{UNSUBMITTED_PARK_SECONDS:g} seconds"),
     )
 
 
@@ -130,11 +160,15 @@ def _resolve(conn: Any, notification_id: int, state: str, detail: str, director_
                  (notification_id, state, detail, director_notice))
 
 
-def _submitter(listener: Any) -> Any:
-    """How to press submit: an injected one, else directorctl's, else none (never a guess)."""
+def _submitter(listener: Any, composer: str) -> Any:
+    """How to press submit: an injected one, else directorctl's -- which looks once more that the composer holds only
+    `composer` (SYRD-979) -- else none (never a guess)."""
     explicit = getattr(listener, "delivery_submitter", None)
     if callable(explicit):
         return explicit
+    only = getattr(listener.sender, "submit_only", None)
+    if callable(only):
+        return lambda target: only(target, composer)
     return getattr(listener.sender, "submit", None)
 
 
@@ -225,21 +259,27 @@ def _settle_unsubmitted(listener: Any, conn: Any, proof: dict, gate: Any, witnes
     composer = read_composer(gate, proof["target"]) if gate is not None else None
     if composer is None:
         return 0  # Cannot see the composer: nothing is pressed blind.
-    if (composer == "" or sha(composer) != proof["composer_sha256"]) and callable(witnessed) \
-            and witnessed(proof["target"], proof["sent_at"].timestamp()):
+    parked = str(proof["composer_sha256"])
+    ours = parked in (sha(composer), typed_mark(composer))
+    if not ours and callable(witnessed) and witnessed(proof["target"], proof["sent_at"].timestamp()):
         # The parked text is no longer what the composer holds, and a turn started after the send: the notice went
         # in. A turn redraws the composer row with its own marks -- Hermes's `⚕ ❯` and its interrupt hint -- and that
         # is no edit of anyone's, and no reason to tell the Director to check the pane (SYRD-734).
         _trace(listener, conn, proof, "send", "submitted_late", {"receipt": "witnessed"})
         listener.ledger.ack(conn, notification_id)
         _resolve(conn, notification_id, "delivered", "the parked text left the composer and a turn started")
+        listener.dispatch.undrawn.pop(proof["target"], None)
         return 1
+    if not ours and parked.startswith(TYPED_PREFIX) \
+            and listener.dispatch.wall_clock() < proof["sent_at"].timestamp() + DRAW_GRACE_SECONDS:
+        return 0  # SYRD-979: still being drawn. Nothing is pressed, typed again or reported yet.
+    listener.dispatch.undrawn.pop(proof["target"], None)
     if composer == "":
         # The text is gone and nothing took it: typing it again is safe now.
         _resolve(conn, notification_id, "abandoned", "the composer was cleared; the notice is sent again")
         listener.ledger.requeue(conn, notification_id, 0, "unsubmitted_cleared", delay_seconds=0)
         return 1
-    if sha(composer) != proof["composer_sha256"]:
+    if not ours:
         # Somebody edited it: it is theirs now. Never submit another's text.
         _resolve(conn, notification_id, "unsubmitted", "the composer was edited after the send; submit is not pressed",
                  f"{proof['ticket_id']}: a notice to {proof['target_role']} is sitting unsubmitted in its composer and "
@@ -249,7 +289,7 @@ def _settle_unsubmitted(listener: Any, conn: Any, proof: dict, gate: Any, witnes
 
     if work_pause.typing_held(listener, conn, str(proof["target_role"])):
         return 0  # SYRD-756: pressing submit starts a turn; it waits for the resume
-    submit = _submitter(listener)
+    submit = _submitter(listener, composer)
     if proof["submit_attempts"] >= SUBMIT_ATTEMPTS_MAX or not callable(submit):
         _resolve(conn, notification_id, "unsubmitted", "submit did not take the text",
                  f"{proof['ticket_id']}: a notice to {proof['target_role']} has sat unsubmitted in its composer since "

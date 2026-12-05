@@ -74,6 +74,18 @@ For each parked notice:
 - **Composer holds something else:** somebody edited it, so it is theirs now.
   Submit is never pressed on another's text, and the Director is told once.
 
+A slow CLI (SYRD-979) can take seconds to draw what was typed, and as long to
+take Enter. `directorctl send` reads the cursor and the screen in one tmux
+command, so a read cannot tear. It looks again until the notice is drawn whole,
+and after Enter until the composer empties, each for up to 5 seconds. If the
+notice is still not drawn, it presses nothing and exits 77. A send that ends
+after its keys went in is parked by the text it typed and waits up to 60
+seconds for the CLI to draw it. Meanwhile nothing else is typed into that pane.
+`directorctl submit` looks once more just before the key. A notice found alone
+in a composer it holds is finished, not held on as someone's draft: this covers
+a reported splice (76) that was only the notice, and a notice left with no park
+record.
+
 ### Restart safety
 
 Both states live in `ticket_board.notification_proofs` (pgu979), so a

@@ -223,9 +223,9 @@ def test_a_restart_onto_the_fixed_unit_delivers_the_queued_notice_exactly_once()
     host = {"PATH": f"{tmp / 'bin'}:{system_path}", "HOME": str(tmp), "TERM": "xterm-256color",
             "TMUX_TMPDIR": str(tmp)}
     try:
-        # Like an agent CLI: a submitted line visibly lands on screen, which is
+        # Like an agent CLI: the typed line is drawn, a submitted line visibly lands on screen, which is
         # what directorctl waits to see, and is recorded once per submission.
-        pane = (f"stty -echo; while IFS= read -r line; do printf 'got: %s\\n' \"$line\"; "
+        pane = (f"while IFS= read -r line; do printf 'got: %s\\n' \"$line\"; "
                 f"printf '%s\\n' \"$line\" >> {received}; done")
         subprocess.run(["tmux", "-L", TMUX_SOCKET, "new-session", "-d", "-s", f"{PROJECT}-ops", "-x", "200",
                         "-y", "20", "bash", "-c", pane], env=host, check=True)

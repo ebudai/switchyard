@@ -246,9 +246,22 @@ def holds_only(shown: str, typed: str) -> bool:
     return seen == sent or (len(seen) >= TAIL_MIN_LETTERS and sent.endswith(seen))
 
 
+def part_of(shown: str, typed: str) -> bool:
+    """Whether every row a composer shows is a piece of `typed`, in its order: a CLI still drawing it (SYRD-979)."""
+    sent, at = "".join(typed.split()), 0
+    for row in shown.split("\n"):
+        piece = "".join(row.split())
+        found = sent.find(piece, at)
+        if found < 0:
+            return False
+        at = found + len(piece)
+    return True
+
+
 def verdict(capture: str, cursor_x: int, cursor_y: int, typed: str = "") -> str:
     """For directorctl, right before it types and again before it presses Enter (SYRD-944): 'empty', 'draft' (the
-    composer holds text -- with `typed`, anything besides it), 'typed' (exactly `typed`), or 'unknown'."""
+    composer holds text -- with `typed`, anything besides it), 'typed' (exactly `typed`), 'part' (only pieces of `typed`,
+    not all of it: still being drawn, SYRD-979), or 'unknown'."""
     if not capture:
         return "unknown"
     lines = capture.splitlines()
@@ -258,4 +271,5 @@ def verdict(capture: str, cursor_x: int, cursor_y: int, typed: str = "") -> str:
     text = composer_text(lines, cursor_x, cursor_y)
     if text is None:
         return "unknown"
-    return "empty" if text == "" else "typed" if holds_only(text, typed) else "draft"
+    return ("empty" if text == "" else "typed" if holds_only(text, typed) else "part" if part_of(text, typed)
+            else "draft")

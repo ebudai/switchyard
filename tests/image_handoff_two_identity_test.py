@@ -91,9 +91,9 @@ STUB_LOGINCTL = """#!/bin/sh
 [ "$1" = show-user ] && [ "$3 $4 $5" = "-p RuntimePath --value" ] || { echo "unexpected loginctl $*" >&2; exit 2; }
 printf '/run/user/%s\\n' "$(id -u "$2")"
 """
-#: Like an agent CLI: the submitted line lands on screen (what directorctl waits
+#: Like an agent CLI: the typed line is drawn, the submitted line lands on screen (what directorctl waits
 #: for), then the image is opened a second later, as a model's tool call would.
-PROVIDER = r"""stty -echo; while IFS= read -r line; do printf 'got: %s\n' "$line"; printf '%s\n' "$line" >> "$RECEIVED"
+PROVIDER = r"""while IFS= read -r line; do printf 'got: %s\n' "$line"; printf '%s\n' "$line" >> "$RECEIVED"
 p=$(printf '%s' "$line" | grep -o '/run/switchyard-desktop/[^ ]*\.png'); sleep 1
 if [ -f "$p" ]; then printf 'opened %s %s\n' "$p" "$(sha256sum < "$p" | cut -d' ' -f1)" >> "$OPENED"
 else printf 'missing %s\n' "$p" >> "$OPENED"; fi; done"""

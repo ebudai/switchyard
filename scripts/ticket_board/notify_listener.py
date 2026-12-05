@@ -902,7 +902,8 @@ WHERE (r.definition->>'active')::boolean
                 kind=kind,
                 activity_trace=activity_trace,
             )
-            if release == PRIOR_TURN_HOLD_DISCARD:
+            if release == PRIOR_TURN_HOLD_DISCARD or self.dispatch.park_left_alone(  # SYRD-979: held by its own text
+                    conn, activity_trace, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, target=target, message=message):
                 continue
             if self.activity_hold._should_defer_for_activity(activity_trace) and release != PRIOR_TURN_HOLD_DELIVER:
                 if self.activity_hold._reminder_is_stale_for_activity(kind, activity_trace):

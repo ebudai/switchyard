@@ -12,7 +12,9 @@ whose composer draws as Claude Code does (tests/fixtures/syrd944_composer.py), s
 * left alone in the composer with no record of it (an older release's), direct or staged: finished, not typed again;
 * a splice directorctl reported that is the notice alone: finished, not reported;
 * with a person's text in the composer: never submitted, and a real splice is reported once;
-* directorctl: the last look before submit, a slow clear after Enter, the cursor and the screen read in one command.
+* directorctl: the last look before submit, a slow clear after Enter, the cursor and the screen read in one command;
+* a composer that can be read before the keys and not after them (SYRD-982): no Enter (77), nothing submitted; the
+  listener parks the notice and finishes it once the composer reads again.
 """
 from __future__ import annotations
 
@@ -36,8 +38,24 @@ from draft_splice_test import DIRECTORCTL, DRAFT, NOTICE, Pane  # noqa: E402
 from scripts.ticket_board import delivery_proof, pane_composer  # noqa: E402
 from tmux_socket_cleanup import run_isolated_tmux  # noqa: E402
 
+TMUX = shutil.which("tmux") or "tmux"
+
 CHECKS = 0
 TARGET = "pgu-main:0.0"
+
+
+def unreadable_after_first_look(directory: Path) -> str:
+    """A `tmux` for PATH that answers the first cursor read (directorctl's look before the keys) and refuses every
+    later one: a composer nobody can read once the notice is typed. Returns the directory to put first on PATH."""
+    directory.mkdir(parents=True, exist_ok=True)
+    looked = directory / "looked"
+    looked.unlink(missing_ok=True)
+    (directory / "tmux").write_text(
+        "#!/bin/bash\n"
+        f'case "$*" in *cursor_x*) [ -e {looked} ] && exit 1; : > {looked} ;; esac\n'
+        f'exec {TMUX} "$@"\n', encoding="utf-8")
+    (directory / "tmux").chmod(0o755)
+    return str(directory)
 
 
 def check(condition: object, detail: str) -> None:
@@ -72,6 +90,7 @@ class Rig:
         self.pane: Pane | None = None
         self.typed: list[str] = []  # what the listener handed directorctl for the main pane
         self.say_splice = False
+        self.path = ""  # a directory put first on directorctl's PATH, for a case's own tmux
         rig, real = self, nd.DirectorctlSender(str(DIRECTORCTL), timeout_seconds=30)
 
         class Sender:
@@ -93,7 +112,10 @@ class Rig:
             def _run(self, call):
                 before = len(rig.pane.submitted())
                 try:
-                    with mock.patch.dict(os.environ, rig.pane.env(hold=False), clear=True):
+                    env = rig.pane.env(hold=False)
+                    if rig.path:
+                        env["PATH"] = f"{rig.path}:{env['PATH']}"
+                    with mock.patch.dict(os.environ, env, clear=True):
                         return call()
                 finally:
                     if len(rig.pane.submitted()) > before:
@@ -229,7 +251,26 @@ def test_the_listener(rig: Rig) -> None:
               f"the notice with a person's text is theirs: nothing pressed, typed or changed: {live.submitted()} {rig.typed}")
         rig.finish("PGU-806")
 
-    # 6. A real splice: 76, told once, never submitted.
+    # 6. SYRD-982: readable before the keys, unreadable after them -- no Enter on a composer nobody can see; parked, and
+    # finished once it reads again.
+    with pane() as live:
+        rig.route("PGU-808")
+        notice = rig.message("PGU-808")
+        rig.path = unreadable_after_first_look(rig.scratch / "unreadable-808")
+        try:
+            rig.one_pass()
+        finally:
+            rig.path = ""
+        check(live.submitted() == [] and rig.typed == [notice] and rig.proofs("PGU-808") == "unsubmitted"
+              and rig.told() == 0 and notice in live.screen(),
+              f"unreadable after the keys: no Enter, nothing told, the notice parked by what was typed: "
+              f"{live.submitted()} {rig.typed} {rig.proofs('PGU-808')} {rig.told()}")
+        rig.one_pass()
+        check(live.submitted() == [notice] and rig.typed == [notice] and rig.told() == 0,
+              f"and once the composer reads again it is finished, typed once: {live.submitted()} {rig.typed}")
+        rig.finish("PGU-808")
+
+    # 7. A real splice: 76, told once, never submitted.
     with pane(splice="Someone typing ") as live:
         rig.route("PGU-807")
         notice = rig.message("PGU-807")
@@ -257,6 +298,14 @@ def test_directorctl() -> None:
             full["PATH"] = f"{path}:{full['PATH']}" if path else full["PATH"]
             return subprocess.run([str(DIRECTORCTL), *args], env=full, capture_output=True, text=True, timeout=60)
 
+        # SYRD-982: the look before the keys reads the composer; every look after them cannot.
+        with Pane(scratch) as pane:
+            done = run(pane, "send", "pgu-director:0.0", NOTICE,
+                       path=unreadable_after_first_look(scratch / "unreadable"))
+            check(done.returncode == 77 and pane.submitted() == [] and f"directorctl: typed {NOTICE}" in done.stdout
+                  and "has not drawn the whole notice (unknown); Enter not pressed" in done.stderr,
+                  f"a composer unreadable after the keys gets no Enter: 77, nothing submitted, and why: "
+                  f"{done.returncode} {pane.submitted()} {done.stderr[-200:]}")
         with Pane(scratch, slow="9,0.1") as pane:
             done = run(pane, "send", "pgu-director:0.0", NOTICE)
             check(done.returncode == 77 and pane.submitted() == [] and f"directorctl: typed {NOTICE}" in done.stdout,

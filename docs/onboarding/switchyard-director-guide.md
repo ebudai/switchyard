@@ -1329,8 +1329,8 @@ Two things to know after a stop:
 
 Every project has a `completed` flag, false until the User marks the project complete.
 
-- **Only the User sets it**, from the board page (a reason, then "Mark project complete"); the header then shows
-  "Project complete". The database refuses every role, you included, with a refusal naming the User, and there is no
+- **Only the User sets it**, from the board page ("Project completion…", the small button under the lanes: a reason, then
+  "Mark project complete"); the header then shows "Project complete". The database refuses every role, you included, with a refusal naming the User, and there is no
   way to relay it: completion is the User's own judgement, not an approval you enter for them.
 - **You may reopen it**: `ticket-board-write reopen-project --reason-file PATH`. Lowering it only re-arms the notices
   below; it hides nothing. The User can reopen it from the page too. Every change is recorded with who, when, why and

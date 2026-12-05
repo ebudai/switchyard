@@ -39,7 +39,9 @@ def render_html(*, project: str = "pgu", project_name: str = "PGU", ticket_prefi
     board_title = f"{normalized_name} Ticket Board"
     markup = MARKUP.replace("__TICKET_BOARD_HEADING__</h1>", "__TICKET_BOARD_HEADING__</h1>" + MARKUP_PROJECT_BADGE, 1)  # SYRD-924
     markup = markup.replace("__TICKET_BOARD_HEADING__", html.escape(board_title), 1)
-    markup = markup.replace('        <div id="directorCapacityAlert"', MARKUP_PROJECT_COMPLETION + MARKUP_WORK_PAUSE + '        <div id="directorCapacityAlert"', 1)  # SYRD-924, SYRD-756
+    markup = markup.replace('        <div id="directorCapacityAlert"', MARKUP_WORK_PAUSE + '        <div id="directorCapacityAlert"', 1)  # SYRD-756
+    lanes = '        <div class="board" id="board"></div>\n      </div>\n'
+    markup = markup.replace(lanes, lanes + MARKUP_PROJECT_COMPLETION, 1)  # under the lanes, not above them (SYRD-978)
     markup = markup.replace('            <div id="stageNav"', MARKUP_PLAN_CONTROLS + '            <div id="stageNav"', 1)  # SYRD-850
     markup = markup.replace('  <div id="imageLightboxOverlay"', MARKUP_PLAN_OVERLAY + '\n  <div id="imageLightboxOverlay"', 1)
     identity_script = _inline_json(

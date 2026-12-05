@@ -400,9 +400,12 @@ def browser(base: str, status) -> dict:
         try:
             page = chromium.new_page(viewport={"width": 1280, "height": 900})
             page.goto(base + "/", wait_until="domcontentloaded")
-            page.wait_for_selector("#projectCompletionPanel:not([hidden])", timeout=10000)
             badge = page.locator("#projectCompleteBadge")
             panel = page.locator("#projectCompletionPanel")
+            entry = page.get_by_role("button", name="Project completion")  # under the lanes (SYRD-978)
+            entry.wait_for(timeout=10000)
+            out["closed at first"] = panel.is_visible()
+            press(entry)
             out["complete shown"] = (badge.is_visible(), badge.inner_text(),
                                      panel.locator("[data-project-reopen]").is_enabled(),
                                      panel.locator("[data-project-complete]").is_enabled())
@@ -539,6 +542,7 @@ def main() -> int:
     check(s["available"] is True and s["completed"] is True and len(s["changes"]) == 5 and "PGU-" not in json.dumps(s),
           f"GET /api/project-completion: the flag, its changes, no ticket ids: {s}")
     pg = got["page"]
+    check(pg["closed at first"] is False, "the control is closed until its small entry is pressed")
     check(pg["complete shown"] == (True, "Project complete", True, False),
           f"the header says the project is complete, and the User may reopen it: {pg['complete shown']}")
     check("Say why first" in pg["no reason"], f"the page asks for a reason first: {pg['no reason']}")

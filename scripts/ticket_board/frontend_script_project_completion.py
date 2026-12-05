@@ -4,6 +4,10 @@
 in work, and since when nothing has been. The header shows "Project complete" while it is. The panel is the User's: a
 reason, then "Mark project complete" or "Reopen project", sent as the User (`set_project_completed`). The database marks
 a project complete only for the User; the Director may reopen one, never mark it.
+
+The panel is out of the way (SYRD-978): a small "Project completion..." button in a footer under the lanes opens it as a
+native popover, so Escape or a click elsewhere closes it and the keyboard returns to the button. A board that does not
+have the flag shows no footer.
 """
 
 from __future__ import annotations
@@ -18,21 +22,47 @@ STYLE_PROJECT_COMPLETION = """    .project-complete-badge {
       background: #1f7a3d;
       color: #fff;
     }
-    .project-completion-panel {
+    .board-footer {
+      display: flex;
+      justify-content: flex-end;
+      padding: 2px 18px;
+    }
+    .board-footer[hidden] { display: none; }
+    .project-completion-open {
+      width: auto;
+      padding: 4px 6px;
+      border-color: transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .project-completion-open:hover, .project-completion-open:focus-visible { color: var(--text); }
+    /* Only while open: a display of its own would show a closed popover. */
+    .project-completion-panel:popover-open {
+      position: fixed;
+      inset: auto 18px 40px auto;
+      width: min(380px, calc(100vw - 36px));
+      margin: 0;
+      padding: 12px;
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      align-items: center;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--panel);
+      color: var(--text);
       font-size: 12px;
-      margin-bottom: 10px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
     }
-    .project-completion-panel input {
-      flex: 1 1 220px;
-      min-width: 0;
-    }
+    .project-completion-panel strong, .project-completion-panel input { flex: 1 0 100%; }
     .project-completion-status {
       flex-basis: 100%;
       opacity: 0.85;
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 900px) {
+      .project-completion-open { min-height: 40px; }
+      .project-completion-panel:popover-open { bottom: 52px; }
     }
 """
 
@@ -49,6 +79,7 @@ SCRIPT_PROJECT_COMPLETION = """    function projectCompletionLine(state) {
     async function refreshProjectCompletion() {
       const badge = document.getElementById('projectCompleteBadge');
       const panel = document.getElementById('projectCompletionPanel');
+      const footer = document.getElementById('boardFooter');
       if (!badge || !panel) return;
       let state;
       try {
@@ -60,10 +91,10 @@ SCRIPT_PROJECT_COMPLETION = """    function projectCompletionLine(state) {
       }
       if (!state.available) {
         badge.hidden = true;
-        panel.hidden = true;
+        footer.hidden = true;
         return;
       }
-      panel.hidden = false;
+      footer.hidden = false;
       badge.hidden = !state.completed;
       badge.title = state.completed ? `Marked complete by ${state.changed_by} at ${state.changed_at}: ${state.reason}` : '';
       panel.dataset.completed = state.completed ? 'true' : 'false';
@@ -110,11 +141,14 @@ SCRIPT_PROJECT_COMPLETION = """    function projectCompletionLine(state) {
 
 MARKUP_PROJECT_BADGE = '<span id="projectCompleteBadge" class="project-complete-badge" hidden>Project complete</span>'
 
-MARKUP_PROJECT_COMPLETION = """        <div id="projectCompletionPanel" class="project-completion-panel" aria-label="Project completion" hidden>
-          <strong>Project</strong>
+MARKUP_PROJECT_COMPLETION = """      <footer id="boardFooter" class="board-footer" hidden>
+        <button type="button" class="project-completion-open" popovertarget="projectCompletionPanel" aria-haspopup="dialog">Project completion&hellip;</button>
+        <div id="projectCompletionPanel" class="project-completion-panel" popover role="dialog" aria-label="Project completion">
+          <strong>Project completion</strong>
           <input data-project-reason type="text" maxlength="500" placeholder="Why (recorded)" aria-label="Reason">
           <button type="button" class="small" data-project-complete title="Only you can mark the project complete; the Director can reopen it">Mark project complete</button>
           <button type="button" class="small" data-project-reopen disabled title="Clear the flag: if no work is set up, the Director is told again">Reopen project</button>
           <span class="project-completion-status" role="status"></span>
         </div>
+      </footer>
 """

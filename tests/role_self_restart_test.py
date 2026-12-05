@@ -751,6 +751,24 @@ def main() -> int:
     check(rc == 0 and got == ["t713", "release t713"] and said == b"armed t713\n",
           f"the entry point reads the handoff, says armed once, then reads the release: {rc} {got} {said!r}")
 
+    # SYRD-985: stderr's own end is kept, however much the start printed on stdout; stdout's end has what room is left.
+    def said(stderr: object, stdout: object) -> str:
+        return rsr._start_said(types.SimpleNamespace(stderr=stderr, stdout=stdout))
+
+    limit = rsr.START_SAID_LIMIT
+    progress = b"launcher: progress line\n" * 60
+    kept = said(b"tmux: server exited unexpectedly\x1b[0m\n", progress)
+    head = "tmux: server exited unexpectedly [0m | "
+    check(kept == head + " ".join(progress.decode().split())[-(limit - len(head)):] and len(kept) == limit
+          and kept.isprintable(),
+          f"a start that printed pages on stdout keeps its stderr, then stdout's end in the room left: {kept!r}")
+    long_err = said("E" * (limit + 50) + "the reason", "launcher: progress line")
+    check(long_err == ("E" * (limit + 50) + "the reason")[-limit:],
+          f"stderr longer than the limit keeps its own end, and stdout has no room: {long_err[-40:]!r} {len(long_err)}")
+    check(said(b"", progress) == " ".join(progress.decode().split())[-limit:]
+          and said("only stderr", b"") == "only stderr" and said(None, None) == "",
+          "either stream alone keeps its end; nothing said is nothing kept")
+
     print(f"role_self_restart_test: {CHECKS} checks ok")
     return 0
 

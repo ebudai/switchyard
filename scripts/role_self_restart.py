@@ -376,12 +376,17 @@ def _board_assignment(config: ProjectConfig, role: str, *, opener: Callable[...,
 
 
 def _start_said(started: Any) -> str:
-    """The end of what a failed start said, stderr first: printable, one line, at most START_SAID_LIMIT."""
+    """The end of what a failed start said, stderr first: printable, one line, at most START_SAID_LIMIT.
+
+    Stderr's own end is always kept, and stdout's end has the room left after it: a start that printed pages of
+    progress kept only that once, and lost the error that said why (SYRD-985)."""
     def text(value: Any) -> str:
-        return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value or "")
-    said = " | ".join(part for part in (text(started.stderr).strip(), text(started.stdout).strip()) if part)
-    said = "".join(ch if ch.isprintable() else " " for ch in said)
-    return " ".join(said.split())[-START_SAID_LIMIT:]
+        raw = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value or "")
+        return " ".join("".join(ch if ch.isprintable() else " " for ch in raw).split())
+    err = text(started.stderr)[-START_SAID_LIMIT:]
+    room = START_SAID_LIMIT - len(err) - (len(" | ") if err else 0)
+    out = text(started.stdout)[-room:] if room > 0 else ""
+    return " | ".join(part for part in (err, out) if part)
 
 
 def run_successor(

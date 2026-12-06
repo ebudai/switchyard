@@ -14,6 +14,9 @@ Both writers of a pane's record -- the hook script panes run, and the store
 the listener and its tests write through -- follow the one rule; this holds
 them to it, the real script run as a pane runs it among them, and holds the
 reader to honour the field only on the prompt that carried it.
+
+SYRD-988 carries the turn's `background_work` on that prompt too; the two
+writers are held together on it after every write as well (SYRD-992).
 """
 
 from __future__ import annotations
@@ -62,6 +65,36 @@ SEQUENCES = {
 }
 
 
+#: SYRD-992: name -> (writes as (state, source, the work a Stop says still runs or None), the work each write's record
+#: carries after it, or None for none). Both writers alike, from a Stop with work.
+WORK = {
+    "A": {"pane_pid": 4100, "pane_start_time": 5000, "session_id": "s-a",
+          "tasks": [{"id": "sweep", "type": "local_bash", "status": "running"}]},
+    "B": {"pane_pid": 4100, "pane_start_time": 5000, "session_id": "s-a",
+          "tasks": [{"id": "mutants", "type": "local_bash", "status": "running"}]},
+}
+WORK_SEQUENCES = {
+    "a Stop with work, then its idle prompt, twice": (
+        [("busy", START, None), ("idle", STOP, "A"), ("idle", PROMPT, None), ("idle", PROMPT, None)],
+        [None, "A", "A", "A"]),
+    "a Stop with work, its prompt, a Stop with nothing, its prompt": (
+        [("idle", STOP, "A"), ("idle", PROMPT, None), ("idle", STOP, None), ("idle", PROMPT, None)],
+        ["A", "A", None, None]),
+    "a Stop with nothing right after a Stop with work": (
+        [("idle", STOP, "A"), ("idle", STOP, None), ("idle", PROMPT, None)], ["A", None, None]),
+    "a new turn ends the work's carry": (
+        [("idle", STOP, "A"), ("idle", PROMPT, None), ("busy", START, None), ("idle", PROMPT, None)],
+        ["A", "A", None, None]),
+    "the next Stop's work is its own": (
+        [("idle", STOP, "A"), ("idle", PROMPT, None), ("busy", START, None), ("idle", STOP, "B"),
+         ("idle", PROMPT, None)], ["A", "A", None, "B", "B"]),
+    "a quota's StopFailure with work, then the prompt": (
+        [("busy", START, None), ("idle", FAILURE, "A"), ("idle", PROMPT, None)], [None, "A", "A"]),
+    "a prompt with no turn end before it carries none": (
+        [("busy", START, None), ("idle", PROMPT, None), ("idle", PROMPT, None)], [None, None, None]),
+}
+
+
 def load_hook():
     loader = importlib.machinery.SourceFileLoader("ticket_board_pane_idle_hook_987", str(HOOK))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -105,6 +138,36 @@ def main() -> int:
             check(by_hook == expected and by_store == expected,
                   f"{name}: the hook and the store carry the turn's end alike: hook {by_hook}, store {by_store}, "
                   f"expected {expected}")
+
+        # SYRD-992: and the work the turn said was still running, after every write, alike.
+        for n, (name, (writes, expected)) in enumerate(WORK_SEQUENCES.items()):
+            hook_dir, store_dir = tmp / f"work-hook{n}", tmp / f"work-store{n}"
+            clock = [1_800_000_000.0]
+            store = PaneHookStateStore(store_dir)
+
+            def carried(directory: Path) -> object:
+                record = json.loads(next(directory.glob("*.json")).read_text(encoding="utf-8"))
+                if "background_work" not in record:
+                    return None
+                return next((label for label, work in WORK.items() if record["background_work"] == work),
+                            f"unknown {record['background_work']}")
+
+            by_hook, by_store = [], []
+            for state, source, work in writes:
+                time.sleep(0.002)
+                hook._write_state(hook_dir, TARGET, state, source=source,
+                                  background_work=WORK[work] if work else None)
+                by_hook.append(carried(hook_dir))
+                clock[0] += 61.0
+                store.write(TARGET, state, source=source, now=clock[0])
+                if work:  # the store takes no work of its own: the Stop's record as the hook script writes it
+                    path = next(store_dir.glob("*.json"))
+                    record = json.loads(path.read_text(encoding="utf-8"))
+                    path.write_text(json.dumps({**record, "background_work": WORK[work]}), encoding="utf-8")
+                by_store.append(carried(store_dir))
+            check(by_hook == expected and by_store == expected,
+                  f"{name}: the hook and the store carry the turn's work alike after every write: hook {by_hook}, "
+                  f"store {by_store}, expected {expected}")
 
         # A turn end later than the prompt's own write -- a clock stepped back between them -- is not kept: the line
         # never moves past the time the record says it was written.

@@ -232,13 +232,22 @@ def _run(argv: list[str], what: str, **kwargs: Any) -> str:
     return done.stdout
 
 
-def _dies_with_parent(sig: int) -> Callable[[], None]:
+def _dies_with_parent(sig: int, parent: int | None = None) -> Callable[[], None]:
     """A child's last step before exec: `sig` when the smoke dies (PR_SET_PDEATHSIG), so nothing outlives a smoke
-    that is killed before it can clean up."""
+    that is killed before it can clean up.
+
+    `parent` is the process that forks -- by default the caller, which builds this before the fork. A smoke killed
+    between the fork and the child's prctl has already left the child to another parent, and the death signal it
+    arms then never comes: so once armed the child looks again, and if its parent is gone it ends there, as `sig`
+    would have ended it, instead of running on (SYRD-991)."""
+    parent = os.getpid() if parent is None else parent
+
     def arm() -> None:
         import ctypes
 
         ctypes.CDLL(None, use_errno=True).prctl(1, sig)  # PR_SET_PDEATHSIG
+        if os.getppid() != parent:
+            os._exit(128 + sig)
     return arm
 
 
@@ -735,10 +744,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     # Root's `run_as` may give up on it (its timeout kills `runuser`): the smoke then gets SIGTERM, and a SIGTERM
     # unwinds it like an exception, so its cluster, board and listener are stopped and its directory removed.
-    parent = os.getppid()
-    _dies_with_parent(signal.SIGTERM)()
-    if os.getppid() != parent:
-        return 1
+    _dies_with_parent(signal.SIGTERM, os.getppid())()  # its parent already gone: it ends here
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     document = json.loads(Path(args.workflow).read_text(encoding="utf-8")) if args.workflow else None
     live = json.loads(Path(args.stages).read_text(encoding="utf-8")) if args.stages else None

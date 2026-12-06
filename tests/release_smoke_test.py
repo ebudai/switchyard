@@ -239,6 +239,81 @@ def test_killed(head: Path) -> None:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def test_killed_between_fork_and_exec(tmp: Path) -> None:
+    """SYRD-991: a smoke killed after it forks a child but before that child arms its death signal left the child
+    to another parent, and the signal it then armed never came: the stranger board ran on under PID 1. The child
+    looks again once armed, and ends.
+
+    A stand-in smoke starts a child through the smoke's own `start`, whose last step before exec waits until the
+    stand-in is killed and only then arms -- the kill always lands in that window."""
+    import os
+    import signal
+    import time
+
+    scratch = tmp / "syrd991-late"
+    scratch.mkdir()
+    stand_in = f"""
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from scripts import release_smoke as smoke
+scratch = Path({str(scratch)!r})
+real = smoke._dies_with_parent
+def late(sig):
+    arm, me = real(sig), os.getpid()  # built here, before the fork, as `start` builds it
+    def armed_late():
+        (scratch / "forked").write_text(str(os.getpid()))
+        while os.getppid() == me:
+            time.sleep(0.01)
+        (scratch / "orphaned").write_text(str(os.getppid()))
+        arm()
+    return armed_late
+smoke._dies_with_parent = late
+smoke.start([sys.executable, "-c", "import time; time.sleep(300)", str(scratch / "sleeper")], env=dict(os.environ),
+            cwd=scratch, log=scratch / "sleeper.log")
+"""
+    smoke = subprocess.Popen([sys.executable, "-I", "-B", "-c", stand_in], stdin=subprocess.DEVNULL)
+    def running(pid: int) -> str:
+        """The child's command line while it runs -- the stand-in's before its exec, the sleeper's after -- and ""
+        once it is gone or a zombie: decided by the child itself, never by a name only its exec would show (Audit)."""
+        try:
+            stat = (Path("/proc") / str(pid) / "stat").read_text()
+            line = (Path("/proc") / str(pid) / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            return ""
+        return line if stat.rsplit(")", 1)[-1].split()[0] != "Z" and str(scratch) in line else ""
+
+    child = 0
+    try:
+        deadline = time.monotonic() + 60
+        while not child and smoke.poll() is None and time.monotonic() < deadline:
+            written = (scratch / "forked").read_text() if (scratch / "forked").exists() else ""
+            child = int(written) if written.isdigit() else 0
+            time.sleep(0.05)
+        check(child, f"the stand-in forked its child: {smoke.poll()}")
+        smoke.kill()
+        smoke.wait(timeout=60)
+        deadline = time.monotonic() + 20
+        while (not (scratch / "orphaned").exists() or running(child)) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        check((scratch / "orphaned").exists(), "the kill landed before the child armed: it was already orphaned")
+        left = running(child)
+        check(not left, f"killed between the fork and the exec, the smoke leaves nothing running: {child}: {left}")
+    finally:
+        if smoke.poll() is None:
+            smoke.kill()
+        if child and running(child):
+            try:
+                os.kill(child, signal.SIGKILL)
+            except OSError:
+                pass
+        for entry in scratch_processes(str(scratch / "sleeper")):
+            try:
+                os.kill(int(entry.split(":", 1)[0]), signal.SIGKILL)
+            except OSError:
+                pass
+
+
 class Runuser:
     """`runuser`, as the stand-in for root's: the postgres read answers the declared workflow; the owner's run is
     the same argv, run as this account."""
@@ -489,6 +564,7 @@ def main() -> int:
         test_root_entries(tmp, head)
         test_live_stages(tmp, head)
         test_killed(head)
+        test_killed_between_fork_and_exec(tmp)
         test_preview_hook()
         test_watch(tmp)
     print(f"release_smoke_test: {CHECKS} checks ok")

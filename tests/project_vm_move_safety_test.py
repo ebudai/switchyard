@@ -13,6 +13,8 @@ desktop access could not start in its VM, which the move learned only after it h
 - **After the stop:** any refusal past `stop(host)` stops and re-archives the VM copy only if it was made ready, takes
   the origin's redirection back only if it was served, and starts the host copy again, or names the command that does.
   to-host starts the VM copy again on a refusal before the host copy is touched.
+- **Any failure after the stop (SYRD-996):** a CalledProcessError (carry_board's tar), a ValueError or the operator's
+  Ctrl-C is undone the same way, the command said before the undoing starts, and then raised as it was.
 """
 
 from __future__ import annotations
@@ -214,17 +216,21 @@ def test_what_counts_as_still_running_after_the_stop() -> None:
 # --- the order of a move, with stand-in steps --------------------------------------------------------------------
 
 
-def flow(direction: str, there: str = "archived", *, fail: dict | None = None, problems=(), refusals=()):
-    """The steps a move takes, with `fail` naming the steps that raise (`name` or `name:side`)."""
+def flow(direction: str, there: str = "archived", *, fail: dict | None = None, problems=(), refusals=(),
+         outcome: dict | None = None, saying=None):
+    """The steps a move takes, with `fail` naming the steps that raise (`name`, `name:side`, or either with `@n` for
+    its n-th call). `outcome`, when given, gets what was raised and every step and line said, in order."""
     steps: list[str] = []
     fail = fail or {}
+    calls: dict[str, int] = {}
 
     def step(name, result=None):
         def run(*args, **kwargs):
             side = next((a.name for a in args if isinstance(a, SimpleNamespace)), "")
             label = f"{name}:{side}" if side else name
             steps.append(label)
-            for key in (label, name):
+            calls[label] = calls.get(label, 0) + 1
+            for key in (label, name, f"{label}@{calls[label]}", f"{name}@{calls[label]}"):
                 if key in fail:
                     raise fail[key]
             return result
@@ -239,7 +245,17 @@ def flow(direction: str, there: str = "archived", *, fail: dict | None = None, p
                  carry_provision_record=step("record"), provision_in_vm=step("provision"),
                  port_freed=step("port"), copy_origin=step("origin"), serve_origin=step("serve"),
                  unserve_origin=step("unserve"), quiesce=step("quiet"), ready=step("ready", (True, list(refusals)))):
-        why = refusal(lambda: (migrate.to_vm if direction == "to-vm" else migrate.to_host)("mig", steps.append))
+        raised = None
+        try:
+            (migrate.to_vm if direction == "to-vm" else migrate.to_host)("mig", (saying or (lambda say: say))(
+                steps.append))
+        except BaseException as exc:  # a Ctrl-C too: what the move lets through is what is checked
+            raised = exc
+    if outcome is not None:
+        outcome.update(raised=raised, steps=list(steps))
+    elif raised is not None and not isinstance(raised, migrate.MigrationRefusal):
+        raise raised
+    why = str(raised) if isinstance(raised, migrate.MigrationRefusal) else ""
     return [s for s in steps if not s.startswith("mig: ")], why
 
 
@@ -526,6 +542,133 @@ def test_to_host_starts_the_vm_copy_again_on_a_refusal_before_the_host_is_touche
     steps, why = flow("to-host", "live", fail={"start:host": migrate.MigrationRefusal("mig did not start on the host")})
     check(why.endswith("the VM copy is left stopped, not archived") and "archive:VM" not in steps,
           f"once the host copy is unlocked, as before: said, the VM copy left as it is: {why}")
+
+
+HOST_START = f"start it there: SHELL=/bin/bash pkexec {LAUNCH} start mig"
+VM_START = f"start it there: switchyard-project-vm ssh mig -- sudo {LAUNCH} start mig"
+
+
+def failures():
+    return (subprocess.CalledProcessError(2, ["tar", "-C", "/var/tmp/x", "-cf", "-", "."]), ValueError("not a number"),
+            KeyboardInterrupt())
+
+
+def test_syrd996_any_failure_after_the_host_stops_starts_it_again_and_is_raised_as_it_was() -> None:
+    for at in ("quiet", "copy@2", "board"):
+        for exc in failures():
+            got: dict = {}
+            steps, _why = flow("to-vm", fail={at: exc}, outcome=got)
+            raw = got["steps"]
+            told = next((i for i, s in enumerate(raw) if HOST_START in s and "putting the host copy back" in s), None)
+            after = steps[steps.index("stop:host"):]
+            check(got["raised"] is exc, f"{at} {exc!r}: raised as it was, a Ctrl-C still a Ctrl-C: {got['raised']!r}")
+            check(after[-1] == "start:host" and told is not None and told < raw.index("start:host")
+                  and raw[-1] == "mig: undone: mig runs on the host again"
+                  and not any(s.startswith(("unarchive", "serve", "unserve", "archive", "stop:VM")) for s in after),
+                  f"{at} {exc!r}: the command said first, then the host copy started again; nothing served, so no "
+                  f"redirection taken back: {raw}")
+    for exc in failures():
+        got = {}
+        steps, _why = flow("to-vm", fail={"start:VM": exc}, outcome=got)
+        check(got["raised"] is exc and steps[steps.index("start:VM"):] == ["start:VM", "stop:VM", "archive:VM",
+                                                                          "unserve:host", "start:host"],
+              f"{exc!r} once served: re-archived, the redirection taken back, the host started, then raised: {steps}")
+    got = {}
+    second = KeyboardInterrupt()
+    flow("to-vm", fail={"quiet": KeyboardInterrupt(), "start:host": second}, outcome=got)
+    raw = got["steps"]
+    check(got["raised"] is second and any(HOST_START in s for s in raw[:raw.index("start:host")])
+          and not any("undone" in s for s in raw),
+          f"a second Ctrl-C during the undoing ends it, the command already said: {raw}")
+    got = {}
+    flow("to-vm", fail={"quiet": ValueError("x"), "start:host": subprocess.CalledProcessError(1, ["switchyard"])},
+         outcome=got)
+    check(isinstance(got["raised"], ValueError) and HOST_START in got["steps"][-1]
+          and "CalledProcessError" in got["steps"][-1],
+          f"any error starting the host copy again: said, with the command, and the first failure raised: {got}")
+    got = {}
+    flow("to-vm", fail={"start:VM": ValueError("x"), "unserve": subprocess.CalledProcessError(1, ["git"])},
+         outcome=got)
+    got2: dict = {}
+    flow("to-vm", fail={"start:VM": ValueError("x"), "archive:VM": subprocess.CalledProcessError(1, ["usermod"])},
+         outcome=got2)
+    check("the VM copy is not archived again (CalledProcessError" in got2["steps"][-1]
+          and got2["steps"][-3:-1] == ["unserve:host", "start:host"],
+          f"any error re-archiving is said, and the rest still done: {got2['steps']}")
+    check("the host's git may still be sent to the VM for /data/git/mig.git" in got["steps"][-1]
+          and got["steps"][-2] == "start:host", f"a redirection not taken back is said; the host still started: {got}")
+
+
+def test_syrd996_to_host_starts_the_vm_copy_again_on_any_failure() -> None:
+    for at in ("quiet", "copy@2", "board"):
+        for exc in failures():
+            got: dict = {}
+            steps, _why = flow("to-host", "live", fail={at: exc}, outcome=got)
+            raw = got["steps"]
+            told = next((i for i, s in enumerate(raw) if VM_START in s and "starting the VM copy again" in s), None)
+            check(got["raised"] is exc and steps[-1] == "start:VM" and told is not None
+                  and told < raw.index("start:VM") and raw[-1] == "mig: undone: mig runs in its VM again"
+                  and not any(s.startswith(("unserve", "unarchive", "archive", "start:host")) for s in steps),
+                  f"to-host {at} {exc!r}: the command said first, the VM copy started again, then raised: {raw}")
+    got = {}
+    second = KeyboardInterrupt()
+    flow("to-host", "live", fail={"board": KeyboardInterrupt(), "start:VM": second}, outcome=got)
+    check(got["raised"] is second and any(VM_START in s for s in got["steps"]),
+          f"to-host: a second Ctrl-C ends it, the command already said: {got['steps']}")
+    got = {}
+    flow("to-host", "live", fail={"quiet": ValueError("x"), "start:VM": subprocess.CalledProcessError(1, ["ssh"])},
+         outcome=got)
+    check(isinstance(got["raised"], ValueError) and VM_START in got["steps"][-1]
+          and "stopped in its VM (CalledProcessError" in got["steps"][-1],
+          f"to-host: any error starting the VM copy again is said, with the command; the first failure raised: {got}")
+
+
+def dead_pipe(breaks_at: str):
+    """A `say` writing to a pipe that dies at the first line holding `breaks_at` (`to-vm sapi | tee log`, tee gone with
+    the same Ctrl-C): that line and every one after raise BrokenPipeError (Audit's probe, SYRD-996)."""
+    broken = []
+
+    def wrap(say):
+        def out(line):
+            if breaks_at in line:
+                broken.append(line)
+            if broken:
+                raise BrokenPipeError(32, "Broken pipe")
+            say(line)
+        return out
+    return wrap
+
+
+def test_syrd996_a_pipe_dead_with_the_failure_never_stops_the_undoing() -> None:
+    for direction, there, restart, command in (("to-vm", "archived", "start:host", HOST_START),
+                                               ("to-host", "live", "start:VM", VM_START)):
+        for exc in (KeyboardInterrupt(), subprocess.CalledProcessError(2, ["tar"])):
+            got: dict = {}
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                steps, _why = flow(direction, there, fail={"quiet": exc}, outcome=got,
+                                   saying=dead_pipe("did not finish"))
+            check(got["raised"] is exc and steps[-1] == restart and command in err.getvalue()
+                  and "undone" in err.getvalue(),
+                  f"{direction} {exc!r}, its pipe dead: started again, the command on standard error, the failure "
+                  f"raised as it was: {got['raised']!r} {steps} {err.getvalue()!r}")
+        # The pipe dies on a line said inside the move itself, nothing else failing: a refusal like any OSError.
+        got = {}
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            steps, why = flow(direction, there, outcome=got, saying=dead_pipe("the final copy"))
+        check(isinstance(got["raised"], migrate.MigrationRefusal) and "Broken pipe" in why and "undone" in why
+              and steps[-1] == restart and command in err.getvalue(),
+              f"{direction}, its pipe dead mid-move: started again, the command on standard error: {why} {steps}")
+    got = {}
+    class Dead(io.StringIO):  # standard error gone too
+        def write(self, _text):
+            raise BrokenPipeError(32, "Broken pipe")
+
+    with contextlib.redirect_stderr(Dead()):
+        steps, _why = flow("to-vm", fail={"quiet": ValueError("x")}, outcome=got, saying=dead_pipe("did not finish"))
+    check(isinstance(got["raised"], ValueError) and steps[-1] == "start:host",
+          f"with no standard error either, still started again and raised as it was: {got['raised']!r} {steps}")
 
 
 def main() -> int:

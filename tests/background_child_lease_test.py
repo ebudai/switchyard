@@ -58,8 +58,9 @@ PANE_ENV_PREFIXES = ("TICKET_BOARD_", "PGU_TICKET_BOARD_", "DIRECTORCTL")
 ALERT_ENV = "TICKET_BOARD_BACKGROUND_HOLD_ALERT_SECONDS"
 RULE = "─" * 100
 CHECKS = 0
-#: How long each wait loop sleeps between searches: long enough that a whole
-#: listener pass fits inside one sleep (see `settle`).
+#: How long each wait loop sleeps between searches. A pass outlasts it -- 3.2-5.1 s
+#: measured at ordinary load, 5.5 s with every core busy -- so `settle` holds the
+#: sleep a pass is timed to until the pass ends (SYRD-993).
 WAIT_SECONDS = 4
 
 #: A process whose name is what the board's session lookup needs a pane's parent
@@ -277,30 +278,66 @@ def scenario(root: Path, full: bool) -> dict:
                     found.add(int(entry.name))
             return found
 
-        def settle(waiter: int) -> None:
-            """Start a pass just after the waiter starts its next `sleep`, so the whole pass sees that one.
+        def stopped_sleep(waiter: int, pid: int) -> str:
+            """The waiter's sleep `pid`: "T" once stopped, its other run state while not yet, "" once it is gone."""
+            try:
+                stat = (Path("/proc") / str(pid) / "stat").read_text()
+            except OSError:
+                return ""
+            fields = stat[stat.rfind(")") + 2:].split()
+            return fields[0] if "(sleep)" in stat and int(fields[1]) == waiter and fields[0] not in ("Z", "X") else ""
+
+        def settle(waiter: int) -> list[int]:
+            """Hold the waiter's next `sleep`, stopped, for the pass about to start: the pids to let go after it.
 
             Between two iterations the loop's shell is briefly alone, and a probe
             landing there sees nothing but an old shell, and calls it stale
-            (measured: 0.81% of samples of a 1 s loop). Timing each pass to the
-            loop keeps both trees' verdicts what they are the rest of the time. The sleep is one born after this call, so after every
-            turn end the test has written.
+            (measured: 0.81% of samples of a 1 s loop). Timing a pass to the start
+            of a sleep was not enough: a pass outlasts the sleep at any load, so
+            the next iteration fell inside it, and where a probe landed decided
+            the verdict -- which load moves (SYRD-993). A stopped sleep keeps its
+            shell waiting on it, so no iteration falls inside the pass however
+            long it runs; the gate reads a process's parent, group, CPU and start
+            time, never whether it is stopped, so the pass sees what it would
+            have. The sleep is one born after this call, so after every turn end
+            the test has written.
             """
             before = sleeps_of(waiter)
             deadline = time.time() + 3 * WAIT_SECONDS
             while time.time() < deadline:
-                if sleeps_of(waiter) - before:
-                    time.sleep(0.05)
-                    return
+                new = sleeps_of(waiter) - before
+                for pid in new:
+                    try:
+                        os.kill(pid, signal.SIGSTOP)
+                    except OSError:
+                        pass
+                settled = time.time() + 2
+                while any(stopped_sleep(waiter, pid) not in ("T", "") for pid in new) and time.time() < settled:
+                    time.sleep(0.01)
+                held = sorted(pid for pid in new if stopped_sleep(waiter, pid) == "T")
+                if held:
+                    return held
+                for pid in new:  # not held in time: let it go, never left stopped, and hold the next one
+                    try:
+                        os.kill(pid, signal.SIGCONT)
+                    except OSError:
+                        pass
+                before |= new
                 time.sleep(0.02)
             raise AssertionError(f"waiter {waiter} started no new sleep")
 
         def one_pass(waiter: int | None = None) -> None:
-            if waiter is not None and alive(waiter):
-                settle(waiter)
-            sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() "
-                "WHERE dead_lettered_at IS NULL;")  # the requeue delays, elapsed
-            listener.listen_once(max_notifications=10)
+            held = settle(waiter) if waiter is not None and alive(waiter) else []
+            try:
+                sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() "
+                    "WHERE dead_lettered_at IS NULL;")  # the requeue delays, elapsed
+                listener.listen_once(max_notifications=10)
+            finally:
+                for pid in held:
+                    try:
+                        os.kill(pid, signal.SIGCONT)
+                    except OSError:
+                        pass
 
         def turn_ends(role: str) -> None:
             """The runtime's own trusted turn end, with time either side for the kernel's start times to tell."""
@@ -569,6 +606,13 @@ def scenario(root: Path, full: bool) -> dict:
             #     open lease, is a lapsed lease, and the handoff goes out at once. It is quiet first -- stopped, every
             #     process older than the turn's end -- so that whether it holds is ownership's alone: a run still cycling
             #     is released by its holders' own lapse before ownership is asked.
+            def only_handoff(ticket: str) -> None:
+                """Audit's queue holds the step's one handoff and nothing else: what a single handoff going out at once
+                says. A reminder about another ticket would go out first in the same pass and start a turn of its own,
+                and the handoff would wait behind it, `hook_busy` (SYRD-993, under load)."""
+                sql("DELETE FROM ticket_board.ticket_notification_queue WHERE target_role = 'audit' "
+                    f"AND NOT (ticket_id = '{ticket}' AND kind = 'transition');")
+
             def lease_told() -> list:
                 return [m for t, m in sends if t == targets["director"]
                         and "It no longer holds audit's later work" in m] + json.loads(sql(
@@ -583,10 +627,14 @@ def scenario(root: Path, full: bool) -> dict:
                                      "alive": alive(quiet, quiet_start)}
             finish("PGU-600", state="in_progress", assignee="app")
             sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-600';")
+            only_handoff("PGU-601")
             one_pass()
             seen["owned_released"] = {"held": audit_held("PGU-601"), "sent": audit_sent("PGU-601"),
                                       "escalations": escalations("PGU-601"), "told": director_heard()[told_before:],
                                       "alive": alive(quiet, quiet_start), "lease_told": lease_told()}
+            # Its handoff out, the Director closes PGU-601: a ticket a turn was handed and left in Audit's hands is one
+            # the board reminds Audit of when that turn ends, and that reminder is no later step's case (SYRD-993).
+            finish("PGU-601")
             # 12b. PGU-600 comes back to Audit, and the run holds again: PGU-603 waits. Then PGU-600 reaches a terminal
             #      stage still assigned to Audit: only the stage says it is no longer Audit's work (SYRD-989). The
             #      handoff goes out at once.
@@ -605,10 +653,12 @@ def scenario(root: Path, full: bool) -> dict:
             seen["terminal_assignee"] = json.loads(sql(
                 "SELECT json_build_array(state, assignee)::text FROM ticket_board.tickets WHERE id = 'PGU-600';"))
             sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-600';")
+            only_handoff("PGU-603")
             one_pass()
             seen["terminal_released"] = {"held": audit_held("PGU-603"), "sent": audit_sent("PGU-603"),
                                          "escalations": escalations("PGU-603"), "told": director_heard()[told_before:],
                                          "alive": alive(quiet, quiet_start), "lease_told": lease_told()}
+            finish("PGU-603")  # its handoff out, as PGU-601's
             # 13. What no open lease of a ticket the role owns covers stays as SYRD-101 left it: the run, stopped and
             #     quiet under its lease for the finished PGU-600, and a quiet job in that worktree with no lease at all,
             #     are a finished turn's stale work, delivered past at once, nothing escalated and nobody told.
@@ -620,6 +670,7 @@ def scenario(root: Path, full: bool) -> dict:
             fixture.seed_postgres_ticket(admin, "PGU-602", title="PGU-602", state="analysis", assignee="director",
                                          commit_exempt=True)
             finish("PGU-602", state="audit", assignee="audit")
+            only_handoff("PGU-602")
             one_pass()
             seen["unowned_quiet"] = {"held": audit_held("PGU-602"), "sent": audit_sent("PGU-602"),
                                      "defers": defer_reasons("PGU-602"), "escalations": escalations("PGU-602"),

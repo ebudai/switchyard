@@ -6,7 +6,8 @@
     SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-migrate to-host SLUG
     (any of them with --origin-port PORT when its VM forwards more than one port)
 
-It carries the tenant's accounts and groups (same uids, gids and home paths), its home, its repository (`/srv/<slug>`),
+It carries the tenant's accounts and groups (same uids, gids and home paths), its home, its repository (`/srv/<slug>`,
+or inside its owner's home, which carries it: SYRD-990),
 its board, and its repository's origin when that is a bare repository on this host -- and nothing else: no other
 account's home, and no CLI or toolchain, which the tenant installs in its VM itself, as root there (decision 6).
 `check` lists the ones its roles use that the VM lacks.
@@ -145,8 +146,19 @@ class Tenant:
         return sorted({entry[2] for entry in self.accounts} | {gid for _name, gid in self.groups})
 
     @property
+    def repository_in_home(self) -> bool:
+        """Whether the repository is the owner's home or inside it, as sapi's is (SYRD-990)."""
+        return any(_inside(self.repository, home) for home in {self.home, os.path.realpath(self.home)})
+
+    @property
     def paths(self) -> list[str]:
-        return [self.home, self.repository]
+        """The roots carried, each once: a repository inside the home goes with the home, never as a second root
+        copied, hashed, ACL'd or archived again (SYRD-990)."""
+        return [self.home] if self.repository_in_home else [self.home, self.repository]
+
+
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
 
 
 def tenant(slug: str) -> Tenant:
@@ -185,13 +197,16 @@ def tenant(slug: str) -> Tenant:
     except KeyError:
         pass
     repository = str(Path(str(config.repository or f"/srv/{slug}")).resolve())
-    if not repository.startswith("/srv/"):
-        raise MigrationRefusal(f"{slug}'s repository {repository} is not under /srv: what this carries is /srv/<slug>")
     units = [str(data[key]) for key in ("board_unit", "canary_unit") if data.get(key)]
     clis = sorted({launcher._role_cli_name(role) for role in config.roles} - {""})
-    return Tenant(slug=slug, owner=owner, home=str(data.get("owner_home") or accounts[0][3]), repository=repository,
-                  database=str(data.get("database") or f"{slug}_ticket_board"), port=int(data["port"]), units=units,
-                  config_path=str(entry.config_path), accounts=accounts, groups=groups, clis=clis)
+    found = Tenant(slug=slug, owner=owner, home=str(data.get("owner_home") or accounts[0][3]), repository=repository,
+                   database=str(data.get("database") or f"{slug}_ticket_board"), port=int(data["port"]), units=units,
+                   config_path=str(entry.config_path), accounts=accounts, groups=groups, clis=clis)
+    # /srv/<slug>, where `switchyard new` puts it, or inside the owner's home, which is carried anyway (sapi's).
+    if not repository.startswith("/srv/") and not found.repository_in_home:
+        raise MigrationRefusal(f"{slug}'s repository {repository} is neither under /srv nor inside its owner's home "
+                               f"{found.home}: what this carries is /srv/<slug> or the home")
+    return found
 
 
 # --- its origin --------------------------------------------------------------------------------------------------
@@ -789,7 +804,7 @@ def preflight(slug: str, direction: str, say: Callable[[str], None], *, chosen_p
     guest.sh("command -v rsync >/dev/null || pacman -S --needed --noconfirm rsync >/dev/null", timeout=900)
     missing = missing_clis(guest, t) if there != "none" or direction == "to-host" else []
     say(f"{slug}: carries the accounts {', '.join(f'{a[0]} ({a[1]}:{a[2]})' for a in t.accounts)}, "
-        f"{t.home}, {t.repository}"
+        + (f"{t.home} (its repository {t.repository} with it)" if t.repository_in_home else f"{t.home}, {t.repository}")
         + (f", its origin {t.origin.path} (served to the host from the VM on {t.origin_port}, read-only)"
            if t.origin else "")
         + f" and the board {t.database}; nothing else (no other account's home, no CLI)")

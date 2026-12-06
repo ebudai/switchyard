@@ -467,6 +467,109 @@ def test_wrong_moves_are_refused_before_anything_is_touched() -> None:
     refused(lambda: attempt("to-host", here="archived", there="archived"), "to-host takes a tenant live in the VM")
 
 
+HOMED = migrate.Tenant(**{**vars(T), "repository": "/home/mig-agent/Projects/mig"})
+
+
+def test_syrd990_a_repository_inside_the_home_is_carried_with_it_once() -> None:
+    """sapi's repository is /home/sapi-agent/Projects/stellaris_api: the move refused it for not being under /srv.
+    Inside the carried home it goes with the home -- one root copied, hashed, ACL'd and archived -- and /srv/<slug>
+    is as before. Anything else is still refused, saying why."""
+    import grp
+    import pwd
+
+    def found(repository: str, home: str = "/home/mig-agent") -> migrate.Tenant:
+        plan = SimpleNamespace(data={"project": "mig", "owner_user": "mig-agent", "owner_home": home, "port": 25000,
+                                     "board_unit": "mig-ticket-board.service"})
+        config = SimpleNamespace(run_as_user="mig-agent", roles=[], repository=repository)
+        user = SimpleNamespace(pw_uid=1001, pw_gid=1001, pw_dir=home, pw_shell="/bin/bash")
+        with Patched(team_launcher, read_plan_no_follow=lambda *_a, **_k: (plan, ""),
+                     privileged_baseline_plan_path=lambda slug: Path("/nowhere"),
+                     _registry_project_entries=lambda: [SimpleNamespace(slug="mig", config_path=Path("/c.json"))],
+                     root_recorded_owner=lambda *_a: ("mig-agent", ""), load_project_config=lambda *_a: config), \
+                Patched(pwd, getpwnam=lambda name: user), \
+                Patched(grp, getgrgid=lambda gid: SimpleNamespace(gr_name="mig-agent", gr_gid=gid),
+                        getgrnam=lambda name: (_ for _ in ()).throw(KeyError(name))), \
+                Patched(migrate.subprocess, run=lambda *_a, **_k: SimpleNamespace(stdout="mig-agent\n")):
+            return migrate.tenant("mig")
+
+    homed = found("/home/mig-agent/Projects/mig")
+    check(homed.repository == "/home/mig-agent/Projects/mig" and homed.repository_in_home
+          and homed.paths == ["/home/mig-agent"], f"a repository inside the home: the home alone is carried: {homed}")
+    check(found("/home/mig-agent").paths == ["/home/mig-agent"], "the home itself as the repository: the home, once")
+    srv = found("/srv/mig")
+    check(srv.paths == ["/home/mig-agent", "/srv/mig"] and not srv.repository_in_home,
+          f"/srv/<slug> is carried as before, a root of its own: {srv.paths}")
+    for odd in ("/opt/mig", "/home/other-agent/mig", "/home/mig-agent-evil/mig", "/home"):
+        refused(lambda: found(odd), "is neither under /srv nor inside its owner's home /home/mig-agent")
+    with tempfile.TemporaryDirectory(prefix="syrd990.") as raw:
+        # A home reached through a link (/home -> /var/home, say): the repository resolves to the real path.
+        (Path(raw) / "real" / "Projects" / "mig").mkdir(parents=True)
+        (Path(raw) / "link").symlink_to(Path(raw) / "real")
+        try:
+            linked = found(f"{raw}/link/Projects/mig", home=f"{raw}/link")
+        except migrate.MigrationRefusal as why:
+            linked = why
+        check(not isinstance(linked, Exception) and linked.repository == f"{raw}/real/Projects/mig" and linked.paths == [f"{raw}/link"],
+              f"a home behind a link still carries the repository resolved inside it, once: {linked}")
+
+    # check: what it sizes, and what it says it carries.
+    said, sized = [], []
+
+    class Quiet(migrate.Side):
+        def __init__(self, name):
+            self.name, self.ssh = name, SSH
+
+        def run(self, script, *, input=None, timeout=None):
+            if "du -s" in script:
+                sized.append(script)
+            return SimpleNamespace(returncode=0, stdout=b"1\n", stderr=b"")
+
+    with Patched(migrate, tenant=lambda slug: migrate.Tenant(**vars(HOMED)), origin=lambda t: None,
+                 vm=lambda slug: (Path("/v/vms/mig"), {"slug": "mig", "ssh_port": 40022, "board_port": 25000}),
+                 guest_ssh=lambda d, i: SSH, Guest=lambda ssh: Quiet("VM"), Host=lambda: Quiet("host"),
+                 release=lambda side: "r1", local_state=lambda slug: "live", guest_state=lambda guest, slug: "none",
+                 missing_clis=lambda guest, t: []):
+        check(migrate.check("mig", said.append) == 0, f"check passes: {said}")
+    check(len(sized) == 1 and " /home/mig-agent " in f" {sized[0].split('|')[0]} " and "Projects" not in sized[0],
+          f"it sizes the home once, not the repository again: {sized}")
+    check(any("/home/mig-agent (its repository /home/mig-agent/Projects/mig with it)" in line for line in said),
+          f"and says the repository goes with the home: {said}")
+
+    # to-vm and to-host, through the real copy, checks, foreign paths and ACLs: each root once, never the repository.
+    real_copy = migrate.copy_files
+    for direction in ("to-vm", "to-host"):
+        rsynced, hashed, scripts = [], [], []
+
+        def rsync(argv, **_k):
+            rsynced.append(argv[-1] if direction == "to-host" else argv[-2])
+            return SimpleNamespace(returncode=0, stderr=b"")
+
+        def side(name):
+            return SimpleNamespace(name=name, ssh=SSH, sh=lambda script, **_k: scripts.append(script) or "")
+
+        host, guest = side("host"), side("VM")
+        nothing = lambda *_a, **_k: None  # noqa: E731
+        with Patched(migrate, preflight=lambda slug, d, say, **_k: (migrate.Tenant(**vars(HOMED)), host, guest, [],
+                                                                    "live" if direction == "to-host" else "archived"),
+                     copy_files=lambda ssh, t, **k: real_copy(ssh, t, run=rsync, **k),
+                     fingerprint=lambda s, path, **_k: hashed.append((s.name, path)) or ["i", "c"],
+                     catalog=lambda *_a: [], counts=lambda *_a: {}, migrations=lambda *_a: "",
+                     carry_board=nothing, copy_origin=nothing, serve_origin=nothing, unserve_origin=nothing,
+                     stop=nothing, start=lambda *_a: "ok", archive=nothing, unarchive=nothing, port_freed=nothing,
+                     ensure_accounts=nothing, missing_clis=lambda *_a: []):
+            (migrate.to_vm if direction == "to-vm" else migrate.to_host)("mig", lambda _s: None)
+        check(rsynced == ["/home/mig-agent/", "/home/mig-agent/"]
+              and sorted(hashed) == [("VM", "/home/mig-agent"), ("host", "/home/mig-agent")],
+              f"{direction}: the home copied once per pass and compared once, the repository never as its own root: "
+              f"{rsynced} {hashed}")
+        if direction == "to-host":
+            listed = [s for s in scripts if s.startswith(("cd ", "getfacl"))]
+            check(len(listed) == 2 and all("Projects" not in s for s in listed)
+                  and listed[0].startswith("cd /home/mig-agent &&") and listed[1].split(" 2>")[0].endswith(
+                      " /home/mig-agent"),
+                  f"to-host: the host's own paths and ACLs read from the home once, not the repository again: {listed}")
+
+
 def test_nothing_of_the_destination_runs_until_its_copy_is_checked() -> None:
     def flow(direction, there, problems=()):
         steps = []

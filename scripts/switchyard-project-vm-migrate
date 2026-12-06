@@ -10,7 +10,8 @@ It carries the tenant's accounts and groups (same uids, gids and home paths), it
 or inside its owner's home, which carries it: SYRD-990),
 its board, and its repository's origin when that is a bare repository on this host -- and nothing else: no other
 account's home, and no CLI or toolchain, which the tenant installs in its VM itself, as root there (decision 6).
-`check` lists the ones its roles use that the VM lacks.
+A move waits for them: one its roles run on that the side it goes to lacks, and the copy does not bring, refuses it
+before anything runs on either side, and `check` says so (SYRD-997).
 
 The VM is the slug's project VM (`switchyard-project-vm create SLUG --board-port <the tenant's>`, and a
 `--forward-port` for an origin), reached as its admin over the VM's own pinned ssh, with sudo there.
@@ -37,7 +38,8 @@ sides; the `schema_migrations` names equal before the rows move.
 
 **Before and after the stop** (SYRD-995): what would refuse the VM copy's start -- not registered there, a
 configuration that does not load, a desktop policy its VM cannot launch -- is asked in the VM (`_ready`) before the
-host copy is stopped, and refuses with it still running; `check` says the same. A tenant with Wayland access runs
+host copy is stopped, and refuses with it still running, as does a CLI its roles run on that the VM lacks (SYRD-997);
+`check` says the same. A tenant with Wayland access runs
 headless in its declared VM (`vm_placement`, SYRD-906), its configuration untouched, so back on the host it has its
 own desktop again. Once `switchyard stop` returns, the final copy waits until nothing of the tenant's runs on that
 side but its user manager and session services (`quiesce`): a role still exiting rewrites its files after the stop.
@@ -415,10 +417,61 @@ def local_state(slug: str) -> str:
     return "archived" if tenant_placement.moved_to(slug) else "live"
 
 
-def missing_clis(guest: Side, t: Tenant) -> list[str]:
-    script = " ; ".join(f"runuser -u {shlex.quote(t.owner)} -- bash -lc {shlex.quote('command -v ' + cli)} >/dev/null "
-                        f"2>&1 || echo {shlex.quote(cli)}" for cli in t.clis)
-    return guest.sh(script, check=False).split() if t.clis else []
+#: As root on a side: where each CLI named after `probe` resolves for the tenant's owner, `name<TAB>real path` (the
+#: path empty when it is not found), one a line. Run as the owner's uid and gid through `setpriv`, which has no PAM, so
+#: an archived copy's locked and expired account answers as a live one does, and needs no account, so a VM that holds
+#: no copy yet answers too (SYRD-997). From `/`, its standard input none: never the operator's terminal.
+CLI_PROBE = """if getent passwd {uid} >/dev/null; then groups=--init-groups; else groups=--clear-groups; fi
+cd / && setpriv --reuid={uid} --regid={gid} "$groups" env -i HOME={home} USER={owner} LOGNAME={owner} \\
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/bin bash {shell} -c {body} probe {names} </dev/null"""
+CLI_BODY = """for c in "$@"; do p=$(command -v -- "$c" 2>/dev/null | head -n 1)
+case "$p" in /*) p=$(readlink -f -- "$p") ;; *) p= ;; esac; printf '%s\\t%s\\n' "$c" "$p"; done"""
+
+
+def cli_paths(side: Side, t: Tenant, names: list[str], *, login: bool) -> dict[str, str]:
+    """Where each of `names` resolves for the tenant's owner on `side`: its real path, or "" where it is not found.
+    `login` reads the owner's own profile there, as its roles' shells do. Without it nothing is read but the fixed
+    PATH, its HOME `/`: not /etc/profile either, whose profile.d reads the home's files -- Arch's locale.sh sources
+    `$HOME/.config/locale.conf`, which is shell (SYRD-997, Audit). An answer that cannot be read refuses, as `ready`'s
+    does."""
+    if not names:
+        return {}
+    _name, uid, gid, home, _shell, _groups = t.accounts[0]
+    out = side.sh(CLI_PROBE.format(uid=uid, gid=gid, home=shlex.quote(home if login else "/"),
+                                   owner=shlex.quote(t.owner), shell="-l" if login else "--noprofile --norc",
+                                   body=shlex.quote(CLI_BODY),
+                                   names=" ".join(map(shlex.quote, names))), check=False, timeout=120)
+    found = dict(line.split("\t", 1) for line in (out or "").splitlines() if "\t" in line)
+    if any(name not in found for name in names):
+        raise MigrationRefusal(f"whether the {side.name} has {', '.join(names)} for {t.owner} cannot be told: "
+                               f"{(out or '').strip()[-200:]!r}")
+    return {name: found[name].strip() for name in names}
+
+
+def missing_clis(side: Side, t: Tenant, *, login: bool = True) -> list[str]:
+    """The CLIs its roles run on that the tenant's owner does not find on `side`."""
+    found = cli_paths(side, t, t.clis, login=login)
+    return [name for name in t.clis if not found.get(name)]
+
+
+def lacking_clis(there: Side, source: Side, t: Tenant) -> list[str]:
+    """The CLIs its roles run on that the side it moves to lacks and the copy does not bring: one found on the side it
+    comes from inside a carried root (Claude's own install in the home) comes with it (SYRD-997). The host is asked
+    reading nothing of the home, its profile or any file a system profile would read there: coming back, that home
+    holds what the guest sent, and nothing of it is run."""
+    missing = missing_clis(there, t, login=there.name != "host")
+    if not missing:
+        return []
+    brought = cli_paths(source, t, missing, login=True)
+    return [name for name in missing if not any(_inside(brought.get(name, ""), root) for root in t.paths)]
+
+
+def lacking_said(side: Side, t: Tenant, missing: list[str]) -> str:
+    if side.name == "host":
+        return (f"the host lacks {', '.join(missing)} for {t.owner}, which its roles run on: install them on the host, "
+                "as root, first")
+    return (f"the VM lacks {', '.join(missing)} for {t.owner}, which its roles run on: the tenant installs them there, "
+            "as root (decision 6), first")
 
 
 def ensure_accounts(guest: Side, t: Tenant) -> None:
@@ -779,8 +832,29 @@ def start(side: Side, slug: str) -> str:
                     f"{LAUNCHER} start {slug} </dev/null 2>&1 | tail -8", timeout=1800)
     said = done.stdout.decode("utf-8", "replace").strip()
     if done.returncode != 0:
-        raise MigrationRefusal(f"{slug} did not start on the {side.name}: {said[-600:]}")
+        raise MigrationRefusal(f"{slug} did not start on the {side.name}: {whole_lines(said)}")
     return said
+
+
+def whole_lines(said: str, cap: int = 1200) -> str:
+    """The launcher's last lines, each whole (SYRD-997): as many as fit in `cap` from the end, and always its last --
+    the launcher's own refusal -- and any naming a role's `.startup-exit` file, which holds that role's last lines.
+    Lines left out are said as `...`."""
+    lines = [line.rstrip() for line in said.splitlines() if line.strip()]
+    kept, size, room = [], 0, True
+    for index in range(len(lines) - 1, -1, -1):
+        if (room and size + len(lines[index]) <= cap) or index == len(lines) - 1 or ".startup-exit" in lines[index]:
+            kept.append(index)
+            size += len(lines[index]) + 1
+        else:
+            room = False
+    out, previous = [], -1
+    for index in sorted(kept):
+        if index != previous + 1:
+            out.append("...")
+        out.append(lines[index])
+        previous = index
+    return "\n".join(out)
 
 
 #: Each process of the tenant's uids that is neither its user manager nor one of the session services systemd runs
@@ -909,7 +983,7 @@ def restore_host(host: Side, guest: Side, t: Tenant, *, readied: bool, served: b
 # --- the three commands ------------------------------------------------------------------------------------------
 
 
-def preflight(slug: str, direction: str, say: Callable[[str], None], *, chosen_port: int = 0
+def preflight(slug: str, direction: str, say: Callable[[str], None], *, chosen_port: int = 0, moving: bool = True
               ) -> tuple[Tenant, Host, Guest, list[str], str]:
     host = Host()
     t = tenant(slug)
@@ -937,8 +1011,16 @@ def preflight(slug: str, direction: str, say: Callable[[str], None], *, chosen_p
         raise MigrationRefusal(f"to-host takes a tenant live in the VM back onto its archived host copy; here it is "
                                f"{here}, in the VM {there}. A tenant made in a VM is not moved onto a host: "
                                "provision it there with `switchyard new`")
-    guest.sh("command -v rsync >/dev/null || pacman -S --needed --noconfirm rsync >/dev/null", timeout=900)
-    missing = missing_clis(guest, t) if there != "none" or direction == "to-host" else []
+    # What its roles run on, asked before anything runs on either side (SYRD-997): the start fails without it, and
+    # to-vm stopped sapi on the host for exactly that. `check` (not `moving`) says it and changes nothing.
+    missing = lacking_clis(guest, host, t) if direction == "to-vm" else lacking_clis(host, guest, t)
+    if missing and moving:
+        raise MigrationRefusal(
+            f"{slug} would not start {'in its VM' if direction == 'to-vm' else 'on the host'}, so nothing was copied "
+            f"or stopped and the {'host' if direction == 'to-vm' else 'VM'} copy runs as before: "
+            + lacking_said(guest if direction == "to-vm" else host, t, missing))
+    if moving:
+        guest.sh("command -v rsync >/dev/null || pacman -S --needed --noconfirm rsync >/dev/null", timeout=900)
     say(f"{slug}: carries the accounts {', '.join(f'{a[0]} ({a[1]}:{a[2]})' for a in t.accounts)}, "
         + (f"{t.home} (its repository {t.repository} with it)" if t.repository_in_home else f"{t.home}, {t.repository}")
         + (f", its origin {t.origin.path} (served to the host from the VM on {t.origin_port}, read-only)"
@@ -949,32 +1031,32 @@ def preflight(slug: str, direction: str, say: Callable[[str], None], *, chosen_p
 
 
 def check(slug: str, say: Callable[[str], None] = print, *, chosen_port: int = 0) -> int:
-    t, _host, guest, missing, _there = preflight(slug, "to-vm" if local_state(slug) == "live" else "to-host", say,
-                                                 chosen_port=chosen_port)
-    say(f"{slug}: its roles use {', '.join(t.clis) or 'no CLI'}"
-        + (f"; the VM lacks {', '.join(missing)} for {t.owner} (the tenant installs them there, as root)"
-           if missing else ""))
+    live = local_state(slug) == "live"
+    t, host, guest, missing, _there = preflight(slug, "to-vm" if live else "to-host", say, chosen_port=chosen_port,
+                                                moving=False)
+    say(f"{slug}: its roles use {', '.join(t.clis) or 'no CLI'}")
+    lacking = [lacking_said(guest if live else host, t, missing)] if missing else []
     free = guest.sh("df -BG --output=avail / | tail -1", check=False).strip()
     carried = [*t.paths, *([t.origin.path] if t.origin else [])]
     used = Host().sh(f"du -s --block-size=1G {' '.join(map(shlex.quote, carried))} | awk '{{s+=$1}} END {{print s}}'",
                      check=False).strip()
     say(f"{slug}: about {used} GiB to carry; the VM has {free} free")
-    if local_state(slug) == "live":
+    if live:
         declared, problems = ready(guest, t)
         if _there == "none":  # nothing registered there yet: what the first move's start would meet
             problems = desktop_prediction(t, declared)
+        problems = [*lacking, *problems]
         say(f"{slug}: its start in the VM would be refused, so to-vm stops before the host copy does: "
             + "; ".join(problems) if problems else f"{slug}: nothing found that would refuse its start in the VM")
+    elif lacking:
+        say(f"{slug}: its start on the host would be refused, so to-host stops before the VM copy does: "
+            + "; ".join(lacking))
     return 0
 
 
 def to_vm(slug: str, say: Callable[[str], None] = print, *, chosen_port: int = 0) -> int:
     t, host, guest, _missing, there = preflight(slug, "to-vm", say, chosen_port=chosen_port)
     ensure_accounts(guest, t)
-    missing = missing_clis(guest, t)
-    if missing:
-        say(f"{slug}: the VM lacks {', '.join(missing)} for {t.owner}: its roles on those will not start until the "
-            "tenant installs them there, as root (decision 6); the move goes on")
     if there == "none":
         say(f"{slug}: first move: host root's provision record to the VM, a first copy, and its root artifacts built "
             "there from that record (resume-provision)")
@@ -991,6 +1073,9 @@ def to_vm(slug: str, say: Callable[[str], None] = print, *, chosen_port: int = 0
     copy_files(guest.ssh, t, inbound=False, delete=True)
     copy_origin(guest, t, inbound=False)
     _declared, refusals = ready(guest, t)
+    missing = lacking_clis(guest, host, t)  # again, with the copy there: one gone since preflight (SYRD-997)
+    if missing:
+        refusals = [lacking_said(guest, t, missing), *refusals]
     if refusals:
         raise MigrationRefusal(f"{slug} would not start in its VM, so nothing was stopped and the host copy runs as "
                                "before: " + "; ".join(refusals))
@@ -1035,6 +1120,10 @@ def to_host(slug: str, say: Callable[[str], None] = print, *, chosen_port: int =
     say(f"{slug}: copying back while it runs (no ACLs, xattrs, devices, setuid or foreign owners come back)")
     copy_files(guest.ssh, t, inbound=True, delete=True, keep=keep)
     copy_origin(guest, t, inbound=True)
+    missing = lacking_clis(host, guest, t)  # again, with the copy here: one gone since preflight (SYRD-997)
+    if missing:
+        raise MigrationRefusal(f"{slug} would not start on the host, so nothing was stopped and the VM copy runs as "
+                               f"before: {lacking_said(host, t, missing)}")
     stop(guest, slug)
     try:
         quiesce(guest, t)

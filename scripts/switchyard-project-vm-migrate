@@ -35,6 +35,15 @@ back to the host's board: the VM's listener steps aside once the host's copy run
 content hash of the home and the repository, the origin's refs, and each board table's row count, the same on both
 sides; the `schema_migrations` names equal before the rows move.
 
+**Before and after the stop** (SYRD-995): what would refuse the VM copy's start -- not registered there, a
+configuration that does not load, a desktop policy its VM cannot launch -- is asked in the VM (`_ready`) before the
+host copy is stopped, and refuses with it still running; `check` says the same. A tenant with Wayland access runs
+headless in its declared VM (`vm_placement`, SYRD-906), its configuration untouched, so back on the host it has its
+own desktop again. Once `switchyard stop` returns, the final copy waits until nothing of the tenant's runs on that
+side but its user manager and session services (`quiesce`): a role still exiting rewrites its files after the stop.
+Any refusal after the host copy is stopped undoes what ran -- the VM copy stopped and archived again, the origin's
+redirection removed -- and starts the host copy again, or names the one command that does.
+
 **Archived** (the copy left behind): `switchyard stop`ped, its board units disabled, linger off, its accounts locked
 (`usermod -L -e 1`), and root's registry record marked (`tenant_placement`), so nothing starts it by mistake while
 the other copy runs. Its home, repository, origin and database stay: they are the rollback.
@@ -136,6 +145,8 @@ class Tenant:
     origin: "Origin | None" = None
     #: The VM's forwarded port its origin is served on, read-only, while it runs there.
     origin_port: int = 0
+    #: Its configuration's desktop policy mode ("wayland", "headless", or "" for none): what `check` predicts from.
+    desktop: str = ""
 
     @property
     def uids(self) -> list[int]:
@@ -201,7 +212,9 @@ def tenant(slug: str) -> Tenant:
     clis = sorted({launcher._role_cli_name(role) for role in config.roles} - {""})
     found = Tenant(slug=slug, owner=owner, home=str(data.get("owner_home") or accounts[0][3]), repository=repository,
                    database=str(data.get("database") or f"{slug}_ticket_board"), port=int(data["port"]), units=units,
-                   config_path=str(entry.config_path), accounts=accounts, groups=groups, clis=clis)
+                   config_path=str(entry.config_path), accounts=accounts, groups=groups, clis=clis,
+                   desktop=str(policy.get("mode") or "") if isinstance(policy := getattr(config, "desktop_access", None),
+                                                                     dict) else "")
     # /srv/<slug>, where `switchyard new` puts it, or inside the owner's home, which is carried anyway (sapi's).
     if not repository.startswith("/srv/") and not found.repository_in_home:
         raise MigrationRefusal(f"{slug}'s repository {repository} is neither under /srv nor inside its owner's home "
@@ -765,9 +778,101 @@ def start(side: Side, slug: str) -> str:
                     f"{LAUNCHER} start {slug} </dev/null 2>&1 | tail -8", timeout=1800)
     said = done.stdout.decode("utf-8", "replace").strip()
     if done.returncode != 0:
-        raise MigrationRefusal(f"{slug} did not start on the {side.name}, so the other copy is left stopped, not "
-                               f"archived: {said[-600:]}")
+        raise MigrationRefusal(f"{slug} did not start on the {side.name}: {said[-600:]}")
     return said
+
+
+#: Each process of the tenant's uids that is neither its user manager nor one of the session services systemd runs
+#: under it (dbus, pipewire, wireplumber, the portals), by its cgroup: `pid name`, one a line.
+LEFTOVERS = """for p in $(pgrep -u {uids}); do
+  cg=$(cat /proc/$p/cgroup 2>/dev/null) || continue
+  case "$cg" in */user@*.service/init.scope|*/user@*.service/session.slice/*) ;; *) echo "$p $(cat /proc/$p/comm 2>/dev/null)" ;; esac
+done
+true"""
+
+
+def leftovers(side: Side, t: Tenant) -> list[str]:
+    out = side.sh(LEFTOVERS.format(uids=",".join(str(uid) for uid in t.uids)), check=False, timeout=60)
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def quiesce(side: Side, t: Tenant, *, attempts: int = 300, pause: float = 1.0) -> None:
+    """Once `switchyard stop` has returned: wait until nothing of the tenant's runs on that side but its user manager
+    and session services (SYRD-995). A role's CLI still exiting rewrites its files after the stop -- sapi's Claude
+    wrote `.claude.json` in the second the final copy ran -- and a copy taken then differs from the side it came
+    from. The user manager stays: stopped, the next `runuser` as the tenant would start it again, listener and all.
+    `attempts` is a hang guard, not a limit on a normal exit."""
+    left = leftovers(side, t)
+    for _ in range(attempts):
+        if not left:
+            return
+        time.sleep(pause)
+        left = leftovers(side, t)
+    if left:
+        raise MigrationRefusal(f"{t.slug} is stopped on the {side.name}, but its processes still run there: "
+                               f"{', '.join(left[:8])}{' ...' if len(left) > 8 else ''}; a final copy would race them")
+
+
+def readiness(slug: str) -> dict:
+    """As root in the VM: what would refuse `switchyard start <slug>` there before it starts anything (SYRD-995) --
+    not registered, a configuration that does not load, a desktop policy that does not launch here (the start's own
+    `prepare_project_desktop`) -- and whether the VM declares itself the slug's (`vm_placement`)."""
+    from scripts import team_launcher as launcher, vm_placement
+
+    found = {"declared": vm_placement.vm_placed(slug), "problems": []}
+    entry = next((e for e in launcher._registry_project_entries() if e.slug == slug), None)
+    if entry is None:
+        found["problems"].append(f"{slug} is not registered in the VM")
+        return found
+    try:
+        launcher.prepare_project_desktop(launcher.load_project_config(slug, entry.config_path))
+    except (SystemExit, Exception) as refusal:  # what the start would stop on, said
+        found["problems"].append(str(refusal.code if isinstance(refusal, SystemExit) else refusal)[:600])
+    return found
+
+
+def ready(guest: Side, t: Tenant) -> tuple[bool, list[str]]:
+    """(the VM declares itself the slug's, what would refuse its start there), asked in the VM (`readiness`)."""
+    out = guest.sh(f"python3 -I -B {CURRENT}/scripts/switchyard-project-vm-migrate _ready {shlex.quote(t.slug)}",
+                   check=False, timeout=600)
+    try:
+        found = json.loads((out.strip().splitlines() or [""])[-1])
+        return found["declared"] is True, [str(problem)[:600] for problem in found["problems"]]
+    except (ValueError, TypeError, KeyError):
+        return False, [f"the VM's answer on whether {t.slug} can start there cannot be read: {out.strip()[-200:]!r}"]
+
+
+def desktop_prediction(t: Tenant, declared: bool) -> list[str]:
+    """For a VM that holds no copy yet: whether the desktop policy would refuse its start there."""
+    if t.desktop != "wayland" or declared:
+        return []
+    return [f"{t.slug} has Wayland desktop access, and its VM does not declare itself {t.slug}'s (/etc/switchyard/"
+            "project-vm.json there is not root's declaration naming it, SYRD-906), so its start there would "
+            "refuse: only in its declared VM does it run headless"]
+
+
+def restore_host(host: Side, guest: Side, t: Tenant, *, readied: bool, served: bool) -> str:
+    """After a refusal past `stop(host)` (SYRD-995): the VM copy stopped and archived again if it was made ready to
+    run, the origin's redirection removed if it was served, and the host copy started again. What was done, or the
+    one command that starts the host copy."""
+    done = []
+    if readied:
+        try:
+            stop(guest, t.slug)
+            archive(guest, t, "host")
+            done.append("the VM copy stopped and archived again")
+        except (MigrationRefusal, subprocess.TimeoutExpired, OSError) as why:
+            done.append(f"the VM copy is not archived again ({why})")
+    if served and t.origin is not None:
+        unserve_origin(host, guest, t)
+        done.append(f"the host's git no longer sent to the VM for {t.origin.path}")
+    try:
+        start(host, t.slug)
+        done.append(f"{t.slug} runs on the host again")
+    except (MigrationRefusal, subprocess.TimeoutExpired, OSError) as why:
+        done.append(f"{t.slug} is stopped on the host ({why}); start it there: SHELL=/bin/bash pkexec {LAUNCHER} "
+                    f"start {t.slug}")
+    return "undone: " + "; ".join(done)
 
 
 # --- the three commands ------------------------------------------------------------------------------------------
@@ -823,6 +928,12 @@ def check(slug: str, say: Callable[[str], None] = print, *, chosen_port: int = 0
     used = Host().sh(f"du -s --block-size=1G {' '.join(map(shlex.quote, carried))} | awk '{{s+=$1}} END {{print s}}'",
                      check=False).strip()
     say(f"{slug}: about {used} GiB to carry; the VM has {free} free")
+    if local_state(slug) == "live":
+        declared, problems = ready(guest, t)
+        if _there == "none":  # nothing registered there yet: what the first move's start would meet
+            problems = desktop_prediction(t, declared)
+        say(f"{slug}: its start in the VM would be refused, so to-vm stops before the host copy does: "
+            + "; ".join(problems) if problems else f"{slug}: nothing found that would refuse its start in the VM")
     return 0
 
 
@@ -848,19 +959,29 @@ def to_vm(slug: str, say: Callable[[str], None] = print, *, chosen_port: int = 0
     say(f"{slug}: copying while it runs")
     copy_files(guest.ssh, t, inbound=False, delete=True)
     copy_origin(guest, t, inbound=False)
+    _declared, refusals = ready(guest, t)
+    if refusals:
+        raise MigrationRefusal(f"{slug} would not start in its VM, so nothing was stopped and the host copy runs as "
+                               "before: " + "; ".join(refusals))
     stop(host, slug)
-    say(f"{slug}: stopped on the host; the final copy and the board")
-    copy_files(guest.ssh, t, inbound=False, delete=True)
-    copy_origin(guest, t, inbound=False)
-    carry_board(host, guest, t, host=host)
-    problems = verify(host, guest, t, host=host)
-    if problems:
-        raise MigrationRefusal("the copies differ, so nothing was started and the host copy is stopped, not archived: "
-                               + "; ".join(problems))
-    say(f"{slug}: identical: {', '.join(t.paths)} (ids, modes, links and contents) and the board's rows")
-    unarchive(guest, t)  # whatever it was (new, archived, left by a move that did not finish): ready to run, idempotent
-    serve_origin(host, guest, t)
-    say(start(guest, slug))
+    readied = served = False
+    try:
+        quiesce(host, t)
+        say(f"{slug}: stopped on the host; the final copy and the board")
+        copy_files(guest.ssh, t, inbound=False, delete=True)
+        copy_origin(guest, t, inbound=False)
+        carry_board(host, guest, t, host=host)
+        problems = verify(host, guest, t, host=host)
+        if problems:
+            raise MigrationRefusal("the copies differ, so nothing was started in the VM: " + "; ".join(problems))
+        say(f"{slug}: identical: {', '.join(t.paths)} (ids, modes, links and contents) and the board's rows")
+        readied = True
+        unarchive(guest, t)  # whatever it was (new, archived, left by a move that did not finish): ready to run
+        served = True
+        serve_origin(host, guest, t)
+        say(start(guest, slug))
+    except (MigrationRefusal, subprocess.TimeoutExpired, OSError) as failure:
+        raise MigrationRefusal(f"{failure}; {restore_host(host, guest, t, readied=readied, served=served)}") from None
     archive(host, t, "vm")
     say(f"{slug}: runs in its VM; the host copy is archived (stopped, units off, accounts locked)")
     return 0
@@ -877,24 +998,37 @@ def to_host(slug: str, say: Callable[[str], None] = print, *, chosen_port: int =
     copy_files(guest.ssh, t, inbound=True, delete=True, keep=keep)
     copy_origin(guest, t, inbound=True)
     stop(guest, slug)
-    say(f"{slug}: stopped in the VM; the final copy and the board's rows")
-    copy_files(guest.ssh, t, inbound=True, delete=True, keep=keep)
-    copy_origin(guest, t, inbound=True)
-    missed = acl_restore(host, acls, t)
-    if missed:
-        say(f"{slug}: {len(missed)} of the host's own ACL'd paths are not back (in the VM they became links, or went): "
-            + ", ".join(missed[:5]) + (" ..." if len(missed) > 5 else ""))
-    carry_board(guest, host, t, host=host)
-    problems = verify(guest, host, t, host=host, keep=keep)
-    if problems:
-        raise MigrationRefusal("the copies differ, so nothing was started and the VM copy is stopped, not archived: "
-                               + "; ".join(problems))
+    try:
+        quiesce(guest, t)
+        say(f"{slug}: stopped in the VM; the final copy and the board's rows")
+        copy_files(guest.ssh, t, inbound=True, delete=True, keep=keep)
+        copy_origin(guest, t, inbound=True)
+        missed = acl_restore(host, acls, t)
+        if missed:
+            say(f"{slug}: {len(missed)} of the host's own ACL'd paths are not back (in the VM they became links, or "
+                "went): " + ", ".join(missed[:5]) + (" ..." if len(missed) > 5 else ""))
+        carry_board(guest, host, t, host=host)
+        problems = verify(guest, host, t, host=host, keep=keep)
+        if problems:
+            raise MigrationRefusal("the copies differ, so nothing was started on the host: " + "; ".join(problems))
+    except (MigrationRefusal, subprocess.TimeoutExpired, OSError) as failure:
+        # Nothing of the host copy was unlocked or started yet: the VM copy, which ran, runs again (SYRD-995).
+        try:
+            start(guest, slug)
+            again = f"undone: {slug} runs in its VM again"
+        except (MigrationRefusal, subprocess.TimeoutExpired, OSError) as why:
+            again = (f"{slug} is stopped in its VM ({why}); start it there: switchyard-project-vm ssh {slug} -- "
+                     f"sudo {LAUNCHER} start {slug}")
+        raise MigrationRefusal(f"{failure}; {again}") from None
     say(f"{slug}: identical: {', '.join(t.paths)} and the board's rows")
     unserve_origin(host, guest, t)
     unarchive(host, t)
     host.sh(f"python3 -I -B {CURRENT}/scripts/switchyard-project-vm-migrate _clear {slug}")
     port_freed(t.port)
-    say(start(host, slug))
+    try:
+        say(start(host, slug))
+    except MigrationRefusal as failure:
+        raise MigrationRefusal(f"{failure}; the VM copy is left stopped, not archived") from None
     archive(guest, t, "host")
     say(f"{slug}: runs on the host again; the VM's copy is archived")
     return 0
@@ -906,6 +1040,9 @@ def local_verb(verb: str, slug: str) -> int:
 
     if verb == "_state":
         print(local_state(slug))
+        return 0
+    if verb == "_ready":
+        print(json.dumps(readiness(slug), sort_keys=True))
         return 0
     if verb == "_clear":
         problem = tenant_placement.clear(slug)
@@ -928,7 +1065,8 @@ def main(argv: list[str]) -> int:
     chosen_port = 0
     if len(argv) == 4 and argv[2] == "--origin-port" and argv[3].isdigit() and argv[0] in ("check", "to-vm", "to-host"):
         chosen_port, argv = int(argv[3]), argv[:2]
-    if len(argv) != 2 or argv[0] not in ("check", "to-vm", "to-host", "_state", "_clear") or not SLUG.fullmatch(argv[1]):
+    if len(argv) != 2 or argv[0] not in ("check", "to-vm", "to-host", "_state", "_ready", "_clear") \
+            or not SLUG.fullmatch(argv[1]):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     if os.geteuid() != 0:

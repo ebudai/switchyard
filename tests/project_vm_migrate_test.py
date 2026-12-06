@@ -556,7 +556,7 @@ def test_syrd990_a_repository_inside_the_home_is_carried_with_it_once() -> None:
                      catalog=lambda *_a: [], counts=lambda *_a: {}, migrations=lambda *_a: "",
                      carry_board=nothing, copy_origin=nothing, serve_origin=nothing, unserve_origin=nothing,
                      stop=nothing, start=lambda *_a: "ok", archive=nothing, unarchive=nothing, port_freed=nothing,
-                     ensure_accounts=nothing, missing_clis=lambda *_a: []):
+                     ensure_accounts=nothing, missing_clis=lambda *_a: [], ready=lambda *_a: (True, [])):
             (migrate.to_vm if direction == "to-vm" else migrate.to_host)("mig", lambda _s: None)
         check(rsynced == ["/home/mig-agent/", "/home/mig-agent/"]
               and sorted(hashed) == [("VM", "/home/mig-agent"), ("host", "/home/mig-agent")],
@@ -588,7 +588,7 @@ def test_nothing_of_the_destination_runs_until_its_copy_is_checked() -> None:
                      archive=step("archive"), ensure_accounts=step("accounts"), missing_clis=step("clis", []),
                      carry_provision_record=step("record"), provision_in_vm=step("provision"),
                      port_freed=step("port"), copy_origin=step("origin"), serve_origin=step("serve"),
-                     unserve_origin=step("unserve")):
+                     unserve_origin=step("unserve"), quiesce=step("quiet"), ready=step("ready", (True, []))):
             try:
                 (migrate.to_vm if direction == "to-vm" else migrate.to_host)("mig", lambda _s: None)
             except migrate.MigrationRefusal:
@@ -616,10 +616,14 @@ def test_nothing_of_the_destination_runs_until_its_copy_is_checked() -> None:
     taken_up = flow("to-vm", "live")
     check(taken_up.index("unarchive:VM") > verified(taken_up) and taken_up[-2:] == ["start:VM", "archive:host"],
           f"an unfinished move taken up: the VM's copy made ready to run, after the check: {taken_up}")
-    for direction, there in (("to-host", "live"), ("to-vm", "archived")):
+    for direction, there, again in (("to-host", "live", "start:VM"), ("to-vm", "archived", "start:host")):
         failed = flow(direction, there, problems=["rows differ"])
-        check(failed[-1] == "refused" and not any(s.startswith(("unarchive", "start", "archive")) for s in failed),
-              f"{direction}: copies that differ leave both copies as they are: {failed}")
+        # SYRD-995: and the copy that ran, stopped for the move, runs again.
+        check(failed[-2:] == [again, "refused"]
+              and not any(s.startswith(("unarchive", "archive", "serve", "unserve")) for s in failed)
+              and [s for s in failed if s.startswith("start")] == [again],
+              f"{direction}: copies that differ leave both copies as they are, the one that ran started again: "
+              f"{failed}")
 
 
 def test_the_host_waits_for_its_board_port() -> None:
@@ -807,7 +811,7 @@ def test_syrd937_verify_reads_each_side_as_its_own_owner_and_misses_are_said() -
                      foreign_paths=lambda *a, **k: {}, acl_snapshot=lambda *a, **k: "", copy_files=quiet,
                      copy_origin=quiet, stop=quiet, acl_restore=lambda *a, **k: list(missing), carry_board=quiet,
                      verify=lambda *a, **k: [], unserve_origin=quiet, unarchive=quiet, port_freed=quiet,
-                     start=lambda *a, **k: "started", archive=quiet):
+                     start=lambda *a, **k: "started", archive=quiet, quiesce=quiet):
             migrate.to_host("mig", said.append)
         return said
     one = moved(["/home/mig-agent/.config"])

@@ -7,6 +7,12 @@
 - `configure_project_desktop` installs a new policy, prepares the project on
   it, and only then records it; anything that fails undoes the install and
   puts the previous policy back.
+- In the project's own VM (`vm_placement.vm_placed`, root's declaration,
+  SYRD-906) nobody sits at a desktop: its panes reach the User through the
+  host (SYRD-908). A recorded Wayland policy is launched there as headless,
+  and no grant is installed or removed there. Nothing of the tenant's is
+  rewritten: the policy stays recorded for the host copy, which a move back
+  launches with it as before (SYRD-995).
 
 The JSON reader and writer, the owner command and the current user stay in
 `scripts/team_launcher.py` and are read there when a function runs; the
@@ -47,6 +53,11 @@ def prepare_project_desktop(config: ProjectConfig, *, install: bool = False,
     tenant = config.run_as_user or launcher.current_user_name()
     try:
         policy = desktop.validate_policy(config.desktop_access, project=config.project, tenant=tenant)
+        from scripts import vm_placement
+
+        if policy["mode"] == "wayland" and vm_placement.vm_placed(config.project):
+            # SYRD-995: its own VM has no desktop; the roles run there as headless ones do, the record untouched.
+            policy = {"mode": "headless", "project": config.project, "tenant_user": tenant}
         env: dict[str, str] = {}
         if policy["mode"] == "wayland":
             helper = helper or Path(__file__).resolve().with_name("desktop_access.py")
@@ -95,11 +106,15 @@ def configure_project_desktop(config: ProjectConfig, *, config_path: Path,
     # choice; failures leave the previous project config intact.
     previous = (desktop.validate_policy(config.desktop_access, project=config.project, tenant=config.run_as_user or launcher.current_user_name())
                 if config.desktop_access is not None else None)
-    if previous and previous.get("mode") == "wayland" and previous != policy:
+    from scripts import vm_placement
+
+    # SYRD-995: in its own VM there is no desktop to grant on or take a grant from; the policy is still recorded.
+    placed = vm_placement.vm_placed(config.project)
+    if previous and previous.get("mode") == "wayland" and previous != policy and not placed:
         desktop.uninstall(previous)
     installed_new = False
     try:
-        if policy["mode"] == "wayland":
+        if policy["mode"] == "wayland" and not placed:
             desktop.install(policy, helper=helper or Path(__file__).resolve().with_name("desktop_access.py"))
             installed_new = previous != policy
         configured = launcher.prepare_project_desktop(replace(config, desktop_access=policy), runner=runner)
@@ -112,7 +127,7 @@ def configure_project_desktop(config: ProjectConfig, *, config_path: Path,
     except (Exception, SystemExit) as exc:
         if installed_new:
             desktop.uninstall(policy)
-        if previous and previous.get("mode") == "wayland" and previous != policy:
+        if previous and previous.get("mode") == "wayland" and previous != policy and not placed:
             desktop.install(previous, helper=helper or Path(__file__).resolve().with_name("desktop_access.py"))
         if isinstance(exc, desktop.DesktopAccessError):
             # Said, not dumped. A privileged install that cannot reach the GUI

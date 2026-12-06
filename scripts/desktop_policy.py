@@ -291,6 +291,12 @@ def approved_desktop_policy(
     tenant = config.run_as_user or plan.owner_user
     if isinstance(declared, dict) and declared.get("mode") == "headless":
         return None, []
+    from scripts import vm_placement
+
+    if vm_placement.vm_placed(plan.project):
+        # SYRD-995: in its own VM nobody sits at a desktop, and its roles launch headless there whatever it
+        # records (`prepare_project_desktop`): there is nothing to install, and nothing to refuse.
+        return None, []
     recorded = launcher.read_host_desktop_approval(approval_path)
     gui_user = str(recorded.get("gui_user") or "").strip()
     if declared is None and not gui_user:

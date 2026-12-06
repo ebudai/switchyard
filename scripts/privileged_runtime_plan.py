@@ -389,7 +389,9 @@ def reconstruct_privileged_baseline(
         plan, declares_workflow=tenant_data.get("workflow") is not None
     )
     if workflow_problem:
-        return None, f"switchyard: {workflow_problem}"
+        from scripts.workflow_reconcile import workflow_record_repair  # SYRD-994: the repair, when it is one
+
+        return None, "\n".join(f"switchyard: {line}" for line in [workflow_problem, *workflow_record_repair(project)])
     return plan, ""
 
 

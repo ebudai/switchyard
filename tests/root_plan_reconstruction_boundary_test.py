@@ -133,7 +133,8 @@ def test_the_seams_the_local_imports_and_the_field_tuple() -> None:
     check(through == SEAMS and not bare, f"eleven call-time reads, none bare: {through} {bare}")
     locals_ = sorted(ast.unparse(n) for f in functions for n in ast.walk(f) if isinstance(n, ast.ImportFrom) and n.module != "scripts")
     check(locals_ == ["from scripts.ticket_board.project_provision import UNVERIFIED_DECLARED_WORKFLOW",
-                      "from scripts.ticket_board.project_provision import build_plan"]
+                      "from scripts.ticket_board.project_provision import build_plan",
+                      "from scripts.workflow_reconcile import workflow_record_repair"]  # SYRD-994
           and "build_plan" not in through, f"both local imports kept, build_plan never the launcher's: {locals_}")
     from scripts import root_plan_reconstruction as m
     check(m.REGENERATED_PLAN_FIELDS == FIELDS, f"the exact field tuple, in order: {m.REGENERATED_PLAN_FIELDS}")

@@ -864,6 +864,13 @@ def switchyard_adopt_workflow_command(
         return 1
 
     existing, existing_problem = launcher.recorded_declared_workflow(slug)
+    invalid_reason = ""
+    if existing is None:
+        # SYRD-994: a record root wrote, intact, that only this release's validation refuses -- one from
+        # before SYRD-719, say -- is one the board's document replaces on review, as SYRD-561 does.
+        from scripts.workflow_reconcile import intact_unvalidated_record, workflow_record_repair
+
+        existing, invalid_reason = intact_unvalidated_record(slug)
     if existing is None and (from_live or replacing or add_role):
         print_func(
             f"switchyard: --from-live, --replacing and --add-role change a workflow root already holds, and "
@@ -890,6 +897,9 @@ def switchyard_adopt_workflow_command(
             print_func(f"switchyard: {release_problem}")
             return 1
     plan, divergence = launcher._resume_plan_from_record(document, identity, source_repo=selected)
+    if invalid_reason:
+        # The record's own refusal, and the repair it names, are what this run answers (SYRD-994).
+        divergence = [d for d in divergence if d not in {existing_problem, *workflow_record_repair(slug)}]
     if divergence:
         for objection in divergence:
             print_func(f"switchyard: {objection}")
@@ -946,7 +956,7 @@ def switchyard_adopt_workflow_command(
                 from_live=from_live, replacing=replacing, operator_name=operator.name,
                 board_reader=board_reader, say=say,
                 write_record=write_workflow_record, read_record=launcher.recorded_declared_workflow,
-                add_role=add_role,
+                add_role=add_role, invalid_reason=invalid_reason,
             )
             status = "completed" if exit_status == 0 else "failed"
             return exit_status

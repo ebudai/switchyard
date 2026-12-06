@@ -25,6 +25,14 @@ holds a record:
   board that changed while root wrote is answered by restoring root's previous
   record. No upgrade phase runs.
 
+A record root wrote, intact -- root's, its own digest matching, naming this
+project -- that only the running release's validation refuses (one recorded
+before SYRD-719 added Audit's documentation return, say) is re-recorded the
+same way (SYRD-994): the preview says so, with the validator's reason, and the
+apply is the same compare-and-swap. An edited, foreign or unreadable record is
+still refused, and `--add-role` is refused over it: one role merged into a
+document that does not validate cannot make one that does.
+
 `--add-role <role>` (SYRD-562) takes only one role from the board -- its
 definition and its place in stage owners and transition actors -- onto root's
 record, for a role the tenant added with `workflow apply` after root recorded
@@ -48,6 +56,49 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 REFUSED_NOTHING_CHANGED = "Nothing was changed."
+
+
+def intact_unvalidated_record(slug: str) -> tuple[dict | None, str]:
+    """Root's workflow record when it is intact but fails the running release's validation (SYRD-994).
+
+    (the document it carries, the validator's reason) for a record read the way
+    root reads its record -- by fd, no symlink, root's and nobody else's -- that
+    names this project and carries a document matching its own digest, which
+    `validate` still refuses. (None, "") for every other record: a usable one,
+    an absent one, or one that is unusable for any other reason, which stays a
+    refusal. The integrity checks are asked here, never read out of a refusal's
+    wording.
+    """
+    from scripts import team_launcher as launcher
+    from scripts.ticket_board.project_provision import workflow_document_digest
+    from scripts.ticket_board.workflow_config import validate
+
+    path = launcher.workflow_record_path(slug)
+    try:
+        path.lstat()
+    except OSError:
+        return None, ""
+    holder, _problem = launcher.read_plan_no_follow(path, require_root_owned=True)
+    raw = holder.data if holder is not None else None
+    if not isinstance(raw, Mapping) or str(raw.get("project") or "").strip() != slug:
+        return None, ""
+    document = raw.get("document")
+    if not isinstance(document, dict) or str(raw.get("digest") or "").strip() != workflow_document_digest(document):
+        return None, ""
+    try:
+        validate(copy.deepcopy(document), project=slug)  # what `workflow_record_document` asks last
+    except (ValueError, SystemExit) as exc:
+        return document, str(exc)
+    return None, ""
+
+
+def workflow_record_repair(slug: str) -> list[str]:
+    """The repair to name beside a refusal over root's record: one line when that is intact and only invalid."""
+    document, _reason = intact_unvalidated_record(slug)
+    if document is None:
+        return []
+    return [f"root's workflow record for {slug} is intact and only fails this release's validation; "
+            f"re-record it from the board, previewing first: pkexec switchyard adopt-workflow {slug}"]
 
 
 def record_difference(recorded: Mapping[str, Any], live: Mapping[str, Any]) -> list[str]:
@@ -157,6 +208,7 @@ def reconcile_recorded_workflow(
     write_record: Callable[[str, Mapping[str, Any]], Path],
     read_record: Callable[[str], tuple[dict | None, str]],
     add_role: str = "",
+    invalid_reason: str = "",
 ) -> tuple[int, str]:
     """Preview, or on review re-record, root's workflow from the board. Returns (exit status, journal detail).
 
@@ -175,6 +227,9 @@ def reconcile_recorded_workflow(
         board_reader = launcher.read_board_declared_workflow
     root_digest = workflow_document_digest(recorded)
     selecting = bool(from_live or replacing)
+    if invalid_reason:
+        say(f"switchyard: root's workflow record for {slug} is intact -- root's, matching its own digest -- but "
+            f"fails this release's validation: {clean_text(invalid_reason, 1000)}")
     live, problem = board_reader(config)
     if live is None:
         say(f"switchyard: root holds {slug}'s declared workflow (digest {root_digest}), and the board's "
@@ -196,6 +251,10 @@ def reconcile_recorded_workflow(
             say(f"switchyard: root does not write the tenant's files; as {slug}'s Director run: `{repair}` "
                 "-- it rewrites them from the board's document")
 
+    if root_digest == live_digest and invalid_reason:
+        say(f"switchyard: the board runs that same document (digest {root_digest}), so re-recording it from the "
+            f"board cannot make root's record valid. {REFUSED_NOTHING_CHANGED}")
+        return 1, "refused: the board runs the same invalid document"
     if root_digest == live_digest and not stale:
         say(f"switchyard: root already holds {slug}'s declared workflow, and the board and the tenant's "
             f"files agree with it (digest {root_digest}). {REFUSED_NOTHING_CHANGED}")
@@ -214,6 +273,12 @@ def reconcile_recorded_workflow(
     for line in record_difference(recorded, live):
         say(f"    {line}")
     absent = missing_roles(recorded, live)
+    if add_role and invalid_reason:
+        say(f"switchyard: refusing to add role {add_role} to root's record: the record does not validate, and one "
+            "role merged into it cannot make it valid. Having reviewed the difference above, re-record it whole "
+            f"from the board: `pkexec switchyard adopt-workflow {slug} --apply --from-live {live_digest} "
+            f"--replacing {root_digest}`. {REFUSED_NOTHING_CHANGED}")
+        return 1, "refused: role cannot be added to an invalid record"
     if add_role:
         try:
             target, left_out = with_role_added(recorded, live, add_role)
@@ -253,7 +318,7 @@ def reconcile_recorded_workflow(
     if not (apply and selecting):
         say("switchyard: re-recording root's workflow from the board is an operator's decision. Having "
             f"reviewed the difference above, run: `{command}`")
-        if absent and not add_role:
+        if absent and not add_role and not invalid_reason:
             say(f"switchyard: the board declares role(s) root's record does not: {', '.join(absent)}. To add "
                 "only a role, keeping every other line of root's record, review and run:")
             for name in absent:

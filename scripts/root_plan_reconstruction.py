@@ -193,6 +193,7 @@ def _resume_plan_from_record(
     from scripts import team_launcher as launcher
 
     from scripts.ticket_board.project_provision import build_plan
+    from scripts.workflow_reconcile import workflow_record_repair
 
     recorded = document.data
     plan = build_plan(
@@ -222,5 +223,6 @@ def _resume_plan_from_record(
     )
     divergence = launcher._regenerated_field_divergence(plan, recorded)
     if workflow_problem:
-        divergence = [workflow_problem, *divergence]
+        # An intact record only this release refuses has a repair, named beside it (SYRD-994).
+        divergence = [workflow_problem, *workflow_record_repair(plan.project), *divergence]
     return plan, divergence

@@ -564,18 +564,51 @@ def scenario(root: Path, full: bool) -> dict:
             seen["owned_loop_past_bound"] = {"held": audit_held("PGU-601"), "sent": audit_sent("PGU-601"), "typed": typed(),
                                              "defers": defer_reasons("PGU-601"), "escalations": escalations("PGU-601"),
                                              "told": director_heard()[told_before:], "alive": alive(quiet, quiet_start)}
-            # 12. PGU-600 leaves Audit's hands: the run is a lapsed lease, and the handoff goes out at once.
-            finish("PGU-600")
+            # 12. PGU-600 leaves Audit's hands while its work is still open -- the Director moves it to App, in progress.
+            #     Not terminal: only the assignee says it is no longer Audit's (SYRD-989). The run, still there under its
+            #     open lease, is a lapsed lease, and the handoff goes out at once. It is quiet first -- stopped, every
+            #     process older than the turn's end -- so that whether it holds is ownership's alone: a run still cycling
+            #     is released by its holders' own lapse before ownership is asked.
+            def lease_told() -> list:
+                return [m for t, m in sends if t == targets["director"]
+                        and "It no longer holds audit's later work" in m] + json.loads(sql(
+                    "SELECT coalesce(json_agg(message ORDER BY id), '[]')::text FROM "
+                    "ticket_board.ticket_notification_queue WHERE target_role = 'director' "
+                    "AND message LIKE '%It no longer holds audit''s later work%';"))
+
+            os.killpg(quiet, signal.SIGSTOP)
+            turn_ends("audit")
+            one_pass()
+            seen["owned_stopped"] = {"held": audit_held("PGU-601"), "sent": audit_sent("PGU-601"),
+                                     "alive": alive(quiet, quiet_start)}
+            finish("PGU-600", state="in_progress", assignee="app")
             sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-600';")
-            one_pass(quiet)
+            one_pass()
             seen["owned_released"] = {"held": audit_held("PGU-601"), "sent": audit_sent("PGU-601"),
                                       "escalations": escalations("PGU-601"), "told": director_heard()[told_before:],
-                                      "alive": alive(quiet, quiet_start),
-                                      "lease_told": [m for t, m in sends if t == targets["director"]
-                                                     and "It no longer holds audit's later work" in m] + json.loads(sql(
-                                          "SELECT coalesce(json_agg(message ORDER BY id), '[]')::text FROM "
-                                          "ticket_board.ticket_notification_queue WHERE target_role = 'director' "
-                                          "AND message LIKE '%It no longer holds audit''s later work%';"))}
+                                      "alive": alive(quiet, quiet_start), "lease_told": lease_told()}
+            # 12b. PGU-600 comes back to Audit, and the run holds again: PGU-603 waits. Then PGU-600 reaches a terminal
+            #      stage still assigned to Audit: only the stage says it is no longer Audit's work (SYRD-989). The
+            #      handoff goes out at once.
+            finish("PGU-600", state="audit", assignee="audit")
+            sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-600';")
+            turn_ends("audit")  # the turn PGU-601's handoff started
+            fixture.seed_postgres_ticket(admin, "PGU-603", title="PGU-603", state="analysis", assignee="director",
+                                         commit_exempt=True)
+            finish("PGU-603", state="audit", assignee="audit")
+            for _ in range(2):
+                one_pass()
+            seen["owned_again"] = {"held": audit_held("PGU-603"), "sent": audit_sent("PGU-603"),
+                                   "defers": defer_reasons("PGU-603"), "alive": alive(quiet, quiet_start)}
+            told_before = len(director_heard())
+            finish("PGU-600", state="done", assignee="audit")
+            seen["terminal_assignee"] = json.loads(sql(
+                "SELECT json_build_array(state, assignee)::text FROM ticket_board.tickets WHERE id = 'PGU-600';"))
+            sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-600';")
+            one_pass()
+            seen["terminal_released"] = {"held": audit_held("PGU-603"), "sent": audit_sent("PGU-603"),
+                                         "escalations": escalations("PGU-603"), "told": director_heard()[told_before:],
+                                         "alive": alive(quiet, quiet_start), "lease_told": lease_told()}
             # 13. What no open lease of a ticket the role owns covers stays as SYRD-101 left it: the run, stopped and
             #     quiet under its lease for the finished PGU-600, and a quiet job in that worktree with no lease at all,
             #     are a finished turn's stale work, delivered past at once, nothing escalated and nobody told.
@@ -802,14 +835,25 @@ def candidate(after: dict) -> None:
     check(cycling["held"] == [["transition", "pane busy"]] and cycling["typed"] == [] and cycling["escalations"] == []
           and cycling["told"] == [] and cycling["alive"] and cycling["defers"] == ["prior_turn_child_work"],
           f"the run, cycling now under the same lease, holds the handoff past the bound too: {cycling}")
+    stopped = after["owned_stopped"]
+    check(stopped["held"] == [["transition", "pane busy"]] and stopped["sent"] == [] and stopped["alive"],
+          f"stopped and quiet, the run for PGU-600 -- still Audit's -- holds the handoff: {stopped}")
     released = after["owned_released"]
-    check(released["held"] == [] and len(released["sent"]) == 1
-          and [e[0] for e in released["escalations"]] == ["completed_ticket_child"]
-          and released["escalations"][0][1][0]["ticket"] == {"id": "PGU-600", "state": "done", "assignee": "unassigned"}
+    check(released["held"] == [] and len(released["sent"]) == 1 and released["escalations"] == []
           and released["told"] == [] and len(released["lease_told"]) == 1
-          and "for PGU-600, which is now done (unassigned)" in released["lease_told"][0] and released["alive"],
-          f"once PGU-600 leaves Audit's hands the run is a lapsed lease: the handoff goes out at once, once, and the "
-          f"Director hears of the run once, from its lease, nothing stopped: {released}")
+          and "for PGU-600, which is now in_progress (assigned to app)" in released["lease_told"][0] and released["alive"],
+          f"once PGU-600 is reassigned away, its work still open, the run is a lapsed lease: the handoff goes out at "
+          f"once, once, nothing escalated, and the Director hears of the run once, from its lease, nothing stopped: "
+          f"{released}")
+    again = after["owned_again"]
+    check(again["held"] == [["transition", "pane busy"]] and again["sent"] == [] and again["alive"]
+          and again["defers"] == ["prior_turn_child_work"],
+          f"PGU-600 back in Audit's hands, the run holds the next handoff again: {again}")
+    terminal = after["terminal_released"]
+    check(after["terminal_assignee"] == ["done", "audit"] and terminal["held"] == [] and len(terminal["sent"]) == 1
+          and terminal["escalations"] == [] and terminal["told"] == [] and terminal["alive"],
+          f"once PGU-600 is done, though still assigned to Audit, the run is a lapsed lease: the handoff goes out at "
+          f"once, once, nothing escalated, nothing stopped: {after['terminal_assignee']} {terminal}")
     unowned = after["unowned_quiet"]
     check(unowned["held"] == [] and len(unowned["sent"]) == 1 and unowned["defers"] == [] and unowned["escalations"] == []
           and unowned["told"] == [] and unowned["alive"],

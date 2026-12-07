@@ -18,6 +18,11 @@ desktop access could not start in its VM, which the move learned only after it h
 - **The CLIs its roles run on (SYRD-997):** one the side it moves to lacks, and the copy does not bring, refuses the
   move in preflight, nothing but reads run on either side; `check` says it as a refusal; asked again at the last gate
   before each stop. The probe is run for real against a stand-in `setpriv`. The start's refusal keeps whole lines.
+- **Where its roles look a CLI up (SYRD-998):** the start execs the bare name on its pane's PATH; the probe asks that
+  PATH, built by the same code, reading no profile. sapi's case run for real: the CLI in the VM's /usr/local/bin only,
+  the host's in /usr/bin; in another account's home; on a PATH only a profile adds; on a role's own PATH; a file the
+  owner cannot execute; a role run as another account, its own bin directories. The probe and the start, a real
+  `os.execvpe`, give the same verdict each time.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ import io
 import json
 import os
 import pwd
+import shlex
 import shutil
 import subprocess
 import sys
@@ -157,7 +163,7 @@ def test_the_final_copy_waits_for_a_role_still_exiting_after_the_stop() -> None:
             alive = lambda side, tenant: ([f"{writer[-1].pid} claude"] if side is host and writer  # noqa: E731
                                           and writer[-1].poll() is None else [])
             with Patched(migrate, preflight=lambda slug, d, say, **_k: (t, host, guest, [], "archived"),
-                         ensure_accounts=lambda *a: None, missing_clis=lambda *a, **k: [], ready=lambda *a: (True, []),
+                         ensure_accounts=lambda *a: None, lacking_clis=lambda *a, **k: [], ready=lambda *a: (True, []),
                          copy_files=copy, copy_origin=lambda *a, **k: None, stop=stop, carry_board=board,
                          catalog=lambda *a: [], counts=lambda *a: {}, migrations=lambda *a: "m", leftovers=alive,
                          unarchive=record("unarchive"), serve_origin=record("serve"), start=record("start"),
@@ -244,8 +250,8 @@ def flow(direction: str, there: str = "archived", *, fail: dict | None = None, p
                  foreign_paths=step("foreign", {}), acl_snapshot=step("acls", ""), copy_files=step("copy"),
                  stop=step("stop"), acl_restore=step("restore", []), carry_board=step("board"),
                  verify=step("verify", list(problems)), unarchive=step("unarchive"), start=step("start", "ok"),
-                 archive=step("archive"), ensure_accounts=step("accounts"), missing_clis=step("clis", list(lacks)),
-                 cli_paths=step("paths", {}), carry_provision_record=step("record"), provision_in_vm=step("provision"),
+                 archive=step("archive"), ensure_accounts=step("accounts"), lacking_clis=step("clis", [(name, migrate.PANE_SEARCH_BASE) for name in lacks]),
+                 carry_provision_record=step("record"), provision_in_vm=step("provision"),
                  port_freed=step("port"), copy_origin=step("origin"), serve_origin=step("serve"),
                  unserve_origin=step("unserve"), quiesce=step("quiet"), ready=step("ready", (True, list(refusals)))):
         raised = None
@@ -687,8 +693,8 @@ class Probed(migrate.Side):
         self.scripts.append(script)
         out = b""
         if "setpriv" in script and self.answers:
-            names = script.rsplit(" probe ", 1)[1].split()
-            out = "".join(f"{n}\t{self.has.get(n, '')}\n" for n in names).encode()
+            words = shlex.split(script.rsplit(" probe ", 1)[1])[:-1]
+            out = "".join(f"{n}\t{self.has.get(n, '')}\n" for n in words[0::2]).encode()
         return SimpleNamespace(returncode=0, stdout=out, stderr=b"")
 
 
@@ -723,14 +729,17 @@ def test_syrd997_a_cli_the_vm_lacks_refuses_to_vm_before_anything_runs_on_either
             Probed("VM", {"claude": "/usr/bin/claude"})
         why, touched = probed(host, guest, here="live", there=there, call=lambda: migrate.to_vm("mig", lambda _s: None))
         check("mig would not start in its VM, so nothing was copied or stopped and the host copy runs as before: the VM "
-              "lacks codex for mig-agent, which its roles run on: the tenant installs them there, as root (decision 6)"
-              in why and "claude" not in why, f"{there}: refused, naming the CLI, the account and who installs it: {why}")
+              "lacks codex for mig-agent, which its roles run on, on the PATH their panes search (/usr/local/bin:"
+              "/usr/bin): the tenant installs them there, as root (decision 6)" in why and "claude" not in why,
+              f"{there}: refused, naming the CLI, the account, the PATH searched and who installs it: {why}")
         check(touched == [] and reads_only(host) and reads_only(guest)
               and not any("pacman" in s or "rsync" in s for s in guest.scripts),
               f"{there}: nothing but reads on either side, not even rsync installed: {touched} {guest.scripts}")
-        check(any("bash -l -c" in s for s in guest.scripts) and any("bash -l -c" in s for s in host.scripts),
-              f"{there}: asked as its roles' shells find it, the owner's profile read, in the VM and on the host it "
-              f"comes from: {guest.scripts} {host.scripts}")
+        asked = [s for s in guest.scripts + host.scripts if "setpriv" in s]
+        check(any("setpriv" in s for s in guest.scripts) and any("setpriv" in s for s in host.scripts)
+              and all("bash --noprofile --norc -c" in s and "bash -l" not in s and " HOME=/ " in s for s in asked),
+              f"{there}: asked on the PATH its panes search, no profile read, in the VM and on the host it comes "
+              f"from (SYRD-998): {asked}")
     # One in the home on the host comes with the copy; one only linked from there, to outside it, does not.
     for found, refused in (("/home/mig-agent/.local/share/codex/1.0/codex", False), ("/srv/mig/tools/codex", False),
                            ("/opt/codex/bin/codex", True), ("", True)):
@@ -833,41 +842,39 @@ def test_syrd997_the_probe_asks_as_the_owner_with_no_pam_and_no_account_needed()
                               "accounts": [(me.pw_name, os.getuid(), os.getgid(), str(home), "/bin/bash", [])],
                               "clis": ["syrd997cli", "bash", "syrd997-absent"]})
         names = ["syrd997cli", "bash", "syrd997-absent"]
-        login = migrate.cli_paths(Here("VM"), t, names, login=True)
+        pane = f"{home}/bin:{home}/.local/bin:{migrate.PANE_SEARCH_BASE}"
+        mine = migrate.cli_paths(Here("VM"), t, [(name, pane) for name in names])
         options = log.read_text().split()
-        check(login["syrd997cli"] == str((version / "syrd997cli").resolve()) and login["bash"].endswith("/bash")
-              and login["syrd997-absent"] == "",
-              f"with the owner's profile: its own install in the home found, at its real path: {login}")
+        check(mine[("syrd997cli", pane)] == str((version / "syrd997cli").resolve())
+              and mine[("bash", pane)].endswith("/bash") and mine[("syrd997-absent", pane)] == "",
+              f"on its panes' PATH: its own install in the home found, at its real path: {mine}")
         check(f"--reuid={os.getuid()}" in options and f"--regid={os.getgid()}" in options
               and "--init-groups" in options, f"as the owner's uid and gid, its groups: {options}")
-        check(ran_profile.read_text().split() == [str(home)], "with it, the owner's own profile read, in its home")
-        ran_profile.unlink()
-        ran_locale.unlink(missing_ok=True)
-        plain = migrate.cli_paths(Here("host"), t, names, login=False)
-        check(plain["syrd997cli"] == "" and plain["bash"].endswith("/bash") and not ran_profile.exists()
-              and not ran_locale.exists(),
-              f"without it, no file of the home run, its profile or the locale.conf a system profile sources: {plain} "
+        plain = migrate.cli_paths(Here("host"), t, [(name, migrate.PANE_SEARCH_BASE) for name in names])
+        check(plain[("syrd997cli", migrate.PANE_SEARCH_BASE)] == "" and plain[("bash", migrate.PANE_SEARCH_BASE)]
+              .endswith("/bash") and not ran_profile.exists() and not ran_locale.exists(),
+              f"on a PATH without the home's: not found, and no file of the home run, its profile or the locale.conf "
+              f"a system profile sources, on either side (SYRD-998): {plain} "
               f"{ran_locale.read_text() if ran_locale.exists() else ''}")
         host = Probed("host", {"bash": "/usr/bin/bash"})
-        migrate.cli_paths(host, t, ["bash"], login=False)
+        migrate.cli_paths(host, t, [("bash", "/usr/bin")])
         asked = host.scripts
         check(" HOME=/ " in asked[0] and "/etc/profile" not in asked[0] and str(home) not in asked[0]
               and asked[0].rstrip().endswith("</dev/null") and "cd / && setpriv" in asked[0],
-              f"the host asked with HOME `/`, no system profile, from `/`, its standard input none: {asked}")
-        check(migrate.lacking_clis(Here("host"), Here("VM"), migrate.Tenant(**{**vars(t), "clis": ["bash"]})) == []
-              and not ran_locale.exists(), "through lacking_clis, as to-host's preflight and last gate ask: the same")
+              f"asked with HOME `/`, no system profile, from `/`, its standard input none: {asked}")
         log.unlink()
         nobody = migrate.Tenant(**{**vars(t), "accounts": [("gone", 2147480001, 2147480001, str(home), "/bin/bash",
                                                             [])]})
-        migrate.cli_paths(Here("VM"), nobody, ["bash"], login=True)
+        migrate.cli_paths(Here("VM"), nobody, [("bash", "/usr/bin")])
         check("--clear-groups" in log.read_text().split() and "--init-groups" not in log.read_text().split(),
               f"no account there yet (a first move): asked all the same: {log.read_text()}")
-        check(migrate.missing_clis(Here("VM"), t) == ["syrd997-absent"]
-              and migrate.lacking_clis(Here("host"), Here("VM"), t) == ["syrd997-absent"],
-              "the host lacks its own install, which the copy from the VM's home brings; nothing brings the absent one")
-        check(migrate.lacking_clis(Here("host"), Here("VM"), migrate.Tenant(**{**vars(t), "home": str(tmp / "x"),
-                                                                             "repository": str(tmp / "y")}))
-              == ["syrd997cli", "syrd997-absent"], "found outside every carried root: lacking")
+        searched = migrate.Tenant(**{**vars(t), "searches": [(name, pane) for name in names]})
+        check(migrate.lacking_clis(Here("host"), Here("VM"), searched) == [("syrd997-absent", pane)]
+              and not ran_profile.exists() and not ran_locale.exists(),
+              "through lacking_clis, as each preflight and last gate ask: only the absent one")
+        check(migrate.lacking_clis(Here("host"), Here("VM"), t) == [("syrd997cli", migrate.PANE_SEARCH_BASE),
+                                                                    ("syrd997-absent", migrate.PANE_SEARCH_BASE)],
+              "found on neither side's PATH: lacking, whatever the source's home holds")
         check("runuser" not in migrate.CLI_PROBE, "no PAM: an archived copy's account is locked and expired")
 
 
@@ -906,6 +913,258 @@ def test_syrd997_asked_again_at_the_last_gate_before_each_stop() -> None:
           "for mig-agent" in why and "stop:VM" not in steps and not any(s.startswith("start") for s in steps)
           and steps.index("clis:host") > steps.index("origin:VM"),
           f"to-host: with the copy here, before the VM copy stops: {why} {steps}")
+
+
+# --- SYRD-998: where its roles look a CLI up -----------------------------------------------------------------------
+
+
+def _stand_in(path: Path, said: str, mode: int = 0o755) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\necho {said}\n")
+    path.chmod(mode)
+
+
+def _setpriv(tmp: Path) -> tuple[Path, Path]:
+    """A stand-in `setpriv`: records its own options, runs the rest as this user."""
+    stand_in, log = tmp / "setpriv-bin", tmp / "setpriv.log"
+    stand_in.mkdir()
+    (stand_in / "setpriv").write_text('#!/bin/bash\nwhile [[ $1 == --* ]]; do echo "$1" >> "$SETPRIV_LOG"; shift; '
+                                      'done\nexec "$@"\n')
+    (stand_in / "setpriv").chmod(0o755)
+    return stand_in, log
+
+
+class Bash(migrate.Host):
+    """A side that runs its scripts here, through bash, with the stand-in `setpriv` first on its PATH."""
+
+    def __init__(self, name: str, stand_in: Path, log: Path) -> None:
+        self.name, self.stand_in, self.log = name, stand_in, log
+
+    def run(self, script, *, input=None, timeout=None):
+        return subprocess.run(["bash", "-c", script], input=input, capture_output=True, timeout=timeout,
+                              env={**os.environ, "PATH": f"{self.stand_in}:{os.environ.get('PATH', '/usr/bin')}",
+                                   "SETPRIV_LOG": str(self.log)})
+
+
+def _execs(cli: str, path: str) -> str:
+    """The start's own exec of a role's CLI, `ticket-board-register-runtime`'s `os.execvpe` on the pane's PATH."""
+    done = subprocess.run([sys.executable, "-I", "-c", "import os, sys; os.execvpe(sys.argv[1], sys.argv[1:], "
+                           "os.environ)", cli], env={"PATH": path}, capture_output=True, text=True, timeout=60)
+    return done.stdout.strip() if done.returncode == 0 else done.stderr.strip().splitlines()[-1]
+
+
+def test_syrd998_the_probe_and_the_start_give_the_same_verdict() -> None:
+    """sapi's second to-vm: its roles' starts failed with `FileNotFoundError: ... b'/usr/bin/claude'`, read as the
+    host's absolute path. It is `os.execvpe` searching the pane's PATH for the bare name and naming the last directory
+    it tried, as bytes. Here: the pane's own PATH, from `cli_command_for_role`, and a real `os.execvpe` on it, against
+    the probe the move asks, from the move's own `tenant()` (the system's directories under a scratch root)."""
+    from scripts import role_command
+
+    with tempfile.TemporaryDirectory(prefix="syrd998.") as scratch:
+        tmp = Path(scratch)
+        root, home = tmp / "root", tmp / "home"
+        stand_in, log = _setpriv(tmp)
+        (home / ".local/bin").mkdir(parents=True)
+        # A directory only a profile adds: a pane reads none, so it is not on its PATH.
+        (home / ".bash_profile").write_text(f'PATH="{tmp}/opt/bin:$PATH"\n')
+        me = pwd.getpwuid(os.getuid())
+        base = f"{root}/usr/local/bin:{root}/usr/bin"
+        # What the launcher's own PATH is in the VM: `switchyard start` reaches the owner through `sudo -u`, whose
+        # secure_path on Arch is this; DEFAULT_PANE_BASE_PATH holds the same directories.
+        sudo = f"{root}/usr/local/sbin:{root}/usr/local/bin:{root}/usr/bin"
+        config_path = tmp / "syrd998t.json"
+        config_path.write_text(json.dumps({
+            "project": "syrd998t", "board_url": "http://127.0.0.1:1/", "run_as_user": me.pw_name, "roles": [
+                {"role": "designer", "cli": ["claude"], "slot": 0, "workdir": str(tmp / "designer")},
+                {"role": "librarian", "cli": ["claude"], "slot": 1, "workdir": str(tmp / "librarian")},
+                {"role": "ops", "cli": ["codex"], "slot": 2, "workdir": str(tmp / "ops"),
+                 "env": {"PATH": f"{tmp}/ops-bin:{root}/usr/bin"}}]}))
+        config = team_launcher.load_project_config("syrd998t", config_path)
+        plan = SimpleNamespace(data={"project": "syrd998t", "owner_user": me.pw_name, "owner_home": str(home),
+                                     "port": 25000, "board_unit": "syrd998t-ticket-board.service"})
+        account = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_dir=str(home), pw_shell="/bin/bash")
+        real_run = migrate.subprocess.run
+        saved_bin_dir = os.environ.pop(team_launcher.USER_BIN_ENV, None)
+        try:
+            with Patched(team_launcher, read_plan_no_follow=lambda *_a, **_k: (plan, ""),
+                         privileged_baseline_plan_path=lambda slug: Path("/nowhere"),
+                         _registry_project_entries=lambda: [SimpleNamespace(slug="syrd998t", config_path=config_path)],
+                         root_recorded_owner=lambda *_a: (me.pw_name, ""), load_project_config=lambda *_a: config,
+                         home_dir_for_user=lambda name: home), \
+                    Patched(pwd, getpwnam=lambda name: account), \
+                    Patched(grp, getgrgid=lambda gid: SimpleNamespace(gr_name="syrd998t", gr_gid=gid),
+                            getgrnam=lambda name: (_ for _ in ()).throw(KeyError(name))), \
+                    Patched(migrate, PANE_SEARCH_BASE=base), \
+                    Patched(migrate.subprocess, run=lambda argv, **k: SimpleNamespace(stdout="syrd998t\n")
+                            if argv[:2] == ["id", "-Gn"] else real_run(argv, **k)):
+                t = migrate.tenant("syrd998t")
+                path = os.environ["PATH"]
+                os.environ["PATH"] = sudo
+                try:
+                    starts = {role.role: next(word.split("=", 1)[1] for word in role_command.cli_command_for_role(
+                        role, session_dir=tmp / "s", bin_user=me.pw_name) if word.startswith("PATH="))
+                        for role in config.roles}
+                finally:
+                    os.environ["PATH"] = path
+        finally:
+            if saved_bin_dir is not None:
+                os.environ[team_launcher.USER_BIN_ENV] = saved_bin_dir
+        staged = "/usr/local/lib/switchyard/syrd998t"
+        pane = f"{staged}:{home}/bin:{home}/.local/bin:{base}"
+        ops = f"{staged}:{home}/bin:{home}/.local/bin:{tmp}/ops-bin:{root}/usr/bin"
+        check(t.searches == [("claude", pane), ("codex", ops)],
+              f"each CLI its roles name, bare, on the PATH their panes search, built by the start's own code: "
+              f"{t.searches}")
+        check(starts == {"designer": f"{staged}:{home}/bin:{home}/.local/bin:{sudo}",
+                         "librarian": f"{staged}:{home}/bin:{home}/.local/bin:{sudo}", "ops": ops},
+              f"the start's PATH: the same directories ahead of the launcher's own, or the role's own: {starts}")
+        check(t.searches[0][1] == role_command.pane_path(config.roles[0], me.pw_name, base,
+                                                         user_bin_dirs=[f"{home}/bin", f"{home}/.local/bin"]),
+              "one function builds both")
+
+        def Here(name):
+            return Bash(name, stand_in, log)
+
+        def started(role: str) -> str:
+            return _execs(next(r.cli[0] for r in config.roles if r.role == role), starts[role])
+
+        def verdicts(where: dict) -> tuple[list, dict]:
+            if root.exists():
+                shutil.rmtree(root)
+            for directory in (tmp / "opt", tmp / "ops-bin", tmp / "switchyard-vm", home / ".local/bin"):
+                shutil.rmtree(directory, ignore_errors=True)
+            (home / ".local/bin").mkdir(parents=True)
+            for cli, places in where.items():
+                for directory, mode in ([(places, 0o755)] if isinstance(places, str) else places):
+                    _stand_in(Path(directory) / cli, f"{cli}-started", mode)
+            return migrate.lacking_clis(Here("VM"), Here("host"), migrate.Tenant(**{**vars(t), "home": str(tmp / "x"),
+                                                                                  "repository": str(tmp / "y")})), \
+                {role: started(role) for role in ("designer", "librarian", "ops")}
+
+        # sapi's case: the VM's claude in /usr/local/bin only (the host's is /usr/bin's); codex on ops' own PATH.
+        lacking, start = verdicts({"claude": f"{root}/usr/local/bin", "codex": f"{tmp}/ops-bin"})
+        check(lacking == [] and start == {"designer": "claude-started", "librarian": "claude-started",
+                                          "ops": "codex-started"},
+              f"the CLI in the VM's /usr/local/bin only: the probe finds it, and so does the start: {lacking} {start}")
+        lacking, start = verdicts({"claude": f"{root}/usr/bin", "codex": f"{root}/usr/bin"})
+        check(lacking == [] and set(start.values()) == {"claude-started", "codex-started"},
+              f"in /usr/bin, as on the host: both found: {lacking} {start}")
+        lacking, start = verdicts({"claude": f"{home}/.local/bin", "codex": f"{tmp}/ops-bin"})
+        check(lacking == [] and start["designer"] == "claude-started",
+              f"in the owner's own ~/.local/bin (Claude's own installer): both found: {lacking} {start}")
+        # What failed: the operator's installs in the VM admin's home, which no PATH of the owner's holds.
+        lacking, start = verdicts({"claude": f"{tmp}/switchyard-vm/.local/bin", "codex": f"{tmp}/ops-bin"})
+        failed = f"FileNotFoundError: [Errno 2] No such file or directory: b'{root}/usr/bin/claude'"
+        check(lacking == [("claude", pane)] and start["designer"] == failed and start["librarian"] == failed
+              and start["ops"] == "codex-started",
+              f"in another account's home: the probe lacks it and the start fails, with the trace's own words -- the "
+              f"last directory its PATH search tried, as bytes: {lacking} {start}")
+        lacking, start = verdicts({"claude": f"{tmp}/opt/bin", "codex": f"{root}/usr/local/bin"})
+        check(lacking == [("claude", pane), ("codex", ops)] and start["designer"] == failed
+              and start["ops"].endswith(f"b'{root}/usr/bin/codex'"),
+              f"on a PATH only the owner's profile adds, or not on ops' own PATH: lacking, and the start fails: "
+              f"{lacking} {start}")
+        # A file the owner cannot execute (`sudo curl -o /usr/local/bin/codex` with no chmod, or root's 0700):
+        # `command -v` names it, `execvpe` refuses it (SYRD-998, Audit).
+        for mode in (0o644, 0o600, 0o700):
+            lacking_x, start_x = verdicts({"claude": [(f"{root}/usr/local/bin", mode)], "codex": f"{tmp}/ops-bin"})
+            check(lacking_x == [("claude", pane)]
+                  and start_x["designer"] == f"PermissionError: [Errno 13] Permission denied: b'{root}/usr/local/bin/"
+                                             f"claude'" if mode != 0o700 else
+                  lacking_x == [] and start_x["designer"] == "claude-started",
+                  f"mode {mode:o}: {'neither can run it' if mode != 0o700 else 'its owner runs it'}: {lacking_x} "
+                  f"{start_x}")
+        lacking_x, start_x = verdicts({"claude": [(f"{root}/usr/local/bin", 0o644), (f"{root}/usr/bin", 0o755)],
+                                       "codex": f"{tmp}/ops-bin"})
+        check(lacking_x == [] and start_x["designer"] == "claude-started",
+              f"one it cannot run ahead of one it can: both go on to the one it can: {lacking_x} {start_x}")
+        refused = migrate.lacking_said(Here("VM"), t, lacking)
+        check(f"the VM lacks claude, codex for {me.pw_name}, which its roles run on, on the PATH their panes search "
+              f"({pane} or {ops}): the tenant installs them there, as root (decision 6), first" == refused,
+              f"the refusal names every PATH searched: {refused}")
+        check(migrate.PANE_SEARCH_BASE == "/usr/local/bin:/usr/bin" and set(migrate.PANE_SEARCH_BASE.split(":"))
+              <= set(team_launcher.DEFAULT_PANE_BASE_PATH.split(":")),
+              "what the probe takes for any launcher's base is in DEFAULT_PANE_BASE_PATH too")
+
+
+def test_syrd998_a_role_run_as_another_account_is_asked_on_that_accounts_own_bin_directories() -> None:
+    """A legacy configuration's role with its own `run_as_user`: its pane's PATH holds that account's ~/bin and
+    ~/.local/bin (`default_user_bin_dirs(bin_user)`), so `tenant()` asks on those, not the owner's (SYRD-998, Audit)."""
+    from scripts import role_command
+
+    with tempfile.TemporaryDirectory(prefix="syrd998a.") as scratch:
+        tmp = Path(scratch)
+        stand_in, log = _setpriv(tmp)
+        me = pwd.getpwuid(os.getuid())
+        homes = {me.pw_name: tmp / "owner", "syrd998-main": tmp / "main-home"}
+        config_path = tmp / "syrd998a.json"
+        config_path.write_text(json.dumps({
+            "project": "syrd998a", "board_url": "http://127.0.0.1:1/", "run_as_user": me.pw_name, "roles": [
+                {"role": "main", "cli": ["claude"], "slot": 0, "workdir": str(tmp / "main"),
+                 "run_as_user": "syrd998-main"}]}))
+        config = team_launcher.load_project_config("syrd998a", config_path)
+        plan = SimpleNamespace(data={"project": "syrd998a", "owner_user": me.pw_name,
+                                     "owner_home": str(homes[me.pw_name]), "port": 25000})
+        real_run = migrate.subprocess.run
+        saved_bin_dir = os.environ.pop(team_launcher.USER_BIN_ENV, None)
+        try:
+            with Patched(team_launcher, read_plan_no_follow=lambda *_a, **_k: (plan, ""),
+                         privileged_baseline_plan_path=lambda slug: Path("/nowhere"),
+                         _registry_project_entries=lambda: [SimpleNamespace(slug="syrd998a", config_path=config_path)],
+                         root_recorded_owner=lambda *_a: (me.pw_name, ""), load_project_config=lambda *_a: config,
+                         home_dir_for_user=lambda name: homes[name]), \
+                    Patched(pwd, getpwnam=lambda name: SimpleNamespace(
+                        pw_uid=os.getuid(), pw_gid=os.getgid(), pw_dir=str(homes[name]), pw_shell="/bin/bash")), \
+                    Patched(grp, getgrgid=lambda gid: SimpleNamespace(gr_name="syrd998a", gr_gid=gid),
+                            getgrnam=lambda name: (_ for _ in ()).throw(KeyError(name))), \
+                    Patched(migrate.subprocess, run=lambda argv, **k: SimpleNamespace(stdout="syrd998a\n")
+                            if argv[:2] == ["id", "-Gn"] else real_run(argv, **k)):
+                t = migrate.tenant("syrd998a")
+                start = next(word.split("=", 1)[1] for word in role_command.cli_command_for_role(
+                    config.roles[0], session_dir=tmp / "s", bin_user="syrd998-main") if word.startswith("PATH="))
+        finally:
+            if saved_bin_dir is not None:
+                os.environ[team_launcher.USER_BIN_ENV] = saved_bin_dir
+        main = homes["syrd998-main"]
+        want = f"/usr/local/lib/switchyard/syrd998a:{main}/bin:{main}/.local/bin:{migrate.PANE_SEARCH_BASE}"
+        check([name for name, *_rest in t.accounts] == [me.pw_name, "syrd998-main"] and t.searches == [("claude", want)]
+              and str(homes[me.pw_name]) not in t.searches[0][1],
+              f"asked on the role's own account's bin directories, not the owner's: {t.searches}")
+        check(start.startswith(f"/usr/local/lib/switchyard/syrd998a:{main}/bin:{main}/.local/bin:"),
+              f"the start's PATH holds the same, ahead of its base: {start}")
+        _stand_in(main / ".local/bin/claude", "claude-started")
+        elsewhere = migrate.Tenant(**{**vars(t), "home": str(tmp / "x"), "repository": str(tmp / "y")})
+        lacking = migrate.lacking_clis(Bash("VM", stand_in, log), Bash("host", stand_in, log), elsewhere)
+        check(lacking == [] and _execs("claude", start) == "claude-started",
+              f"its CLI only in that account's ~/.local/bin: the probe finds it, and the start runs it: {lacking}")
+
+
+def test_syrd998_the_starts_command_keeps_its_registrar_and_refusal() -> None:
+    """`pane_path` came out of `cli_command_for_role`; what stayed there is pinned: a configured directorctl's
+    directory first on the PATH and its registrar the one run, a relative one refused, naming the role."""
+    from scripts import role_command
+
+    with tempfile.TemporaryDirectory(prefix="syrd998r.") as scratch:
+        tmp = Path(scratch)
+
+        def command(directorctl: str):
+            path = tmp / "r.json"
+            path.write_text(json.dumps({"project": "syrd998r", "board_url": "http://127.0.0.1:1/", "roles": [
+                {"role": "ops", "cli": ["codex"], "slot": 0, "workdir": str(tmp / "ops"),
+                 "env": {"TICKET_BOARD_DIRECTORCTL": directorctl, "TICKET_BOARD_SOCKET": str(tmp / "b.sock"),
+                         "TICKET_BOARD_PROCESS_AUTHORITY": "1"}}]}))
+            role = team_launcher.load_project_config("syrd998r", path).roles[0]
+            try:
+                return role_command.cli_command_for_role(role, session_dir=tmp / "s", bin_user="")
+            except SystemExit as exc:
+                return str(exc)
+        built = command("/opt/syrd998/bin/ticket-board-directorctl")
+        path = next(word for word in built if word.startswith("PATH="))
+        check("/opt/syrd998/bin/ticket-board-register-runtime" in built and "ticket-board-register-runtime" not in built
+              and path.startswith("PATH=/opt/syrd998/bin:") and built[built.index("--") + 1] == "codex",
+              f"the directorctl's own registrar, its directory first, the CLI named bare after it: {built}")
+        check(command("bin/ticket-board-directorctl") == "team-launcher: TICKET_BOARD_DIRECTORCTL must be absolute for "
+              "ops: bin/ticket-board-directorctl", "a relative one refused, as before")
 
 
 def main() -> int:

@@ -447,7 +447,7 @@ def test_wrong_moves_are_refused_before_anything_is_touched() -> None:
                      "ssh_port": 40022, "board_port": port}), guest_ssh=lambda d, i: SSH,
                      Guest=lambda ssh: Quiet(ssh, answers=answers), release=lambda side: releases[side.name],
                      local_state=lambda slug: here, guest_state=lambda guest, slug: there,
-                     missing_clis=lambda guest, t, **_k: []):
+                     lacking_clis=lambda *_a: []):
             return migrate.preflight("mig", direction, lambda _s: None)
 
     attempt("to-vm")
@@ -528,7 +528,7 @@ def test_syrd990_a_repository_inside_the_home_is_carried_with_it_once() -> None:
                  vm=lambda slug: (Path("/v/vms/mig"), {"slug": "mig", "ssh_port": 40022, "board_port": 25000}),
                  guest_ssh=lambda d, i: SSH, Guest=lambda ssh: Quiet("VM"), Host=lambda: Quiet("host"),
                  release=lambda side: "r1", local_state=lambda slug: "live", guest_state=lambda guest, slug: "none",
-                 missing_clis=lambda guest, t, **_k: []):
+                 lacking_clis=lambda *_a: []):
         check(migrate.check("mig", said.append) == 0, f"check passes: {said}")
     check(len(sized) == 1 and " /home/mig-agent " in f" {sized[0].split('|')[0]} " and "Projects" not in sized[0],
           f"it sizes the home once, not the repository again: {sized}")
@@ -556,7 +556,7 @@ def test_syrd990_a_repository_inside_the_home_is_carried_with_it_once() -> None:
                      catalog=lambda *_a: [], counts=lambda *_a: {}, migrations=lambda *_a: "",
                      carry_board=nothing, copy_origin=nothing, serve_origin=nothing, unserve_origin=nothing,
                      stop=nothing, start=lambda *_a: "ok", archive=nothing, unarchive=nothing, port_freed=nothing,
-                     ensure_accounts=nothing, missing_clis=lambda *_a, **_k: [], ready=lambda *_a: (True, [])):
+                     ensure_accounts=nothing, lacking_clis=lambda *_a: [], ready=lambda *_a: (True, [])):
             (migrate.to_vm if direction == "to-vm" else migrate.to_host)("mig", lambda _s: None)
         check(rsynced == ["/home/mig-agent/", "/home/mig-agent/"]
               and sorted(hashed) == [("VM", "/home/mig-agent"), ("host", "/home/mig-agent")],
@@ -585,7 +585,7 @@ def test_nothing_of_the_destination_runs_until_its_copy_is_checked() -> None:
                      foreign_paths=step("foreign", {}), acl_snapshot=step("acls", ""), copy_files=step("copy"),
                      stop=step("stop"), acl_restore=step("restore"), carry_board=step("board"),
                      verify=step("verify", list(problems)), unarchive=step("unarchive"), start=step("start", "ok"),
-                     archive=step("archive"), ensure_accounts=step("accounts"), missing_clis=step("clis", []),
+                     archive=step("archive"), ensure_accounts=step("accounts"), lacking_clis=step("clis", []),
                      carry_provision_record=step("record"), provision_in_vm=step("provision"),
                      port_freed=step("port"), copy_origin=step("origin"), serve_origin=step("serve"),
                      unserve_origin=step("unserve"), quiesce=step("quiet"), ready=step("ready", (True, []))):
@@ -812,7 +812,7 @@ def test_syrd937_verify_reads_each_side_as_its_own_owner_and_misses_are_said() -
                      copy_origin=quiet, stop=quiet, acl_restore=lambda *a, **k: list(missing), carry_board=quiet,
                      verify=lambda *a, **k: [], unserve_origin=quiet, unarchive=quiet, port_freed=quiet,
                      start=lambda *a, **k: "started", archive=quiet, quiesce=quiet,
-                     missing_clis=lambda *a, **k: []):
+                     lacking_clis=lambda *_a: []):
             migrate.to_host("mig", said.append)
         return said
     one = moved(["/home/mig-agent/.config"])

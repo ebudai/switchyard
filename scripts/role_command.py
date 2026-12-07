@@ -223,6 +223,30 @@ def role_registers_runtime(role: RoleConfig) -> bool:
     return bool(socket_path) and str(role.env.get("TICKET_BOARD_PROCESS_AUTHORITY") or "") == "1"
 
 
+def pane_path(role: RoleConfig, bin_user: str, base: str, *, user_bin_dirs: list[str] | None = None) -> str:
+    """The PATH a role's pane searches for its CLI, which it names bare and looks up there (SYRD-998): the staged
+    board clients and `bin_user`'s own bin directories ahead of the role's own PATH, else `base`. The project VM
+    move asks with it whether the side it goes to has that CLI, so its probe and the start agree."""
+    from scripts import team_launcher as launcher
+
+    dirs = list(launcher.default_user_bin_dirs(bin_user) if user_bin_dirs is None else user_bin_dirs)
+    # A role that runs as its own account cannot traverse the owner's home, so
+    # the board clients it needs are the staged, root-owned copies (SYRD-45).
+    staged_project = str(role.env.get("TICKET_BOARD_PROJECT") or "").strip()
+    if staged_project and bin_user:
+        dirs.insert(0, f"/usr/local/lib/switchyard/{staged_project}")
+    configured_directorctl = str(role.env.get("TICKET_BOARD_DIRECTORCTL") or "").strip()
+    if configured_directorctl:
+        directorctl_path = Path(configured_directorctl).expanduser()
+        if not directorctl_path.is_absolute():
+            raise SystemExit(
+                f"team-launcher: TICKET_BOARD_DIRECTORCTL must be absolute for {role.role}: "
+                f"{configured_directorctl}"
+            )
+        dirs.insert(0, str(directorctl_path.parent))
+    return launcher._prepend_paths(str(role.env.get("PATH") or "") or base, dirs)
+
+
 #: Claude Code's own switch for its refusal fallback (in its binary, 2.1.318; SYRD-672).
 CLAUDE_REFUSAL_FALLBACK_ENV = "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"
 
@@ -265,24 +289,11 @@ def cli_command_for_role(
             env.setdefault("PGU_TICKET_BOARD_PANE_STATE_DIR", str(pane_state_dir.expanduser()))
         if session_id:
             env.setdefault("PGU_PANE_SESSION_ID", session_id)
-    pane_path_dirs = launcher.default_user_bin_dirs(bin_user)
-    # A role that runs as its own account cannot traverse the owner's home, so
-    # the board clients it needs are the staged, root-owned copies (SYRD-45).
-    staged_project = str(env.get("TICKET_BOARD_PROJECT") or "").strip()
-    if staged_project and bin_user:
-        pane_path_dirs.insert(0, f"/usr/local/lib/switchyard/{staged_project}")
-    configured_directorctl = env.get("TICKET_BOARD_DIRECTORCTL", "").strip()
+    env["PATH"] = pane_path(role, bin_user, launcher.default_pane_base_path(bin_user))
+    configured_directorctl = str(role.env.get("TICKET_BOARD_DIRECTORCTL") or "").strip()
     runtime_registrar = "ticket-board-register-runtime"
     if configured_directorctl:
-        directorctl_path = Path(configured_directorctl).expanduser()
-        if not directorctl_path.is_absolute():
-            raise SystemExit(
-                f"team-launcher: TICKET_BOARD_DIRECTORCTL must be absolute for {role.role}: "
-                f"{configured_directorctl}"
-            )
-        pane_path_dirs.insert(0, str(directorctl_path.parent))
-        runtime_registrar = str(directorctl_path.parent / "ticket-board-register-runtime")
-    env["PATH"] = launcher._prepend_paths(env.get("PATH") or launcher.default_pane_base_path(bin_user), pane_path_dirs)
+        runtime_registrar = str(Path(configured_directorctl).expanduser().parent / "ticket-board-register-runtime")
     command = [*role.cli, *_resume_args_for_role(role, session_id)]
     command.extend(model_args_for_role(role, path=env["PATH"]))
     installed = EFFORT_STYLE_BY_CLI.get(launcher._command_name(role.cli[0])) == "installed"

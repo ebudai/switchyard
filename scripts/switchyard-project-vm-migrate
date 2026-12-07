@@ -11,7 +11,8 @@ or inside its owner's home, which carries it: SYRD-990),
 its board, and its repository's origin when that is a bare repository on this host -- and nothing else: no other
 account's home, and no CLI or toolchain, which the tenant installs in its VM itself, as root there (decision 6).
 A move waits for them: one its roles run on that the side it goes to lacks, and the copy does not bring, refuses it
-before anything runs on either side, and `check` says so (SYRD-997).
+before anything runs on either side, and `check` says so (SYRD-997). Lacks means not on the PATH its roles' panes
+search there, which the start builds (`role_command.pane_path`) and looks the bare name up on (SYRD-998).
 
 The VM is the slug's project VM (`switchyard-project-vm create SLUG --board-port <the tenant's>`, and a
 `--forward-port` for an origin), reached as its admin over the VM's own pinned ssh, with sudo there.
@@ -144,12 +145,18 @@ class Tenant:
     #: (name, gid)
     groups: list[tuple[str, int]] = field(default_factory=list)
     clis: list[str] = field(default_factory=list)
+    #: (the CLI its roles name, the PATH their panes search for it), one per distinct pair (SYRD-998).
+    searches: list[tuple[str, str]] = field(default_factory=list)
     #: Its repository's origin, when that is a bare repository on this host outside what is carried (`origin`).
     origin: "Origin | None" = None
     #: The VM's forwarded port its origin is served on, read-only, while it runs there.
     origin_port: int = 0
     #: Its configuration's desktop policy mode ("wayland", "headless", or "" for none): what `check` predicts from.
     desktop: str = ""
+
+    @property
+    def cli_searches(self) -> list[tuple[str, str]]:
+        return self.searches or [(name, PANE_SEARCH_BASE) for name in self.clis]
 
     @property
     def uids(self) -> list[int]:
@@ -213,9 +220,15 @@ def tenant(slug: str) -> Tenant:
     repository = str(Path(str(config.repository or f"/srv/{slug}")).resolve())
     units = [str(data[key]) for key in ("board_unit", "canary_unit") if data.get(key)]
     clis = sorted({launcher._role_cli_name(role) for role in config.roles} - {""})
+    from scripts import role_command
+
+    homes = {entry[0]: entry[3] for entry in accounts}
+    searches = sorted({(role.cli[0], role_command.pane_path(role, user, PANE_SEARCH_BASE, user_bin_dirs=[
+        f"{homes.get(user, accounts[0][3])}/bin", f"{homes.get(user, accounts[0][3])}/.local/bin"]))
+        for role in config.roles if role.cli for user in [launcher.role_run_as_user(config, role)]})
     found = Tenant(slug=slug, owner=owner, home=str(data.get("owner_home") or accounts[0][3]), repository=repository,
                    database=str(data.get("database") or f"{slug}_ticket_board"), port=int(data["port"]), units=units,
-                   config_path=str(entry.config_path), accounts=accounts, groups=groups, clis=clis,
+                   config_path=str(entry.config_path), accounts=accounts, groups=groups, clis=clis, searches=searches,
                    desktop=str(policy.get("mode") or "") if isinstance(policy := getattr(config, "desktop_access", None),
                                                                      dict) else "")
     # /srv/<slug>, where `switchyard new` puts it, or inside the owner's home, which is carried anyway (sapi's).
@@ -417,61 +430,58 @@ def local_state(slug: str) -> str:
     return "archived" if tenant_placement.moved_to(slug) else "live"
 
 
-#: As root on a side: where each CLI named after `probe` resolves for the tenant's owner, `name<TAB>real path` (the
-#: path empty when it is not found), one a line. Run as the owner's uid and gid through `setpriv`, which has no PAM, so
-#: an archived copy's locked and expired account answers as a live one does, and needs no account, so a VM that holds
-#: no copy yet answers too (SYRD-997). From `/`, its standard input none: never the operator's terminal.
+#: The base of the PATH a pane searches, as the probe asks: what every base the launcher gives one holds (SYRD-998) --
+#: its own PATH, which `switchyard start` reaching the owner through `sudo -u` makes sudo's secure_path
+#: (`/usr/local/sbin:/usr/local/bin:/usr/bin` on Arch), or `DEFAULT_PANE_BASE_PATH`.
+PANE_SEARCH_BASE = "/usr/local/bin:/usr/bin"
+#: As root on a side: where each CLI resolves for the tenant's owner on the PATH its roles' panes search, the pairs
+#: after `probe` (name, PATH), `name<TAB>real path` (the path empty when no file there is one the owner can execute,
+#: which is what the start's `execvpe` needs: `command -v` names a file it cannot, SYRD-998, Audit). Run as the
+#: owner's uid and gid through `setpriv`, which has no PAM, so an archived copy's locked and expired account answers as
+#: a live one does, and needs no account, so a VM that holds no copy yet answers too (SYRD-997). Nothing is read, the
+#: owner's profile or /etc/profile, whose profile.d reads the home's files (Arch's locale.sh sources
+#: `$HOME/.config/locale.conf`, which is shell: SYRD-997, Audit): a pane reads none either (SYRD-998). From `/`, its
+#: standard input none: never the operator's terminal.
 CLI_PROBE = """if getent passwd {uid} >/dev/null; then groups=--init-groups; else groups=--clear-groups; fi
-cd / && setpriv --reuid={uid} --regid={gid} "$groups" env -i HOME={home} USER={owner} LOGNAME={owner} \\
-  PATH=/usr/local/sbin:/usr/local/bin:/usr/bin bash {shell} -c {body} probe {names} </dev/null"""
-CLI_BODY = """for c in "$@"; do p=$(command -v -- "$c" 2>/dev/null | head -n 1)
-case "$p" in /*) p=$(readlink -f -- "$p") ;; *) p= ;; esac; printf '%s\\t%s\\n' "$c" "$p"; done"""
+cd / && setpriv --reuid={uid} --regid={gid} "$groups" env -i HOME=/ USER={owner} LOGNAME={owner} \\
+  PATH=/usr/local/bin:/usr/bin bash --noprofile --norc -c {body} probe {pairs} </dev/null"""
+CLI_BODY = """while [ $# -gt 1 ]; do c=$1; p=$(PATH=$2; command -v -- "$c" 2>/dev/null); shift 2
+case "$p" in /*) [ -x "$p" ] && p=$(readlink -f -- "$p") || p= ;; *) p= ;; esac; printf '%s\\t%s\\n' "$c" "$p"; done"""
 
 
-def cli_paths(side: Side, t: Tenant, names: list[str], *, login: bool) -> dict[str, str]:
-    """Where each of `names` resolves for the tenant's owner on `side`: its real path, or "" where it is not found.
-    `login` reads the owner's own profile there, as its roles' shells do. Without it nothing is read but the fixed
-    PATH, its HOME `/`: not /etc/profile either, whose profile.d reads the home's files -- Arch's locale.sh sources
-    `$HOME/.config/locale.conf`, which is shell (SYRD-997, Audit). An answer that cannot be read refuses, as `ready`'s
-    does."""
-    if not names:
+def cli_paths(side: Side, t: Tenant, searches: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """Where each (name, PATH) of `searches` resolves for the tenant's owner on `side`: its real path, or "" where it
+    is not found. An answer that cannot be read refuses, as `ready`'s does."""
+    if not searches:
         return {}
-    _name, uid, gid, home, _shell, _groups = t.accounts[0]
-    out = side.sh(CLI_PROBE.format(uid=uid, gid=gid, home=shlex.quote(home if login else "/"),
-                                   owner=shlex.quote(t.owner), shell="-l" if login else "--noprofile --norc",
-                                   body=shlex.quote(CLI_BODY),
-                                   names=" ".join(map(shlex.quote, names))), check=False, timeout=120)
-    found = dict(line.split("\t", 1) for line in (out or "").splitlines() if "\t" in line)
-    if any(name not in found for name in names):
-        raise MigrationRefusal(f"whether the {side.name} has {', '.join(names)} for {t.owner} cannot be told: "
-                               f"{(out or '').strip()[-200:]!r}")
-    return {name: found[name].strip() for name in names}
+    _name, uid, gid, _home, _shell, _groups = t.accounts[0]
+    out = side.sh(CLI_PROBE.format(uid=uid, gid=gid, owner=shlex.quote(t.owner), body=shlex.quote(CLI_BODY),
+                                   pairs=" ".join(shlex.quote(part) for pair in searches for part in pair)),
+                  check=False, timeout=120)
+    lines = [line.split("\t", 1) for line in (out or "").splitlines() if "\t" in line]
+    if [line[0] for line in lines] != [name for name, _path in searches]:
+        raise MigrationRefusal(f"whether the {side.name} has {', '.join(dict.fromkeys(n for n, _p in searches))} for "
+                               f"{t.owner} cannot be told: {(out or '').strip()[-200:]!r}")
+    return {pair: line[1].strip() for pair, line in zip(searches, lines)}
 
 
-def missing_clis(side: Side, t: Tenant, *, login: bool = True) -> list[str]:
-    """The CLIs its roles run on that the tenant's owner does not find on `side`."""
-    found = cli_paths(side, t, t.clis, login=login)
-    return [name for name in t.clis if not found.get(name)]
+def lacking_clis(there: Side, source: Side, t: Tenant) -> list[tuple[str, str]]:
+    """The (CLI, PATH) its roles' panes search that the side it moves to lacks and the copy does not bring: one found
+    on the side it comes from inside a carried root (Claude's own install in the home) comes with it (SYRD-997)."""
+    found = cli_paths(there, t, t.cli_searches)
+    missing = [pair for pair in t.cli_searches if not found[pair]]
+    brought = cli_paths(source, t, missing)
+    return [pair for pair in missing if not any(_inside(brought[pair], root) for root in t.paths)]
 
 
-def lacking_clis(there: Side, source: Side, t: Tenant) -> list[str]:
-    """The CLIs its roles run on that the side it moves to lacks and the copy does not bring: one found on the side it
-    comes from inside a carried root (Claude's own install in the home) comes with it (SYRD-997). The host is asked
-    reading nothing of the home, its profile or any file a system profile would read there: coming back, that home
-    holds what the guest sent, and nothing of it is run."""
-    missing = missing_clis(there, t, login=there.name != "host")
-    if not missing:
-        return []
-    brought = cli_paths(source, t, missing, login=True)
-    return [name for name in missing if not any(_inside(brought.get(name, ""), root) for root in t.paths)]
-
-
-def lacking_said(side: Side, t: Tenant, missing: list[str]) -> str:
+def lacking_said(side: Side, t: Tenant, missing: list[tuple[str, str]]) -> str:
+    names = ", ".join(dict.fromkeys(name for name, _path in missing))
+    paths = " or ".join(dict.fromkeys(path for _name, path in missing))
+    lacks = (f"the {side.name} lacks {names} for {t.owner}, which its roles run on, on the PATH their panes search "
+             f"({paths})")
     if side.name == "host":
-        return (f"the host lacks {', '.join(missing)} for {t.owner}, which its roles run on: install them on the host, "
-                "as root, first")
-    return (f"the VM lacks {', '.join(missing)} for {t.owner}, which its roles run on: the tenant installs them there, "
-            "as root (decision 6), first")
+        return f"{lacks}: install them on the host, as root, first"
+    return f"{lacks}: the tenant installs them there, as root (decision 6), first"
 
 
 def ensure_accounts(guest: Side, t: Tenant) -> None:

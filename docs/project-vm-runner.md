@@ -349,6 +349,70 @@ the next release notice to name, since ./install reads the board that closed it.
 read syrd's board, so a VM tenant's listener announces each close from its parent on the host as soon as it sees it,
 and says whether its own release contains the fix.
 
+## The GPU lease (SYRD-913)
+
+The RTX 4070 (IOMMU group 13: `01:00.0`, its VGA function, and `01:00.1`, its audio) can be passed through to one
+project VM at a time. The Radeon 610M keeps the host's display.
+
+**The User binds the card once,** as root, and reboots:
+
+```
+SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-gpu-bind [--account NAME] [--keep-gpu-unlock]
+SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-gpu-bind --undo
+```
+
+- **What the bind writes:**
+  - vfio-pci claims both functions by id at boot, ahead of gpu_unlock, nvidia and snd_hda_intel, and first in the
+    initramfs;
+  - `/dev/vfio/13` belongs to the project VM account alone (`switchyard-vm`, which host-setup makes). Never
+    switchyard-agent, whose roles share one uid;
+  - every `gpu_unlock.*` parameter leaves `GRUB_CMDLINE_LINUX_DEFAULT`. ocstab no longer uses gpu_unlock, and with no
+    `targets` the module does nothing. `--keep-gpu-unlock` leaves GRUB alone.
+- **Memory:** what a guest may pin is the account's user manager's `LimitMEMLOCK`, which host-setup sets
+  (`--memlock-gib`). The bind sets no limit of its own.
+- **`--undo`** gives the card back to nvidia at the next boot. It puts the GRUB line back byte for byte from
+  `/etc/default/grub.vfio-4070`. If the line has changed since the bind, it adds back only the parameters the bind
+  took out. It removes every file the bind wrote and rebuilds GRUB's config and the initramfs.
+- **Refusals:** the bind writes nothing unless the card and its audio function are alone in their group, the account
+  is host-setup's, and the GRUB line can be read safely.
+
+**The runner leases it,** as the VM account:
+
+```
+switchyard-project-vm gpu SLUG lease      # from the VM's next start: stop SLUG, then start SLUG
+switchyard-project-vm gpu SLUG release
+```
+
+- **One VM at a time.** A lease is refused, naming the holder, while another VM records one.
+- **A leased VM boots OVMF on q35.**
+  - Its firmware variable store is its own copy, kept across starts and leases.
+  - The card sits behind one PCIe root port, both functions as one multifunction device, as on the host.
+  - The Arch cloud image boots under either firmware, so the firmware follows the lease, and a released VM boots as
+    before.
+- **Its memory is pinned.** vfio pins every page of the guest, so the VM's `memlock_mib` must cover its memory, and
+  the balloon is left out: no page could go back to the host.
+- **Streaming on demand.** Sunshine runs in the leased guest when started, and Moonlight runs on the host's desktop.
+  The leased VM's passt forwards Sunshine's ports from the host's `127.0.0.1` only: TCP 47984, 47989, 47990 and
+  48010, and UDP 47998–48000, which are Moonlight's defaults, so Moonlight connects to `127.0.0.1`. Any host account
+  reaches the ports, but pairing takes the PIN Sunshine shows, which the User types. No other VM gets these
+  forwards.
+  - **Set Sunshine's web-UI credentials before it first runs** (`sunshine --creds USER PASSWORD`): the first visitor
+    to an unconfigured web UI chooses its password, and every host account reaches it.
+  - **On a headless Xvfb display, Sunshine needs `capture = x11`** in its `sunshine.conf` to encode on NVENC. Its default
+    capture looks for a monitor on the card, finds none, and falls back to Vulkan encoding.
+- **A lease is refused, and nothing recorded,** unless:
+  - both functions are on vfio-pci, and the refusal names the bind script if not;
+  - `/dev/vfio/13` is this account's to open;
+  - the group holds nothing else;
+  - the memlock covers the guest's memory;
+  - `edk2-ovmf` is installed.
+- **At each start the supervisor checks the same things before the network or qemu starts.** A card given back with
+  `--undo` stops the leased VM there, with the reason in its status record. `release` lets it start without the card.
+- **After a crash, the VM comes back by itself.** A qemu killed outright ends its supervisor with a failure, and the unit
+  restarts it 15 s later. The unit allows five starts in ten minutes (`StartLimitBurst=5`), counting `start`s typed by
+  hand, so a VM started more often than that stays down after a crash until `systemctl --user reset-failed` and `start`.
+- **The status record carries the lease** (`"gpu": {"functions": […], "group": "13"}`), and `status` prints it.
+
 ## Sign-in in the VM
 
 `switchyard new`, run in the VM from a terminal on the host, signs each CLI in as it does on a host: the agent opens no
@@ -390,7 +454,6 @@ the last start. `status` reads only these records: it never reaches into a VM or
 ## Not part of the runner
 
 These come in later tickets:
-- migrating a tenant in and back;
-- the GPU lease.
+- migrating a tenant in and back.
 
 All of them are in [SYRD-901's ticket list](syrd-901-vm-placement.md#proposed-implementation-tickets).

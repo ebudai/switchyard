@@ -6,6 +6,8 @@
   CPU limits are the unit's (`MemoryMax=`, `CPUQuota=`);
 - runs qemu with virtio-balloon free-page reporting, so host memory falls back when the guest frees it (SYRD-901
   section 3);
+- for the VM holding the GPU lease (`project_vm_gpu`, SYRD-913), boots OVMF on q35 with the card passed through and
+  no balloon (vfio pins every page), once the card is checked to be this account's to pass through;
 - gives the guest its network through passt, never slirp, so the guest is a machine on the outside network and
   nothing more (decision 6: nothing in the VM reaches the host). Under slirp a guest reaches the host's 127.0.0.1
   as 10.0.2.2, and every board on the host takes a request that says it is local as the User's (Audit, SYRD-905
@@ -51,6 +53,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import project_vm_gpu as gpu
 import project_vm_host_ports as host_ports
 import project_vm_lanes as lanes
 import project_vm_reports as reports
@@ -96,7 +99,9 @@ def qemu_argv(directory: Path, info: dict) -> list[str]:
             "-netdev", f"stream,id=n0,server=off,addr.type=unix,addr.path={directory / 'passt.sock'}",
             "-device", "virtio-net-pci,netdev=n0",
             # Host memory follows the guest's: pages the guest frees go back to the host (SYRD-901 section 3).
-            "-device", "virtio-balloon-pci,free-page-reporting=on",
+            # Not with the GPU: vfio pins every page, so none can go back (project_vm_gpu).
+            *([] if info.get("gpu") else ["-device", "virtio-balloon-pci,free-page-reporting=on"]),
+            *gpu.qemu_args(directory, info),
             "-display", "none", "-serial", f"file:{directory / 'serial.log'}",
             "-qmp", f"unix:{directory / 'qmp.sock'},server=on,wait=off"]
 
@@ -195,7 +200,7 @@ def passt_argv(directory: Path, info: dict, interface: str, dns: list[str], ipv6
     return ["passt", "--foreground", "--quiet", "--socket", str(directory / "passt.sock"),
             "--map-host-loopback", "none", *families,
             *(word for server in dns for word in ("--dns", server)),
-            "-t", f"127.0.0.1/{info['ssh_port']}:22"]
+            "-t", f"127.0.0.1/{info['ssh_port']}:22", *gpu.stream_args(info)]
 
 
 def forwarded_ports(info: dict) -> list[int]:
@@ -434,7 +439,8 @@ class Supervisor:
                        "last_stop": previous.get("last_stop", {}), "forward": {"state": "waiting"},
                        "board": {}, "memory": {}, "cpu": {}, "limits": {}, "cgroup": {},
                        **({"refused_ports": {str(port): tenant for port, tenant in self.refused_ports.items()}}
-                          if self.refused_ports else {})}
+                          if self.refused_ports else {}),
+                       **({"gpu": dict(self.info["gpu"])} if self.info.get("gpu") else {})}
         self.stop_signal = 0
         self.qemu: subprocess.Popen | None = None
         self.passt: subprocess.Popen | None = None
@@ -753,7 +759,7 @@ class Supervisor:
         signal.signal(signal.SIGTERM, self.asked)
         signal.signal(signal.SIGINT, self.asked)
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
-        refusal = self.set_limits() or self.start_network()
+        refusal = self.set_limits() or gpu.readiness(self.directory, self.info) or self.start_network()
         if refusal:
             self.record.update(state="failed", why=refusal)
             self.write()

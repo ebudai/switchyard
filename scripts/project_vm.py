@@ -6,6 +6,7 @@
                                       [--report-parent PARENT] [--start]
     switchyard-project-vm board-ui-user SLUG [ACCOUNT...]
     switchyard-project-vm report-parent SLUG PARENT | report-parent SLUG --none
+    switchyard-project-vm gpu SLUG lease | release   (the RTX 4070, to one VM at a time: project_vm_gpu, SYRD-913)
     switchyard-project-vm pane SLUG present | attach SLOT | image EXT [ROLE] | start | stop | restart
                                           (the host's window, Ctrl-V and `switchyard start|stop|restart`, via sudo)
     switchyard-project-vm start SLUG | stop SLUG
@@ -50,6 +51,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import project_vm_attach as panes  # noqa: E402
+import project_vm_gpu as gpu  # noqa: E402
 import project_vm_host_ports as host_ports  # noqa: E402
 import project_vm_lanes as lanes  # noqa: E402
 import project_vm_reports as reports  # noqa: E402
@@ -397,6 +399,32 @@ def set_report_parent(root: Path, slug: str, parent: str | None) -> dict:
     return info
 
 
+def set_gpu(root: Path, slug: str, *, leased: bool) -> dict:
+    """Lease the card to SLUG's VM, or release it; the VM's next start uses it (project_vm_gpu)."""
+    refuse_root()
+    directory = vm_dir(root, check_slug(slug))
+    try:
+        info = json.loads((directory / "vm.json").read_text())
+    except (OSError, ValueError):
+        raise RunnerError(f"{slug} has no project VM here ({directory})") from None
+    if leased:
+        try:
+            info = gpu.lease(directory, info, root / "vms")
+        except gpu.GpuRefusal as refusal:
+            raise RunnerError(f"{slug}: {refusal}") from None
+    else:
+        info.pop("gpu", None)
+    partial = directory / ".vm.json.new"
+    partial.write_text(json.dumps(info, indent=1) + "\n")
+    partial.replace(directory / "vm.json")
+    if leased:
+        say(f"{slug}: holds the GPU (IOMMU group {info['gpu']['group']}: {', '.join(info['gpu']['functions'])}) from "
+            f"its next start, booting OVMF with its memory pinned (`stop {slug}` then `start {slug}`)")
+    else:
+        say(f"{slug}: holds no GPU from its next start, and boots as before the lease")
+    return info
+
+
 def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, disk_gib: int,
            memlock_mib: int | None, board_port: int | None, image: str | None, start: bool,
            forward_ports: list[int] = (), board_ui_users: list[str] = (), report_parent: str = "") -> dict:
@@ -582,6 +610,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("slug")
     p.add_argument("parent", nargs="?")
     p.add_argument("--none", action="store_true")
+    p = sub.add_parser("gpu", help="lease the RTX 4070 to a VM (one at a time), or release it, from its next start")
+    p.add_argument("slug")
+    p.add_argument("action", choices=("lease", "release"))
     for name, text in (("start", "start a project VM's service"),
                        ("stop", "stop it: the guest is asked to power off first")):
         sub.add_parser(name, help=text).add_argument("slug")
@@ -641,6 +672,8 @@ def main(argv: list[str] | None = None) -> int:
         if bool(args.parent) == args.none:
             raise RunnerError("report-parent SLUG PARENT, or report-parent SLUG --none")
         set_report_parent(root, args.slug, None if args.none else args.parent)
+    elif args.command == "gpu":
+        set_gpu(root, args.slug, leased=args.action == "lease")
     elif args.command == "board-ui-user":
         set_board_ui_users(root, args.slug, args.accounts)
     elif args.command == "start":

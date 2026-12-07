@@ -150,6 +150,10 @@ def describe(record: dict, verdict: dict) -> str:
                      + ("answers" if board.get("answers") else f"does not answer ({board.get('error') or 'not yet'})")
                      + f"; forward {forward.get('state', '?')}"
                      + (f" ({forward['error']})" if forward.get("error") else ""))
+    lease = record.get("gpu") or {}
+    if lease:
+        lines.append(f"  gpu: IOMMU group {lease.get('group', '?')} ({', '.join(lease.get('functions') or [])}), "
+                     "passed through, its memory pinned")
     refused = record.get("refused_ports") or {}
     if refused:
         lines.append("  not forwarded: " + ", ".join(f"{port} (host tenant {tenant}'s board port)"

@@ -1,0 +1,222 @@
+#!/bin/bash
+# SYRD-913: gives the RTX 4070 to vfio-pci from the next boot, so one project VM can lease it. The User runs it, as
+# root; it changes nothing on the running system until the reboot.
+#
+#   SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-gpu-bind [--account NAME] [--keep-gpu-unlock]
+#   SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-gpu-bind --undo
+#
+# Options are arguments, never environment variables: pkexec gives the script a fresh, minimal environment.
+#
+# The card is IOMMU group 13, which holds only 01:00.0 (VGA, 10de:2786) and 01:00.1 (its audio, 10de:22bc). The
+# Radeon 610M keeps the host's display. The bind writes:
+#   - /etc/modprobe.d/vfio-4070.conf: vfio-pci claims both functions by id, ahead of gpu_unlock, nvidia and
+#     snd_hda_intel;
+#   - /etc/mkinitcpio.conf.d/zz-vfio-4070.conf: vfio-pci loads first in the initramfs (it sorts after
+#     zz-gpu-unlock.conf and puts vfio in front of what that leaves), then `mkinitcpio -P`;
+#   - /etc/udev/rules.d/60-vfio-4070.rules: /dev/vfio/13 belongs to the project VM account alone (decision 4; default
+#     switchyard-vm, the account switchyard-project-vm-host-setup makes, --account to choose). Never switchyard-agent,
+#     whose roles all share one uid. The memory a passthrough guest pins is that account's user manager's
+#     LimitMEMLOCK, which host-setup sets (--memlock-gib), so it holds for the VMs it runs, not only for a login shell;
+#   - GRUB: every gpu_unlock.* parameter leaves GRUB_CMDLINE_LINUX_DEFAULT (today gpu_unlock.targets=0000:01:00.0
+#     gpu_unlock.ad103_experimental=1, ocstab's tuning of this card, which ocstab no longer uses), then
+#     `grub-mkconfig`. /etc/default/grub.vfio-4070 records the line before and after, for --undo. --keep-gpu-unlock
+#     leaves GRUB alone.
+#
+# --undo gives the card back to nvidia at the next boot: it puts the GRUB line back as it was (if the line has changed
+# since, it adds back only the parameters the bind took out), removes every file the bind wrote, and runs
+# grub-mkconfig and mkinitcpio again. Then reboot.
+set -euo pipefail
+
+GPU=0000:01:00.0
+AUD=0000:01:00.1
+IDS=10de:2786,10de:22bc
+ACCOUNT=switchyard-vm
+KEEP_GPU_UNLOCK=0
+UNDO=0
+MP=/etc/modprobe.d/vfio-4070.conf
+MK=/etc/mkinitcpio.conf.d/zz-vfio-4070.conf
+UD=/etc/udev/rules.d/60-vfio-4070.rules
+GRUB=/etc/default/grub
+GRUB_STATE=/etc/default/grub.vfio-4070
+GRUB_CFG=/boot/grub/grub.cfg
+DEVICES=/sys/bus/pci/devices
+KEY=GRUB_CMDLINE_LINUX_DEFAULT
+
+die() { echo "switchyard-project-vm-gpu-bind: $*" >&2; exit 1; }
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --account) [[ $# -ge 2 ]] || die "--account needs a name"; ACCOUNT=$2; shift 2 ;;
+        --keep-gpu-unlock) KEEP_GPU_UNLOCK=1; shift ;;
+        --undo) UNDO=1; shift ;;
+        *) die "unknown argument: $1 (--account NAME, --keep-gpu-unlock, --undo)" ;;
+    esac
+done
+[[ $ACCOUNT =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--account must be a plain account name: $ACCOUNT"
+[[ $(id -u) == 0 ]] || die "run it as root: SHELL=/bin/bash pkexec $0"
+
+# The one GRUB_CMDLINE_LINUX_DEFAULT line, as "NUMBER:LINE". Anything else is the User's to edit by hand.
+default_line() {
+    local found
+    found=$(grep -nE "^$KEY=" "$GRUB" || true)
+    [[ -n $found ]] || die "$GRUB has no $KEY line; edit it by hand"
+    [[ $found != *$'\n'* ]] || die "$GRUB sets $KEY more than once; edit it by hand"
+    printf '%s\n' "$found"
+}
+
+# Splits a $KEY line into QUOTE and WORDS. Only a single-quoted value, or a double-quoted one with nothing the shell
+# would expand, is taken apart; anything else is left to the User.
+QUOTE= WORDS=()
+split_line() {
+    if [[ $1 =~ ^$KEY=\'([^\']*)\'$ ]]; then
+        QUOTE="'"
+    elif [[ $1 =~ ^$KEY=\"([^\"\$\`\\]*)\"$ ]]; then
+        QUOTE='"'
+    else
+        die "cannot read $KEY in $GRUB safely ($1); edit it by hand"
+    fi
+    read -ra WORDS <<<"${BASH_REMATCH[1]}"
+}
+
+# Writes LINE as line NUMBER of $GRUB, keeping the file's owner and mode.
+replace_line() {
+    local staged
+    staged=$(mktemp "$GRUB.XXXXXX")
+    NEW_LINE=$2 awk -v n="$1" 'NR == n { print ENVIRON["NEW_LINE"]; next } { print }' "$GRUB" >"$staged"
+    chown --reference="$GRUB" "$staged"
+    chmod --reference="$GRUB" "$staged"
+    mv -f "$staged" "$GRUB"
+}
+
+if [[ $UNDO == 1 ]]; then
+    did=()
+    if [[ -e $GRUB_STATE ]]; then
+        before=$(sed -n 's/^before //p' "$GRUB_STATE")
+        after=$(sed -n 's/^after //p' "$GRUB_STATE")
+        mapfile -t removed < <(sed -n 's/^removed //p' "$GRUB_STATE")
+        [[ $before == "$KEY="* && $after == "$KEY="* && ${#removed[@]} -gt 0 ]] ||
+            die "$GRUB_STATE does not say what the bind changed; edit $GRUB by hand"
+        found=$(default_line)
+        number=${found%%:*} current=${found#*:}
+        if [[ $current == "$after" ]]; then
+            replace_line "$number" "$before"
+            echo "GRUB: $KEY is back as it was before the bind"
+        else
+            split_line "$current"
+            missing=()
+            for word in "${removed[@]}"; do
+                [[ " ${WORDS[*]} " == *" $word "* ]] || missing+=("$word")
+            done
+            if [[ ${#missing[@]} -gt 0 ]]; then
+                replace_line "$number" "$KEY=$QUOTE${WORDS[*]} ${missing[*]}$QUOTE"
+            fi
+            echo "GRUB: $KEY changed after the bind, so only what the bind took out is added back: ${missing[*]:-(already there)}"
+        fi
+        grub-mkconfig -o "$GRUB_CFG"
+        rm -f "$GRUB_STATE"
+        did+=(grub)
+    fi
+    for file in "$MP" "$MK" "$UD"; do
+        if [[ -e $file ]]; then rm -fv "$file"; did+=("$file"); fi
+    done
+    if [[ ${#did[@]} -eq 0 ]]; then
+        echo "nothing to undo: no file of the bind is here, and GRUB was not changed by it"
+        exit 0
+    fi
+    mkinitcpio -P
+    udevadm control --reload
+    echo
+    echo "undone: reboot, and the 4070 is nvidia's again. After it (no root needed):"
+    echo "  readlink $DEVICES/$GPU/driver   # .../nvidia"
+    echo "  cat /proc/cmdline                         # gpu_unlock.* as before the bind"
+    exit 0
+fi
+
+# --- preflight: nothing is written until all of it holds ----------------------------------------------------------
+[[ -e $DEVICES/$GPU ]] || die "there is no PCI device $GPU"
+[[ "$(cat "$DEVICES/$GPU/vendor"):$(cat "$DEVICES/$GPU/device")" == 0x10de:0x2786 ]] ||
+    die "$GPU is not the RTX 4070 (10de:2786); refusing"
+[[ "$(cat "$DEVICES/$AUD/vendor"):$(cat "$DEVICES/$AUD/device")" == 0x10de:0x22bc ]] ||
+    die "$AUD is not the RTX 4070's audio function (10de:22bc); refusing"
+group=$(basename "$(readlink "$DEVICES/$GPU/iommu_group")")
+[[ $group =~ ^[0-9]+$ ]] || die "$GPU has no IOMMU group (is the IOMMU on?)"
+members=$(ls "$DEVICES/$GPU/iommu_group/devices" | sort | tr '\n' ' ')
+[[ $members == "$GPU $AUD " ]] || die "IOMMU group $group holds [$members], not just the 4070; refusing"
+for file in "$MP" "$MK" "$UD" "$GRUB_STATE"; do
+    [[ ! -e $file ]] || die "$file is already here: the card is bound, or a bind stopped part-way (--undo first)"
+done
+id -u "$ACCOUNT" >/dev/null 2>&1 ||
+    die "there is no account $ACCOUNT: run switchyard-project-vm-host-setup first, which makes the project VM account"
+[[ $(id -u "$ACCOUNT") != 0 ]] || die "--account cannot be root"
+home=$(getent passwd "$ACCOUNT" | cut -d: -f6)
+[[ $home == "/var/lib/$ACCOUNT" ]] ||
+    die "$ACCOUNT (home $home) is not a project VM account made by switchyard-project-vm-host-setup (home /var/lib/$ACCOUNT)"
+
+new_line=
+if [[ $KEEP_GPU_UNLOCK == 0 ]]; then
+    [[ -e $GRUB_CFG ]] || die "this host does not boot through $GRUB_CFG, so the GRUB line cannot be changed here"
+    elsewhere=$(grep -vE "^[[:space:]]*#|^$KEY=" "$GRUB" | grep -F 'gpu_unlock.' || true)
+    if [[ -d $GRUB.d ]]; then
+        elsewhere+=$(cat "$GRUB.d"/*.cfg 2>/dev/null | grep -vE '^[[:space:]]*#' | grep -F 'gpu_unlock.' || true)
+    fi
+    [[ -z $elsewhere ]] || die "GRUB names gpu_unlock outside $KEY ($elsewhere); edit it by hand"
+    found=$(default_line)
+    number=${found%%:*} old_line=${found#*:}
+    split_line "$old_line"
+    kept=() removed=()
+    for word in "${WORDS[@]}"; do
+        if [[ $word == gpu_unlock.* ]]; then removed+=("$word"); else kept+=("$word"); fi
+    done
+    [[ ${#removed[@]} -gt 0 ]] && new_line="$KEY=$QUOTE${kept[*]}$QUOTE"
+fi
+
+# --- the bind -----------------------------------------------------------------------------------------------------
+trap 'echo "switchyard-project-vm-gpu-bind: stopped part-way; --undo removes what it wrote" >&2' ERR
+
+cat >"$MP" <<EOF
+# SYRD-913: the RTX 4070 and its audio function go to vfio-pci, before gpu_unlock, nvidia and snd_hda_intel.
+options vfio-pci ids=$IDS disable_vga=1
+softdep nvidia pre: vfio-pci
+softdep gpu_unlock pre: vfio-pci
+softdep snd_hda_intel pre: vfio-pci
+EOF
+cat >"$MK" <<'EOF'
+# SYRD-913: vfio-pci loads first in the initramfs, ahead of gpu_unlock and nvidia (10-chwd.conf, zz-gpu-unlock.conf).
+MODULES=(vfio_pci vfio vfio_iommu_type1 "${MODULES[@]}")
+EOF
+cat >"$UD" <<EOF
+# SYRD-913: only the project VM account opens the 4070's IOMMU group.
+SUBSYSTEM=="vfio", KERNEL=="$group", OWNER="$ACCOUNT", GROUP="$(id -gn "$ACCOUNT")", MODE="0600"
+EOF
+chmod 0644 "$MP" "$MK" "$UD"
+
+if [[ -n $new_line ]]; then
+    {
+        echo "# SYRD-913: what switchyard-project-vm-gpu-bind changed in $GRUB; --undo reads it."
+        echo "before $old_line"
+        echo "after $new_line"
+        printf 'removed %s\n' "${removed[@]}"
+    } >"$GRUB_STATE"
+    chmod 0644 "$GRUB_STATE"
+    replace_line "$number" "$new_line"
+    echo "GRUB: took ${removed[*]} out of $KEY"
+    grub-mkconfig -o "$GRUB_CFG"
+elif [[ $KEEP_GPU_UNLOCK == 0 ]]; then
+    echo "GRUB: $KEY names no gpu_unlock parameter; left as it is"
+fi
+
+mkinitcpio -P
+udevadm control --reload
+trap - ERR
+
+echo
+echo "Done. Nothing changes until the reboot. After it (no root needed):"
+echo "  readlink $DEVICES/$GPU/driver $DEVICES/$AUD/driver   # both .../vfio-pci"
+echo "  ls -l /dev/vfio/$group                                                      # owned by $ACCOUNT"
+echo "  cat /proc/cmdline                                                       # no gpu_unlock.*"
+echo "  systemctl show user@$(id -u "$ACCOUNT").service -p LimitMEMLOCK              # what a guest may pin"
+if [[ $KEEP_GPU_UNLOCK == 1 ]]; then
+    echo "Note: --keep-gpu-unlock: GRUB still passes what it passed, gpu_unlock.* included."
+fi
+echo "To give the card back: SHELL=/bin/bash pkexec $0 --undo, then reboot."
+exit 0

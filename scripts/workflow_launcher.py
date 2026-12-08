@@ -148,6 +148,30 @@ def projection_files(config_path: Path, document: dict[str, Any], *, raw: dict[s
     return files
 
 
+def tenant_workflow_copy(rendered: dict[str, bytes], *, project: str) -> dict[str, bytes]:
+    """Root's generated files as the tenant's copies: `workflow.json` the projection, not root's record (SYRD-1007).
+
+    The tenant's `workflow.json` is its projection of the board's declaration -- the bare document `projection_files`
+    writes, for `workflow apply` and a runtime switch alike. Root's record of the same document (`project`, `digest`,
+    `document`) is root's, kept in root's own provisioning directory. The upgrade republished the record over the
+    projection, so after every upgrade the projection no longer matched the board's declaration, and only a no-op
+    `set-role-runtime` brought it back. Here the record's document is validated for the project and written by
+    `projection_files`' rule. A document that does not validate is left out, so the tenant's copy stays as it is:
+    root never writes an unvalidated document as the tenant's projection. Every other file is passed through.
+    """
+    from scripts.ticket_board.project_provision import WORKFLOW_RECORD_NAME
+
+    copies = {name: body for name, body in rendered.items() if name != WORKFLOW_RECORD_NAME}
+    if WORKFLOW_RECORD_NAME not in rendered:
+        return copies
+    try:
+        document = validate(json.loads(rendered[WORKFLOW_RECORD_NAME].decode("utf-8"))["document"], project=project)
+        text = json.dumps(validate(document), indent=2, sort_keys=True) + "\n"
+    except (ValueError, KeyError, TypeError):  # not UTF-8 JSON, no document, not a record, or refused
+        return copies
+    return {**copies, WORKFLOW_RECORD_NAME: text.encode("utf-8")}
+
+
 def refresh_plan_role_accounts(plan: dict[str, Any], projected: dict[str, Any]) -> list[str]:
     """Erase legacy account projections; role membership now lives in PostgreSQL."""
     plan["role_accounts"] = []

@@ -382,6 +382,15 @@ reason to fall back. A project that declares a workflow root holds no record of
 seeds nothing at all: not the declared one, which root cannot vouch for, and
 not the default one, which is somebody else's (SYRD-165).
 
+The tenant's own `workflow.json`, beside its configuration in
+`.switchyard/provision/`, is something else: its projection of the board's
+declaration, the bare document `workflow apply` and a runtime switch write.
+`switchyard upgrade` refreshes that copy in the same form, from the plan's
+document validated for the project, and never puts root's record there. A
+projection that is current stays current, and `set-role-runtime --dry-run`
+finds nothing to bring in line after an upgrade. A plan document that does not
+validate leaves the tenant's copy as it is (SYRD-1007).
+
 The worktree base is closed the same way the checkout is, and the socket group
 is retired from it. Two independent things reached that tree: `other::r-x` on a
 base created 0755, and a named entry to the SOCKET group -- which the board

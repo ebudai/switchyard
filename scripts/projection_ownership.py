@@ -80,7 +80,7 @@ def _accepts(kind: str, project: str, content: bytes) -> str:
         from scripts.ticket_board.workflow_config import validate
 
         # What root's packet published there -- its own record, `render_workflow_record` -- until the first workflow
-        # write projects the bare document over it: either is this project's, nothing else is.
+        # write or upgrade projects the bare document over it (SYRD-1007): either is this project's, nothing else is.
         declared = document
         if set(document) == {"project", "digest", "document"}:
             if document["project"] != project:

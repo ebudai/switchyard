@@ -3,7 +3,8 @@
 `refresh_generated_project_runtime_artifacts` reads the tenant's generated plan
 without following a link, applies the operator's command-line values
 (`_plan_replacements`), republishes the tenant's own copies where they differ
-(`_tenant_copy_is_current`), and -- as root -- renders what root installs from
+(`_tenant_copy_is_current`) -- its `workflow.json` as the projection `workflow apply`
+writes, not root's record (`tenant_workflow_copy`, SYRD-1007) -- and -- as root -- renders what root installs from
 root's own baseline plus the one thing the tenant's projection may add, with the
 controller taken from the installed grant (`installed_controller`). A tampered
 plan's containment refusal is reported by field (`_path_containment_error`), a
@@ -252,6 +253,11 @@ def refresh_generated_project_runtime_artifacts(
         )
     # Reported in every outcome below, dry run included.
     migration_note += ownership_note
+    # The tenant's workflow.json is its projection of the board's declaration, as `workflow apply` writes it, never
+    # root's record of it: republishing the record left every upgrade's projection off the declaration (SYRD-1007).
+    from scripts.workflow_launcher import tenant_workflow_copy
+
+    tenant_rendered = tenant_workflow_copy(tenant_rendered, project=config.project)
     for name in sorted(tenant_rendered):
         if launcher._tenant_copy_is_current(provision_dir / name, tenant_rendered[name]):
             continue

@@ -164,6 +164,7 @@ def test_the_final_copy_waits_for_a_role_still_exiting_after_the_stop() -> None:
                                           and writer[-1].poll() is None else [])
             with Patched(migrate, preflight=lambda slug, d, say, **_k: (t, host, guest, [], "archived"),
                          ensure_accounts=lambda *a: None, lacking_clis=lambda *a, **k: [], ready=lambda *a: (True, []),
+                         root_grant=lambda *a: None,
                          copy_files=copy, copy_origin=lambda *a, **k: None, stop=stop, carry_board=board,
                          catalog=lambda *a: [], counts=lambda *a: {}, migrations=lambda *a: "m", leftovers=alive,
                          unarchive=record("unarchive"), serve_origin=record("serve"), start=record("start"),
@@ -253,7 +254,8 @@ def flow(direction: str, there: str = "archived", *, fail: dict | None = None, p
                  archive=step("archive"), ensure_accounts=step("accounts"), lacking_clis=step("clis", [(name, migrate.PANE_SEARCH_BASE) for name in lacks]),
                  carry_provision_record=step("record"), provision_in_vm=step("provision"),
                  port_freed=step("port"), copy_origin=step("origin"), serve_origin=step("serve"),
-                 unserve_origin=step("unserve"), quiesce=step("quiet"), ready=step("ready", (True, list(refusals)))):
+                 unserve_origin=step("unserve"), quiesce=step("quiet"), ready=step("ready", (True, list(refusals))),
+                 root_grant=step("grant")):
         raised = None
         try:
             (migrate.to_vm if direction == "to-vm" else migrate.to_host)("mig", (saying or (lambda say: say))(
@@ -703,7 +705,7 @@ class Probed(migrate.Side):
 TWO = migrate.Tenant(**{**vars(T), "clis": ["claude", "codex"], "origin": None, "desktop": ""})
 WRITES = ("ensure_accounts", "copy_files", "copy_origin", "stop", "carry_provision_record", "provision_in_vm",
           "carry_board", "quiesce", "unarchive", "archive", "start", "serve_origin", "unserve_origin", "foreign_paths",
-          "acl_snapshot", "port_freed")
+          "acl_snapshot", "port_freed", "root_grant")
 
 
 def probed(host: Probed, guest: Probed, *, here: str, there: str, call, ready=(True, [])):

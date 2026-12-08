@@ -271,7 +271,7 @@ def _build_switchyard_upgrade_parser() -> argparse.ArgumentParser:
     parser.add_argument("project", help="project name or slug")
     parser.add_argument(
         "--only",
-        choices=["upstream-report", "accept-reports", "refuse-reports", "workflow-projection"],
+        choices=["upstream-report", "accept-reports", "refuse-reports", "workflow-projection", "vm-root-grant"],
         default="",
         help=(
             "run this one narrow step and no upgrade phase: upstream-report connects the project to its report "
@@ -280,7 +280,9 @@ def _build_switchyard_upgrade_parser() -> argparse.ArgumentParser:
             "ancestor; nothing else (SYRD-548, SYRD-721); "
             "accept-reports / refuse-reports records, as root, whether this project's board is the one new "
             "tenants on this host report to (SYRD-674); workflow-projection gives the tenant back the workflow "
-            "projection a resumed provision left root's, so its Director can change its workflow (SYRD-676)"
+            "projection a resumed provision left root's, so its Director can change its workflow (SYRD-676); "
+            "vm-root-grant installs, as root in the tenant's own project VM, the root its accounts have there with "
+            "no prompt (decision 6) -- the repair for a tenant moved in before the move installed it (SYRD-1001)"
         ),
     )
     parser.add_argument("--dry-run", action="store_true", help="report what would change without writing files")

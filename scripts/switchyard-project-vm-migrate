@@ -40,7 +40,8 @@ sides; the `schema_migrations` names equal before the rows move.
 **Before and after the stop** (SYRD-995): what would refuse the VM copy's start -- not registered there, a
 configuration that does not load, a desktop policy its VM cannot launch -- is asked in the VM (`_ready`) before the
 host copy is stopped, and refuses with it still running, as does a CLI its roles run on that the VM lacks (SYRD-997);
-`check` says the same. A tenant with Wayland access runs
+`check` says the same. Then, still before the stop, the VM's root grant (decision 6) is installed there for the
+tenant's accounts (`_grant`, SYRD-1001), or the move refuses. A tenant with Wayland access runs
 headless in its declared VM (`vm_placement`, SYRD-906), its configuration untouched, so back on the host it has its
 own desktop again. Once `switchyard stop` returns, the final copy waits until nothing of the tenant's runs on that
 side but its user manager and session services (`quiesce`): a role still exiting rewrites its files after the stop.
@@ -927,6 +928,21 @@ def ready(guest: Side, t: Tenant) -> tuple[bool, list[str]]:
         return False, [f"the VM's answer on whether {t.slug} can start there cannot be read: {out.strip()[-200:]!r}"]
 
 
+def root_grant(guest: Side, t: Tenant, say: Callable[[str], None]) -> None:
+    """Decision 6 in the VM, as root there (`vm_root_grant.for_registered`), before the host copy stops (SYRD-1001)."""
+    out = guest.sh(f"python3 -I -B {CURRENT}/scripts/switchyard-project-vm-migrate _grant {shlex.quote(t.slug)}",
+                   check=False, timeout=600)
+    try:
+        found = json.loads((out.strip().splitlines() or [""])[-1])
+        state, said = str(found["state"]), str(found["said"])
+    except (ValueError, TypeError, KeyError):
+        state, said = "failed", f"the VM's answer cannot be read: {out.strip()[-200:]!r}"
+    if state not in ("in place", "installed", "elsewhere"):
+        raise MigrationRefusal(f"{t.slug}'s root grant in its VM is not in place, so nothing was stopped and the host "
+                               f"copy runs as before: {said}")
+    say(said or f"{t.slug}: its VM does not declare itself {t.slug}'s, so it installs no root grant there")
+
+
 def desktop_prediction(t: Tenant, declared: bool) -> list[str]:
     """For a VM that holds no copy yet: whether the desktop policy would refuse its start there."""
     if t.desktop != "wayland" or declared:
@@ -1089,6 +1105,7 @@ def to_vm(slug: str, say: Callable[[str], None] = print, *, chosen_port: int = 0
     if refusals:
         raise MigrationRefusal(f"{slug} would not start in its VM, so nothing was stopped and the host copy runs as "
                                "before: " + "; ".join(refusals))
+    root_grant(guest, t, say)
     stop(host, slug)
     readied = served = False
     try:
@@ -1179,13 +1196,16 @@ def to_host(slug: str, say: Callable[[str], None] = print, *, chosen_port: int =
 
 def local_verb(verb: str, slug: str) -> int:
     """Run on either side as root: this side's own registry note."""
-    from scripts import tenant_placement
+    from scripts import tenant_placement, vm_root_grant
 
     if verb == "_state":
         print(local_state(slug))
         return 0
     if verb == "_ready":
         print(json.dumps(readiness(slug), sort_keys=True))
+        return 0
+    if verb == "_grant":
+        print(json.dumps(vm_root_grant.for_registered(slug), sort_keys=True))
         return 0
     if verb == "_clear":
         problem = tenant_placement.clear(slug)
@@ -1208,7 +1228,7 @@ def main(argv: list[str]) -> int:
     chosen_port = 0
     if len(argv) == 4 and argv[2] == "--origin-port" and argv[3].isdigit() and argv[0] in ("check", "to-vm", "to-host"):
         chosen_port, argv = int(argv[3]), argv[:2]
-    if len(argv) != 2 or argv[0] not in ("check", "to-vm", "to-host", "_state", "_ready", "_clear") \
+    if len(argv) != 2 or argv[0] not in ("check", "to-vm", "to-host", "_state", "_ready", "_grant", "_clear") \
             or not SLUG.fullmatch(argv[1]):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2

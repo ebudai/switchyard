@@ -427,7 +427,9 @@ NO_REPORT_HELP = {
 }
 ONLY_TAIL = ("; accept-reports / refuse-reports records, as root, whether this project's board is the one new "
              "tenants on this host report to (SYRD-674); workflow-projection gives the tenant back the workflow "
-             "projection a resumed provision left root's, so its Director can change its workflow (SYRD-676)")
+             "projection a resumed provision left root's, so its Director can change its workflow (SYRD-676); "
+             "vm-root-grant installs, as root in the tenant's own project VM, the root its accounts have there with "
+             "no prompt (decision 6) -- the repair for a tenant moved in before the move installed it (SYRD-1001)")
 
 
 def with_the_report_board(name: str, gold: dict) -> dict:
@@ -452,7 +454,8 @@ def with_the_report_board(name: str, gold: dict) -> dict:
     actions[at:at] = [{k: a[k] for k in actions[0]} for a in added]
     only = next((a for a in actions if a["option_strings"] == ["--only"]), None)
     if only is not None:
-        only["choices"] = ["upstream-report", "accept-reports", "refuse-reports", "workflow-projection"]  # SYRD-676
+        only["choices"] = ["upstream-report", "accept-reports", "refuse-reports", "workflow-projection",  # SYRD-676
+                           "vm-root-grant"]  # SYRD-1001
         only["help"] = only["help"].replace(*ONLY_721) + ONLY_TAIL
     defaults = {"upstream_report_board": "", "no_upstream_report": False}
     parsed = [out["no arguments"]] if "parsed" in out["no arguments"] else []
@@ -461,7 +464,7 @@ def with_the_report_board(name: str, gold: dict) -> dict:
         case["parsed"].update(defaults)
     if "--only" in out["parses"]:  # the sample is the last choice
         case = out["parses"]["--only"]
-        case["argv"][case["argv"].index("--only") + 1] = case["parsed"]["only"] = "workflow-projection"
+        case["argv"][case["argv"].index("--only") + 1] = case["parsed"]["only"] = "vm-root-grant"
     base = out["parses"]["required only"]
     cases = list(out["parses"].items())
     at = [label for label, _case in cases].index("--upstream-report-token-file") + 1
@@ -519,7 +522,7 @@ def without_the_report_board(text: str) -> str:
         kept.append(line)
     words = " ".join(" ".join(kept).split()).replace(" ".join(ONLY_721[1].split()), " ".join(ONLY_721[0].split()))
     for segment in (" [--upstream-report-board SLUG] [--no-upstream-report]", " [--ephemeral] [--concurrency N]",
-                    ",accept-reports,refuse-reports,workflow-projection",
+                    ",accept-reports,refuse-reports,workflow-projection,vm-root-grant",
                     " ".join(ONLY_TAIL.split())):
         words = words.replace(segment, "")
     return words

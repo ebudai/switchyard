@@ -12,9 +12,11 @@ Nothing in the privileged code changes: the helper still walks its ancestry to t
 journals each run, and the pkexec-only verbs still see pkexec. What changes is that nobody is asked.
 
 Installed only where `vm_placement.vm_placed(<slug>)` holds -- the root-owned declaration the project VM runner's seed
-writes, on a machine with a hypervisor -- by provisioning (`switchyard new` in the VM) and by the root upgrade (so a
-tenant migrated into its VM gets it at its first upgrade there), and removed with the tenant. Everywhere else
-`ensure` returns '' and writes nothing, and the host's polkit and operator path is exactly as it was.
+writes, on a machine with a hypervisor -- by provisioning (`switchyard new` in the VM), by the move into the VM
+(`switchyard-project-vm-migrate to-vm`, before the host copy stops: SYRD-1001), by the root upgrade, and on its own by
+`switchyard upgrade <slug> --only vm-root-grant` (a tenant moved in before the move installed it), and removed with
+the tenant. Everywhere else `ensure` returns '' and writes nothing, and the host's polkit and operator path is exactly
+as it was.
 
 The VM is the boundary. Inside it, role separation is advisory: any role can become root, so the pane proof, the
 board's peer authority and the publication boundary no longer stop a hostile role there. That is the decision's cost,
@@ -127,17 +129,29 @@ def visudo_check(path: Path) -> str:
     return "" if done.returncode == 0 else f"visudo refuses {path.name}: {(done.stdout + done.stderr).strip()[-300:]}"
 
 
-def ensure(project: str, accounts: Iterable[str], *, dry_run: bool, euid: int | None = None,
-           placed: Callable[[str], bool] = vm_placement.vm_placed, sudoers_dir: Path = SUDOERS_DIR,
-           rules_dir: Path = RULES_DIR, check: Callable[[Path], str] = visudo_check) -> str:
+def ensure(project: str, accounts: Iterable[str], *, dry_run: bool, **kwargs) -> str:
     """Install or confirm the VM's root grant, as root, when this is the project's own VM. Off a project VM: ''."""
-    if not placed(project):
-        return ""
+    return outcome(project, accounts, dry_run=dry_run, **kwargs)[1]
+
+
+#: What `outcome` found that leaves nothing to do (a dry run: nothing that would not be done). Anything else but
+#: ELSEWHERE is "failed": not root, refused, or a directory that is not there.
+DONE = ("in place", "installed", "would install")
+ELSEWHERE = "elsewhere"
+
+
+def outcome(project: str, accounts: Iterable[str], *, dry_run: bool, euid: int | None = None,
+            placed: Callable[[str], bool] | None = None, sudoers_dir: Path | None = None,
+            rules_dir: Path | None = None, check: Callable[[Path], str] | None = None) -> tuple[str, str]:
+    """(state, what is said): ELSEWHERE and '' off the project's own VM; else one of DONE, or "failed"."""
+    if not (placed or vm_placement.vm_placed)(project):
+        return ELSEWHERE, ""
+    sudoers_dir, rules_dir, check = sudoers_dir or SUDOERS_DIR, rules_dir or RULES_DIR, check or visudo_check
     euid = os.geteuid() if euid is None else euid
     try:
         names = _accounts(project, accounts)
         if not names:
-            return f"switchyard: {project}'s project VM names no account, so no root grant is installed"
+            return "failed", f"switchyard: {project}'s project VM names no account, so no root grant is installed"
         wanted = ((sudoers_dir / sudoers_name(project), render_sudoers(project, names).encode(), SUDOERS_MODE, check),
                   (rules_dir / rule_name(project), render_rule(project, names).encode(), RULE_MODE, None))
         # A directory that is not there (polkit not installed, say) is named, never passed over as "in place".
@@ -145,25 +159,61 @@ def ensure(project: str, accounts: Iterable[str], *, dry_run: bool, euid: int | 
         missing = [(path, body, mode, gate) for path, body, mode, gate in wanted
                    if path.parent.is_dir() and _current(path, mode, len(body)) != body]
     except (OSError, ValueError) as exc:
-        return f"switchyard: {project}'s project-VM root grant is unchanged: {exc}"
+        return "failed", f"switchyard: {project}'s project-VM root grant is unchanged: {exc}"
     gap = f"; not written, as its directory does not exist: {', '.join(absent)}" if absent else ""
     if not missing:
         if absent:
-            return f"switchyard: {project}'s project-VM root grant is incomplete{gap}"
-        return f"switchyard: {project} runs in its own VM: {', '.join(names)} are root here with no prompt (in place)"
+            return "failed", f"switchyard: {project}'s project-VM root grant is incomplete{gap}"
+        return "in place", (f"switchyard: {project} runs in its own VM: {', '.join(names)} are root here with no "
+                            "prompt (in place)")
     if dry_run:
-        return (f"switchyard: would install {project}'s project-VM root grant "
-                f"({', '.join(str(m[0]) for m in missing)}){gap}")
+        return ("failed" if absent else "would install"), (
+            f"switchyard: would install {project}'s project-VM root grant "
+            f"({', '.join(str(m[0]) for m in missing)}){gap}")
     if euid != vm_placement.ROOT_UID:
-        return (f"switchyard: {project} runs in its own VM and its root grant is missing or differs; the root upgrade "
-                f"installs it: `sudo switchyard upgrade {project}`")
+        return "failed", (f"switchyard: {project} runs in its own VM and its root grant is missing or differs; root "
+                          f"installs it there: `sudo {COMMAND.format(project=project)}`")
     try:
         for path, body, mode, gate in missing:
             _write(path, body, mode, check=gate)
     except (OSError, ValueError) as exc:
-        return f"switchyard: {project}'s project-VM root grant was not installed: {exc}"
-    return (f"switchyard: {project} runs in its own VM: {', '.join(names)} are root here with no prompt "
-            f"(installed {', '.join(str(m[0]) for m in missing)}){gap}")
+        return "failed", f"switchyard: {project}'s project-VM root grant was not installed: {exc}"
+    return ("failed" if absent else "installed"), (
+        f"switchyard: {project} runs in its own VM: {', '.join(names)} are root here with no prompt "
+        f"(installed {', '.join(str(m[0]) for m in missing)}){gap}")
+
+
+#: The one step that installs it, as root in the VM, and nothing else (SYRD-1001).
+COMMAND = "/opt/switchyard/current/switchyard upgrade {project} --only vm-root-grant"
+
+
+def only_command(config, *, dry_run: bool, print_func: Callable[[str], None] = print, **kwargs) -> int:
+    """`switchyard upgrade <slug> --only vm-root-grant`: the grant for the owner and every role account, and no
+    upgrade phase -- a tenant moved into its VM before the move installed it is repaired by this alone (SYRD-1001).
+    0 when it is in place (or installed, or a dry run would); 1 when it is not, or this is not the slug's VM."""
+    state, said = outcome(config.project, config_accounts(config), dry_run=dry_run, **kwargs)
+    if state == ELSEWHERE:
+        print_func(f"switchyard: this machine is not {config.project}'s own project VM (root's {vm_placement.MARKER} "
+                   "naming it, on a machine with a hypervisor), so it has no root grant here; nothing was written")
+        return 1
+    print_func(said)
+    return 0 if state in DONE else 1
+
+
+def for_registered(slug: str, **kwargs) -> dict:
+    """As root in the VM, for the move (`switchyard-project-vm-migrate _grant`): the registered copy's grant installed
+    or confirmed, as {"state", "said"} (SYRD-1001)."""
+    from scripts import team_launcher as launcher
+
+    entry = next((e for e in launcher._registry_project_entries() if e.slug == slug), None)
+    try:
+        if entry is None:
+            raise ValueError(f"{slug} is not registered in the VM")
+        accounts = config_accounts(launcher.load_project_config(slug, entry.config_path))
+    except (SystemExit, Exception) as refusal:  # said, as `readiness` says it
+        return {"state": "failed", "said": str(refusal.code if isinstance(refusal, SystemExit) else refusal)[:600]}
+    state, said = outcome(slug, accounts, dry_run=False, **kwargs)
+    return {"state": state, "said": said}
 
 
 def teardown_paths(project: str, *, placed: Callable[[str], bool] = vm_placement.vm_placed) -> list[Path]:

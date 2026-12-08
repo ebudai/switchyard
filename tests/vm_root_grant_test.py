@@ -162,8 +162,9 @@ def test_in_the_vm_root_installs_it_once_and_nobody_else_can() -> None:
         rules.mkdir()
         kwargs = dict(placed=lambda _s: True, sudoers_dir=sudoers, rules_dir=rules, check=lambda _p: "")
         said = vm_root_grant.ensure("vmt", ["vmt-agent"], dry_run=False, euid=os.getuid() + 1, **kwargs)
-        check("only" not in said and "root upgrade installs it" in said and not any(sudoers.iterdir()),
-              f"anyone but root is told the root upgrade installs it, and nothing is written: {said}")
+        check("`sudo /opt/switchyard/current/switchyard upgrade vmt --only vm-root-grant`" in said
+              and not any(sudoers.iterdir()),
+              f"anyone but root is told the one root step that installs it, and nothing is written: {said}")
         said = vm_root_grant.ensure("vmt", ["vmt-agent"], dry_run=True, euid=os.getuid(), **kwargs)
         check(said.startswith("switchyard: would install") and not any(sudoers.iterdir()), f"a dry run: {said}")
         said = vm_root_grant.ensure("vmt", ["vmt-agent", "vmt-main"], dry_run=False, euid=os.getuid(), **kwargs)

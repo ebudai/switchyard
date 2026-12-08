@@ -560,12 +560,17 @@ def connect_upstream_report_command(
 
         return projection_ownership.restore_command(config, config_path=config_path, dry_run=dry_run,
                                                     print_func=print_func)
+    if only == "vm-root-grant":
+        # In the tenant's own project VM, decision 6's root grant and nothing else (SYRD-1001).
+        from scripts import vm_root_grant
+
+        return vm_root_grant.only_command(config, dry_run=dry_run, print_func=print_func)
     if only in ("accept-reports", "refuse-reports"):
         return sinks.declare_report_board(config, accept=only == "accept-reports", dry_run=dry_run,
                                           registry_dir=registry_dir, print_func=print_func)
     if only != "upstream-report":
-        print_func(f"switchyard: --only takes upstream-report, accept-reports, refuse-reports or workflow-projection, "
-                   f"not {only!r}. Nothing was changed.")
+        print_func(f"switchyard: --only takes upstream-report, accept-reports, refuse-reports, workflow-projection or "
+                   f"vm-root-grant, not {only!r}. Nothing was changed.")
         return 2
     from scripts import report_parent
 

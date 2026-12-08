@@ -556,7 +556,8 @@ def test_syrd990_a_repository_inside_the_home_is_carried_with_it_once() -> None:
                      catalog=lambda *_a: [], counts=lambda *_a: {}, migrations=lambda *_a: "",
                      carry_board=nothing, copy_origin=nothing, serve_origin=nothing, unserve_origin=nothing,
                      stop=nothing, start=lambda *_a: "ok", archive=nothing, unarchive=nothing, port_freed=nothing,
-                     ensure_accounts=nothing, lacking_clis=lambda *_a: [], ready=lambda *_a: (True, [])):
+                     ensure_accounts=nothing, lacking_clis=lambda *_a: [], ready=lambda *_a: (True, []),
+                     root_grant=nothing):
             (migrate.to_vm if direction == "to-vm" else migrate.to_host)("mig", lambda _s: None)
         check(rsynced == ["/home/mig-agent/", "/home/mig-agent/"]
               and sorted(hashed) == [("VM", "/home/mig-agent"), ("host", "/home/mig-agent")],
@@ -588,7 +589,8 @@ def test_nothing_of_the_destination_runs_until_its_copy_is_checked() -> None:
                      archive=step("archive"), ensure_accounts=step("accounts"), lacking_clis=step("clis", []),
                      carry_provision_record=step("record"), provision_in_vm=step("provision"),
                      port_freed=step("port"), copy_origin=step("origin"), serve_origin=step("serve"),
-                     unserve_origin=step("unserve"), quiesce=step("quiet"), ready=step("ready", (True, []))):
+                     unserve_origin=step("unserve"), quiesce=step("quiet"), ready=step("ready", (True, [])),
+                     root_grant=step("grant")):
             try:
                 (migrate.to_vm if direction == "to-vm" else migrate.to_host)("mig", lambda _s: None)
             except migrate.MigrationRefusal:

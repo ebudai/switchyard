@@ -268,6 +268,24 @@ archived here, and the wrapper asks no root for these verbs on such a slug.
   (`provision_board_service.py`, `WantedBy=multi-user.target`) and its listener a lingering user unit, and no unit
   runs a launch.
 
+**Root in the VM after a move** (decision 6, SYRD-1001). `switchyard-project-vm-migrate to-vm` installs the tenant's
+root grant in the VM as root there, for its owner and every role account (`/etc/sudoers.d/49-<slug>-vm-root` and
+`/etc/polkit-1/rules.d/49-<slug>-vm-root.rules`), after the checks that its copy can start there and before the host
+copy stops. Every move into the VM does it, the first and any later one. A grant that cannot be put in place refuses
+the move, with the host copy still running. A move back to the host writes nothing of it on the host, and the
+VM's archived copy keeps it, with its accounts locked.
+
+A tenant moved in before this has no root in its VM: its Director stops at a sudo password prompt. The repair is one
+command, as root in the VM (from its admin account, `switchyard-vm`), and it runs that step and nothing else of the
+upgrade:
+
+```bash
+sudo /opt/switchyard/current/switchyard upgrade <slug> --only vm-root-grant [--dry-run]
+```
+
+It exits 0 once the grant is in place, and says when it is already there. Anywhere but the slug's own project VM it
+writes nothing and exits 1. The tenant's roles need no restart: sudo and polkit read the files at each request.
+
 **Ctrl-V and `paste-image`.** Ctrl-V in a VM project's tab hands the clipboard's image to the role on screen, as it
 does in a host tenant's tab (SYRD-834): the tab's relay, running as the User in the User's session, reads one image
 and copies it into the VM, then types its path *there* into the pane as a paste, and the role's CLI attaches it. Text

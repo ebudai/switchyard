@@ -76,8 +76,9 @@ Removing a tenant (`switchyard teardown`) removes its rule.
 
 A project placed in its own VM (docs/project-vm-runner.md) is root inside it, with no prompt and no User step: the
 User's decision that a VM tenant's Director and every role may install and configure anything there, the VM being the
-boundary. When `switchyard new` runs in the VM, or the root upgrade runs for a tenant migrated into it, Switchyard
-installs:
+boundary. When `switchyard new` runs in the VM, when `switchyard-project-vm-migrate to-vm` moves a tenant into it,
+when the root upgrade runs there, or on its own with `sudo switchyard upgrade <slug> --only vm-root-grant` (the
+repair for a tenant moved in before the move installed it, SYRD-1001), Switchyard installs:
 - `/etc/sudoers.d/49-<slug>-vm-root`: the owner and each role account, `ALL=(ALL:ALL) NOPASSWD: ALL`, checked by
   `visudo` before it is put in place;
 - `/etc/polkit-1/rules.d/49-<slug>-vm-root.rules`: every action authorised with no prompt for those accounts and

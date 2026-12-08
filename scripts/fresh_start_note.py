@@ -12,7 +12,9 @@ the pane's own resume history, which only the tenant's account can read. Every s
   launcher could not take (`agy_switch_refused`): reported though that pane resumes.
 
 Not these, which are deliberate or have nothing to lose: a fresh session per ticket, an ephemeral role, a ticket
-boundary's cutover, a start that asked for a fresh one, and a role's first start. The note is left in the role's own
+boundary's cutover, a start that asked for a fresh one, and a role's first start. Nor a first start on a runtime the
+role was switched to: the session it resumed before is the one the switch kept for its return to the runtime it left
+(SYRD-622's `<record>.runtime-<runtime>`), which the runtime it runs now never had to resume (SYRD-1008). The note is left in the role's own
 session store (`<target>.fresh_start`, never on the pane's command line, where a session id would read as a resume);
 the next fresh pane's runtime registration takes it to the board and removes it; a pane that resumes removes it
 unsent. The board tells the Director once per role and conversation (`ticket_board.note_fresh_start`).
@@ -54,6 +56,26 @@ def _earlier_session(role: RoleConfig, session_dir: Path) -> str:
     return ""
 
 
+def _kept_for_another_runtime(role: RoleConfig, session_dir: Path, session_id: str) -> bool:
+    """Whether `session_id` is the conversation a runtime switch kept for the role's return to a runtime it does not
+    run now (SYRD-622). `set-role-runtime app --cli agy` kept app's Claude conversation and set its record aside, and
+    agy's first start, finding no record, told the Director app had started fresh instead of resuming it (SYRD-1008).
+    The kept record says which runtime it is for, and it is written whoever runs the switch; one that cannot be read is
+    not kept."""
+    from scripts.runtime_return_records import KEPT_RUNTIMES, kept_path
+    from scripts.session_provenance import role_runtime
+    from scripts.session_records import _session_record_at_path_for_role
+
+    for runtime in sorted(KEPT_RUNTIMES - {role_runtime(role)}):
+        try:
+            record = _session_record_at_path_for_role(role, kept_path(role, session_dir, runtime))
+        except ValueError:  # not UTF-8
+            record = None
+        if str((record or {}).get("session_id") or "").strip() == session_id:
+            return True
+    return False
+
+
 def noted(role: RoleConfig, session_dir: Path, event: str, session_id: str = "", detail: str = "") -> None:
     """From `_decided`: keep a start decision that leaves the role's conversation behind, for its next fresh pane."""
     if getattr(role, "ephemeral", False) or getattr(role, "fresh_session_per_ticket", False):
@@ -62,6 +84,8 @@ def noted(role: RoleConfig, session_dir: Path, event: str, session_id: str = "",
         session_id = _earlier_session(role, session_dir)
         if not session_id:
             return  # a first start: nothing to lose
+        if _kept_for_another_runtime(role, session_dir, session_id):
+            return  # a first start on the runtime a switch chose: that session waits for its own (SYRD-1008)
         detail = f"its record of {session_id}, a session it resumed before, is gone; started a fresh one"
     elif not (event in REPORTED_EVENTS or event.startswith(REPORTED_PREFIX)) or not session_id:
         return

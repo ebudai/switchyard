@@ -58,6 +58,15 @@ for _directory in ("trusted-registry", "board-supervisor/config", "board-supervi
                    "board-supervisor/run"):
     (TEST_HOST_RECORDS / _directory).mkdir(parents=True, exist_ok=True)
 _owner_writes.TRUSTED_REGISTRY = (TEST_HOST_RECORDS / "trusted-registry", str(TEST_HOST_RECORDS / "trusted-registry"))
+# Root's declaration that this machine is a project's own VM (SYRD-906), which the display bridge asks for any tenant
+# with a desktop account (SYRD-1002): none here, so every suite's machine is a host unless a case says otherwise. An
+# older release's tree (tenant_release_rollback_test runs one) has none to ask.
+try:
+    from scripts import vm_placement as _vm_placement  # noqa: E402
+except ImportError:
+    pass
+else:
+    _vm_placement.MARKER = TEST_HOST_RECORDS / "project-vm.json"
 _supervisor_paths = _dataclasses.replace(
     _board_supervisor_spec.Paths(), config_root=TEST_HOST_RECORDS / "board-supervisor/config",
     state_root=TEST_HOST_RECORDS / "board-supervisor/state", runtime_root=TEST_HOST_RECORDS / "board-supervisor/run",

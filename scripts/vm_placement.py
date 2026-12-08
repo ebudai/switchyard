@@ -93,6 +93,7 @@ def declared_project(*, marker: Path | None = None, cpuinfo: Path | None = None)
     return slug if slug and hypervisor_present(cpuinfo or CPUINFO) else ""
 
 
-def vm_placed(slug: str, *, marker: Path = MARKER, cpuinfo: Path = CPUINFO) -> bool:
-    """True only on the named project's own VM, by the declaration above; False everywhere else, a host included."""
-    return bool(slug) and _marker_slug(marker) == slug and hypervisor_present(cpuinfo)
+def vm_placed(slug: str, *, marker: Path | None = None, cpuinfo: Path | None = None) -> bool:
+    """True only on the named project's own VM, by the declaration above; False everywhere else, a host included.
+    The paths are read when it is asked, as `declared_project` reads them, so a suite's redirect holds (SYRD-1002)."""
+    return bool(slug) and _marker_slug(marker or MARKER) == slug and hypervisor_present(cpuinfo or CPUINFO)

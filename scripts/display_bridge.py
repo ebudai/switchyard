@@ -11,6 +11,13 @@
   rule can tell.
 - **At upgrade:** `ensure_display_bridge` installs the bridge the way
   provisioning does, through the runner it is given, and reads it back.
+- **In the project's own VM** (`vm_placement.vm_placed`, SYRD-906) nobody sits
+  at a desktop: the host's window reaches these sessions over ssh as the VM's
+  admin, which runs the display attach as the account the grant authorizes
+  (SYRD-908, `project_vm_attach._as_authorized`), and the move records that
+  admin as the controller. So there the bridge is judged for the VM's admin,
+  not for the desktop account the recorded policy names for the host copy,
+  which stays recorded as it is (SYRD-1002). Nothing changes on a host.
 
 The grant name, the privileged root and the rule's text come from
 `scripts/ticket_board/project_provision.py`, imported where they are used;
@@ -61,6 +68,19 @@ class DisplayBridgeState:
 
 #: The mode `install -m 0440` leaves, and the only one this rule is left in.
 SUDOERS_RULE_MODE = 0o440
+
+
+def _crossing_user(project: str, gui_user: str) -> tuple[str, bool]:
+    """(the account a crossing window's tabs reach the sessions as, whether that is the VM's admin because this is
+    the project's own VM). Off a project VM: the desktop account given, as it always was."""
+    user = (gui_user or "").strip()
+    if not user:
+        return "", False
+    from scripts import vm_placement
+
+    if vm_placement.vm_placed(project):  # SYRD-1002: the host's window crosses as the VM's admin (SYRD-908)
+        return vm_placement.GUEST_ADMIN, True
+    return user, False
 
 
 def sudoers_rule_state(
@@ -160,7 +180,7 @@ def display_bridge_state(
     )
 
     owner = config.run_as_user or launcher.current_user_name()
-    user = (gui_user or "").strip()
+    user, in_vm = _crossing_user(config.project, gui_user)
     if not user or user == owner:
         return DisplayBridgeState("not needed", "the window and the sessions belong to one account")
     # The fixed root, not the staging seam: the install commands write there and
@@ -200,9 +220,11 @@ def display_bridge_state(
         # Never taken over: the grant decides who may cross into the owner
         # account, and a second person running an upgrade must not quietly
         # become that person (SYRD-50).
+        names = (f"in its project VM the host's window crosses as {user} (SYRD-908)" if in_vm
+                 else f"the desktop policy names {user}")
         return DisplayBridgeState(
             "refuse",
-            f"{grant} authorizes {recorded or 'nobody'}, and the desktop policy names {user}; "
+            f"{grant} authorizes {recorded or 'nobody'}, and {names}; "
             "the window's tabs would be refused. Decide which account controls this tenant "
             "and record that one",
         )
@@ -248,7 +270,8 @@ def display_bridge_launch_problem(
         grant = Path(grant_root or TENANT_CONTROL_ROOT) / config.project / TENANT_CONTROL_GRANT_NAME
         if not grant.exists():
             return (
-                f"no display bridge is installed for {gui_user}: {grant} does not exist, so "
+                f"no display bridge is installed for {_crossing_user(config.project, gui_user)[0]}: {grant} does not "
+                "exist, so "
                 "`sudo -n switchyard-display-attach` in each tab asks for a password and exits"
             )
     return ""
@@ -315,7 +338,8 @@ def ensure_display_bridge(
     result = runner(["sh", "-euc", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if result.returncode != 0:
         print_func(
-            f"switchyard: could not install {config.project}'s display bridge for {gui_user} "
+            f"switchyard: could not install {config.project}'s display bridge for "
+            f"{_crossing_user(config.project, gui_user)[0]} "
             f"(exit {result.returncode}): {(str(result.stderr).strip() or 'no output')[:400]}"
         )
         return False

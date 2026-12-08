@@ -286,6 +286,13 @@ sudo /opt/switchyard/current/switchyard upgrade <slug> --only vm-root-grant [--d
 It exits 0 once the grant is in place, and says when it is already there. Anywhere but the slug's own project VM it
 writes nothing and exits 1. The tenant's roles need no restart: sudo and polkit read the files at each request.
 
+**Upgrades in the VM** (SYRD-1002). The root upgrade, and `upgrade-tenant-release` run by the tenant's own Director,
+check the display bridge a crossing window needs. In the slug's own VM that window is the host's, and its tabs cross
+into the tenant's sessions as the VM's admin (`switchyard-vm`), the account the move records in the VM's control
+grant. So there the bridge is judged for `switchyard-vm`: its grant and its sudoers rule are present, or are installed
+for it. It is never judged for the desktop account the recorded policy names for the host copy, and that policy is
+left as it is. A grant naming anyone else still refuses. On a host nothing changed.
+
 **Ctrl-V and `paste-image`.** Ctrl-V in a VM project's tab hands the clipboard's image to the role on screen, as it
 does in a host tenant's tab (SYRD-834): the tab's relay, running as the User in the User's session, reads one image
 and copies it into the VM, then types its path *there* into the pane as a paste, and the role's CLI attaches it. Text

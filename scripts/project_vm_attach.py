@@ -40,6 +40,15 @@ account for this verb, and the VM's own record says whose panes these are.
   rule is the door to root in the VM for the User the VM records, and for no other account: its runas is the VM
   account, whose `ssh` reaches only the guest's admin, the words after its `--` and the destination, as its remote
   command, so none of them is an ssh option on the host (`-oProxyCommand=...` would run there).
+- **upgrade, reboot** (SYRD-1009): the host's `switchyard vm-upgrade|vm-restart SLUG`, for the caller the VM records
+  (or root), as for `shell`; neither takes `-- COMMAND`. `upgrade` runs the guest's full system upgrade as its admin
+  (`sudo -n pacman -Syu --noconfirm`), its output on stderr, and prints one JSON line on stdout: the running kernel,
+  how many packages it upgraded or installed, and pacman's status, which is the word's. `reboot` is the runner's own
+  `stop` then `start` of the VM's unit -- vm.json untouched, so a GPU lease and the supervisor's readiness check at
+  the start are as for any start -- then a bounded wait (`BOOT_WAIT`) until the guest answers: a status record that
+  turns `failed` after this start ends the wait with its reason, and no answer by the deadline is VM_DOWN, said. Then
+  one JSON line: the kernel before and after, and for a leased VM what `nvidia-smi` says of the card. The guest
+  scripts are fixed; no word of the caller's reaches ssh.
 - **image:** `pane SLUG image EXT [ROLE]`, the image on stdin (SYRD-910): the User's Ctrl-V in a tab, or
   `switchyard paste-image`, handing one clipboard image to the VM. At most `IMAGE_LIMIT` bytes, of a type a provider
   opens and starting as that type does. In the guest, as its admin: the project's handoff directory
@@ -71,6 +80,7 @@ from pathlib import Path
 from typing import Callable
 
 import project_vm_lanes as lanes
+import project_vm_status as vm_status
 import project_vm_supervisor as supervisor
 import vm_placement
 
@@ -101,6 +111,13 @@ IMAGE_MIME = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp
 ROLE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 HANDOFF_SCHEMA = "switchyard.image-handoff.v1"
 HANDOFF_TTL_SECONDS = 15 * 60
+#: A VM's maintenance words (SYRD-1009): the guest's system upgrade, and the VM's restart.
+MAINTENANCE = ("upgrade", "reboot")
+#: How long a restarted VM is waited for until its guest answers, and how often it is asked.
+BOOT_WAIT = 300.0
+BOOT_POLL = 5.0
+#: A kernel release as `uname -r` gives one.
+KERNEL = re.compile(r"[A-Za-z0-9._+~-]{1,128}")
 
 
 class PaneRefusal(Exception):
@@ -116,7 +133,8 @@ def check_words(words: list[str]) -> tuple[str, str]:
     if len(words) == 1 and words[0] in LIFECYCLE:
         return words[0], ""
     raise PaneRefusal("a pane is `pane SLUG present`, `pane SLUG attach SLOT` (SLOT 0-5 or viewer), `pane SLUG "
-                      "start|stop|restart` or `pane SLUG shell [-- COMMAND...]`, nothing else")
+                      "start|stop|restart`, `pane SLUG upgrade|reboot` or `pane SLUG shell [-- COMMAND...]`, nothing "
+                      "else")
 
 
 def check_image_words(words: list[str]) -> tuple[str, str]:
@@ -301,6 +319,98 @@ def lifecycle(directory: Path, info: dict, verb: str, *, run: Callable = subproc
     return code
 
 
+def upgrade_script() -> str:
+    """In the guest, as its admin: the full system upgrade, its output on stderr; what it did as `key=value` lines."""
+    return ("set -uo pipefail\n"
+            "command -v pacman >/dev/null || { echo 'switchyard: this guest has no pacman: only Arch guests are "
+            "upgraded' >&2; exit 3; }\n"
+            'before=$(mktemp) && after=$(mktemp) || exit 3\n'
+            'trap \'rm -f "$before" "$after"\' EXIT\n'
+            'echo "running=$(uname -r)"\n'
+            'pacman -Q >"$before" || exit 3\n'
+            "sudo -n pacman -Syu --noconfirm </dev/null >&2\n"
+            "code=$?\n"
+            'pacman -Q >"$after" && echo "upgraded=$(sort "$before" | comm -13 - <(sort "$after") | wc -l)"\n'
+            "exit $code\n")
+
+
+def facts_script(leased: bool) -> str:
+    """In the guest: its running kernel, and for a VM holding the GPU lease what nvidia-smi says of the card."""
+    script = 'set -uo pipefail\necho "kernel=$(uname -r)"\n'
+    if leased:
+        script += ('out=$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>&1)\n'
+                   'echo "gpu_status=$?"\necho "gpu=$(printf \'%s\\n\' "$out" | head -n 1)"\n')
+    return script
+
+
+def guest_facts(text: str) -> dict:
+    """The `key=value` lines a guest script printed, each checked: anything else is left out."""
+    facts: dict = {}
+    for line in (text or "").splitlines()[:16]:
+        key, _, value = line.partition("=")
+        if key in ("running", "kernel") and KERNEL.fullmatch(value):
+            facts[key] = value
+        elif key in ("upgraded", "gpu_status") and value.strip().isdigit() and len(value.strip()) < 7:
+            facts[key] = int(value.strip())
+        elif key == "gpu":
+            facts[key] = vm_status.printable(value.strip())[:200]
+    return facts
+
+
+def upgrade(directory: Path, info: dict, *, run: Callable = subprocess.run) -> int:
+    """`pane SLUG upgrade`: the guest's system upgrade, its output passed on; what it did, as one JSON line."""
+    if vm_down(directory, info, run=run):
+        return VM_DOWN
+    done = run(ssh_argv(directory, info, upgrade_script(), tty=False), stdin=subprocess.DEVNULL,
+               stdout=subprocess.PIPE, text=True)
+    facts = guest_facts(done.stdout)
+    sys.stdout.write(json.dumps({"running": facts.get("running", ""), "upgraded": facts.get("upgraded"),
+                                 "status": done.returncode}) + "\n")
+    return done.returncode
+
+
+def reboot(directory: Path, info: dict, *, restart: Callable[[], object], status: Callable[[], dict],
+           run: Callable = subprocess.run, now: Callable = time.time, sleep: Callable = time.sleep) -> int:
+    """`pane SLUG reboot`: the VM's unit stopped and started, the guest waited for (bounded), then its facts."""
+    slug = info["slug"]
+    before = ""
+    if guest_answers(directory, info, run=run):
+        before = guest_facts(run(ssh_argv(directory, info, facts_script(False), tty=False), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, text=True).stdout).get("kernel", "")
+    with open(directory / "pane-present.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # no tab brings the tenant back while the VM restarts
+        started = now()
+        try:
+            restart()
+        except SystemExit as stop:
+            print(stop.code if isinstance(stop.code, str) else f"switchyard-project-vm: {slug}'s restart ended with "
+                  f"status {stop.code}", file=sys.stderr)
+            return 1
+        print(f"switchyard-project-vm: waiting up to {BOOT_WAIT:.0f}s for {slug}'s VM to answer", file=sys.stderr)
+        while True:
+            record = status()
+            if record.get("state") == "failed" and float(record.get("updated_at") or 0) >= started:
+                print(f"switchyard-project-vm: {slug}'s VM did not start: "
+                      f"{vm_status.printable(record.get('why') or 'its supervisor recorded a failure')}",
+                      file=sys.stderr)
+                return 1
+            if guest_answers(directory, info, run=run):
+                break
+            if now() - started >= BOOT_WAIT:
+                account = pwd.getpwuid(os.getuid()).pw_name
+                print(f"switchyard-project-vm: {slug}'s VM was started but its guest did not answer within "
+                      f"{BOOT_WAIT:.0f}s; it may still be booting (`sudo -u {account} {RUNNER_COMMAND} status "
+                      f"{slug}`)", file=sys.stderr)
+                return VM_DOWN
+            sleep(BOOT_POLL)
+    leased = bool(info.get("gpu"))
+    facts = guest_facts(run(ssh_argv(directory, info, facts_script(leased), tty=False), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, text=True).stdout)
+    gpu = {"status": facts.get("gpu_status"), "line": facts.get("gpu", "")} if leased else None
+    sys.stdout.write(json.dumps({"before": before, "kernel": facts.get("kernel", ""), "gpu": gpu}) + "\n")
+    return 0
+
+
 def attach_script(slug: str, slot: str) -> str:
     """In the guest: the tenant's own display attach for one slot, on the tab's terminal."""
     helper = shlex.quote(f"{HELPERS}/{slug}/switchyard-display-attach")
@@ -453,7 +563,8 @@ def attach(directory: Path, info: dict, slot: str, *, call: Callable = subproces
 
 
 def main(directory: Path, info: dict, words: list[str], environ: dict | None = None, stdin=None, *,
-         command: list[str] | None = None, ssh: Callable[[list[str]], int] | None = None) -> int:
+         command: list[str] | None = None, ssh: Callable[[list[str]], int] | None = None,
+         restart: Callable[[], object] | None = None, status: Callable[[], dict] | None = None) -> int:
     environ = dict(os.environ if environ is None else environ)
     if words == ["shell"] and ssh is not None:  # SYRD-1005: `switchyard vm SLUG`, as the runner's own ssh verb
         try:
@@ -467,6 +578,15 @@ def main(directory: Path, info: dict, words: list[str], environ: dict | None = N
     if command is not None:
         print("switchyard-project-vm: only `pane SLUG shell` takes `-- COMMAND`; nothing was run", file=sys.stderr)
         return 2
+    if len(words) == 1 and words[0] in MAINTENANCE and restart is not None and status is not None:  # SYRD-1009
+        try:
+            check_caller(info, environ, root=True)
+        except PaneRefusal as refusal:
+            print(f"switchyard-project-vm: {refusal}", file=sys.stderr)
+            return 2
+        if words[0] == "upgrade":
+            return upgrade(directory, info)
+        return reboot(directory, info, restart=restart, status=status)
     if words[:1] == ["image"]:
         try:
             ext, role = check_image_words(words)

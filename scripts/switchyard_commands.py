@@ -143,6 +143,9 @@ SWITCHYARD_COMMANDS = (
     "paste-image",
     # A shell, or one command, in a project's own VM as its admin, for the User through root's panes rule (SYRD-1005).
     "vm",
+    # A project VM's system upgrade, or its restart, its tenant stopped and started around it (SYRD-1009).
+    "vm-upgrade",
+    "vm-restart",
     # Adopts one legacy conversation of the control role's, begun outside its worktree, so its normal start
     # resumes it: a preview, then an apply from the live control role's own pane (SYRD-694).
     "adopt-conversation",
@@ -198,7 +201,7 @@ SWITCHYARD_UNPRIVILEGED_COMMANDS = frozenset(
     #
     # `vm` must run as the USER, as typed: the VM's runner admits the caller its own record names (SYRD-907)
     # through root's panes rule. Escalated, root's sudo would need no rule and the VM would not know who asked
-    # (SYRD-1005).
+    # (SYRD-1005). `vm-upgrade` and `vm-restart` cross the same rule, and open the window as the User (SYRD-1009).
     #
     # `local-model`'s preview, status, probe and logs read and change nothing;
     # escalating them would ask for a password to look. Its install, remove and
@@ -209,7 +212,7 @@ SWITCHYARD_UNPRIVILEGED_COMMANDS = frozenset(
         "publisher", "research-stage", "plan-gate", "set-role-runtime",
         "reconcile-role-models", "restart-role", "finish-upgrade", "worker-pool", "ephemeral", "privileged-action",
         "status",
-        "paste-image", "adopt-conversation", "local-model", "vm",
+        "paste-image", "adopt-conversation", "local-model", "vm", "vm-upgrade", "vm-restart",
     }
 )
 SWITCHYARD_PRIVILEGED_COMMANDS = frozenset(
@@ -271,6 +274,8 @@ Commands:
   validate-models  check configured role models without starting panes
   paste-image      hand one copied image to a role, as the project's desktop owner
   vm               a shell, or the command after --, in a project's own VM as its admin (the User)
+  vm-upgrade       upgrade a project VM's system, restart it, and start its tenant again (the User)
+  vm-restart       restart a project VM, its tenant stopped and started around it (the User)
   adopt-conversation
                    let the control role resume one legacy conversation of its own
   local-model      preview, install and control the opt-in host-wide local model service

@@ -36,6 +36,7 @@ Each VM is the user service `switchyard-project-vm-<slug>.service`, whose superv
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -635,9 +636,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--confirm", default="", help="the slug again")
     sub.add_parser("fetch-image", help="download and verify the Arch cloud image once")
     sub.add_parser("pane", help="SLUG present | SLUG attach SLOT | SLUG image EXT [ROLE] | SLUG start|stop|restart | "
-                                "SLUG shell [-- COMMAND...]: what the host window's tabs, its Ctrl-V and the host's "
-                                "`switchyard start|stop|restart` and `switchyard vm` run, through the sudoers rule the "
-                                "host setup's --desktop-user installs (SYRD-908, SYRD-910, SYRD-999, SYRD-1005)")
+                                "SLUG upgrade|reboot | SLUG shell [-- COMMAND...]: what the host window's tabs, its "
+                                "Ctrl-V and the host's `switchyard start|stop|restart`, `switchyard vm-upgrade|"
+                                "vm-restart` and `switchyard vm` run, through the sudoers rule the host setup's "
+                                "--desktop-user installs (SYRD-908, SYRD-910, SYRD-999, SYRD-1009, SYRD-1005)")
     argv = list(sys.argv[1:] if argv is None else argv)
     words = argv[argv.index("--") + 1:] if "--" in argv else []
     head = argv[:argv.index("--")] if "--" in argv else argv
@@ -652,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
         refuse_root()
         if len(head) < at + 3:
             print("switchyard-project-vm: pane SLUG present | attach SLOT | image EXT [ROLE] | start | stop | restart "
-                  "| shell [-- COMMAND...]", file=sys.stderr)
+                  "| upgrade | reboot | shell [-- COMMAND...]", file=sys.stderr)
             return 2
         directory = vm_dir(state_root(options.state_dir), head[at + 1])
         try:
@@ -661,8 +663,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"switchyard-project-vm: {head[at + 1]} has no project VM here", file=sys.stderr)
             return 2
         # SYRD-1005: `shell` is the runner's own ssh verb, after the pane's caller check; only it takes `-- COMMAND`.
+        # SYRD-1009: `reboot` is the runner's own stop and start, their lines on stderr (stdout carries its facts).
+        slug, root = head[at + 1], state_root(options.state_dir)
+
+        def restart() -> None:
+            with contextlib.redirect_stdout(sys.stderr):
+                stop_vm(root, slug)
+                start_vm(root, slug)
+
         return panes.main(directory, info, head[at + 2:], command=words if "--" in argv else None,
-                          ssh=lambda command: ssh_vm(state_root(options.state_dir), head[at + 1], command))
+                          ssh=lambda command: ssh_vm(root, slug, command), restart=restart,
+                          status=lambda: status.read(Path(options.status_dir), slug))
     if "_supervise" in head:  # the unit's own command: not for people
         at = head.index("_supervise")
         options = parser.parse_args([*head[:at], "status"])

@@ -360,11 +360,12 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         from scripts import onboarding_readiness
 
         return onboarding_readiness.main(argv[1:])
-    # `vm` shares this block: like paste-image it crosses from the User's desktop into a project's VM (SYRD-1005).
-    if argv[0].casefold() in ("paste-image", "vm"):
+    # `vm`, `vm-upgrade` and `vm-restart` share this block: like paste-image they cross from the User's desktop into a
+    # project's VM (SYRD-1005, SYRD-1009).
+    if argv[0].casefold() in ("paste-image", "vm", "vm-upgrade", "vm-restart"):
         from scripts import paste_image
 
-        return (paste_image.vm_shell if argv[0].casefold() == "vm" else paste_image.main)(argv[1:])
+        return paste_image.main(argv[1:]) if argv[0].casefold() == "paste-image" else paste_image.vm_shell(argv)
     # `design-stage`, `router-role`, `documentation-gate`, `publisher`, `research-stage` and `plan-gate`
     # share this block: like role-prompt they write the tenant's own declared workflow through
     # workflow_manage as the caller (SYRD-567, SYRD-599, SYRD-624, SYRD-625, SYRD-842, SYRD-843).

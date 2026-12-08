@@ -342,6 +342,39 @@ Nothing runs when:
   /opt/switchyard/current/scripts/switchyard-project-vm start sapi`. `switchyard start sapi` would not help here: it
   starts the tenant in the VM, and refuses the same way while the VM is down.
 
+## Upgrading or restarting a VM
+
+```
+switchyard vm-upgrade sapi
+switchyard vm-restart sapi
+```
+
+`vm-upgrade` is the whole routine after a system upgrade changes the guest's kernel or NVIDIA driver, in one command
+the User runs as themself with no password (SYRD-1009):
+
+1. it says what it will do;
+2. it stops the tenant, as `switchyard stop sapi` does: the window's tabs stop reattaching, the tenant's stop record
+   is written and the window closes;
+3. it runs the guest's full system upgrade as root there, `pacman -Syu --noconfirm`, showing pacman's output. If the
+   upgrade fails it says so, does not restart the VM, and starts the tenant again on the system as it is;
+4. it restarts the VM (the runner's own `stop`, then `start`). A GPU lease stays as it is, and the supervisor checks
+   the card is ready at the start, as for any start;
+5. it waits up to 300 s for the guest to answer. A start the supervisor refuses (the card not ready, say) ends the
+   wait at once with its reason; a guest that has not answered by then is said, and the tenant is not started:
+   `switchyard start sapi` once it answers;
+6. it starts the tenant and opens its window, as `switchyard start sapi` does;
+7. it ends with a summary: packages upgraded, the kernel before and after, and for a VM holding the GPU lease the
+   card's name and driver from `nvidia-smi` (or, plainly, that nvidia-smi failed).
+
+`vm-restart` is the same without the upgrade, for any other time the VM needs a restart. A VM that is already down
+is simply started.
+
+Both go through the panes rule, as `switchyard vm` does, as two more exact words: `pane sapi upgrade` and
+`pane sapi reboot`. The runner lets in only a caller the VM records as its User, or root, and neither word takes
+anything more: the guest scripts are fixed, and nothing the caller types reaches ssh. Each pane command is checked
+with `sudo -n -l` first, so nothing is stopped when sudo would ask for a password. Do not interrupt `vm-upgrade`
+while pacman runs: Ctrl-C ends the connection to the guest mid-upgrade.
+
 ## Reports to a board on the host
 
 A tenant in a VM files reports to its report parent on the host, follows them up, and hears when they close, as a

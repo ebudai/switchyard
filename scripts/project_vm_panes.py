@@ -30,6 +30,13 @@ against the VM's own record of its User and then runs its own `ssh` verb. Nothin
 believed here, or when sudo would ask this caller for a password; otherwise this process becomes that sudo, so the
 terminal, Ctrl-C and the exit status are the VM's.
 
+**A VM's system upgrade, or its restart** (`switchyard vm-upgrade|vm-restart <slug>`, SYRD-1009,
+`maintenance_command`): the tenant stopped as `switchyard stop` stops it (`lifecycle`), the guest's full system upgrade
+(`pane <slug> upgrade`; a failure starts the tenant again with no restart), the VM restarted and its guest waited for,
+bounded (`pane <slug> reboot`), the tenant started and its window opened, and a summary: packages upgraded, the kernel
+before and after, and for a VM holding the GPU lease what nvidia-smi says of the card. Each pane command is probed
+first, so nothing is stopped for a caller sudo would ask for a password; `vm-restart` is the same without the upgrade.
+
 Every tab names the project to its pane window, so Ctrl-V hands the clipboard's image across into the VM and types
 its guest path there (`switchyard_pane_relay`, `paste_image.to_vm`, SYRD-910); text paste is keystrokes.
 """
@@ -208,6 +215,103 @@ def shell_command(argv: list[str], *, run: Callable = subprocess.run, execute: C
     os.chdir("/")  # the VM account may not enter the User's directory
     execute(sudo, [sudo, "-n", "-u", *tail])
     return 1  # an exec that returned (a stand-in); the real one does not
+
+
+def _facts(text: str) -> dict:
+    """The one JSON object a maintenance word printed last on stdout, or {}."""
+    lines = (text or "").strip().splitlines()
+    try:
+        facts = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        return {}
+    return facts if isinstance(facts, dict) else {}
+
+
+def _shown(value: object) -> str:
+    from scripts.project_vm_status import printable
+
+    return printable(value)[:200] if value not in (None, "") else "unknown"
+
+
+def maintenance_command(argv: list[str], *, upgrade: bool, run: Callable = subprocess.run,
+                        process_launcher: Callable | None = None, print_func: Callable[[str], None] = print) -> int:
+    """`switchyard vm-upgrade <slug>` / `switchyard vm-restart <slug>` (SYRD-1009): the tenant stopped, the guest's
+    system upgraded (vm-upgrade), the VM restarted and waited for, the tenant started, and what changed said."""
+    name = "vm-upgrade" if upgrade else "vm-restart"
+    if len(argv) != 1 or argv[0].startswith("-"):
+        print_func(f"switchyard: usage: switchyard {name} <slug>: "
+                   + ("upgrade a project VM's system and restart it, its tenant stopped and started around that"
+                      if upgrade else "restart a project VM, its tenant stopped and started around that"))
+        return 2
+    slug = argv[0]
+    account = vm_project(slug)
+    if not account:
+        print_func(f"switchyard: {slug!r} has no project VM on this host (no record of one it believes in "
+                   f"{board_identity.VM_STATUS_DIR}); `switchyard status` lists this host's projects. Nothing was run")
+        return 1
+    sudo = os.environ.get("SWITCHYARD_SUDO_BIN", "sudo")
+    words = ("stop", "upgrade", "reboot", "start") if upgrade else ("stop", "reboot", "start")
+    for word in words if os.geteuid() != 0 else ():
+        if run([sudo, "-n", "-l", "-u", account, str(RUNNER), "pane", slug, word], stdin=subprocess.DEVNULL,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/").returncode != 0:
+            print_func(f"switchyard: sudo would ask for a password to reach {slug}'s VM; nothing was run. "
+                       f"{_no_rule(slug, account)}")
+            return 1
+    os.chdir("/")  # the VM account may not enter the User's directory
+    print_func(f"switchyard: {name} {slug}: stop the tenant, "
+               + ("upgrade the VM's system (pacman -Syu), " if upgrade else "")
+               + "restart the VM and wait for it to answer, then start the tenant and open its window")
+
+    def door(word: str) -> subprocess.CompletedProcess:
+        return run([sudo, "-n", "-u", account, str(RUNNER), "pane", slug, word], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.PIPE, text=True)
+
+    def start_again() -> int:
+        return lifecycle(slug, "start", run=run, process_launcher=process_launcher, print_func=print_func)
+
+    code = lifecycle(slug, "stop", run=run, process_launcher=process_launcher, print_func=print_func)
+    if code == VM_DOWN and upgrade:
+        print_func(f"switchyard: {slug}'s VM does not answer, so its system cannot be upgraded; nothing else was run. "
+                   f"`switchyard vm-restart {slug}` restarts it")
+        return code
+    if code not in (0, VM_DOWN):
+        print_func(f"switchyard: {slug}'s tenant did not stop (status {code}); nothing else was run")
+        return code
+    upgraded: dict = {}
+    if upgrade:
+        print_func(f"switchyard: upgrading {slug}'s system in its VM (pacman -Syu --noconfirm); do not interrupt it")
+        done = door("upgrade")
+        upgraded = _facts(done.stdout)
+        if done.returncode != 0:
+            print_func(f"switchyard: {slug}'s system upgrade in its VM failed (status {done.returncode}); the VM is not "
+                       "restarted. Starting the tenant again on the system as it is")
+            start_again()
+            return done.returncode
+    print_func(f"switchyard: restarting {slug}'s VM")
+    done = door("reboot")
+    if done.returncode != 0:
+        print_func(f"switchyard: {slug}'s VM restart did not finish (status {done.returncode}); the tenant was not "
+                   f"started: `switchyard start {slug}` once its VM answers")
+        return done.returncode
+    after = _facts(done.stdout)
+    started = start_again()
+    lines = [f"switchyard: {name} {slug} done:"]
+    if upgrade:
+        lines.append(f"  packages upgraded: {_shown(upgraded.get('upgraded'))}")
+    before, kernel = upgraded.get("running") or after.get("before"), after.get("kernel")
+    lines.append(f"  kernel: {_shown(before)} -> {_shown(kernel)}" if before != kernel
+                 else f"  kernel: {_shown(kernel)} (unchanged)")
+    gpu = after.get("gpu")
+    if not isinstance(gpu, dict):
+        lines.append("  GPU: none leased to this VM")
+    elif gpu.get("status") == 0 and "," in str(gpu.get("line", "")):
+        card, _, driver = str(gpu["line"]).rpartition(",")
+        lines.append(f"  GPU: {_shown(card.strip())}, driver {_shown(driver.strip())}")
+    else:
+        lines.append(f"  GPU: nvidia-smi failed in the VM (status {_shown(gpu.get('status'))}): {_shown(gpu.get('line'))}")
+    lines.append("  tenant: started" if started == 0 else f"  tenant: its start ended with status {started}")
+    print_func("\n".join(lines))
+    return started
 
 
 def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher: Callable | None = None,

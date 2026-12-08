@@ -395,7 +395,7 @@ def test_vm_is_an_unprivileged_listed_command_in_paste_images_block() -> None:
     check(re.search(r"\n  vm +a shell, or the command after --, in a project's own VM as its admin", team_launcher.switchyard_help_text()),
           "`switchyard --help` lists it")
     text = (SCRIPTS / "switchyard_dispatch.py").read_text()
-    check(text.count("from scripts import paste_image") == 1 and 'in ("paste-image", "vm"):' in text,
+    check(text.count("from scripts import paste_image") == 1 and 'in ("paste-image", "vm", "vm-upgrade", "vm-restart"):' in text,
           "it shares paste-image's block, adding no import to switchyard_main")
 
 

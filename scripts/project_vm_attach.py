@@ -6,7 +6,8 @@ root's host setup installs (`switchyard-project-vm-host-setup --desktop-user ACC
 
     ACCOUNT ALL=(<VM account>) NOPASSWD: /opt/switchyard/current/scripts/switchyard-project-vm pane *
 
-and this verb takes nothing else: `pane SLUG present`, or `pane SLUG attach SLOT` (0-5 or viewer), from a caller
+and this verb takes nothing else: `pane SLUG present`, `pane SLUG attach SLOT` (0-5 or viewer), `pane SLUG image EXT
+[ROLE]`, or `pane SLUG start|stop|restart` (SYRD-999, below), from a caller
 (SUDO_UID) this VM records as its User (`board_ui_users`, SYRD-907). So root's rule says who may become the VM
 account for this verb, and the VM's own record says whose panes these are.
 
@@ -22,6 +23,16 @@ account for this verb, and the VM's own record says whose panes these are.
   The attach is a loop: a clean detach ends it; a VM that went away is waited for, and a display session that is
   not there (a restarted VM) is brought back with one `present`, under a lock in the VM's directory so the window's
   other tabs do not all launch it, before the tab reattaches. So the window comes back by itself after a VM restart.
+- **start, stop, restart** (SYRD-999): the host's `switchyard start|stop|restart <slug>` for a tenant moved into its
+  VM. In the guest, through the admin account, the tenant's own `switchyard-tenant-control <slug> start|stop` -- the
+  bridge a host tenant's `switchyard start` goes through for its User -- its output passed through; `restart` is stop
+  then start. A start removes the window hand-off it writes, so no window is later handed a stale one. Each holds the
+  tabs' `pane-present.lock` throughout, and a start stamps it as a tab's own launch does, so no tab launches the
+  tenant beside it and every tab reattaches after it. A stop first ends this account's attach loops for the slug
+  (each tab goes inert), since a tab whose display went away launches the tenant again. Root may ask too (SUDO_UID
+  0, `pkexec switchyard start <slug>` on the host), for these words only: root is everything already. A guest that
+  does not answer runs nothing, here or for `present`, and names the command that starts the VM (status `VM_DOWN`):
+  a VM down was stopped on purpose or failed, and a tenant's start does not undo that by itself.
 - **image:** `pane SLUG image EXT [ROLE]`, the image on stdin (SYRD-910): the User's Ctrl-V in a tab, or
   `switchyard paste-image`, handing one clipboard image to the VM. At most `IMAGE_LIMIT` bytes, of a type a provider
   opens and starting as that type does. In the guest, as its admin: the project's handoff directory
@@ -44,6 +55,7 @@ import pwd
 import re
 import secrets
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -55,12 +67,17 @@ import project_vm_supervisor as supervisor
 import vm_placement
 
 SLOT = re.compile(r"[0-5]|viewer")
+#: The tenant's lifecycle verbs a pane takes (SYRD-999), each run in the guest by the tenant's own control helper.
+LIFECYCLE = ("start", "stop", "restart")
+RUNNER_COMMAND = "/opt/switchyard/current/scripts/switchyard-project-vm"
 HELPERS = "/usr/local/lib/switchyard"
 HANDOFF_LIMIT = 8192
 RECONNECT_EVERY = 2.0
 #: How recently a `present` by another tab counts, so a window's tabs reattaching together launch the tenant once.
 PRESENT_FRESH = 60.0
 SSH_LOST = 255
+#: The runner's answer when the guest does not answer: nothing was run (EX_TEMPFAIL; a guest script's own exits are small).
+VM_DOWN = 75
 #: paste_image.MAX_IMAGE_BYTES: a handed-over image is refused past this, here as on a host.
 IMAGE_LIMIT = 10 * 1024 * 1024
 #: What each type a provider opens starts with (paste_image.IMAGE_TYPES' extensions).
@@ -77,12 +94,15 @@ class PaneRefusal(Exception):
 
 
 def check_words(words: list[str]) -> tuple[str, str]:
-    """`present` or `attach SLOT`, exactly; nothing else crosses root's rule."""
+    """`present`, `attach SLOT` or one lifecycle verb, exactly; nothing else crosses root's rule."""
     if words == ["present"]:
         return "present", ""
     if len(words) == 2 and words[0] == "attach" and SLOT.fullmatch(words[1]):
         return "attach", words[1]
-    raise PaneRefusal("a pane is `pane SLUG present` or `pane SLUG attach SLOT` (SLOT 0-5 or viewer), nothing else")
+    if len(words) == 1 and words[0] in LIFECYCLE:
+        return words[0], ""
+    raise PaneRefusal("a pane is `pane SLUG present`, `pane SLUG attach SLOT` (SLOT 0-5 or viewer) or `pane SLUG "
+                      "start|stop|restart`, nothing else")
 
 
 def check_image_words(words: list[str]) -> tuple[str, str]:
@@ -165,12 +185,14 @@ def hand_image(directory: Path, info: dict, ext: str, role: str, data: bytes, ca
     return path
 
 
-def check_caller(info: dict, environ: dict) -> int:
-    """The SUDO_UID sudo set, when it is an account this VM records as its User."""
+def check_caller(info: dict, environ: dict, *, root: bool = False) -> int:
+    """The SUDO_UID sudo set, when it is an account this VM records as its User -- or root, when `root` allows it."""
     raw = str(environ.get("SUDO_UID", "")).strip()
     if not raw.isdigit():
         raise PaneRefusal("a pane is opened through root's sudoers rule for this VM's User (no SUDO_UID here)")
     uid = int(raw)
+    if root and uid == 0:
+        return uid
     if uid not in lanes.user_lanes(info):
         raise PaneRefusal(f"uid {uid} is not a User of {info['slug']}'s VM (switchyard-project-vm board-ui-user "
                           f"{info['slug']} ACCOUNT records one)")
@@ -194,6 +216,75 @@ def present_script(slug: str) -> str:
             + 'sudo -n rm -f "$out"\n'
             + f"run {helper} {shlex.quote(slug)} start </dev/null >&2 || exit $?\n"
             + 'sudo -n cat "$out" && sudo -n rm -f "$out"\n')
+
+
+def lifecycle_script(slug: str, verb: str) -> str:
+    """In the guest: the tenant's own control helper for `verb` (restart: stop, then start), its output passed on."""
+    helper = shlex.quote(f"{HELPERS}/{slug}/switchyard-tenant-control")
+    steps = ["stop", "start"] if verb == "restart" else [verb]
+    script = "set -uo pipefail\n" + _as_authorized(slug)
+    for step in steps:
+        script += f"run {helper} {shlex.quote(slug)} {step} </dev/null || exit $?\n"
+    if "start" in steps:
+        script += (f'sudo -n rm -f "$(getent passwd "$au" | cut -d: -f6)/.local/state/switchyard/projects/{slug}/'
+                   f'{slug}-presentation-handoff.json"\n')
+    return script
+
+
+def vm_down(directory: Path, info: dict, *, run: Callable = subprocess.run) -> bool:
+    """Whether the guest does not answer; if so, said, with the command that starts the VM."""
+    if guest_answers(directory, info, run=run):
+        return False
+    slug, account = info["slug"], pwd.getpwuid(os.getuid()).pw_name
+    print(f"switchyard-project-vm: {slug}'s VM does not answer: it is stopped or still booting (`sudo -u {account} "
+          f"{RUNNER_COMMAND} status {slug}`); nothing was run. Start it with `sudo -u {account} {RUNNER_COMMAND} start "
+          f"{slug}`, then run this again", file=sys.stderr)
+    return True
+
+
+def end_attaches(slug: str, *, proc: Path = Path("/proc"), kill: Callable = os.kill, uid: int | None = None) -> int:
+    """End this account's attach loops for `slug`'s tabs, so none launches the tenant again after a stop; how many.
+
+    Each tab's loop is this runner, run as this account by root's panes rule (`pane SLUG attach SLOT`); the tab above
+    it, the User's, goes inert when it ends. Only this account's own processes are asked, never this one."""
+    me, mine, ended = os.getuid() if uid is None else uid, os.getpid(), 0
+    for entry in proc.iterdir():
+        if not entry.name.isdigit() or int(entry.name) == mine:
+            continue
+        try:
+            if entry.stat().st_uid != me:
+                continue
+            words = [w.decode("utf-8", "replace") for w in (entry / "cmdline").read_bytes().split(b"\0")]
+        except OSError:
+            continue
+        if any(Path(words[i]).name == "switchyard-project-vm" and words[i + 1:i + 4] == ["pane", slug, "attach"]
+               for i in range(len(words))):
+            try:
+                kill(int(entry.name), signal.SIGTERM)
+            except OSError:
+                continue
+            ended += 1
+    return ended
+
+
+def lifecycle(directory: Path, info: dict, verb: str, *, run: Callable = subprocess.run, now: Callable = time.time,
+              end: Callable = end_attaches) -> int:
+    """`verb` for the tenant in the guest, under the tabs' lock; nothing run when the guest does not answer."""
+    slug = info["slug"]
+    if vm_down(directory, info, run=run):
+        return VM_DOWN
+    with open(directory / "pane-present.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if verb == "stop":
+            ended = end(slug)
+            if ended:
+                print(f"switchyard-project-vm: detached {ended} tab{'s' if ended != 1 else ''} of {slug}'s window, so "
+                      "none starts it again", file=sys.stderr)
+        code = run(ssh_argv(directory, info, lifecycle_script(slug, verb), tty=False),
+                   stdin=subprocess.DEVNULL).returncode
+        if code == 0 and verb != "stop":
+            (directory / "pane-present.at").write_text(str(now()))
+    return code
 
 
 def attach_script(slug: str, slot: str) -> str:
@@ -287,12 +378,16 @@ def main(directory: Path, info: dict, words: list[str], environ: dict | None = N
         return 0
     try:
         action, slot = check_words(words)
-        check_caller(info, environ)
+        check_caller(info, environ, root=action in LIFECYCLE)
     except PaneRefusal as refusal:
         print(f"switchyard-project-vm: {refusal}", file=sys.stderr)
         return 2
+    if action in LIFECYCLE:
+        return lifecycle(directory, info, action)
     if action == "attach":
         return attach(directory, info, slot)
+    if vm_down(directory, info):
+        return VM_DOWN
     code, text = present(directory, info)
     if code != 0:
         print(f"switchyard-project-vm: {info['slug']}'s launch in its VM ended with status {code}", file=sys.stderr)

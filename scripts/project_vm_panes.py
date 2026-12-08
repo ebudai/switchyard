@@ -18,6 +18,11 @@ meet across the VM boundary, and nothing of the tenant is on the host:
   `sudo -n -u <VM account> switchyard-project-vm pane <slug> attach <slot>`, which ssh-es into the VM with keystroke
   timing obfuscation off and reattaches by itself after a VM restart (`project_vm_attach`).
 
+**A tenant moved into its VM** (`tenant_placement.moved_to`, SYRD-999): `switchyard start|stop|restart <slug>` on the
+host runs that verb there, through the same rule (`sudo -n -u <VM account> switchyard-project-vm pane <slug> <verb>`),
+by the tenant's own control helper in the guest (`lifecycle`); nothing runs on the copy archived here. As a host
+tenant's do for its User, a start opens the window (`open_windows`, whose launch is the start) and a stop closes it.
+
 Every tab names the project to its pane window, so Ctrl-V hands the clipboard's image across into the VM and types
 its guest path there (`switchyard_pane_relay`, `paste_image.to_vm`, SYRD-910); text paste is keystrokes.
 """
@@ -37,6 +42,8 @@ from scripts.ticket_board.project_provision import SHARED_RELEASE_CURRENT
 
 RUNNER = Path(SHARED_RELEASE_CURRENT) / "scripts" / "switchyard-project-vm"
 PANE_PROGRAM = Path(SHARED_RELEASE_CURRENT) / "scripts" / "switchyard-pane-window"
+#: The runner's status when the guest does not answer and nothing was run (project_vm_attach.VM_DOWN); it said why.
+VM_DOWN = 75
 
 
 def vm_project(slug: str) -> str:
@@ -113,6 +120,57 @@ def showing(slug: str, uid: int, proc: Path = Path("/proc")) -> int:
     return found
 
 
+def lifecycle(slug: str, verb: str, *, discard: list[str] | tuple = (), run: Callable = subprocess.run,
+              process_launcher: Callable | None = None, print_func: Callable[[str], None] = print) -> int:
+    """`switchyard start|stop|restart <slug>` for a tenant moved into its VM: the verb run there, its output passed on,
+    its status returned. As the User through root's panes rule, or as root (`pkexec`), which needs no rule.
+
+    For the User, as a host tenant's start and stop do through its bridge (command_crossing): a start opens the window
+    -- `open_windows`, whose `present` is the start -- unless one is open already, whose tabs reattach by themselves;
+    a stop closes it, after the VM ended its tabs' loops. Root has no desktop here: the verb alone, and its tabs end."""
+    account = vm_project(slug)
+    if not account:
+        print_func(f"switchyard: {slug} was moved into its project VM, but this host holds no record of that VM it "
+                   f"believes ({board_identity.VM_STATUS_DIR}/{slug}.json); nothing was run, and the archived copy here "
+                   "stays stopped")
+        return 1
+    if discard:
+        print_func(f"switchyard: {slug} runs in its VM; --discard-worktree-changes is for its worktrees there: run "
+                   f"`switchyard start {slug} --discard-worktree-changes ...` in the VM. Nothing was run")
+        return 2
+    from scripts import team_launcher as launcher
+
+    user = os.geteuid() != 0
+    if user and verb in ("start", "restart") and not showing(slug, os.getuid()):
+        if verb == "restart":
+            code = _in_vm(slug, account, "stop", run=run, print_func=print_func)
+            if code != 0:
+                return code
+        return open_windows(slug, run=run, process_launcher=process_launcher, print_func=print_func)
+    code = _in_vm(slug, account, verb, run=run, print_func=print_func)
+    if code == 0 and user and verb == "stop":
+        return launcher.close_desktop_presentation(slug, caller=launcher.current_user_name(), print_func=print_func)
+    return code
+
+
+def _in_vm(slug: str, account: str, verb: str, *, run: Callable, print_func: Callable[[str], None]) -> int:
+    print_func(f"switchyard: {slug} runs in its own VM; {verb} there")
+    done = run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug, verb],
+               stdin=subprocess.DEVNULL)
+    if done.returncode not in (0, VM_DOWN) and os.geteuid() != 0:
+        print_func(f"switchyard: {slug}'s {verb} in its VM ended with status {done.returncode}. {_no_rule(slug, account)}")
+    return done.returncode
+
+
+def _no_rule(slug: str, account: str) -> str:
+    from scripts import team_launcher as launcher
+
+    me = launcher.current_user_name()
+    return (f"If sudo asked for a password, the host has no panes rule for {me}: the User runs the host setup once "
+            f"with `--desktop-user {me}`, and records the account for the VM: `sudo -u {account} {RUNNER} "
+            f"board-ui-user {slug} {me}`")
+
+
 def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher: Callable | None = None,
                  print_func: Callable[[str], None] = print) -> int:
     from scripts import team_launcher as launcher
@@ -141,11 +199,11 @@ def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher:
     print_func(f"switchyard: {slug} runs in its own VM; starting it there and opening its window here")
     done = run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug,
                 "present"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    if done.returncode == VM_DOWN:  # SYRD-999: the VM said why, and named its start
+        return done.returncode
     if done.returncode != 0:
-        print_func(f"switchyard: {slug}'s VM did not open its window (status {done.returncode}). If sudo asked for a "
-                   f"password, the host has no panes rule for {me}: the User runs the host setup once with "
-                   f"`--desktop-user {me}`, and records the account for the VM: `sudo -u {account} {RUNNER} "
-                   f"board-ui-user {slug} {me}`")
+        print_func(f"switchyard: {slug}'s VM did not open its window (status {done.returncode}). "
+                   f"{_no_rule(slug, account)}")
         return 1
     handoff, problem = validated_handoff(done.stdout or "", slug)
     if problem:

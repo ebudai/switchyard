@@ -5,7 +5,7 @@ installed release's version notice, and then hands each verb to its own
 function -- the menu, help and version; new; the credential, identity,
 registration, boundary, desktop, workflow, provisioning, upgrade, release,
 publication, worker-pool, role, prompt, presentation, display, stop, start,
-teardown, status and model-validation verbs -- and, for a bare project name,
+restart, teardown, status and model-validation verbs -- and, for a bare project name,
 the ordinary launch, returning that command's answer.
 
 Moved out of `scripts/team_launcher.py` unchanged (SYRD-452's measured next
@@ -649,6 +649,10 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         args = launcher._build_switchyard_stop_parser().parse_args(argv[1:])
         project = " ".join(args.project)
         entry = launcher._resolve_switchyard_project(project)
+        from scripts import project_vm_panes, tenant_placement
+
+        if tenant_placement.moved_to(entry.slug) == "vm":  # SYRD-999: the copy that runs is in its VM; stop it there
+            return project_vm_panes.lifecycle(entry.slug, "stop")
         config = launcher._load_switchyard_project_config_for_command(entry, argv)
         # SYRD-193: the public verb is a whole-tenant suspension now -- window,
         # sessions, escaped processes, listener and board -- and it preserves
@@ -674,6 +678,10 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         args = launcher._build_switchyard_start_parser().parse_args(argv[1:])
         project = " ".join(args.project)
         entry = launcher._resolve_switchyard_project(project)
+        from scripts import project_vm_panes, tenant_placement
+
+        if tenant_placement.moved_to(entry.slug) == "vm":  # SYRD-999: the copy that runs is in its VM; start it there
+            return project_vm_panes.lifecycle(entry.slug, "start", discard=args.discard_worktree_changes)
         config = launcher._load_switchyard_project_config_for_command(entry, argv)
         problems = launcher.resume_tenant(config, config_path=entry.config_path)
         for problem in problems:
@@ -692,6 +700,10 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         if started == 0:
             launcher.present_project_board(entry.slug, config=config)  # SYRD-680
         return started
+    if argv[0].casefold() == "restart":
+        from scripts import tenant_restart  # SYRD-999: stop, then start; in its VM for a tenant moved there
+
+        return tenant_restart.restart_command(argv[1:])
     if argv[0].casefold() == "teardown":
         args = launcher._build_switchyard_teardown_parser().parse_args(argv[1:])
         return launcher.switchyard_teardown_command(

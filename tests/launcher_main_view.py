@@ -10,7 +10,7 @@ top-level nodes through `launcher_body` here. For each dispatcher:
 - **After it**, only once the launcher defines no function of that name; re-exports exactly the dispatcher's names,
   unaliased, from exactly its module; that module imports nothing of Switchyard's when it loads; and its one function begins
   with the call-time launcher import, imports nothing else but the nested imports it had in the launcher (none for `main`; for `switchyard_main` its seven --
-  SYRD-247 added `paste_image`, SYRD-915 `benches_onboarding` and `ephemeral_command`, SYRD-908 `project_vm_panes`, SYRD-912 `project_vm_panes, tenant_placement` -- in their order), and reads none of the launcher's names bare: the launcher's nodes plus that function, its launcher import
+  SYRD-247 added `paste_image`, SYRD-915 `benches_onboarding` and `ephemeral_command`, SYRD-908 `project_vm_panes`, SYRD-912 `project_vm_panes, tenant_placement`, SYRD-999 the same twice and `tenant_restart` -- in their order), and reads none of the launcher's names bare: the launcher's nodes plus that function, its launcher import
   dropped and each `launcher.X` read as `X` -- so it counts exactly as the launcher's own definition did.
 
 Anything else raises AssertionError, which fails the guard reading it.
@@ -29,7 +29,11 @@ DISPATCHERS = {
                         ["from scripts import benches_onboarding", "from scripts.ticket_board import privileged_front_door",
                          "from scripts import ephemeral_command", "from scripts import board_skill_cli",
                          "from scripts import onboarding_readiness", "from scripts import paste_image",
-                         "from scripts import workflow_manage", "from scripts import project_vm_panes",
+                         "from scripts import workflow_manage",
+                         # SYRD-999: `stop` and `start` of a tenant moved into its VM, then `restart`'s own module
+                         "from scripts import project_vm_panes, tenant_placement",
+                         "from scripts import project_vm_panes, tenant_placement", "from scripts import tenant_restart",
+                         "from scripts import project_vm_panes",
                          "from scripts import project_vm_panes, tenant_placement"]),
 }
 

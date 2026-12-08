@@ -1149,8 +1149,9 @@ def to_host(slug: str, say: Callable[[str], None] = print, *, chosen_port: int =
         if problems:
             raise MigrationRefusal("the copies differ, so nothing was started on the host: " + "; ".join(problems))
     except BaseException as failure:  # a Ctrl-C too (SYRD-996)
-        # Nothing of the host copy was unlocked or started yet: the VM copy, which ran, runs again (SYRD-995).
-        command = f"switchyard-project-vm ssh {slug} -- sudo {LAUNCHER} start {slug}"
+        # Nothing of the host copy was unlocked or started yet: the VM copy, which ran, runs again (SYRD-995). The host
+        # copy is still archived and moved to the VM, so the host's own start runs there (SYRD-999).
+        command = f"SHELL=/bin/bash pkexec {LAUNCHER} start {slug}"
         tell(say, f"{slug}: stopped in its VM and the move did not finish ({described(failure)}); starting the VM "
              f"copy again -- if that is cut short too, start it there: {command}")
         try:

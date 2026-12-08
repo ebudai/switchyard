@@ -79,8 +79,11 @@ def test_a_pane_is_present_or_attach_slot_and_nothing_else() -> None:
     check(attach.check_words(["present"]) == ("present", ""), "present")
     for slot in ("0", "5", "viewer"):
         check(attach.check_words(["attach", slot]) == ("attach", slot), f"attach {slot}")
+    for verb in ("start", "stop", "restart"):  # SYRD-999: the tenant's lifecycle, run in the guest
+        check(attach.check_words([verb]) == (verb, ""), verb)
     for words in ([], ["attach"], ["attach", "6"], ["attach", "-1"], ["attach", "00"], ["attach", "0", "x"],
-                  ["present", "x"], ["start"], ["attach", "0;id"], ["ssh"]):
+                  ["present", "x"], ["start", "x"], ["stop", "now"], ["status"], ["recover-display"], ["attach", "0;id"],
+                  ["ssh"]):
         try:
             attach.check_words(words)
             check(False, f"{words} refused")
@@ -212,7 +215,8 @@ def test_present_hands_back_a_window_or_nothing() -> None:
     env = {"SUDO_UID": "1000"}
     for answer, wanted in (((0, handoff()), 0), ((0, "not json"), 1), ((5, ""), 5)):
         out, err = io.StringIO(), io.StringIO()
-        with Patched(attach, present=lambda *a, **k: answer), redirect_stderr(err), redirect_stdout(out):
+        with Patched(attach, present=lambda *a, **k: answer, vm_down=lambda *a, **k: False), redirect_stderr(err), \
+                redirect_stdout(out):
             code = attach.main(DIRECTORY, INFO, ["present"], env)
         check(code == wanted and out.getvalue() == (handoff() if wanted == 0 else ""),
               f"{answer}: stdout carries a hand-off and nothing else: {code} {out.getvalue()!r} {err.getvalue()!r}")

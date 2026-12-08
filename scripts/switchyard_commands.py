@@ -132,6 +132,8 @@ SWITCHYARD_COMMANDS = (
     # order, and stop at the boundary that fails rather than claiming a start
     # over a board that never came up (SYRD-193).
     "start",
+    # `stop`, then `start`; for a tenant moved into its VM, both there (SYRD-999).
+    "restart",
     "teardown",
     "status",
     "validate-models",
@@ -256,6 +258,7 @@ Commands:
                    report whether every registered tenant has migrated director onboarding
   stop             suspend a project: window, sessions, listener and board, reversibly
   start            resume a suspended project in dependency order
+  restart          stop a project, then start it again
   teardown         remove the whole tenant after one preview and its slug typed once
   release-status   compare the shared release, deployed board, live build and both journals
   status           list registered projects and pane liveness
@@ -267,6 +270,16 @@ Commands:
 
 Bare project names start or attach the project. Recognized commands: {commands}.
 """
+
+
+def _moved_into_vm(project: str) -> bool:
+    """Whether root's registry here marks `project` moved into its VM; quiet, and no on any doubt."""
+    from scripts import tenant_placement
+
+    try:
+        return tenant_placement.moved_to(project) == "vm"
+    except Exception:  # pragma: no cover - classification must never raise
+        return False
 
 
 def release_status_invocation_closes(arguments: Sequence[str]) -> bool:
@@ -307,6 +320,11 @@ def switchyard_invocation_requires_root(argv: Sequence[str]) -> bool:
         return release_status_invocation_closes(argv[1:])
     if command not in launcher.SWITCHYARD_PRIVILEGED_COMMANDS:
         return False
+    if command in {"start", "stop", "restart"} and len(argv) == 2 and _moved_into_vm(argv[1]):
+        # SYRD-999: run in its VM, through root's panes rule as this User, which wants no root here.
+        return False
+    if command == "restart":
+        argv = ["start", *argv[1:]]  # needs root exactly when `start` does
     # A lifecycle verb this caller can reach over their tenant's control bridge
     # needs no root at all. Saying otherwise here escalates at the trampoline,
     # before any of the routing below runs -- which would put a sudo prompt in

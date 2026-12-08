@@ -232,6 +232,28 @@ If the VM comes back without the display session (it restarted), one tab runs `p
 up, under a lock in the VM's directory, so the window's other tabs don't all launch it. Every tab then reattaches. A
 window already open is not opened again: `switchyard <slug>` counts this account's attached tabs first.
 
+**Starting, stopping and restarting the tenant.** For a tenant moved into its VM (`switchyard-project-vm-migrate
+to-vm`, which archives the host's copy), the host's own `switchyard start|stop|restart <slug>` runs that verb in the
+VM. It is the same form as for a host tenant, from the User's shell or as `SHELL=/bin/bash pkexec
+/opt/switchyard/current/switchyard start <slug>`. The command sees the host copy archived and moved to the VM, and
+runs `sudo -n -u switchyard-vm switchyard-project-vm pane <slug> start|stop|restart`, through the same rule as the
+tabs. Root needs no rule, and the runner lets root through for these three words only. In the guest, the tenant's
+own `switchyard-tenant-control <slug> start|stop` runs, the bridge a host tenant's `switchyard start` goes through
+for its User, and its output is printed on the host. A restart is a stop, then a start. Nothing runs on the copy
+archived here, and the wrapper asks no root for these verbs on such a slug.
+- **As the User**, as a host tenant's start and stop do through its bridge: a start with no window open opens it
+  (its launch is the start), and over an open window it only starts. A stop closes the window. A restart keeps an
+  open window: the tabs wait on the VM's lock while it runs, then reattach.
+- **A stop** first ends the VM account's attach loops for the slug, so none launches the tenant again (a tab whose
+  display went away does that, above). A window left open by root's stop keeps its tabs, inert.
+- **A VM that does not answer** runs nothing (`present` the same), and the refusal names its start: `sudo -u
+  switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm start <slug>`. The VM is not started for
+  you: its unit starts it at every boot, so a VM that is down was stopped on purpose or failed.
+- **After a reboot**, the VM, its board and its listener come back, and its roles wait for a start, as a host
+  tenant's do. Nothing starts a host tenant's roles at boot either: its board is a system unit
+  (`provision_board_service.py`, `WantedBy=multi-user.target`) and its listener a lingering user unit, and no unit
+  runs a launch.
+
 **Ctrl-V and `paste-image`.** Ctrl-V in a VM project's tab hands the clipboard's image to the role on screen, as it
 does in a host tenant's tab (SYRD-834): the tab's relay, running as the User in the User's session, reads one image
 and copies it into the VM, then types its path *there* into the pane as a paste, and the role's CLI attaches it. Text

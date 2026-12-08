@@ -546,7 +546,7 @@ def test_to_host_starts_the_vm_copy_again_on_a_refusal_before_the_host_is_touche
           f"copies that differ: the VM copy runs again, the host copy untouched: {why} {steps}")
     steps, why = flow("to-host", "live", fail={"verify": migrate.MigrationRefusal("rows"),
                                                "start:VM": migrate.MigrationRefusal("no")})
-    check(f"start it there: switchyard-project-vm ssh mig -- sudo {LAUNCH} start mig" in why,
+    check(f"start it there: SHELL=/bin/bash pkexec {LAUNCH} start mig" in why and "switchyard-project-vm ssh" not in why,
           f"and when it does not, the command that does: {why}")
     steps, why = flow("to-host", "live", fail={"start:host": migrate.MigrationRefusal("mig did not start on the host")})
     check(why.endswith("the VM copy is left stopped, not archived") and "archive:VM" not in steps,
@@ -554,7 +554,9 @@ def test_to_host_starts_the_vm_copy_again_on_a_refusal_before_the_host_is_touche
 
 
 HOST_START = f"start it there: SHELL=/bin/bash pkexec {LAUNCH} start mig"
-VM_START = f"start it there: switchyard-project-vm ssh mig -- sudo {LAUNCH} start mig"
+# SYRD-999: the host's own start, the same form as a host tenant's: while the host copy is archived and moved to the
+# VM, it runs in the VM.
+VM_START = f"start it there: SHELL=/bin/bash pkexec {LAUNCH} start mig"
 
 
 def failures():

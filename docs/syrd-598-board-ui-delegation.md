@@ -86,7 +86,16 @@ board service.
 - On a headless host, or to choose another account: the operator names it
   with `switchyard new --board-ui-user ACCOUNT` or
   `switchyard upgrade --board-ui-user ACCOUNT` (repeatable).
-- Otherwise nobody is recorded, and the board UI lends nothing.
+- An operator's choice stays until an operator names others (SYRD-1006). A
+  later `new` or `upgrade` without `--board-ui-user`, the privileged
+  `preview-upgrade` and `upgrade-tenant-release` among them, keeps it: the
+  dry run says "would record" those accounts, and the apply finds them
+  already recorded. Each is checked again: an account gone, now excluded,
+  or with another uid leaves the record as it was, and says so. Before, a
+  headless upgrade (a project VM's) recorded nobody over it.
+- Otherwise nobody is recorded, and the board UI lends nothing. A record of
+  the approved desktop owner follows the approval: withdrawn, the next
+  upgrade records nobody.
 
 **Refused, never broadened.**
 - Root, the board service, the project account and every role account are

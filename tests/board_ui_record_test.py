@@ -7,6 +7,8 @@ configuration), or the accounts an operator names with --board-ui-user. Root, th
 project account and role accounts are refused rather than recorded. Each decision is journalled. The
 board's unit carries the record's path on its command line, and the board accepts the record root wrote.
 SYRD-718: an approved account's tailnet login is recorded beside it, and kept until an operator changes it.
+SYRD-1006: an operator's choice is kept by a later run that names nobody -- a headless upgrade's, a project VM's --
+until an operator names others; a record of the approved desktop owner still follows the approval.
 """
 
 from __future__ import annotations
@@ -134,11 +136,30 @@ def main() -> int:
         check(problems == [] and block["users"] == [{"account": human.pw_name, "uid": human.pw_uid}]
               and block["source"] == "operator (--board-ui-user)",
               f"an operator's --board-ui-user is recorded as the operator's decision: {block}")
+        written, journalled_count = (registry / "pgu.json").read_text(), len(sorted(journal.rglob("result.json")))
+        for dry_run in (True, False):
+            said.clear()
+            problems = record.record_board_ui_users(project(desktop_access={"mode": "headless"}), registry_dir=registry,
+                                                    approval_path=tmp_path / "none.json", journal_root=journal,
+                                                    dry_run=dry_run, print_func=said.append)
+            who = f"{human.pw_name} (uid {human.pw_uid})"
+            check(problems == [] and (registry / "pgu.json").read_text() == written
+                  and len(sorted(journal.rglob("result.json"))) == journalled_count
+                  and said == ["switchyard: keeping the board UI users an operator named for pgu with --board-ui-user; "
+                               "naming others with --board-ui-user changes them",
+                               f"switchyard: would record pgu's board UI users: {who}" if dry_run else
+                               f"switchyard: pgu's board UI users are already recorded: {who}"],
+                  f"SYRD-1006: a headless run naming nobody (dry run {dry_run}) keeps the operator's choice, rewriting "
+                  f"and journalling nothing: {problems} {said}")
+        held = registered()
+        held.pop(record.RECORD_KEY)
+        (registry / "pgu.json").write_text(json.dumps(held))
         problems = record.record_board_ui_users(project(desktop_access={"mode": "headless"}), registry_dir=registry,
                                                 approval_path=tmp_path / "none.json", journal_root=journal,
                                                 print_func=said.append)
         check(registered()[record.RECORD_KEY]["users"] == [] and problems == [record.NONE_APPROVED],
-              f"a headless host with nobody named records nobody: the board UI lends nothing: {problems}")
+              f"a headless host with nobody named, and no operator's choice held, records nobody: the board UI lends "
+              f"nothing: {problems}")
 
         # Accounts that are never a board UI user are refused, and nothing is written.
         before = (registry / "pgu.json").read_text()
@@ -194,6 +215,7 @@ def main() -> int:
               "an upgrade naming nobody (the desktop owner), or the account alone, keeps its login")
         held = registered()
         held[record.RECORD_KEY]["users"] = [{**entry, "uid": human.pw_uid + 1, "tailnet_login": login}]
+        held[record.RECORD_KEY]["source"] = "the host's approved desktop owner"  # derived, so re-derived (SYRD-1006)
         (registry / "pgu.json").write_text(json.dumps(held))
         check(users_after([], approval_path=approval)[1] == [entry],
               "a login recorded for another uid of that name is not carried to this one")
@@ -267,6 +289,83 @@ def main() -> int:
               in ui_user_identity.configured({}).problem,
               f"the board's own account is never its UI user, though the record names no service: "
               f"{ui_user_identity.configured({})}")
+
+        # SYRD-1006: what an operator named is kept until an operator names others; checked again each time.
+        other = next(p for p in pwd.getpwall() if p.pw_uid not in (0, os.getuid(), human.pw_uid)
+                     and p.pw_name not in ("boardsvc", "pgu-roles"))
+        users_after([human.pw_name])
+        (tmp_path / "other-approval.json").write_text(json.dumps({"gui_user": other.pw_name, "approved_by": other.pw_name}))
+        problems, users = users_after([], approval_path=tmp_path / "other-approval.json")
+        check(problems == [] and users == [entry] and registered()[record.RECORD_KEY]["source"] == record.OPERATOR_SOURCE,
+              f"an operator's choice outlasts a desktop approval of someone else: {problems} {users}")
+        problems, users = users_after([other.pw_name])
+        check(users == [{"account": other.pw_name, "uid": other.pw_uid}], "naming others replaces it")
+        problems, users = users_after([], approval_path=tmp_path / "none.json")
+        check(problems == [] and users == [{"account": other.pw_name, "uid": other.pw_uid}], "and that choice is kept")
+        both = sorted([entry, {"account": other.pw_name, "uid": other.pw_uid}], key=lambda u: u["account"])
+        users_after([human.pw_name, other.pw_name])
+        problems, users = users_after([], approval_path=tmp_path / "none.json")
+        check(problems == [] and users == both, f"every account an operator named is kept, not only one: {users}")
+        for change, why in (({"account": "no-such-account-1006", "uid": 4242}, "is not an account on this host"),
+                            ({**entry, "uid": human.pw_uid + 7}, f"is now uid {human.pw_uid}, not the uid "
+                                                                  f"{human.pw_uid + 7} recorded")):
+            held = registered()
+            held[record.RECORD_KEY]["users"] = [change]
+            held[record.RECORD_KEY]["source"] = record.OPERATOR_SOURCE
+            (registry / "pgu.json").write_text(json.dumps(held))
+            before = (registry / "pgu.json").read_text()
+            said.clear()
+            problems = record.record_board_ui_users(project(desktop_access={"mode": "headless"}), registry_dir=registry,
+                                                    approval_path=approval, journal_root=journal, print_func=said.append)
+            check(len(problems) == 1 and why in problems[0] and problems[0].endswith(
+                "pgu's board UI users were left as they were (an operator named them; name them again with "
+                "--board-ui-user)") and (registry / "pgu.json").read_text() == before,
+                  f"a kept account {why}: nothing is written, not even the desktop owner, and it says so: {problems}")
+        held = registered()
+        held[record.RECORD_KEY]["users"] = [entry]
+        (registry / "pgu.json").write_text(json.dumps(held))
+        before = (registry / "pgu.json").read_text()
+        problems = record.record_board_ui_users(project(roles=[SimpleNamespace(run_as_user=human.pw_name)]),
+                                                registry_dir=registry, journal_root=journal, print_func=said.append)
+        check(len(problems) == 1 and "is a role account" in problems[0] and (registry / "pgu.json").read_text() == before,
+              f"a kept account that is now a role account is refused, never kept: {problems}")
+        users_after([], approval_path=approval)
+        held = registered()
+        held[record.RECORD_KEY]["source"] = "the host's approved desktop owner"
+        (registry / "pgu.json").write_text(json.dumps(held))
+        problems, users = users_after([], approval_path=tmp_path / "none.json")
+        check(users == [] and problems == [record.NONE_APPROVED],
+              f"a record of the approved desktop owner follows the approval: withdrawn, it records nobody: {problems}")
+        for source in ("", "something else"):
+            held = registered()
+            held[record.RECORD_KEY] = {"users": [entry], "source": source}
+            (registry / "pgu.json").write_text(json.dumps(held))
+            check(users_after([], approval_path=tmp_path / "none.json")[1] == [],
+                  f"only an operator's source is kept ({source!r})")
+
+        # Through upgrade's own call, as the privileged upgrade (`preview-upgrade`, `upgrade-tenant-release`) makes it:
+        # a headless tenant, no --board-ui-user, an operator's choice held.
+        users_after([human.pw_name])
+        import upgrade_phases_boundary_test as upb
+        from scripts import team_launcher, upgrade_phases
+
+        written = (registry / "pgu.json").read_text()
+        for dry_run in (True, False):
+            art, said = upb.Artifacts(), []
+            linked = SimpleNamespace(project="pgu", run_as_user=me, roles=[], desktop_access={"mode": "headless"})
+            art.linked = linked
+            with upb.patched(team_launcher, **art.names()):
+                upgrade_phases._refresh_upgrade_artifacts(
+                    SimpleNamespace(project="pgu", run_as_user=me, name="incoming"), commit_git_dir="c",
+                    config_path=upb.CONFIG_PATH, dry_run=dry_run, effective_source_repo=upb.SOURCE,
+                    print_func=said.append, registry_dir=registry, runner=upb.refusing_runner,
+                    source_repo=upb.GIVEN_SOURCE, upstream_report_token_file="", upstream_report_url="",
+                    board_ui_users=[])
+            check((registry / "pgu.json").read_text() == written
+                  and f"switchyard: {'would record pgu' if dry_run else 'pgu'}'s board UI users"
+                      f"{'' if dry_run else ' are already recorded'}: {human.pw_name} (uid {human.pw_uid})" in said
+                  and not any(line.endswith("board UI users: nobody") for line in said),  # the account is named nobody
+                  f"the upgrade (dry run {dry_run}) keeps the operator's choice, and never says nobody: {said[-4:]}")
 
     # Upgrade's U3 records them last, as the operator named them, and says a note on its own (not as the report
     # credential's, whose remedy it is not); tests/upgrade_phases_boundary_test.py fences the step in U3's order.

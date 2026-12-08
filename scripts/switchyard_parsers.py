@@ -123,7 +123,8 @@ def _build_switchyard_new_parser() -> argparse.ArgumentParser:
         metavar="ACCOUNT[=LOGIN]",
         help=(
             "a human account that may confirm Director operations in the board UI; repeat for more. "
-            "Without it the host's approved desktop owner is recorded, and a headless host records nobody. "
+            "Without it the accounts an operator named before are kept; otherwise the host's approved desktop owner "
+            "is recorded, and a headless host records nobody. "
             "=LOGIN also records the account's Tailscale login, for its phone over Tailscale Serve; = alone removes it"
         ),
     )
@@ -301,7 +302,8 @@ def _build_switchyard_upgrade_parser() -> argparse.ArgumentParser:
         metavar="ACCOUNT[=LOGIN]",
         help=(
             "a human account that may confirm Director operations in the board UI; repeat for more. "
-            "Without it the host's approved desktop owner is recorded, and a headless host records nobody. "
+            "Without it the accounts an operator named before are kept; otherwise the host's approved desktop owner "
+            "is recorded, and a headless host records nobody. "
             "=LOGIN also records the account's Tailscale login, for its phone over Tailscale Serve; = alone removes it"
         ),
     )

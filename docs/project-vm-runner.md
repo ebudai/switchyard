@@ -176,8 +176,9 @@ account (`scripts/project_vm_lanes.py`):
 - **The board page** works from the host's browser at `http://127.0.0.1:<port>/`, as for a host board.
 - **Confirmations** work from the recorded User's own desktop. The board in the VM must name the same account as its
   board UI user: in the VM, `switchyard new <slug> --board-ui-user eric=<tailnet login>`, or later
-  `sudo switchyard upgrade <slug> --board-ui-user eric=<tailnet login>`. The supervisor makes that guest account (no
-  shell, no password) at every start.
+  `sudo switchyard upgrade <slug> --board-ui-user eric=<tailnet login>`. Later upgrades keep it without the flag,
+  the Director's `upgrade-tenant-release` included (SYRD-1006). The supervisor makes that guest account (no shell,
+  no password) at every start.
 - **The tailnet:** serve the board's port from the host exactly as for a host board,
   `tailscale serve --bg --https=<port> http://127.0.0.1:<port>`. tailscaled connects as root, the root lane carries
   it, and the guest's board takes the login it names when its record names that login.

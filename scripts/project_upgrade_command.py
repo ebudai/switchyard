@@ -60,7 +60,8 @@ def upgrade_project_command(
     # configuration: "running", "configured", or "" to refuse (SYRD-579).
     role_models: str = "",
     # Stated by an operator (SYRD-598): human accounts that may confirm Director operations in the board
-    # UI. Without it the host's approved desktop owner is recorded; a headless host records nobody.
+    # UI. Without it the accounts an operator named before are kept (SYRD-1006); otherwise the host's approved
+    # desktop owner is recorded, and a headless host records nobody.
     board_ui_users: list[str] | tuple[str, ...] = (),
     registry_dir: Path | None = None,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,

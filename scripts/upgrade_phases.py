@@ -834,7 +834,8 @@ def _refresh_upgrade_artifacts(
             "about this upgrade depends on it."
         )
     # SYRD-598: who may confirm Director operations in the board UI, recorded by root beside the CLIs:
-    # the operator's --board-ui-user, else the host's approved desktop owner (never the tenant's config).
+    # the operator's --board-ui-user, else the accounts an operator named before (SYRD-1006), else the host's
+    # approved desktop owner (never the tenant's config).
     from scripts.board_ui_record import record_board_ui_users
 
     for problem in record_board_ui_users(

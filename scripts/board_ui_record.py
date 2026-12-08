@@ -8,7 +8,9 @@ tenant can write.
 
 The approved user is the host's approved desktop owner -- the person whose desktop this project was
 granted, taken from the host's root-owned desktop approval, never from the tenant's own configuration --
-or, on a headless host, whoever the operator names with --board-ui-user. Root, the board service, the
+or, on a headless host, whoever the operator names with --board-ui-user. An operator's choice is root's decision
+and stays recorded until an operator names others: a later new or upgrade naming nobody keeps it (SYRD-1006), where
+before a headless one -- a project VM's -- recorded nobody over it. Root, the board service, the
 tenant's project account and its role accounts are never board UI users; naming one is refused rather
 than recorded, and the record is left as it was. The record also carries those exclusions, so the board need not take them from an
 environment the tenant can override. Each decision is written to the rollout journal.
@@ -37,6 +39,7 @@ REGISTRY_SCHEMA = "switchyard.project-registry.v1"
 SERVICE_USER = "boardsvc"
 NONE_APPROVED = ("no approved desktop owner and no --board-ui-user: the board UI lends no Director operation "
                  "until an operator names one")
+OPERATOR_SOURCE = "operator (--board-ui-user)"
 
 
 def exclusions(config: Any) -> dict[str, Any]:
@@ -78,11 +81,28 @@ def _held_logins(path: Path) -> dict[tuple[str, int], str]:
         return {}
 
 
-def chosen_users(config: Any, *, operator_users: Sequence[str] = (), approval_path: Path | None = None) -> tuple[list[str], str, str]:
-    """(accounts, source, note): the operator's --board-ui-user, else the host's approved desktop owner."""
+def _held_choice(path: Path) -> list[dict[str, Any]]:
+    """The users an operator named (--board-ui-user) that the record holds now; none when it holds another source's,
+    or none, or cannot be read."""
+    try:
+        block = json.loads(path.read_text(encoding="utf-8")).get(RECORD_KEY) or {}
+        if block.get("source") != OPERATOR_SOURCE:
+            return []
+        return [{"account": u["account"], "uid": u["uid"]} for u in block.get("users") or []
+                if isinstance(u, dict) and isinstance(u.get("account"), str) and type(u.get("uid")) is int]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+
+def chosen_users(config: Any, *, operator_users: Sequence[str] = (), approval_path: Path | None = None,
+                 kept: Sequence[str] = ()) -> tuple[list[str], str, str]:
+    """(accounts, source, note): the operator's --board-ui-user, else the accounts an operator named before (`kept`,
+    SYRD-1006), else the host's approved desktop owner."""
     named = [name.strip() for name in operator_users if name.strip()]
     if named:
-        return sorted(set(named)), "operator (--board-ui-user)", ""
+        return sorted(set(named)), OPERATOR_SOURCE, ""
+    if kept:
+        return sorted(set(kept)), OPERATOR_SOURCE, ""
     from scripts.desktop_policy import approved_desktop_policy
 
     plan = SimpleNamespace(project=config.project, owner_user=config.run_as_user)
@@ -159,13 +179,26 @@ def record_board_ui_users(
 
     path = Path(registry_dir or switchyard_registry_dir()) / f"{config.project}.json"
     excluded = exclusions(config)
+    kept: list[dict[str, Any]] = []
     try:
         accounts, logins = operator_choice(operator_users)
-        names, source, note = chosen_users(config, operator_users=accounts, approval_path=approval_path)
+        # SYRD-1006: naming nobody keeps what an operator named before, never records nobody over it.
+        kept = [] if any(name.strip() for name in accounts) else _held_choice(path)
+        names, source, note = chosen_users(config, operator_users=accounts, approval_path=approval_path,
+                                           kept=[u["account"] for u in kept])
         users = resolved(names, excluded)
+        got = {r["account"]: r["uid"] for r in users}
+        moved = [f"{u['account']} is now uid {got[u['account']]}, not the uid {u['uid']} recorded" if u["account"] in got
+                 else f"{u['account']} would not be kept" for u in kept if got.get(u["account"]) != u["uid"]]
+        if moved:
+            raise ValueError("; ".join(moved))
     except ValueError as exc:
         # Refused, not broadened: the record keeps what it had, and the rest of new or upgrade goes on.
-        return [f"{exc}; {config.project}'s board UI users were left as they were"]
+        return [f"{exc}; {config.project}'s board UI users were left as they were"
+                + (" (an operator named them; name them again with --board-ui-user)" if kept else "")]
+    if kept:
+        print_func(f"switchyard: keeping the board UI users an operator named for {config.project} with "
+                   "--board-ui-user; naming others with --board-ui-user changes them")
     held = _held_logins(path)
     for user in users:
         login = logins.get(user["account"], held.get((user["account"], user["uid"]), ""))

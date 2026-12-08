@@ -20,29 +20,41 @@ From then on the runner, as that account, leases it:
   Moonlight's defaults, so it connects to 127.0.0.1. Any host account reaches them; pairing takes Sunshine's PIN, which
   the User types. Only the VM holding the lease has them, so there is one set.
 - **The supervisor checks before qemu starts** (`readiness`): both functions on vfio-pci, the group device present
-  and the account's to open, the memlock, the firmware. A refusal is the VM's status, with the reason, as for every
-  other start refusal.
+  and the account's to open, the memlock, the firmware, and that no host socket already holds a stream port where
+  passt binds it (SYRD-1004): a listening TCP socket or a bound UDP one on 127.0.0.1, the wildcard address, or their
+  IPv6 forms. The refusal names the port and the account holding it (`/proc/net` shows every socket's uid), instead
+  of passt failing to bind. A refusal is the VM's status, with the reason, as for every other start refusal.
+- **Lease and release hold a lock** (`lease.lock` in the state directory, SYRD-1004) from reading the VM's record to
+  writing it, so two VMs leasing at once cannot both record the card: the second waits, then sees the first.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import pwd
 import shutil
 from pathlib import Path
 
 #: The card's two functions, in the order qemu gets them: the VGA function first, as function 0.
 FUNCTIONS = ("0000:01:00.0", "0000:01:00.1")
 DEVICES = Path("/sys/bus/pci/devices")
+PROC_NET = Path("/proc/net")
 VFIO = Path("/dev/vfio")
 OVMF_CODE = Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd")
 OVMF_VARS = Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd")
 #: The VM's own copy of the variable store (boot entries persist across starts and leases).
 VARS_NAME = "ovmf_vars.fd"
+#: In the state directory: held by every lease and release, from reading the records to writing one.
+LOCK_NAME = "lease.lock"
 BIND_SCRIPT = "switchyard-project-vm-gpu-bind"
 #: Sunshine's ports (Moonlight's defaults): HTTPS, HTTP, its web UI, RTSP; then video, control and audio.
 STREAM_TCP = (47984, 47989, 47990, 48010)
 STREAM_UDP = "47998-48000"
+#: The host addresses a socket on which stops passt binding a stream port to 127.0.0.1.
+CLASHING = frozenset(ipaddress.ip_address(a) for a in ("127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1"))
+LISTEN, UNCONNECTED = "0A", "07"  # /proc/net/tcp's TCP_LISTEN; a bound, unconnected UDP socket
 
 
 class GpuRefusal(Exception):
@@ -103,6 +115,49 @@ def readiness(directory: Path, info: dict) -> str:
     for needed in (OVMF_CODE, directory / VARS_NAME):
         if not needed.is_file():
             return f"the GPU lease cannot start: no firmware file {needed}"
+    taken = squatted()
+    return f"the GPU lease cannot start: {taken}" if taken else ""
+
+
+def stream_ports() -> list[tuple[str, int]]:
+    """Every port passt binds on the host's 127.0.0.1 for the VM holding the lease, as (protocol, port)."""
+    low, high = map(int, STREAM_UDP.split("-"))
+    return [("tcp", port) for port in STREAM_TCP] + [("udp", port) for port in range(low, high + 1)]
+
+
+def _address(field: str) -> tuple[ipaddress._BaseAddress, int]:
+    """A /proc/net local address ("0100007F:BB80"): the address's 32-bit words are in host byte order."""
+    raw, port = field.split(":")
+    packed = b"".join(bytes.fromhex(raw[i:i + 8])[::-1] for i in range(0, len(raw), 8))
+    return ipaddress.ip_address(packed), int(port, 16)
+
+
+def _account(uid: int) -> str:
+    try:
+        return f"{pwd.getpwuid(uid).pw_name} (uid {uid})"
+    except KeyError:
+        return f"uid {uid}"
+
+
+def squatted() -> str:
+    """The first stream port a host socket already holds where passt binds it, said with its holder; '' when none."""
+    wanted = set(stream_ports())
+    for protocol, state in (("tcp", LISTEN), ("udp", UNCONNECTED)):
+        for name in (protocol, protocol + "6"):
+            try:
+                rows = (PROC_NET / name).read_text().splitlines()[1:]
+            except OSError:
+                continue  # no IPv6 here, say
+            for row in rows:
+                fields = row.split()
+                if len(fields) < 8 or fields[3] != state:
+                    continue
+                address, port = _address(fields[1])
+                if (protocol, port) in wanted and address in CLASHING:
+                    shown = f"[{address}]" if address.version == 6 else str(address)
+                    return (f"Sunshine's stream port {port}/{protocol} is already held on the host, at "
+                            f"{shown}:{port}, by {_account(int(fields[7]))}; passt forwards it from 127.0.0.1 for "
+                            f"the VM holding the card, so whatever holds it has to let it go")
     return ""
 
 

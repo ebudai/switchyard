@@ -24,7 +24,11 @@
 #
 # --undo gives the card back to nvidia at the next boot: it puts the GRUB line back as it was (if the line has changed
 # since, it adds back only the parameters the bind took out), removes every file the bind wrote, and runs
-# grub-mkconfig and mkinitcpio again. Then reboot.
+# grub-mkconfig and mkinitcpio again. Then reboot. An --undo that stops part-way (grub-mkconfig or mkinitcpio failing)
+# is finished by running --undo again: the GRUB record goes only once grub.cfg is rebuilt, and
+# /etc/default/vfio-4070.undo-pending stays, after the bind's files are gone, until the initramfs is rebuilt without
+# them and udev reloaded; a bind refuses while it is there (SYRD-1004). Until then the old initramfs, which hands the
+# card to vfio-pci, is the one that boots.
 set -euo pipefail
 
 GPU=0000:01:00.0
@@ -38,6 +42,7 @@ MK=/etc/mkinitcpio.conf.d/zz-vfio-4070.conf
 UD=/etc/udev/rules.d/60-vfio-4070.rules
 GRUB=/etc/default/grub
 GRUB_STATE=/etc/default/grub.vfio-4070
+UNDO_PENDING=/etc/default/vfio-4070.undo-pending
 GRUB_CFG=/boot/grub/grub.cfg
 DEVICES=/sys/bus/pci/devices
 KEY=GRUB_CMDLINE_LINUX_DEFAULT
@@ -89,7 +94,9 @@ replace_line() {
 }
 
 if [[ $UNDO == 1 ]]; then
+    trap 'echo "switchyard-project-vm-gpu-bind: --undo stopped part-way, and the card is still vfio-pci'"'"'s at the next boot: run --undo again to finish it" >&2' ERR
     did=()
+    [[ -e $UNDO_PENDING ]] && did+=("an earlier --undo's rebuild")
     if [[ -e $GRUB_STATE ]]; then
         before=$(sed -n 's/^before //p' "$GRUB_STATE")
         after=$(sed -n 's/^after //p' "$GRUB_STATE")
@@ -116,6 +123,10 @@ if [[ $UNDO == 1 ]]; then
         rm -f "$GRUB_STATE"
         did+=(grub)
     fi
+    if [[ -e $MP || -e $MK || -e $UD ]]; then
+        echo "# SYRD-1004: --undo removed the bind's files; the initramfs is not rebuilt without them yet." >"$UNDO_PENDING"
+        chmod 0644 "$UNDO_PENDING"
+    fi
     for file in "$MP" "$MK" "$UD"; do
         if [[ -e $file ]]; then rm -fv "$file"; did+=("$file"); fi
     done
@@ -125,6 +136,8 @@ if [[ $UNDO == 1 ]]; then
     fi
     mkinitcpio -P
     udevadm control --reload
+    rm -f "$UNDO_PENDING"
+    trap - ERR
     echo
     echo "undone: reboot, and the 4070 is nvidia's again. After it (no root needed):"
     echo "  readlink $DEVICES/$GPU/driver   # .../nvidia"
@@ -145,6 +158,7 @@ members=$(ls "$DEVICES/$GPU/iommu_group/devices" | sort | tr '\n' ' ')
 for file in "$MP" "$MK" "$UD" "$GRUB_STATE"; do
     [[ ! -e $file ]] || die "$file is already here: the card is bound, or a bind stopped part-way (--undo first)"
 done
+[[ ! -e $UNDO_PENDING ]] || die "an --undo stopped part-way ($UNDO_PENDING): run --undo again to finish it first"
 id -u "$ACCOUNT" >/dev/null 2>&1 ||
     die "there is no account $ACCOUNT: run switchyard-project-vm-host-setup first, which makes the project VM account"
 [[ $(id -u "$ACCOUNT") != 0 ]] || die "--account cannot be root"

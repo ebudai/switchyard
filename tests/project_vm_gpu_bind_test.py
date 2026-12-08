@@ -15,7 +15,9 @@ Pinned:
 - every refusal comes before anything is written: not root, another card, a shared IOMMU group, no VM account, an
   account that is not host-setup's, a bound card, a GRUB line it cannot read safely, gpu_unlock outside the line,
   no grub.cfg;
-- a bind that stops part-way says so, and --undo still puts everything back.
+- a bind that stops part-way says so, and --undo still puts everything back;
+- an --undo that stops part-way (mkinitcpio, udevadm or grub-mkconfig failing) says so and how to finish it, a bind
+  refuses meanwhile, and --undo run again redoes the rebuild that failed, leaving nothing behind (SYRD-1004).
 """
 
 from __future__ import annotations
@@ -288,6 +290,53 @@ def test_a_bind_that_stops_part_way_can_be_undone(base: Path) -> None:
     undo = case.run("--undo")
     check(undo.returncode == 0 and case.grub() == case.grub_before and case.written() == [],
           f"--undo then puts everything back: {undo.stderr} {case.written()}")
+
+
+def test_an_undo_that_stops_part_way_is_finished_by_running_it_again(base: Path) -> None:
+    pending = "etc/default/vfio-4070.undo-pending"
+    for failing in ("mkinitcpio", "udevadm"):
+        case = Case(base)
+        check(case.run().returncode == 0, "the bind")
+        case.calls()
+        case.path(f"fail-{failing}").touch()
+        undo = case.run("--undo")
+        check(undo.returncode != 0 and "run --undo again to finish it" in undo.stderr
+              and "still vfio-pci's at the next boot" in undo.stderr,
+              f"an --undo whose {failing} fails says the card is still vfio-pci's, and how to finish: {undo.stderr}")
+        check(case.path(pending).exists() and case.written() == [],
+              f"its files are gone, and it records that the initramfs is not rebuilt yet: {case.written()}")
+        case.calls()
+        bind = case.run()
+        check(bind.returncode != 0 and "an --undo stopped part-way" in bind.stderr and case.calls() == [],
+              f"a bind refuses meanwhile, and runs nothing: {bind.stderr}")
+        case.path(f"fail-{failing}").unlink()
+        again = case.run("--undo")
+        calls = case.calls()
+        check(again.returncode == 0 and "nothing to undo" not in again.stdout
+              and calls == ["mkinitcpio -P", "udevadm control --reload"],
+              f"--undo run again (after {failing} failed) redoes the rebuild: {calls} {again.stdout} {again.stderr}")
+        check(not case.path(pending).exists() and case.grub() == case.grub_before and case.written() == [],
+              "and leaves nothing behind: GRUB as before the bind, no file of the bind, no record")
+        last = case.run("--undo")
+        check(last.returncode == 0 and "nothing to undo" in last.stdout and case.calls() == [],
+              f"then a further --undo has nothing to do: {last.stdout}")
+
+    case = Case(base)
+    check(case.run().returncode == 0, "the bind")
+    case.calls()
+    case.path("fail-grub-mkconfig").touch()
+    undo = case.run("--undo")
+    check(undo.returncode != 0 and "run --undo again to finish it" in undo.stderr
+          and case.path("etc/default/grub.vfio-4070").exists(),
+          f"an --undo whose grub-mkconfig fails keeps the GRUB record and says how to finish: {undo.stderr}")
+    case.path("fail-grub-mkconfig").unlink()
+    case.calls()
+    again = case.run("--undo")
+    check(again.returncode == 0 and case.calls() == ["grub-mkconfig -o /boot/grub/grub.cfg", "mkinitcpio -P",
+                                                     "udevadm control --reload"]
+          and case.grub() == case.grub_before and case.written() == [] and not case.path(pending).exists()
+          and not case.path("etc/default/grub.vfio-4070").exists(),
+          f"--undo run again rebuilds grub.cfg and the initramfs and leaves nothing: {again.stdout} {again.stderr}")
 
 
 def test_a_line_with_no_gpu_unlock_is_left_alone(base: Path) -> None:

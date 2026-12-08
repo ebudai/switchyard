@@ -35,6 +35,7 @@ Each VM is the user service `switchyard-project-vm-<slug>.service`, whose superv
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -403,20 +404,24 @@ def set_gpu(root: Path, slug: str, *, leased: bool) -> dict:
     """Lease the card to SLUG's VM, or release it; the VM's next start uses it (project_vm_gpu)."""
     refuse_root()
     directory = vm_dir(root, check_slug(slug))
-    try:
-        info = json.loads((directory / "vm.json").read_text())
-    except (OSError, ValueError):
-        raise RunnerError(f"{slug} has no project VM here ({directory})") from None
-    if leased:
+    # One lease or release at a time, from reading the records to writing this one: two VMs leasing at once would
+    # otherwise each find no holder and both record the card (SYRD-1004).
+    with open(root / gpu.LOCK_NAME, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            info = gpu.lease(directory, info, root / "vms")
-        except gpu.GpuRefusal as refusal:
-            raise RunnerError(f"{slug}: {refusal}") from None
-    else:
-        info.pop("gpu", None)
-    partial = directory / ".vm.json.new"
-    partial.write_text(json.dumps(info, indent=1) + "\n")
-    partial.replace(directory / "vm.json")
+            info = json.loads((directory / "vm.json").read_text())
+        except (OSError, ValueError):
+            raise RunnerError(f"{slug} has no project VM here ({directory})") from None
+        if leased:
+            try:
+                info = gpu.lease(directory, info, root / "vms")
+            except gpu.GpuRefusal as refusal:
+                raise RunnerError(f"{slug}: {refusal}") from None
+        else:
+            info.pop("gpu", None)
+        partial = directory / ".vm.json.new"
+        partial.write_text(json.dumps(info, indent=1) + "\n")
+        partial.replace(directory / "vm.json")
     if leased:
         say(f"{slug}: holds the GPU (IOMMU group {info['gpu']['group']}: {', '.join(info['gpu']['functions'])}) from "
             f"its next start, booting OVMF with its memory pinned (`stop {slug}` then `start {slug}`)")

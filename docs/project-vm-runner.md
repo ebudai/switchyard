@@ -398,6 +398,12 @@ SHELL=/bin/bash pkexec /opt/switchyard/current/scripts/switchyard-project-vm-gpu
 - **`--undo`** gives the card back to nvidia at the next boot. It puts the GRUB line back byte for byte from
   `/etc/default/grub.vfio-4070`. If the line has changed since the bind, it adds back only the parameters the bind
   took out. It removes every file the bind wrote and rebuilds GRUB's config and the initramfs.
+  - **An `--undo` that stops part-way is finished by running `--undo` again** (SYRD-1004). This covers
+    `grub-mkconfig`, `mkinitcpio` or `udevadm` failing. It says so, and until then the old initramfs, which hands the
+    card to vfio-pci, is the one that boots.
+  - The GRUB record goes only once grub.cfg is rebuilt. `/etc/default/vfio-4070.undo-pending` stays after the bind's
+    files are gone, until the initramfs is rebuilt without them, so the rerun redoes the rebuild.
+  - A bind refuses while that file is there.
 - **Refusals:** the bind writes nothing unless the card and its audio function are alone in their group, the account
   is host-setup's, and the GRUB line can be read safely.
 
@@ -408,7 +414,9 @@ switchyard-project-vm gpu SLUG lease      # from the VM's next start: stop SLUG,
 switchyard-project-vm gpu SLUG release
 ```
 
-- **One VM at a time.** A lease is refused, naming the holder, while another VM records one.
+- **One VM at a time.** A lease is refused, naming the holder, while another VM records one. Every lease and release
+  holds `lease.lock` in the state directory from reading the records to writing its own, so two leases at once
+  cannot both be granted: the second waits, then sees the first (SYRD-1004).
 - **A leased VM boots OVMF on q35.**
   - Its firmware variable store is its own copy, kept across starts and leases.
   - The card sits behind one PCIe root port, both functions as one multifunction device, as on the host.
@@ -431,8 +439,15 @@ switchyard-project-vm gpu SLUG release
   - the group holds nothing else;
   - the memlock covers the guest's memory;
   - `edk2-ovmf` is installed.
-- **At each start the supervisor checks the same things before the network or qemu starts.** A card given back with
-  `--undo` stops the leased VM there, with the reason in its status record. `release` lets it start without the card.
+- **At each start the supervisor checks the same things before the network or qemu starts.** It also checks that no
+  host socket already holds a stream port where passt binds it (SYRD-1004):
+  - a listening TCP socket, or a bound UDP one, on `127.0.0.1`, `0.0.0.0`, `::` or `::ffff:127.0.0.1`;
+  - the refusal names the port and the account holding it, read from `/proc/net`, where any account sees every
+    socket's uid;
+  - the start refuses rather than run without the forwards, and whatever holds the port has to let it go.
+
+  A card given back with `--undo` stops the leased VM there, with the reason in its status record. `release` lets
+  it start without the card.
 - **After a crash, the VM comes back by itself.** A qemu killed outright ends its supervisor with a failure, and the unit
   restarts it 15 s later. The unit allows five starts in ten minutes (`StartLimitBurst=5`), counting `start`s typed by
   hand, so a VM started more often than that stays down after a crash until `systemctl --user reset-failed` and `start`.

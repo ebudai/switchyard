@@ -11,14 +11,21 @@ Pinned:
   device is not this account's to open, its group holds anything else, the VM's memlock does not cover its memory,
   or the firmware is missing;
 - the supervisor starts a leased VM with the card, records the lease in the status record, and `status` says so;
-  and it refuses, before qemu, a leased VM whose card is no longer the account's to pass through.
+  and it refuses, before qemu, a leased VM whose card is no longer the account's to pass through;
+- a stream port already held on the host where passt binds it (a listening TCP or bound UDP socket on 127.0.0.1, the
+  wildcard, or their IPv6 forms) refuses the leased start before the network, naming the port and its holder; other
+  addresses, other states and other ports do not (SYRD-1004);
+- a lease waits for the lock another lease or release holds, then sees what that one recorded (SYRD-1004).
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import signal
+import subprocess
+import time
 import sys
 import tempfile
 from pathlib import Path
@@ -43,9 +50,15 @@ from pathlib import Path
 import project_vm_gpu
 project_vm_gpu.DEVICES, project_vm_gpu.VFIO = Path({devices!r}), Path({vfio!r})
 project_vm_gpu.OVMF_CODE, project_vm_gpu.OVMF_VARS = Path({code!r}), Path({vars!r})
+project_vm_gpu.PROC_NET = Path({net!r})
 sys.argv[0] = {inner!r}
 runpy.run_path({inner!r}, run_name="__main__")
 '''
+
+
+NET_HEADER = ("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n")
+LOOPBACK4, ANY4, OTHER4 = "0100007F", "00000000", "0102000A"  # 127.0.0.1, 0.0.0.0, 10.0.2.1
+ANY6, MAPPED_LOOPBACK6, LOOPBACK6 = "0" * 32, "0000000000000000FFFF00000100007F", "00000000000000000000000001000000"
 
 
 class Host:
@@ -65,9 +78,19 @@ class Host:
         self.vfio.mkdir()
         (self.vfio / "13").touch()
         (self.vfio / "13").chmod(0o600)
+        self.net = tmp / "net"
+        self.net.mkdir()
+        for name in ("tcp", "tcp6", "udp", "udp6"):
+            (self.net / name).write_text(NET_HEADER)
         self.ovmf.mkdir()
         (self.ovmf / "OVMF_CODE.4m.fd").write_bytes(b"code")
         (self.ovmf / "OVMF_VARS.4m.fd").write_bytes(b"pristine variables")
+
+    def socket(self, name: str, address: str, port: int, state: str, uid: int) -> None:
+        """A row of /proc/net/NAME: ADDRESS in the kernel's form (32-bit words in host byte order)."""
+        with open(self.net / name, "a") as rows:
+            rows.write(f"   9: {address}:{port:04X} 00000000:0000 {state} 00000000:00000000 00:00000000 00000000 "
+                       f"{uid:5d}        0 4242 1 0000000000000000 100 0 0 10 0\n")
 
     def driver(self, function: str, name: str) -> None:
         link = self.devices / function / "driver"
@@ -78,7 +101,8 @@ class Host:
         wrapper = rig.tmp / f"gpu_{inner.name}"
         wrapper.write_text(GPU_WRAPPER.format(scripts=str(base.SCRIPTS), devices=str(self.devices),
                                               vfio=str(self.vfio), code=str(self.ovmf / "OVMF_CODE.4m.fd"),
-                                              vars=str(self.ovmf / "OVMF_VARS.4m.fd"), inner=str(inner)))
+                                              vars=str(self.ovmf / "OVMF_VARS.4m.fd"), net=str(self.net),
+                                              inner=str(inner)))
         return wrapper
 
     def runner(self, rig: base.Rig, *words: str):
@@ -271,6 +295,88 @@ def test_the_supervisor_refuses_a_lease_whose_card_is_gone_before_qemu() -> None
     refused(lambda rig, host: (rig.directory / "vm.json").write_text(json.dumps(
         {**vm(rig), "gpu": {"functions": [VGA, AUDIO], "group": "14"}})), "the lease names 14",
         "a lease naming another group")
+
+
+def test_a_squatted_stream_port_refuses_the_leased_start_naming_its_holder() -> None:
+    def started(change) -> tuple[int, dict, str]:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            rig = base.Rig(Path(tmp))
+            host = Host(Path(tmp))
+            small(rig)
+            check(host.runner(rig, "gpu", rig.slug, "lease").returncode == 0, "the lease is taken")
+            change(host)
+            rig.wrapper = host.wrap(rig, rig.wrapper)
+            process = rig.supervise()
+            if not change.__doc__:
+                code, out = base.finish(process)
+                return code, rig.record(), out + ("" if not (rig.lines("qemu ") or rig.lines("passt ")) else
+                                                  " STARTED: " + " ".join(rig.lines("qemu ") + rig.lines("passt ")))
+            record = base.running(rig, process)
+            process.send_signal(signal.SIGTERM)
+            code, out = base.finish(process)
+            return code, record, out
+
+    me = os.getuid()
+    for name, address, port, state, shown in (
+            ("tcp", LOOPBACK4, 47990, "0A", "127.0.0.1:47990"),
+            ("tcp", ANY4, 47984, "0A", "0.0.0.0:47984"),
+            ("tcp6", ANY6, 48010, "0A", "[::]:48010"),
+            ("tcp6", MAPPED_LOOPBACK6, 47989, "0A", "[::ffff:127.0.0.1]:47989"),
+            ("udp", LOOPBACK4, 47999, "07", "127.0.0.1:47999"),
+            ("udp6", ANY6, 48000, "07", "[::]:48000")):
+        protocol = name.rstrip("6")
+        code, record, out = started(lambda host: host.socket(name, address, port, state, me))
+        why = record.get("why", "")
+        check(code == 1 and record.get("state") == "failed"
+              and f"the GPU lease cannot start: Sunshine's stream port {port}/{protocol} is already held on the host, "
+                  f"at {shown}, by " in why and f"(uid {me})" in why and " STARTED: " not in out,
+              f"a {protocol} socket at {shown} refuses the leased start before the network, naming the port and "
+              f"its holder: {record} {out}")
+
+    def harmless(host: Host) -> None:
+        """Sockets that do not stop passt binding 127.0.0.1: other addresses, states and ports, and ::1."""
+        host.socket("tcp", OTHER4, 47990, "0A", 0)        # another address
+        host.socket("tcp", LOOPBACK4, 47990, "01", 0)     # an established connection, not a listener
+        host.socket("tcp", LOOPBACK4, 47991, "0A", 0)     # not a stream port
+        host.socket("tcp6", LOOPBACK6, 47984, "0A", 0)    # ::1 is not 127.0.0.1
+        host.socket("udp", LOOPBACK4, 47984, "07", 0)     # a TCP stream port, over UDP
+        host.socket("udp", LOOPBACK4, 48001, "07", 0)     # just past the UDP range
+
+    code, record, out = started(harmless)
+    check(code == 0 and record.get("state") == "running" and record.get("gpu"),
+          f"sockets that do not clash leave the leased start alone: {record} {out}")
+
+
+def test_a_lease_waits_for_the_lock_then_sees_what_the_holder_recorded() -> None:
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        rig = base.Rig(Path(tmp))
+        host = Host(Path(tmp))
+        small(rig)
+        small(rig, "other")
+        base.runner(rig, "status")
+        wrapper = host.wrap(rig, rig.tmp / "create_wrap.py")
+        with open(rig.state / gpu.LOCK_NAME, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            waiting = subprocess.Popen([sys.executable, "-s", "-B", str(wrapper), "--state-dir", str(rig.state),
+                                        "--status-dir", str(rig.status_dir), "gpu", "other", "lease"],
+                                       env={**rig.env, "XDG_RUNTIME_DIR": str(rig.tmp / "run")},
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(1.5)
+            check(waiting.poll() is None and not vm(rig, "other").get("gpu"),
+                  "a lease waits while another lease or release holds the lock, recording nothing")
+            # What the lock's holder records meanwhile: the card leased to the rig's VM.
+            (rig.directory / "vm.json").write_text(json.dumps({**vm(rig), "gpu": {"functions": [VGA, AUDIO],
+                                                                                  "group": "13"}}))
+        try:
+            out, err = waiting.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            waiting.kill()
+            out, err = waiting.communicate()
+        check(waiting.returncode != 0 and f"leased to {rig.slug}" in err and not vm(rig, "other").get("gpu"),
+              f"once the lock is free it sees the holder's lease and is refused, recording nothing: {err}")
+        released = host.runner(rig, "gpu", rig.slug, "release")
+        check(released.returncode == 0 and (rig.state / gpu.LOCK_NAME).exists(),
+              f"release takes the same lock, in the state directory: {released.stderr}")
 
 
 def main() -> int:

@@ -436,6 +436,14 @@ def pane_image(
     return image
 
 
+def vm_shell(argv: Sequence[str]) -> int:
+    """`switchyard vm <slug> [-- COMMAND...]` (SYRD-1005), which shares this command's dispatch block: the other
+    crossing from the User's desktop into a project's VM, through the same panes rule."""
+    from scripts import project_vm_panes
+
+    return project_vm_panes.shell_command(list(argv))
+
+
 def main(argv: Sequence[str] | None = None, *, print_func: Callable[[str], None] = print) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) != 2 or args[0].startswith("-"):

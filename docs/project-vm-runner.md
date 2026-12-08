@@ -58,6 +58,8 @@ sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm ssh 
 sudo -u switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm remove sapi --confirm sapi
 ```
 
+The User's own shell in a VM is shorter: `switchyard vm sapi` (below, "A shell in the VM").
+
 **`create`** makes the VM under `/var/lib/switchyard-vm/vms/<slug>/`:
 - **Its own disk:** a copy of the verified Arch cloud image (or `--image`), resized to `--disk-gib`. It is not an
   overlay, so it stays whatever becomes of the image.
@@ -311,6 +313,33 @@ and not archived after a move), that tenant's tabs and `switchyard paste-image` 
 no desktop policy, its Ctrl-V stays the CLI's, as before. A tenant moved into its VM is archived on the host, so its
 images go to the VM. (The runner's `create` cannot refuse such a slug: `switchyard-project-vm-migrate to-vm` makes the
 VM under the running tenant's slug before it archives the host's copy.)
+
+## A shell in the VM
+
+```
+switchyard vm sapi
+switchyard vm sapi -- systemctl --failed
+```
+
+The first opens an interactive shell in sapi's VM as its admin, `switchyard-vm`, who is root there (decision 6). The
+second runs that one command there instead and exits with its status (SYRD-1005). The User runs it as themself, with
+no password: it goes through the panes rule the host setup's `--desktop-user` installed (above), as
+`sudo -n -u switchyard-vm switchyard-project-vm pane sapi shell [-- COMMAND...]`. The runner lets in only a caller
+the VM records as its User (`board-ui-user`), or root, then runs its own `ssh` verb, the same as
+`sudo -u switchyard-vm switchyard-project-vm ssh sapi`. That verb ends ssh's options with `--` before the guest's
+address, so the command is only ever the remote command: a word like `-oProxyCommand=...` is not an ssh option on
+the host. So the rule is unchanged, and it reaches nothing but the guest's admin account: no role account, tenant
+or other host account. A VM whose record names someone else as its
+User refuses.
+
+Nothing runs when:
+- **The slug has no project VM** on this host (no status record the host believes). It says so and names
+  `switchyard status`.
+- **sudo would ask for a password**, because the host has no panes rule for this account. It names the host setup's
+  `--desktop-user` and the VM's `board-ui-user`.
+- **The VM does not answer** (stopped, or still booting). It names the VM's own start, `sudo -u switchyard-vm
+  /opt/switchyard/current/scripts/switchyard-project-vm start sapi`. `switchyard start sapi` would not help here: it
+  starts the tenant in the VM, and refuses the same way while the VM is down.
 
 ## Reports to a board on the host
 

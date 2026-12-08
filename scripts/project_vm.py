@@ -9,6 +9,7 @@
     switchyard-project-vm gpu SLUG lease | release   (the RTX 4070, to one VM at a time: project_vm_gpu, SYRD-913)
     switchyard-project-vm pane SLUG present | attach SLOT | image EXT [ROLE] | start | stop | restart
                                           (the host's window, Ctrl-V and `switchyard start|stop|restart`, via sudo)
+    switchyard-project-vm pane SLUG shell [-- COMMAND...]   (`switchyard vm SLUG`, the same way: SYRD-1005)
     switchyard-project-vm start SLUG | stop SLUG
     switchyard-project-vm status [SLUG] [--json]
     switchyard-project-vm ssh SLUG [-- COMMAND...]
@@ -550,11 +551,14 @@ def remove(root: Path, status_dir: Path, slug: str, *, confirm: str) -> None:
 
 
 def ssh_vm(root: Path, slug: str, words: list[str]) -> int:
+    """A shell in the guest as its admin, or `words` run there. `--` ends ssh's options before the destination:
+    OpenSSH reads options again after it otherwise, and shlex.join leaves `-oProxyCommand=...` bare, which would run
+    on the host as this account -- reachable by the User through `pane SLUG shell` (SYRD-1005)."""
     refuse_root()
     directory = vm_dir(root, slug)
     info = read_info(directory)
     argv = ["ssh", *supervisor.ssh_options(directory, slug), "-o", "ObscureKeystrokeTiming=no",
-            *(["-t"] if sys.stdin.isatty() else []), "-p", str(info["ssh_port"]),
+            *(["-t"] if sys.stdin.isatty() else []), "-p", str(info["ssh_port"]), "--",
             f"{supervisor.GUEST_USER}@127.0.0.1", *([shlex.join(words)] if words else [])]
     return subprocess.run(argv).returncode
 
@@ -630,10 +634,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("slug")
     p.add_argument("--confirm", default="", help="the slug again")
     sub.add_parser("fetch-image", help="download and verify the Arch cloud image once")
-    sub.add_parser("pane", help="SLUG present | SLUG attach SLOT | SLUG image EXT [ROLE] | SLUG start|stop|restart: "
-                                "what the host window's tabs, its Ctrl-V and the host's `switchyard start|stop|restart` "
-                                "run, through the sudoers rule the host setup's --desktop-user installs (SYRD-908, "
-                                "SYRD-910, SYRD-999)")
+    sub.add_parser("pane", help="SLUG present | SLUG attach SLOT | SLUG image EXT [ROLE] | SLUG start|stop|restart | "
+                                "SLUG shell [-- COMMAND...]: what the host window's tabs, its Ctrl-V and the host's "
+                                "`switchyard start|stop|restart` and `switchyard vm` run, through the sudoers rule the "
+                                "host setup's --desktop-user installs (SYRD-908, SYRD-910, SYRD-999, SYRD-1005)")
     argv = list(sys.argv[1:] if argv is None else argv)
     words = argv[argv.index("--") + 1:] if "--" in argv else []
     head = argv[:argv.index("--")] if "--" in argv else argv
@@ -647,8 +651,8 @@ def main(argv: list[str] | None = None) -> int:
         options = parser.parse_args([*head[:at], "status"])
         refuse_root()
         if len(head) < at + 3:
-            print("switchyard-project-vm: pane SLUG present | attach SLOT | image EXT [ROLE] | start | stop | restart",
-                  file=sys.stderr)
+            print("switchyard-project-vm: pane SLUG present | attach SLOT | image EXT [ROLE] | start | stop | restart "
+                  "| shell [-- COMMAND...]", file=sys.stderr)
             return 2
         directory = vm_dir(state_root(options.state_dir), head[at + 1])
         try:
@@ -656,7 +660,9 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError):
             print(f"switchyard-project-vm: {head[at + 1]} has no project VM here", file=sys.stderr)
             return 2
-        return panes.main(directory, info, head[at + 2:])
+        # SYRD-1005: `shell` is the runner's own ssh verb, after the pane's caller check; only it takes `-- COMMAND`.
+        return panes.main(directory, info, head[at + 2:], command=words if "--" in argv else None,
+                          ssh=lambda command: ssh_vm(state_root(options.state_dir), head[at + 1], command))
     if "_supervise" in head:  # the unit's own command: not for people
         at = head.index("_supervise")
         options = parser.parse_args([*head[:at], "status"])

@@ -141,6 +141,8 @@ SWITCHYARD_COMMANDS = (
     # compositor where no provider can read that clipboard itself. Run by the
     # desktop owner the project's policy names, never by a role (SYRD-247).
     "paste-image",
+    # A shell, or one command, in a project's own VM as its admin, for the User through root's panes rule (SYRD-1005).
+    "vm",
     # Adopts one legacy conversation of the control role's, begun outside its worktree, so its normal start
     # resumes it: a preview, then an apply from the live control role's own pane (SYRD-694).
     "adopt-conversation",
@@ -194,6 +196,10 @@ SWITCHYARD_UNPRIVILEGED_COMMANDS = frozenset(
     # and proves who the caller is from the policy that owner installed.
     # Escalated, it would read root's clipboard, which does not exist (SYRD-247).
     #
+    # `vm` must run as the USER, as typed: the VM's runner admits the caller its own record names (SYRD-907)
+    # through root's panes rule. Escalated, root's sudo would need no rule and the VM would not know who asked
+    # (SYRD-1005).
+    #
     # `local-model`'s preview, status, probe and logs read and change nothing;
     # escalating them would ask for a password to look. Its install, remove and
     # service controls are root's, and refuse unless run as
@@ -203,7 +209,7 @@ SWITCHYARD_UNPRIVILEGED_COMMANDS = frozenset(
         "publisher", "research-stage", "plan-gate", "set-role-runtime",
         "reconcile-role-models", "restart-role", "finish-upgrade", "worker-pool", "ephemeral", "privileged-action",
         "status",
-        "paste-image", "adopt-conversation", "local-model",
+        "paste-image", "adopt-conversation", "local-model", "vm",
     }
 )
 SWITCHYARD_PRIVILEGED_COMMANDS = frozenset(
@@ -264,6 +270,7 @@ Commands:
   status           list registered projects and pane liveness
   validate-models  check configured role models without starting panes
   paste-image      hand one copied image to a role, as the project's desktop owner
+  vm               a shell, or the command after --, in a project's own VM as its admin (the User)
   adopt-conversation
                    let the control role resume one legacy conversation of its own
   local-model      preview, install and control the opt-in host-wide local model service

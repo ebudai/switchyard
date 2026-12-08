@@ -23,6 +23,13 @@ host runs that verb there, through the same rule (`sudo -n -u <VM account> switc
 by the tenant's own control helper in the guest (`lifecycle`); nothing runs on the copy archived here. As a host
 tenant's do for its User, a start opens the window (`open_windows`, whose launch is the start) and a stop closes it.
 
+**A shell in the VM** (`switchyard vm <slug> [-- COMMAND...]`, SYRD-1005, `shell_command`): the User's shell in
+the slug's VM as its admin, or the one command after `--`, through the same rule
+(`sudo -n -u <VM account> switchyard-project-vm pane <slug> shell [-- COMMAND...]`), whose runner checks the caller
+against the VM's own record of its User and then runs its own `ssh` verb. Nothing runs for a slug with no VM record
+believed here, or when sudo would ask this caller for a password; otherwise this process becomes that sudo, so the
+terminal, Ctrl-C and the exit status are the VM's.
+
 Every tab names the project to its pane window, so Ctrl-V hands the clipboard's image across into the VM and types
 its guest path there (`switchyard_pane_relay`, `paste_image.to_vm`, SYRD-910); text paste is keystrokes.
 """
@@ -33,6 +40,7 @@ import json
 import os
 import pwd
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
@@ -169,6 +177,37 @@ def _no_rule(slug: str, account: str) -> str:
     return (f"If sudo asked for a password, the host has no panes rule for {me}: the User runs the host setup once "
             f"with `--desktop-user {me}`, and records the account for the VM: `sudo -u {account} {RUNNER} "
             f"board-ui-user {slug} {me}`")
+
+
+def shell_command(argv: list[str], *, run: Callable = subprocess.run, execute: Callable = os.execvp,
+                  print_func: Callable[[str], None] = print) -> int:
+    """`switchyard vm <slug> [-- COMMAND...]` (SYRD-1005): a shell in the slug's project VM as its admin, or one
+    command there, through root's panes rule (or as root, which needs none). Returns only when nothing was run."""
+    words = list(argv)
+    cut = words.index("--") if "--" in words else len(words)
+    head, command = words[:cut], words[cut + 1:]
+    if len(head) != 1 or head[0].startswith("-") or (cut < len(words) and not command):
+        print_func("switchyard: usage: switchyard vm <slug> [-- COMMAND...]: a shell in the project's VM as its admin, "
+                   "or the one command after --")
+        return 2
+    slug = head[0]
+    account = vm_project(slug)
+    if not account:
+        print_func(f"switchyard: {slug!r} has no project VM on this host (no record of one it believes in "
+                   f"{board_identity.VM_STATUS_DIR}); `switchyard status` lists this host's projects. Nothing was run")
+        return 1
+    sudo = os.environ.get("SWITCHYARD_SUDO_BIN", "sudo")
+    tail = [account, str(RUNNER), "pane", slug, "shell", *(["--", *command] if command else [])]
+    if os.geteuid() != 0 and run([sudo, "-n", "-l", "-u", *tail], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, cwd="/").returncode != 0:
+        print_func(f"switchyard: sudo would ask for a password to reach {slug}'s VM; nothing was run. "
+                   f"{_no_rule(slug, account)}")
+        return 1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.chdir("/")  # the VM account may not enter the User's directory
+    execute(sudo, [sudo, "-n", "-u", *tail])
+    return 1  # an exec that returned (a stand-in); the real one does not
 
 
 def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher: Callable | None = None,

@@ -7,8 +7,8 @@ root's host setup installs (`switchyard-project-vm-host-setup --desktop-user ACC
     ACCOUNT ALL=(<VM account>) NOPASSWD: /opt/switchyard/current/scripts/switchyard-project-vm pane *
 
 and this verb takes nothing else: `pane SLUG present`, `pane SLUG attach SLOT` (0-5 or viewer), `pane SLUG image EXT
-[ROLE]`, or `pane SLUG start|stop|restart` (SYRD-999, below), from a caller
-(SUDO_UID) this VM records as its User (`board_ui_users`, SYRD-907). So root's rule says who may become the VM
+[ROLE]`, `pane SLUG start|stop|restart` (SYRD-999, below) or `pane SLUG shell [-- COMMAND...]` (SYRD-1005), from a
+caller (SUDO_UID) this VM records as its User (`board_ui_users`, SYRD-907). So root's rule says who may become the VM
 account for this verb, and the VM's own record says whose panes these are.
 
 - **present:** in the guest, through the admin account, the guest's own `switchyard-tenant-control <slug> start` --
@@ -33,6 +33,13 @@ account for this verb, and the VM's own record says whose panes these are.
   0, `pkexec switchyard start <slug>` on the host), for these words only: root is everything already. A guest that
   does not answer runs nothing, here or for `present`, and names the command that starts the VM (status `VM_DOWN`):
   a VM down was stopped on purpose or failed, and a tenant's start does not undo that by itself.
+- **shell** (SYRD-1005): the host's `switchyard vm SLUG [-- COMMAND...]`, the User's shell in the guest as its admin
+  -- root there (decision 6) -- or the one command after `--`, through the runner's own `ssh` verb, its terminal and
+  its exit status the caller's. Root may ask too, as for the lifecycle words. A guest that does not answer runs
+  nothing (`VM_DOWN`). Only this word takes `-- COMMAND`; with any other the pane refuses and runs nothing. So this
+  rule is the door to root in the VM for the User the VM records, and for no other account: its runas is the VM
+  account, whose `ssh` reaches only the guest's admin, the words after its `--` and the destination, as its remote
+  command, so none of them is an ssh option on the host (`-oProxyCommand=...` would run there).
 - **image:** `pane SLUG image EXT [ROLE]`, the image on stdin (SYRD-910): the User's Ctrl-V in a tab, or
   `switchyard paste-image`, handing one clipboard image to the VM. At most `IMAGE_LIMIT` bytes, of a type a provider
   opens and starting as that type does. In the guest, as its admin: the project's handoff directory
@@ -108,8 +115,8 @@ def check_words(words: list[str]) -> tuple[str, str]:
         return "attach", words[1]
     if len(words) == 1 and words[0] in LIFECYCLE:
         return words[0], ""
-    raise PaneRefusal("a pane is `pane SLUG present`, `pane SLUG attach SLOT` (SLOT 0-5 or viewer) or `pane SLUG "
-                      "start|stop|restart`, nothing else")
+    raise PaneRefusal("a pane is `pane SLUG present`, `pane SLUG attach SLOT` (SLOT 0-5 or viewer), `pane SLUG "
+                      "start|stop|restart` or `pane SLUG shell [-- COMMAND...]`, nothing else")
 
 
 def check_image_words(words: list[str]) -> tuple[str, str]:
@@ -445,8 +452,21 @@ def attach(directory: Path, info: dict, slot: str, *, call: Callable = subproces
             sleep(RECONNECT_EVERY)
 
 
-def main(directory: Path, info: dict, words: list[str], environ: dict | None = None, stdin=None) -> int:
+def main(directory: Path, info: dict, words: list[str], environ: dict | None = None, stdin=None, *,
+         command: list[str] | None = None, ssh: Callable[[list[str]], int] | None = None) -> int:
     environ = dict(os.environ if environ is None else environ)
+    if words == ["shell"] and ssh is not None:  # SYRD-1005: `switchyard vm SLUG`, as the runner's own ssh verb
+        try:
+            check_caller(info, environ, root=True)
+        except PaneRefusal as refusal:
+            print(f"switchyard-project-vm: {refusal}", file=sys.stderr)
+            return 2
+        if vm_down(directory, info):
+            return VM_DOWN
+        return ssh(command or [])
+    if command is not None:
+        print("switchyard-project-vm: only `pane SLUG shell` takes `-- COMMAND`; nothing was run", file=sys.stderr)
+        return 2
     if words[:1] == ["image"]:
         try:
             ext, role = check_image_words(words)

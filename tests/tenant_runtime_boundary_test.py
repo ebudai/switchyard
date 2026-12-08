@@ -257,6 +257,13 @@ def test_the_module_reads_nothing_of_the_launcher() -> None:
     check([ast.unparse(d) for d in record.decorator_list] == ["dataclass(frozen=True)"], "frozen by the decorator bound when it is defined")
 
 
+SYRD_1000_SUSPENSION_RECORD = (
+    "from scripts import tenant_suspension_record",
+    "recorded = tenant_suspension_record.mark(config, config_path=config_path)",
+    "if recorded:\n    print_func(f'switchyard: {recorded}')",
+)
+
+
 def launcher_definition(tree: ast.Module, name: str) -> ast.FunctionDef:
     """The launcher's `name`: its own, or -- once a later slice moves it on (SYRD-405) -- the definition its
     unaliased re-export names, with the call-time `launcher` import dropped and `launcher.X` read as the global `X`."""
@@ -268,6 +275,8 @@ def launcher_definition(tree: ast.Module, name: str) -> ast.FunctionDef:
     node = next(n for n in ast.parse((ROOT / f"{source.replace('.', '/')}.py").read_text(encoding="utf-8")).body
                 if isinstance(n, ast.FunctionDef) and n.name == name)
     node.body = [s for s in node.body if ast.unparse(s) != "from scripts import team_launcher as launcher"]
+    # SYRD-1000 adds exactly these to the suspension, first: the record that the tenant was stopped on purpose.
+    node.body = [s for s in node.body if ast.unparse(s) not in SYRD_1000_SUSPENSION_RECORD]
 
     class AsGlobal(ast.NodeTransformer):
         def visit_Attribute(self, x: ast.Attribute) -> ast.AST:

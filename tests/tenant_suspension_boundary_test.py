@@ -50,6 +50,7 @@ if str(ROOT) not in sys.path:
 # The launcher first, as a program would: a module that imported it at load would then show up below, not crash here.
 from scripts import team_launcher as t  # noqa: E402,I001
 from scripts import tenant_suspension as m  # noqa: E402
+from scripts import tenant_suspension_record as record  # noqa: E402
 from scripts import board_services, presentation_windows, residual_processes, staged_role_tooling  # noqa: E402
 
 from launcher_main_view import launcher_body  # noqa: E402
@@ -306,7 +307,15 @@ def run(fn: str, kw: dict, answers: dict, *, defaults: bool) -> object:
         log.append(["await_started_board", [norm(config)], {"runner": norm(runner)}])
         return answers.get("await_started_board", "")
 
+    def kept(name):
+        # SYRD-1000: the stop record, written by a suspension and removed by a resume, recorded like the seams.
+        def call(config, *, config_path):
+            log.append([name, [norm(config)], {"config_path": norm(config_path)}])
+            return answers.get(name, "")
+        return call
+
     with contained(), patched(t, **stand_ins(log, answers)), patched(m, await_started_board=waited), \
+            patched(record, mark=kept("mark_suspended"), clear=kept("clear_suspended")), \
             contextlib.redirect_stdout(stdout):
         try:
             got = getattr(m, fn)(CONFIG, config_path=CONFIG_PATH, **({} if defaults else kw))
@@ -393,7 +402,9 @@ def test_either_import_order_gives_one_set_of_objects_and_the_defaults() -> None
 
 
 #: Imports a moved function gained after the move, after the launcher's: SYRD-912's placement note, a leaf.
-LATER_IMPORTS = {"resume_tenant": ["from scripts import tenant_placement"]}
+# SYRD-1000: each also keeps the record that the tenant was stopped on purpose, from its own module.
+LATER_IMPORTS = {"suspend_tenant": ["from scripts import tenant_suspension_record"],
+                 "resume_tenant": ["from scripts import tenant_placement, tenant_suspension_record"]}
 
 
 def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
@@ -481,6 +492,28 @@ def with_the_wait(golden: dict) -> dict:
     return {**golden, "calls": calls}
 
 
+def with_the_record(golden: dict, fn: str) -> dict:
+    """SYRD-1000's one addition: a suspension records the stop before anything else; a resume removes it first."""
+    name = "mark_suspended" if fn == "suspend_tenant" else "clear_suspended"
+    return {**golden, "calls": [[name, ["CONFIG"], {"config_path": norm(CONFIG_PATH)}], *golden["calls"]]}
+
+
+def test_a_stop_not_recorded_is_said_and_the_rest_still_done() -> None:
+    fn, kw, answers, defaults = cases()["suspend:fails none"]
+    got = run(fn, kw, {**answers, "mark_suspended": "atlas's stop was not recorded"}, defaults=defaults)
+    check(got["answer"] == [] and got["said"][0] == "switchyard: atlas's stop was not recorded"
+          and got["said"][1:] == GOLDEN["suspend:fails none"]["said"]
+          and [c[0] for c in got["calls"] if c[0] != "say"][1:] == [c[0] for c in GOLDEN["suspend:fails none"]["calls"]
+                                                                  if c[0] != "say"],
+          f"a suspension whose record failed says so, is not a problem of the stop, and still stops everything: {got}")
+    fn, kw, answers, defaults = cases()["resume:staging ok; board active; start ok; then up; listener active; listener start ok"]
+    got = run(fn, kw, {**answers, "clear_suspended": "atlas's stop record is still there"}, defaults=defaults)
+    want = with_the_wait(GOLDEN["resume:staging ok; board active; start ok; then up; listener active; listener start ok"])
+    check(got["answer"] == want["answer"] and got["said"][0] == "switchyard: atlas's stop record is still there"
+          and got["said"][1:] == want["said"],
+          f"a record a resume could not remove is said, and the resume goes on: {got}")
+
+
 def test_every_suspension_and_resume_is_the_baselines() -> None:
     measured = cases()
     check(sorted(measured) == sorted(GOLDEN), "every measured case is asserted, and nothing else")
@@ -491,8 +524,8 @@ def test_every_suspension_and_resume_is_the_baselines() -> None:
           f"the wait is added exactly where the resume started the board and saw it up, and nowhere else: {waits}")
     for label, (fn, kw, answers, defaults) in measured.items():
         got = run(fn, kw, answers, defaults=defaults)
-        check(got == with_the_wait(GOLDEN[label]),
-              f"{label}: the baseline's answer, messages and every call in order, the wait added: {got}")
+        check(got == with_the_record(with_the_wait(GOLDEN[label]), fn),
+              f"{label}: the baseline's answer, messages and every call in order, the wait and the record added: {got}")
 
 
 def test_a_board_that_never_answers_stops_the_resume_there() -> None:
@@ -501,7 +534,7 @@ def test_a_board_that_never_answers_stops_the_resume_there() -> None:
     got = run(fn, kw, {**answers, "await_started_board": "atlas-board.service started, but atlas's board never answered"},
               defaults=defaults)
     check(got["answer"] == ["atlas-board.service started, but atlas's board never answered"] and got["said"] == []
-          and [c[0] for c in got["calls"]] == ["ensure_staged_role_tooling", "board_system_unit_is_active",
+          and [c[0] for c in got["calls"]] == ["clear_suspended", "ensure_staged_role_tooling", "board_system_unit_is_active",
                                                "_board_system_unit_action", "board_system_unit_is_active", "await_started_board"],
           f"the wait's problem is the answer, and the resume stops at it: {got}")
 

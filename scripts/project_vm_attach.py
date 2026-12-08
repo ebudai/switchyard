@@ -56,6 +56,7 @@ import re
 import secrets
 import shlex
 import signal
+import termios
 import subprocess
 import sys
 import time
@@ -73,6 +74,12 @@ RUNNER_COMMAND = "/opt/switchyard/current/scripts/switchyard-project-vm"
 HELPERS = "/usr/local/lib/switchyard"
 HANDOFF_LIMIT = 8192
 RECONNECT_EVERY = 2.0
+#: How often a tab whose tenant is stopped in its VM looks again (SYRD-1000).
+STOPPED_EVERY = 10.0
+#: What tmux in the guest may have turned on in the tab's terminal, turned off when its ssh ends other than by a clean
+#: detach (SYRD-1000): mouse tracking (1000, 1002, 1003, SGR 1006), focus events, bracketed paste; then the normal
+#: screen, and the cursor shown. Left on, the terminal keeps typing mouse reports into a tab nothing reads.
+TERMINAL_RESET = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?1049l\x1b[?25h"
 #: How recently a `present` by another tab counts, so a window's tabs reattaching together launch the tenant once.
 PRESENT_FRESH = 60.0
 SSH_LOST = 255
@@ -311,6 +318,64 @@ def present(directory: Path, info: dict, *, run: Callable = subprocess.run) -> t
     return done.returncode, text
 
 
+def tenant_stopped_script(slug: str) -> str:
+    """In the guest: exit 0 when the tenant's stop record is there, 1 when it is not, 3 when that cannot be told."""
+    grant = shlex.quote(f"{HELPERS}/{slug}/control-grant.json")
+    return ("set -uo pipefail\n"
+            f"owner=$(sudo -n python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"owner\"])' {grant}) "
+            "|| exit 3\n"
+            'home=$(getent passwd "$owner" | cut -d: -f6)\n[ -n "$home" ] || exit 3\n'
+            f'record="$home/.local/state/switchyard/projects/{slug}/suspended.json"\n'
+            'if sudo -n sh -c \'test -e "$1" || test -L "$1"\' _ "$record"; then exit 0; fi\n'
+            "sudo -n true || exit 3\nexit 1\n")
+
+
+def tenant_stopped(directory: Path, info: dict, *, run: Callable = subprocess.run) -> bool | None:
+    """Whether the tenant was stopped on purpose in its VM (its suspension record, SYRD-1000); None when not told."""
+    try:
+        code = run(ssh_argv(directory, info, tenant_stopped_script(info["slug"]), tty=False), stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode
+    except subprocess.TimeoutExpired:
+        return None
+    return {0: True, 1: False}.get(code)
+
+
+def reset_terminal(out=None) -> None:
+    """Turn off what tmux may have left on in the tab's terminal; best effort."""
+    out = sys.stdout if out is None else out
+    try:
+        out.write(TERMINAL_RESET)
+        out.flush()
+    except (OSError, ValueError):
+        pass
+
+
+class QuietInput:
+    """While a tab waits: no echo on its terminal; then what was typed is discarded and the settings restored."""
+
+    def __init__(self, fd: int = 0) -> None:
+        self.fd, self.saved = fd, None
+
+    def __enter__(self) -> "QuietInput":
+        try:
+            self.saved = termios.tcgetattr(self.fd)
+            quiet = list(self.saved)
+            quiet[3] &= ~(termios.ECHO | termios.ECHONL)
+            termios.tcsetattr(self.fd, termios.TCSANOW, quiet)
+        except (termios.error, OSError, ValueError):
+            self.saved = None
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        if self.saved is None:
+            return
+        try:
+            termios.tcflush(self.fd, termios.TCIFLUSH)
+            termios.tcsetattr(self.fd, termios.TCSANOW, self.saved)
+        except (termios.error, OSError, ValueError):
+            pass
+
+
 def _say(text: str) -> None:
     sys.stderr.write(f"\r\nswitchyard: {text}\r\n")
     sys.stderr.flush()
@@ -341,27 +406,43 @@ def present_once(directory: Path, info: dict, *, run: Callable = subprocess.run,
 
 
 def attach(directory: Path, info: dict, slot: str, *, call: Callable = subprocess.call,
-           run: Callable = subprocess.run, sleep: Callable = time.sleep) -> int:
-    """The tab: attach, and come back after anything but a clean detach."""
+           run: Callable = subprocess.run, sleep: Callable = time.sleep, quiet: Callable = QuietInput,
+           reset: Callable = reset_terminal) -> int:
+    """The tab: attach, and come back after anything but a clean detach -- never starting a tenant stopped on purpose
+    in its VM (SYRD-1000), and with the terminal reset and quiet while it waits."""
     slug, said = info["slug"], ""
     script = attach_script(slug, slot)
     while True:
         code = call(ssh_argv(directory, info, script, tty=True))
         if code == 0:
             return 0
-        if code == SSH_LOST:
-            if said != "lost":
-                _say(f"{slug}'s VM is not answering; this tab reattaches when it is back (close the tab to stop).")
-                said = "lost"
-            while not guest_answers(directory, info, run=run):
-                sleep(RECONNECT_EVERY)
-            continue
-        # The guest answered and its display attach refused: after a restart the session is not there yet.
-        outcome = present_once(directory, info, run=run)
-        if said != outcome:
-            _say(f"{slug}'s display {slot} was not there (status {code}); {outcome}; reattaching.")
-            said = outcome
-        sleep(RECONNECT_EVERY)
+        reset()
+        with quiet():
+            if code == SSH_LOST:
+                if said != "lost":
+                    _say(f"{slug}'s VM is not answering; this tab reattaches when it is back (close the tab to stop).")
+                    said = "lost"
+                while not guest_answers(directory, info, run=run):
+                    sleep(RECONNECT_EVERY)
+                continue
+            # The guest answered and its display attach refused: after a restart the session is not there yet -- or
+            # the tenant was stopped there, which a VM restart must not undo.
+            stopped = tenant_stopped(directory, info, run=run)
+            if stopped is not False:
+                told = (f"{slug} is stopped in its VM; `switchyard start {slug}` brings it back. This tab reattaches "
+                        "when it runs again (close the tab to stop)." if stopped else
+                        f"cannot tell whether {slug} is stopped in its VM, so this tab does not start it; it looks "
+                        "again (close the tab to stop).")
+                if said != told:
+                    _say(told)
+                    said = told
+                sleep(STOPPED_EVERY)
+                continue
+            outcome = present_once(directory, info, run=run)
+            if said != outcome:
+                _say(f"{slug}'s display {slot} was not there (status {code}); {outcome}; reattaching.")
+                said = outcome
+            sleep(RECONNECT_EVERY)
 
 
 def main(directory: Path, info: dict, words: list[str], environ: dict | None = None, stdin=None) -> int:

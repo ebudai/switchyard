@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -171,15 +172,22 @@ def test_the_tab_reattaches_after_anything_but_a_clean_detach() -> None:
             script = argv[-1]
             if script == "bash -c true":
                 return SimpleNamespace(returncode=0 if next(answers) else 255)
+            if "suspended.json" in script:  # SYRD-1000: the guest is asked whether the tenant was stopped there
+                calls.append(["stopped?"])
+                return SimpleNamespace(returncode=1)
             calls.append(["present"])
             return SimpleNamespace(returncode=0, stdout=handoff())
 
         err = io.StringIO()
         with redirect_stderr(err):
-            code = attach.attach(directory, INFO, "0", call=call, run=run, sleep=slept.append)
+            code = attach.attach(directory, INFO, "0", call=call, run=run, sleep=slept.append,
+                                 reset=lambda: calls.append(["reset"]), quiet=contextlib.nullcontext)
         said = err.getvalue()
         check(code == 0 and codes == [], f"a clean detach ends the tab after the reconnects: {code} {codes}")
-        attaches = [c for c in calls if c != ["present"]]
+        attaches = [c for c in calls if c not in (["present"], ["stopped?"], ["reset"])]
+        check([c[0] for c in calls if len(c) == 1] == ["reset", "reset", "reset", "stopped?", "present"],
+              f"the terminal reset after each attach that did not end cleanly; the guest asked before the launch: "
+              f"{calls}")
         check(len(attaches) == 4 and all("-tt" in c and c[c.index("-tt") + 1:c.index("-tt") + 3] == ["-e", "none"]
                                          for c in attaches),
               f"every attach, the reconnects after a lost VM and a missing display included, has no ~ escapes: "

@@ -4,6 +4,9 @@
 - `suspend_tenant` closes the tenant's window, stops its sessions, contains any
   process that escaped its panes, then stops its listener and its board. It
   attempts every step and returns every problem; nothing persistent is removed.
+- Both keep the record that the tenant was stopped on purpose
+  (`tenant_suspension_record`, SYRD-1000): written before a suspension
+  stops anything, removed when a resume is asked.
 - `resume_tenant` repairs the staged role tooling first, then starts the board
   (or leaves a running one alone) and, only once the board is up, the
   listener. It stops at the first boundary that fails and says what was not
@@ -57,8 +60,14 @@ def suspend_tenant(
     line of output about it.
     """
     from scripts import team_launcher as launcher
+    from scripts import tenant_suspension_record
 
     problems: list[str] = []
+    # First, so a project VM's window that sees the sessions go reads the stop, not a VM restart (SYRD-1000). A record
+    # not written is said, and the stop goes on: what is stopped is stopped.
+    recorded = tenant_suspension_record.mark(config, config_path=config_path)
+    if recorded:
+        print_func(f"switchyard: {recorded}")
     problems.extend(
         launcher.close_presentation_window(
             config, config_path=config_path, gui_user=gui_user,
@@ -142,12 +151,16 @@ def resume_tenant(
     and a report of success over them is worse than the failure.
     """
     from scripts import team_launcher as launcher
-    from scripts import tenant_placement
+    from scripts import tenant_placement, tenant_suspension_record
 
     # A copy archived after a move never starts: the other side runs (SYRD-912).
     archived = tenant_placement.archived_refusal(config.project)
     if archived:
         return [archived]
+    # A start was asked: the tenant is no longer stopped on purpose (SYRD-1000). Not removable is said, not a refusal.
+    kept = tenant_suspension_record.clear(config, config_path=config_path)
+    if kept:
+        print_func(f"switchyard: {kept}")
     # The staged bundle first, because it is what every pane this resume leads
     # to will run. This can be reached as root (`sudo switchyard start`) or as
     # the project owner (the control bridge crossed to it), so it repairs only

@@ -232,6 +232,20 @@ If the VM comes back without the display session (it restarted), one tab runs `p
 up, under a lock in the VM's directory, so the window's other tabs don't all launch it. Every tab then reattaches. A
 window already open is not opened again: `switchyard <slug>` counts this account's attached tabs first.
 
+**A tenant stopped in its VM stays stopped** (SYRD-1000). `switchyard stop` writes `suspended.json` in the tenant's
+own state directory (`~<owner>/.local/state/switchyard/projects/<slug>/`) before anything stops, and any start
+removes it. That holds whoever stops it: root in the guest, the tenant's own Director, the host's
+`switchyard stop <slug>`, or a migration. The board and listener units come back at every boot, so only the record
+can say the stop was on purpose. Before a tab brings the tenant back, it asks the guest. If the record is there, the
+tab says "<slug> is stopped in its VM; `switchyard start <slug>` brings it back" and waits, looking again every 10
+seconds, so a start from anywhere brings the whole window back. If the guest cannot say (no grant, no owner), the tab
+does not start it either.
+
+**A dropped tab's terminal.** When a tab's ssh ends other than by a clean detach, the tab turns off what tmux may
+have left on in its terminal before it says anything: mouse tracking, focus events and bracketed paste. It returns
+to the normal screen and shows the cursor. Left on, the terminal keeps printing mouse reports as text. While the tab
+waits, its terminal does not echo; what was typed then is discarded before it reattaches.
+
 **Starting, stopping and restarting the tenant.** For a tenant moved into its VM (`switchyard-project-vm-migrate
 to-vm`, which archives the host's copy), the host's own `switchyard start|stop|restart <slug>` runs that verb in the
 VM. It is the same form as for a host tenant, from the User's shell or as `SHELL=/bin/bash pkexec

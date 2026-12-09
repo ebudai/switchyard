@@ -514,18 +514,24 @@ switchyard-project-vm gpu SLUG release
       ```
       udevadm control --reload-rules && modprobe uinput && udevadm trigger --property-match=DEVNAME=/dev/uinput
       ```
-  - **Display server and input path** (SYRD-1010):
+  - **Display server and input path** (SYRD-1010, SYRD-1012):
     - **On a headless display with no monitor on the card, Sunshine needs `capture = x11`** in its `sunshine.conf` to
       encode on NVENC. Its default capture looks for a monitor on the card, finds none, and falls back to Vulkan
       encoding.
-    - **Prefer headless Xorg over Xvfb** (with the `nvidia` headless driver, or the `dummy` driver): Xorg reads
-      Sunshine's `uinput` devices through `libinput`, so Moonlight's keyboard and mouse work directly. With the
-      `nvidia` driver, Xorg also gives the guest GPU-rendered GL, which Xvfb (`llvmpipe` only) does not.
-    - **Xvfb has no input path on its own.** Xvfb reads no kernel input devices, so Sunshine streams video while
-      Moonlight's keyboard and mouse do nothing. To use Xvfb interactively, run a bridge that reads Sunshine's
-      `libvirtualhid` evdev devices (readable by the `input` group) and replays them into the display through XTEST
-      (`keycode = evdev code + 8` under `xkb` rules `evdev`, plus relative and absolute pointer motion, buttons and
-      wheel -- for example, a small `python-evdev` + `python-xlib` user service, as verified in sapi's VM).
+    - **Prefer headless Xorg with an explicit 60 Hz mode over Xvfb, for game displays as well as streamed ones** (with
+      the `nvidia` headless driver, or the `dummy` driver): Xorg reads Sunshine's `uinput` devices through `libinput`,
+      so Moonlight's keyboard and mouse work directly. With the `nvidia` driver, Xorg also gives the guest GPU-rendered
+      GL, which Xvfb (`llvmpipe` only) does not. In sapi's VM (SYRD-917), headless Xorg on the `nvidia` driver at
+      `1280x720@60` launched Stellaris under Proton 11.0 and DXVK v2.7.1 to its live main menu on the RTX 4070 (DXVK
+      selected the 4070 at D3D feature level `11_0`, with non-black changing frames).
+    - **Xvfb is unsuitable for launching D3D games under Proton/DXVK, and has no input path on its own.** Observed in
+      sapi's VM (SYRD-917): on Xvfb, RandR reports a 0 Hz refresh rate, and Proton 11.0's DXVK v2.7.1 crashes with a
+      divide-by-zero in `dxgi.dll`, even with `dxgi.forceRefreshRate` set. Xvfb also reads no kernel input devices, so
+      Sunshine streams video while Moonlight's keyboard and mouse do nothing. Where Xvfb is still used interactively
+      (outside Proton/DXVK), run a bridge that reads Sunshine's `libvirtualhid` evdev devices (readable by the `input`
+      group) and replays them into the display through XTEST (`keycode = evdev code + 8` under `xkb` rules `evdev`,
+      plus relative and absolute pointer motion, buttons and wheel -- for example, a small `python-evdev` +
+      `python-xlib` user service, as verified in sapi's VM).
 - **A lease is refused, and nothing recorded,** unless:
   - both functions are on vfio-pci, and the refusal names the bind script if not;
   - `/dev/vfio/13` is this account's to open;

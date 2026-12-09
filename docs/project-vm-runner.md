@@ -494,10 +494,26 @@ switchyard-project-vm gpu SLUG release
   forwards.
   - **Set Sunshine's web-UI credentials before it first runs** (`sunshine --creds USER PASSWORD`): the first visitor
     to an unconfigured web UI chooses its password, and every host account reaches it.
-  - **Add the account running Sunshine to the `input` group** (SYRD-1010): Sunshine injects keyboard and mouse input
-    only through `/dev/uinput` (creating `libvirtualhid` Keyboard, Mouse, Touchscreen and Pen devices, readable by
-    the `input` group). A lingering user service has no seat, so the package's `uaccess` tag on `/dev/uinput` never
-    applies.
+  - **Add the account running Sunshine to the `input` group, and ensure a udev rule grants `/dev/uinput` to `input`**
+    (SYRD-1010, SYRD-1011): Sunshine injects keyboard and mouse input only through `/dev/uinput` (creating
+    `libvirtualhid` Keyboard, Mouse, Touchscreen and Pen devices, which systemd's `50-udev-default.rules` gives the
+    `input` group). A lingering user service has no seat, so `TAG+="uaccess"` on `/dev/uinput` never applies, and
+    systemd's own rules give `/dev/uinput` no group (leaving it `root:root 0600` on a fresh Arch guest).
+    - Upstream Sunshine's Arch package (`sunshine 2026.914.233613-1`, as installed in sapi's VM) ships
+      `/usr/lib/udev/rules.d/60-sunshine.rules` with `GROUP="input", MODE="0660", TAG+="uaccess"` on `/dev/uinput`
+      (and `/dev/uhid`), and reloads udev in its install hook.
+    - For a Sunshine build or package that ships no such rule, install `/etc/udev/rules.d/60-switchyard-uinput.rules`
+      as root in the guest:
+
+      ```
+      KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
+      ```
+
+      then load the module and apply the rule:
+
+      ```
+      udevadm control --reload-rules && modprobe uinput && udevadm trigger --property-match=DEVNAME=/dev/uinput
+      ```
   - **Display server and input path** (SYRD-1010):
     - **On a headless display with no monitor on the card, Sunshine needs `capture = x11`** in its `sunshine.conf` to
       encode on NVENC. Its default capture looks for a monitor on the card, finds none, and falls back to Vulkan

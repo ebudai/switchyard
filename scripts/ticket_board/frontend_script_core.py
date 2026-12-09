@@ -643,6 +643,32 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
       return ticket.state === 'user_review';
     }
 
+    // Where Audit reviews: on a declared board, a review stage whose gate is
+    // needs_audit or whose sign-off is audit_signoff (never a stage-name
+    // literal); on a legacy board with no workflow document, 'audit' (SYRD-1013).
+    function ticketIsAuditStage(ticket) {
+      if (state.workflow) {
+        const stage = (state.workflow.stages || []).find((candidate) => candidate.name === ticket.state);
+        return !!stage && stage.kind === 'review' && (stage.gate === 'needs_audit' || stage.signoff === 'audit_signoff');
+      }
+      return ticket.state === 'audit';
+    }
+
+    // Whether the card names its assignee: in Implementation (the workflow's
+    // implementation stage, or 'in_progress' on a legacy board) and in Audit
+    // (the workflow's audit stage, or 'audit' on a legacy board), and nowhere
+    // else (SYRD-1013).
+    function ticketShowsCardAssignee(ticket) {
+      if (state.workflow) {
+        const stage = (state.workflow.stages || []).find((candidate) => candidate.name === ticket.state);
+        if (stage && stage.kind === 'implementation') {
+          return true;
+        }
+        return ticketIsAuditStage(ticket);
+      }
+      return ticket.state === 'in_progress' || ticketIsAuditStage(ticket);
+    }
+
     function formatBlockedByList(blockedBy) {
       return (blockedBy || []).join(', ');
     }
@@ -958,7 +984,7 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
       titleEl.className = 'card-title';
       titleEl.textContent = ticket.title;
       titleWrap.append(idEl, titleEl);
-      if (ticket.state === 'in_progress') {
+      if (ticketShowsCardAssignee(ticket) && roleLabel(ticket.assignee)) {
         const assigneeLine = document.createElement('div');
         assigneeLine.className = 'card-assignee';
         const assigneeValue = document.createElement('span');

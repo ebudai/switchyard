@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression test: only Implementation cards render the assignee line."""
+"""Regression test: Implementation and Audit cards render the assignee line."""
 
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def run_browser_check(playwright: object, server_port: int) -> None:
             "PGU-1": 0,
             "PGU-2": 1,
             "PGU-3": 0,
-            "PGU-4": 0,
+            "PGU-4": 1,
             "PGU-5": 0,
             "PGU-6": 0,
             "PGU-7": 0,

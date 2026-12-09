@@ -85,7 +85,7 @@ const openDetail = () => {};
 def render_cards(tickets: list[dict]) -> list[dict]:
     """The served renderCard's output: the card's hover, and every text inside it."""
     program = FAKE_DOM + "\n".join(
-        function_source(name) for name in ("activeWorkDeliveryHint", "renderCard")
+        function_source(name) for name in ("activeWorkDeliveryHint", "ticketIsAuditStage", "ticketShowsCardAssignee", "renderCard")
     ) + """
 const out = %s.map((ticket) => {
   const card = renderCard(ticket);

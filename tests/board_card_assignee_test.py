@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression test: board cards show assignee only during Implementation."""
+"""Regression test: board cards show assignee during Implementation and Audit."""
 
 from __future__ import annotations
 
@@ -25,7 +25,9 @@ def main() -> int:
     assert "buildOption(assigneeSelect, assignee, roleLabel(assignee))" not in HTML
     assert "assigneeValue.setAttribute('data-detail-assignee', ticket.assignee);" in HTML
     assert "titleWrap.append(idEl, titleEl);" in HTML
-    assert "if (ticket.state === 'in_progress') {" in HTML
+    assert "function ticketIsAuditStage(ticket)" in HTML
+    assert "function ticketShowsCardAssignee(ticket)" in HTML
+    assert "if (ticketShowsCardAssignee(ticket) && roleLabel(ticket.assignee)) {" in HTML
     assert "titleWrap.appendChild(assigneeLine);" in HTML
     assert "titleWrap.append(idEl, titleEl, assigneeLine);" not in HTML
     assert "stateTag.textContent = stateLabel(ticket.state);" not in HTML

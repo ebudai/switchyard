@@ -494,8 +494,22 @@ switchyard-project-vm gpu SLUG release
   forwards.
   - **Set Sunshine's web-UI credentials before it first runs** (`sunshine --creds USER PASSWORD`): the first visitor
     to an unconfigured web UI chooses its password, and every host account reaches it.
-  - **On a headless Xvfb display, Sunshine needs `capture = x11`** in its `sunshine.conf` to encode on NVENC. Its default
-    capture looks for a monitor on the card, finds none, and falls back to Vulkan encoding.
+  - **Add the account running Sunshine to the `input` group** (SYRD-1010): Sunshine injects keyboard and mouse input
+    only through `/dev/uinput` (creating `libvirtualhid` Keyboard, Mouse, Touchscreen and Pen devices, readable by
+    the `input` group). A lingering user service has no seat, so the package's `uaccess` tag on `/dev/uinput` never
+    applies.
+  - **Display server and input path** (SYRD-1010):
+    - **On a headless display with no monitor on the card, Sunshine needs `capture = x11`** in its `sunshine.conf` to
+      encode on NVENC. Its default capture looks for a monitor on the card, finds none, and falls back to Vulkan
+      encoding.
+    - **Prefer headless Xorg over Xvfb** (with the `nvidia` headless driver, or the `dummy` driver): Xorg reads
+      Sunshine's `uinput` devices through `libinput`, so Moonlight's keyboard and mouse work directly. With the
+      `nvidia` driver, Xorg also gives the guest GPU-rendered GL, which Xvfb (`llvmpipe` only) does not.
+    - **Xvfb has no input path on its own.** Xvfb reads no kernel input devices, so Sunshine streams video while
+      Moonlight's keyboard and mouse do nothing. To use Xvfb interactively, run a bridge that reads Sunshine's
+      `libvirtualhid` evdev devices (readable by the `input` group) and replays them into the display through XTEST
+      (`keycode = evdev code + 8` under `xkb` rules `evdev`, plus relative and absolute pointer motion, buttons and
+      wheel -- for example, a small `python-evdev` + `python-xlib` user service, as verified in sapi's VM).
 - **A lease is refused, and nothing recorded,** unless:
   - both functions are on vfio-pci, and the refusal names the bind script if not;
   - `/dev/vfio/13` is this account's to open;

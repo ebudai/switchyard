@@ -10,10 +10,11 @@ SUDO_BIN="${SWITCHYARD_SUDO_BIN:-sudo}"
 RECOVERY_REPO_URL="https://github.com/ebudai/switchyard.git"
 
 mode="print"
+activate_commit=""
 
 usage() {
     cat <<'EOF'
-Usage: scripts/install-switchyard [--print-commands|--apply]
+Usage: scripts/install-switchyard [--print-commands|--apply|--activate-release COMMIT]
 
 Exports a tested source commit into an immutable shared release under
 /opt/switchyard, repoints /opt/switchyard/current, and installs the public
@@ -62,6 +63,12 @@ while (($#)); do
             ;;
         --apply)
             mode="apply"
+            ;;
+        --activate-release)
+            [[ $# -ge 2 ]] || die "--activate-release requires a 40-character commit hash"
+            mode="activate"
+            activate_commit="$2"
+            shift
             ;;
         -h|--help)
             usage
@@ -632,6 +639,31 @@ apply_install() {
     printf 'installed switchyard trampoline: %s -> %s\n' "$INSTALL_PATH" "$current_target"
 }
 
+activate_existing_release() {
+    local commit="$1"
+    local current_target install_dir recovery_command release_dir
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "--activate-release requires a 40-character commit hash: $commit"
+    install_dir="$(dirname "$INSTALL_PATH")"
+    if [[ "$install_dir" == /usr || "$install_dir" == /usr/* || "${SWITCHYARD_FORCE_SECURE_PATH_CHECK:-}" == "1" ]]; then
+        secure_path_contains_install_dir "$install_dir" || die "$install_dir is not in sudo secure_path"
+    fi
+    release_dir="$SHARED_ROOT/releases/$commit"
+    [[ -d "$release_dir" ]] || die "release directory does not exist: $release_dir"
+    release_caches "$SHARED_ROOT" check || exit 1
+    release_markers "$SHARED_ROOT" "$commit" || exit 1
+    release_caches "$SHARED_ROOT" remove || exit 1
+    [[ -x "$release_dir/switchyard" ]] || die "release switchyard is not executable: $release_dir/switchyard"
+    "$release_dir/switchyard" --version >/dev/null
+    run_cmd ln -sfn "$release_dir" "$SHARED_ROOT/current"
+    current_target="$SHARED_ROOT/current/switchyard"
+    run_cmd install -d -m 0755 "$install_dir"
+    recovery_command="tmpdir=\"\$(mktemp -d)\" && git clone $(quote "$RECOVERY_REPO_URL") \"\$tmpdir\" && sudo env SWITCHYARD_SOURCE_REPO=\"\$tmpdir\" SWITCHYARD_SOURCE_REF=$(quote "$commit") SWITCHYARD_SHARED_INSTALL_ROOT=$(quote "$SHARED_ROOT") SWITCHYARD_INSTALL_PATH=$(quote "$INSTALL_PATH") \"\$tmpdir/scripts/install-switchyard\" --apply"
+    write_wrapper "$current_target" "$INSTALL_PATH" "$release_dir/switchyard" "$recovery_command"
+    printf 'installed switchyard release: %s\n' "$release_dir"
+    printf 'activated switchyard current: %s -> %s\n' "$SHARED_ROOT/current" "$release_dir"
+    printf 'installed switchyard trampoline: %s -> %s\n' "$INSTALL_PATH" "$current_target"
+}
+
 print_commands() {
     local script_path
     local source_ref
@@ -655,6 +687,9 @@ EOF
 case "$mode" in
     apply)
         apply_install
+        ;;
+    activate)
+        activate_existing_release "$activate_commit"
         ;;
     print)
         print_commands

@@ -466,7 +466,7 @@ def test_both_are_unprivileged_listed_commands_in_paste_images_block() -> None:
               f"{name}: a command, unprivileged, in the help")
     text = (SCRIPTS / "switchyard_dispatch.py").read_text()
     check(text.count("from scripts import paste_image") == 1
-          and 'in ("paste-image", "vm", "vm-upgrade", "vm-restart"):' in text,
+          and 'in ("paste-image", "vm", "vm-upgrade", "vm-restart", "vm-install-release"):' in text,
           "they share paste-image's block, adding no import to switchyard_main")
 
 

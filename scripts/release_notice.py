@@ -51,6 +51,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -60,6 +61,8 @@ from typing import Any, Callable, Sequence
 sys.dont_write_bytecode = True
 
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
+KNOWN_VM_TELL_OUTCOMES = frozenset({"told", "already", "already_running", "no_anchor"})
+RUNNER_OWNER_UID = 0
 SOCKET_DIR = "/var/run/postgresql"
 SHARED_ROOT = Path("/opt/switchyard")
 MAX_SUBJECTS = 20
@@ -291,7 +294,7 @@ def resolved(project: str, closed: Sequence[tuple[str, str, str, str]], between:
 
 
 def message(project: str, current: str, new: str, subjects: Sequence[str],
-            resolves: dict[str, list[str]] | None = None) -> str:
+            resolves: dict[str, list[str]] | None = None, *, in_vm: bool = False) -> str:
     """The Director's notice: self-contained, so it can be acted on without asking anyone."""
     shown = [f"- {subject[:MAX_SUBJECT_CHARS]}" for subject in subjects[:MAX_SUBJECTS]]
     if len(subjects) > MAX_SUBJECTS:
@@ -300,9 +303,16 @@ def message(project: str, current: str, new: str, subjects: Sequence[str],
             if subjects else "What changed: the commits between them are not in the installing checkout.")
     commands = "\n".join(f"  switchyard privileged-action {project} {action} commit={new}"
                          for action in ("preview-upgrade", "upgrade-tenant-release", "deploy-release"))
-    text = (f"Release {new} is installed on this host and ready for {project}, which runs {current}. Nothing has been "
-            "upgraded: when you choose, preview, upgrade and deploy it:\n"
-            f"{commands}\nthen check with `switchyard release-status {project}`.\n")
+    if in_vm:
+        text = (f"Release {new} is installed on the host and ready for {project}, which runs {current}. Nothing has "
+                "been upgraded. This project runs in a VM, so the User first installs that release into the VM from "
+                f"the host:\n  switchyard vm-install-release {project} {new}\n"
+                "Once it is installed in this VM, preview, upgrade and deploy it here:\n"
+                f"{commands}\nthen check with `switchyard release-status {project}`.\n")
+    else:
+        text = (f"Release {new} is installed on this host and ready for {project}, which runs {current}. Nothing has been "
+                "upgraded: when you choose, preview, upgrade and deploy it:\n"
+                f"{commands}\nthen check with `switchyard release-status {project}`.\n")
     for board, tickets in (resolves or {}).items():  # above the subjects: no cap drops it (SYRD-868)
         shown_reports = ", ".join(tickets[:MAX_REPORTS]) + (f" and {len(tickets) - MAX_REPORTS} more"
                                                             if len(tickets) > MAX_REPORTS else "")
@@ -331,6 +341,104 @@ def tell(database: str, new: str, current: str, text: str, *, runner: Callable[.
     return str(done.stdout).strip()
 
 
+def _printable(value: object) -> str:
+    """Make guest- or runner-derived text safe for a host terminal (SYRD-919/SYRD-1014)."""
+    try:
+        from scripts import project_vm_status as status
+    except ImportError:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.append(here)
+        import project_vm_status as status  # type: ignore[no-redef]
+    return status.printable(value)
+
+
+def _trusted_runner_file(shared_root: Path, release_dir: Path, owner_uid: int) -> Path | None:
+    """`release_dir/scripts/switchyard-project-vm` only when every step from `shared_root` is owned by `owner_uid`
+    and writable by nobody else (no symlinks on any directory or the script)."""
+    releases_dir = shared_root / "releases"
+    scripts_dir = release_dir / "scripts"
+    runner_file = scripts_dir / "switchyard-project-vm"
+    for directory in (shared_root, releases_dir, release_dir, scripts_dir):
+        try:
+            info = os.lstat(directory)
+        except OSError:
+            return None
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner_uid or (info.st_mode & 0o022):
+            return None
+    try:
+        info = os.lstat(runner_file)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid or (info.st_mode & 0o022):
+        return None
+    return runner_file
+
+
+def _vm_runner_path(shared_root: Path = SHARED_ROOT, release: str = "", *, owner_uid: int | None = None) -> Path:
+    """Root-owned `switchyard-project-vm` for `release`, readable by the VM account.
+
+    During `./install`, `release_notice.py` runs from the operator's checkout (whose home directory is typically 0700,
+    unreadable by `switchyard-vm`, and writable by the installing account). Refuses to fall back to the checkout:
+    only a root-owned, non-writable runner installed under `shared_root` may be run as the VM account.
+    """
+    uid = RUNNER_OWNER_UID if owner_uid is None else owner_uid
+    if release and COMMIT.fullmatch(release):
+        found = _trusted_runner_file(shared_root, shared_root / "releases" / release, uid)
+        if found is not None:
+            return found
+    try:
+        cur_link = shared_root / "current"
+        cur_info = os.lstat(cur_link)
+        if stat.S_ISLNK(cur_info.st_mode) and cur_info.st_uid == uid:
+            resolved = cur_link.resolve(strict=True)
+            if resolved.parent == (shared_root / "releases").resolve(strict=True) and COMMIT.fullmatch(resolved.name):
+                found = _trusted_runner_file(shared_root, shared_root / "releases" / resolved.name, uid)
+                if found is not None:
+                    return found
+    except OSError:
+        pass
+    raise RuntimeError(f"no root-owned switchyard-project-vm installed under {shared_root}")
+
+
+def _run_vm_runner(account: str, args: Sequence[str], *, input_text: str = "",
+                   runner_path: Path | None = None, runner: Callable[..., Any] = subprocess.run,
+                   timeout: float = 90.0) -> dict[str, Any]:
+    """Run the project VM runner as `account` (the VM account), returning its JSON answer or raising RuntimeError."""
+    program = str(runner_path or _vm_runner_path())
+    command = ["runuser", "-u", account, "--", "env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
+               program, *args]
+    done = runner(command, input=input_text, capture_output=True, text=True, timeout=timeout, check=False)
+    if done.returncode != 0:
+        err_lines = [line.strip() for line in str(done.stderr or "").splitlines() if line.strip()]
+        detail = _printable(err_lines[-1][:240]) if err_lines else f"switchyard-project-vm exited {done.returncode}"
+        raise RuntimeError(detail)
+    try:
+        parsed = json.loads(str(done.stdout or ""))
+    except ValueError:
+        raise RuntimeError("switchyard-project-vm returned invalid JSON") from None
+    if not isinstance(parsed, dict):
+        raise RuntimeError("switchyard-project-vm returned a non-object answer")
+    return parsed
+
+
+def vm_inspect_via_runner(target: Any, new: str, *, runner_path: Path | None = None,
+                          runner: Callable[..., Any] = subprocess.run) -> dict[str, Any]:
+    return _run_vm_runner(target.account, ["release-notice", target.slug, "inspect", "--commit", new],
+                          runner_path=runner_path, runner=runner)
+
+
+def vm_tell_via_runner(target: Any, new: str, current: str, text: str, *, runner_path: Path | None = None,
+                       runner: Callable[..., Any] = subprocess.run) -> str:
+    payload = json.dumps({"new": new, "current": current, "message": text}, sort_keys=True)
+    answer = _run_vm_runner(target.account, ["release-notice", target.slug, "tell"], input_text=payload,
+                            runner_path=runner_path, runner=runner)
+    outcome = str(answer.get("outcome") or "").strip()
+    if outcome not in KNOWN_VM_TELL_OUTCOMES:
+        raise RuntimeError("the guest answered an unknown outcome")
+    return outcome
+
+
 def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any], list[str]]],
         registered: Callable[[str], bool], current_release: Callable[[str], str],
         tell_board: Callable[[str, str, str, str], str] = tell,
@@ -339,9 +447,14 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
         reports_on: Callable[[str], list[tuple[str, str, str]]] = closed_reports,
         contained_for: Callable[[str, str], bool | None] | None = None,
         upgrade_only: bool = False, told_before: Callable[[str, str], bool] | None = None,
-        announced_on: Callable[[str], list[str]] = announced) -> str:
+        announced_on: Callable[[str], list[str]] = announced,
+        vm_tenants: Callable[[], tuple[list[Any], list[str]]] | None = None,
+        vm_inspect: Callable[[Any, str], dict[str, Any]] | None = None,
+        vm_tell: Callable[[Any, str, str, str], str] | None = None,
+        archived_to_vm: Callable[[str], bool] | None = None) -> str:
     """Tell every registered tenant behind `new`; the one line ./install ends with. `upgrade_only` (the timer's run,
-    SYRD-940): only a tenant `new` is a real upgrade for, its release contained in `new`, and not one already told."""
+    SYRD-940): only a tenant `new` is a real upgrade for, its release contained in `new`, and not one already told.
+    Also tells project VM tenants through the VM runner and the guest's own root release-notice helper (SYRD-1014)."""
     told, skipped, not_told = [], [], []
     found, problems = tenants()
     closed: list[tuple[str, str, str, str]] | None = None  # every board's closed reports, read once when needed
@@ -350,6 +463,8 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
         project, database = tenant.project, tenant.database
         if not registered(project):
             continue
+        if archived_to_vm is not None and archived_to_vm(project):
+            continue  # archived after a move to its VM: handled as a VM tenant below (SYRD-1014)
         try:
             current = current_release(project)
         except Exception as exc:  # each tenant on its own: one unreachable board stops nothing
@@ -404,6 +519,77 @@ def run(*, new: str, repo: Path, user: str, tenants: Callable[[], tuple[list[Any
             skipped.append(f"{project} (already told)")
         else:
             not_told.append(f"{project} ({'no ticket to carry a Director notice' if answer == 'no_anchor' else answer})")
+    if vm_tenants is not None:
+        vms, vm_problems = vm_tenants()
+        not_told += [problem for problem in vm_problems]
+        for target in vms:
+            project = target.slug
+            if registered(project) and not (archived_to_vm is not None and archived_to_vm(project)):
+                continue  # a host tenant of this slug runs here and wins over any VM of the same slug
+            if not target.up:
+                detail = f"its VM is {_printable(target.state)}" + (f" ({_printable(target.why)})" if target.why else "")
+                not_told.append(f"{project} ({detail})")
+                continue
+            try:
+                guest = (vm_inspect or vm_inspect_via_runner)(target, new)
+                current = str(guest.get("current") or "")
+            except Exception as exc:
+                detail = _printable(str(exc).splitlines()[0][:200]) if str(exc) else type(exc).__name__
+                not_told.append(f"{project} ({detail})")
+                continue
+            if current == new:
+                skipped.append(project)
+                continue
+            if not COMMIT.fullmatch(current):
+                not_told.append(f"{project} (its VM board runs no exact release: {_printable(current)!r})")
+                continue
+            if upgrade_only and bool(guest.get("already_told")):
+                skipped.append(f"{project} (already told)")
+                continue
+            contained = contained_for or (lambda running, fresh: contains(repo, running, fresh, user=user))
+            if contained(current, new):
+                skipped.append(f"{project} (runs {current[:12]}, which already contains it)")
+                continue
+            if upgrade_only:
+                upgrade = contained(new, current)
+                if upgrade is not True:
+                    (skipped if upgrade is False else not_told).append(
+                        f"{project} (runs {current[:12]}, which {new[:12]} does not contain)" if upgrade is False
+                        else f"{project} (cannot prove {new[:12]} is newer than its {current[:12]}: no history to say)")
+                    continue
+            prior = [str(c) for c in (guest.get("announced") or []) if COMMIT.fullmatch(str(c))]
+            covering = next((later for later in prior if later != new and contained(later, new) is True), None)
+            if covering:
+                skipped.append(f"{project} (told of {covering[:12]}, which already contains it)")
+                continue
+            subjects = (subjects_for or (lambda old, fresh: changes(repo, old, fresh, user=user)))(current, new)
+            if closed is None:
+                closed = []
+                for board in found:
+                    try:
+                        closed += [(board.project, *row) for row in reports_on(board.database)]
+                    except Exception:  # noqa: BLE001
+                        continue
+            between = (commits_for or (lambda old, fresh: commits(repo, old, fresh, user=user)))(current, new)
+            try:
+                answer = (vm_tell or vm_tell_via_runner)(
+                    target, new, current,
+                    message(project, current, new, subjects, resolved(project, closed, between), in_vm=True),
+                )
+            except Exception as exc:
+                detail = _printable(str(exc).splitlines()[0][:200]) if str(exc) else type(exc).__name__
+                not_told.append(f"{project} ({detail})")
+                continue
+            if answer == "told":
+                told.append(project)
+            elif answer == "already":
+                skipped.append(f"{project} (already told)")
+            elif answer == "already_running":
+                skipped.append(project)
+            elif answer == "no_anchor":
+                not_told.append(f"{project} (no ticket to carry a Director notice)")
+            else:
+                not_told.append(f"{project} (the guest answered an unknown outcome)")
     line = f"switchyard: told {len(told)} Director{'s' if len(told) != 1 else ''} release {new[:12]} is ready"
     line += f": {', '.join(told)}" if told else ""
     line += f"; skipped {', '.join(skipped)} (already on it, past it, or told)" if skipped else ""
@@ -426,6 +612,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("switchyard: no Director told of the new release: only root can tell them (rerun ./install with sudo)")
         return 0
     from scripts import database_auth_transition as transition
+    from scripts import project_vm_release as vm_release
+    from scripts import tenant_placement
     from scripts.privileged_provision_records import switchyard_privileged_provision_root
     from scripts.ticket_board.board_identity import effective_unit
 
@@ -436,11 +624,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"switchyard: no Director told of the new release: {exc}")
         return 0
     registry = transition.REGISTRY
+    prov_root = switchyard_privileged_provision_root()
+    vm_runner: Path | None = None
+    vm_runner_error = ""
+    try:
+        vm_runner = _vm_runner_path(args.shared_root, new)
+    except RuntimeError as exc:
+        vm_runner_error = str(exc)
+
+    def _require_vm_runner() -> Path:
+        if vm_runner is None:
+            raise RuntimeError(vm_runner_error or "no root-owned switchyard-project-vm installed")
+        return vm_runner
+
     line = run(new=new, repo=repo, user=user,
-               tenants=lambda: transition.root_tenants(provision_root=switchyard_privileged_provision_root(),
-                                                       registry=registry),
+               tenants=lambda: (transition.root_tenants(provision_root=prov_root, registry=registry)
+                                if prov_root.exists() else ([], [])),
                registered=lambda project: (registry / f"{project}.json").is_file(),
-               current_release=lambda project: effective_unit(project).release_commit, upgrade_only=args.pending)
+               current_release=lambda project: effective_unit(project).release_commit, upgrade_only=args.pending,
+               vm_tenants=vm_release.discover_vms,
+               vm_inspect=lambda target, commit: vm_inspect_via_runner(target, commit, runner_path=_require_vm_runner()),
+               vm_tell=lambda target, commit, current, text: vm_tell_via_runner(
+                   target, commit, current, text, runner_path=_require_vm_runner()),
+               archived_to_vm=lambda project: tenant_placement.moved_to(project, registry) == "vm")
     if not args.pending:
         print(line)
         why = ensure_timer()  # SYRD-940: boards that start after this install are told by root's timer

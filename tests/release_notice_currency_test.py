@@ -326,7 +326,8 @@ def timer_run(new: str, repo: Path, running: str, psql) -> dict:
         saved = {(rn, "run"): rn.run, (rn, "installed_release"): rn.installed_release,
                  (rn, "manifest_source"): rn.manifest_source, (rn.os, "geteuid"): rn.os.geteuid,
                  (transition, "REGISTRY"): transition.REGISTRY, (transition, "root_tenants"): transition.root_tenants,
-                 (board_identity, "effective_unit"): board_identity.effective_unit}
+                 (board_identity, "effective_unit"): board_identity.effective_unit,
+                 (board_identity, "VM_STATUS_DIR"): board_identity.VM_STATUS_DIR}
         try:
             rn.run = run
             rn.os.geteuid = lambda: 0
@@ -335,6 +336,7 @@ def timer_run(new: str, repo: Path, running: str, psql) -> dict:
             transition.REGISTRY = registry
             transition.root_tenants = lambda **kw: ([SimpleNamespace(project="pgu", database="board")], [])
             board_identity.effective_unit = lambda project: SimpleNamespace(release_commit=running)
+            board_identity.VM_STATUS_DIR = registry / "no-vms"
             out = io.StringIO()
             with redirect_stdout(out):
                 seen["rc"] = rn.main(["--pending"])

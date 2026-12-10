@@ -80,6 +80,7 @@ from pathlib import Path
 from typing import Callable
 
 import project_vm_lanes as lanes
+import project_vm_release as vm_release
 import project_vm_status as vm_status
 import project_vm_supervisor as supervisor
 import vm_placement
@@ -133,8 +134,8 @@ def check_words(words: list[str]) -> tuple[str, str]:
     if len(words) == 1 and words[0] in LIFECYCLE:
         return words[0], ""
     raise PaneRefusal("a pane is `pane SLUG present`, `pane SLUG attach SLOT` (SLOT 0-5 or viewer), `pane SLUG "
-                      "start|stop|restart`, `pane SLUG upgrade|reboot` or `pane SLUG shell [-- COMMAND...]`, nothing "
-                      "else")
+                      "start|stop|restart`, `pane SLUG upgrade|reboot`, `pane SLUG install-release COMMIT` or "
+                      "`pane SLUG shell [-- COMMAND...]`, nothing else")
 
 
 def check_image_words(words: list[str]) -> tuple[str, str]:
@@ -587,6 +588,16 @@ def main(directory: Path, info: dict, words: list[str], environ: dict | None = N
         if words[0] == "upgrade":
             return upgrade(directory, info)
         return reboot(directory, info, restart=restart, status=status)
+    if words[:1] == ["install-release"]:  # SYRD-1014: `switchyard vm-install-release SLUG [COMMIT]`
+        try:
+            check_caller(info, environ, root=True)
+            if len(words) != 2 or not vm_release.COMMIT_RE.fullmatch(words[1]):
+                raise PaneRefusal("install-release takes exactly one 40-character commit hash: "
+                                  "`pane SLUG install-release COMMIT`")
+        except PaneRefusal as refusal:
+            print(f"switchyard-project-vm: {refusal}", file=sys.stderr)
+            return 2
+        return vm_release.install_release_in_guest(directory, info, words[1])
     if words[:1] == ["image"]:
         try:
             ext, role = check_image_words(words)

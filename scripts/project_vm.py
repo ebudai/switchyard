@@ -57,6 +57,7 @@ import project_vm_attach as panes  # noqa: E402
 import project_vm_gpu as gpu  # noqa: E402
 import project_vm_host_ports as host_ports  # noqa: E402
 import project_vm_lanes as lanes  # noqa: E402
+import project_vm_release as vm_release  # noqa: E402
 import project_vm_reports as reports  # noqa: E402
 import project_vm_status as status  # noqa: E402
 import vm_placement  # noqa: E402
@@ -564,6 +565,32 @@ def ssh_vm(root: Path, slug: str, words: list[str]) -> int:
     return subprocess.run(argv).returncode
 
 
+def run_release_notice(root: Path, slug: str, action: str, *, commit: str = "", stdin=None) -> int:
+    """`release-notice SLUG inspect [--commit SHA] | tell`: VM-account-only bridge for host release_notice.py."""
+    refuse_root()
+    directory = vm_dir(root, check_slug(slug))
+    info = read_info(directory)
+    try:
+        if action == "inspect":
+            result = vm_release.inspect_in_guest(directory, info, commit)
+        elif action == "tell":
+            raw = (stdin or sys.stdin).read(65536)
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise vm_release.VmReleaseError("tell payload must be a JSON object")
+            outcome = vm_release.tell_in_guest(directory, info, str(data.get("new") or ""),
+                                               str(data.get("current") or ""),
+                                               data.get("message") if isinstance(data.get("message"), str) else "")
+            result = {"outcome": outcome}
+        else:
+            raise vm_release.VmReleaseError(f"unknown release-notice action {action!r}")
+    except (vm_release.VmReleaseError, ValueError) as exc:
+        print(f"switchyard-project-vm: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
 # --- status ------------------------------------------------------------------------------------------------------
 
 
@@ -635,11 +662,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("slug")
     p.add_argument("--confirm", default="", help="the slug again")
     sub.add_parser("fetch-image", help="download and verify the Arch cloud image once")
+    p = sub.add_parser("release-notice", help="SLUG inspect [--commit SHA] | SLUG tell: host release-notice bridge "
+                                              "(run as the VM account by root's release_notice.py, SYRD-1014)")
+    p.add_argument("slug")
+    p.add_argument("action", choices=("inspect", "tell"))
+    p.add_argument("--commit", default="", help="inspect: check whether the guest board already recorded this commit")
     sub.add_parser("pane", help="SLUG present | SLUG attach SLOT | SLUG image EXT [ROLE] | SLUG start|stop|restart | "
-                                "SLUG upgrade|reboot | SLUG shell [-- COMMAND...]: what the host window's tabs, its "
-                                "Ctrl-V and the host's `switchyard start|stop|restart`, `switchyard vm-upgrade|"
-                                "vm-restart` and `switchyard vm` run, through the sudoers rule the host setup's "
-                                "--desktop-user installs (SYRD-908, SYRD-910, SYRD-999, SYRD-1009, SYRD-1005)")
+                                "SLUG upgrade|reboot | SLUG install-release COMMIT | SLUG shell [-- COMMAND...]: "
+                                "what the host window's tabs, its Ctrl-V and the host's `switchyard start|stop|restart`, "
+                                "`switchyard vm-upgrade|vm-restart|vm-install-release` and `switchyard vm` run, "
+                                "through the sudoers rule the host setup's --desktop-user installs "
+                                "(SYRD-908, SYRD-910, SYRD-999, SYRD-1009, SYRD-1005, SYRD-1014)")
     argv = list(sys.argv[1:] if argv is None else argv)
     words = argv[argv.index("--") + 1:] if "--" in argv else []
     head = argv[:argv.index("--")] if "--" in argv else argv
@@ -654,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
         refuse_root()
         if len(head) < at + 3:
             print("switchyard-project-vm: pane SLUG present | attach SLOT | image EXT [ROLE] | start | stop | restart "
-                  "| upgrade | reboot | shell [-- COMMAND...]", file=sys.stderr)
+                  "| upgrade | reboot | install-release COMMIT | shell [-- COMMAND...]", file=sys.stderr)
             return 2
         directory = vm_dir(state_root(options.state_dir), head[at + 1])
         try:
@@ -708,6 +741,8 @@ def main(argv: list[str] | None = None) -> int:
         return ssh_vm(root, args.slug, words)
     elif args.command == "fetch-image":
         fetch_image(root)
+    elif args.command == "release-notice":
+        return run_release_notice(root, args.slug, args.action, commit=args.commit)
     return 0
 
 

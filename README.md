@@ -135,11 +135,13 @@ Commands:
   vm               a shell, or the command after --, in a project's own VM as its admin (the User)
   vm-upgrade       upgrade a project VM's system, restart it, and start its tenant again (the User)
   vm-restart       restart a project VM, its tenant stopped and started around it (the User)
+  vm-install-release
+                   install a host Switchyard release into a project VM without upgrading its tenant (the User)
   adopt-conversation
                    let the control role resume one legacy conversation of its own
   local-model      preview, install and control the opt-in host-wide local model service
 
-Bare project names start or attach the project. Recognized commands: board-skill, new, register, upgrade, repair-boundary, approve-desktop, adopt-workflow, migrate-workflow, rebind-workflow-panes, rebind-director, break-glass, resume-provision, finish-upgrade, cutover-roles, publication-status, rollout-log, recover-display, privileged-action, install-shared-release, release-status, deploy-release, database-auth, add-role, worker-pool, ephemeral, set-owner-identity, present, attach, replace-window, set-vcs-close-role, set-role-runtime, reconcile-role-models, restart-role, agy-credential, seed-role-credentials, role-prompt, design-stage, router-role, documentation-gate, publisher, research-stage, plan-gate, onboarding-readiness, stop, start, restart, teardown, status, validate-models, paste-image, vm, vm-upgrade, vm-restart, adopt-conversation, local-model.
+Bare project names start or attach the project. Recognized commands: board-skill, new, register, upgrade, repair-boundary, approve-desktop, adopt-workflow, migrate-workflow, rebind-workflow-panes, rebind-director, break-glass, resume-provision, finish-upgrade, cutover-roles, publication-status, rollout-log, recover-display, privileged-action, install-shared-release, release-status, deploy-release, database-auth, add-role, worker-pool, ephemeral, set-owner-identity, present, attach, replace-window, set-vcs-close-role, set-role-runtime, reconcile-role-models, restart-role, agy-credential, seed-role-credentials, role-prompt, design-stage, router-role, documentation-gate, publisher, research-stage, plan-gate, onboarding-readiness, stop, start, restart, teardown, status, validate-models, paste-image, vm, vm-upgrade, vm-restart, vm-install-release, adopt-conversation, local-model.
 ```
 
 <!-- switchyard-help:end -->

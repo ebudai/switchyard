@@ -437,14 +437,17 @@ def pane_image(
 
 
 def vm_shell(argv: Sequence[str]) -> int:
-    """`switchyard vm <slug> [-- COMMAND...]` (SYRD-1005) and `switchyard vm-upgrade|vm-restart <slug>` (SYRD-1009),
-    `argv` from the command's name on, which share this command's dispatch block: the other crossings from the User's
-    desktop into a project's VM, through the same panes rule."""
+    """`switchyard vm <slug> [-- COMMAND...]` (SYRD-1005), `switchyard vm-upgrade|vm-restart <slug>` (SYRD-1009) and
+    `switchyard vm-install-release <slug> [<commit>]` (SYRD-1014), `argv` from the command's name on, which share this
+    command's dispatch block: the other crossings from the User's desktop into a project's VM, through the same panes
+    rule."""
     from scripts import project_vm_panes
 
     name, rest = str(argv[0]).casefold(), list(argv[1:])
     if name == "vm":
         return project_vm_panes.shell_command(rest)
+    if name == "vm-install-release":
+        return project_vm_panes.install_release_command(rest)
     return project_vm_panes.maintenance_command(rest, upgrade=name == "vm-upgrade")
 
 

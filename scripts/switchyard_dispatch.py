@@ -360,9 +360,9 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         from scripts import onboarding_readiness
 
         return onboarding_readiness.main(argv[1:])
-    # `vm`, `vm-upgrade` and `vm-restart` share this block: like paste-image they cross from the User's desktop into a
-    # project's VM (SYRD-1005, SYRD-1009).
-    if argv[0].casefold() in ("paste-image", "vm", "vm-upgrade", "vm-restart"):
+    # `vm`, `vm-upgrade`, `vm-restart` and `vm-install-release` share this block: like paste-image they cross from the
+    # User's desktop into a project's VM (SYRD-1005, SYRD-1009, SYRD-1014).
+    if argv[0].casefold() in ("paste-image", "vm", "vm-upgrade", "vm-restart", "vm-install-release"):
         from scripts import paste_image
 
         return paste_image.main(argv[1:]) if argv[0].casefold() == "paste-image" else paste_image.vm_shell(argv)

@@ -146,6 +146,8 @@ SWITCHYARD_COMMANDS = (
     # A project VM's system upgrade, or its restart, its tenant stopped and started around it (SYRD-1009).
     "vm-upgrade",
     "vm-restart",
+    # Install a host-verified Switchyard release into a project VM without upgrading or restarting its tenant (SYRD-1014).
+    "vm-install-release",
     # Adopts one legacy conversation of the control role's, begun outside its worktree, so its normal start
     # resumes it: a preview, then an apply from the live control role's own pane (SYRD-694).
     "adopt-conversation",
@@ -212,7 +214,7 @@ SWITCHYARD_UNPRIVILEGED_COMMANDS = frozenset(
         "publisher", "research-stage", "plan-gate", "set-role-runtime",
         "reconcile-role-models", "restart-role", "finish-upgrade", "worker-pool", "ephemeral", "privileged-action",
         "status",
-        "paste-image", "adopt-conversation", "local-model", "vm", "vm-upgrade", "vm-restart",
+        "paste-image", "adopt-conversation", "local-model", "vm", "vm-upgrade", "vm-restart", "vm-install-release",
     }
 )
 SWITCHYARD_PRIVILEGED_COMMANDS = frozenset(
@@ -276,6 +278,8 @@ Commands:
   vm               a shell, or the command after --, in a project's own VM as its admin (the User)
   vm-upgrade       upgrade a project VM's system, restart it, and start its tenant again (the User)
   vm-restart       restart a project VM, its tenant stopped and started around it (the User)
+  vm-install-release
+                   install a host Switchyard release into a project VM without upgrading its tenant (the User)
   adopt-conversation
                    let the control role resume one legacy conversation of its own
   local-model      preview, install and control the opt-in host-wide local model service

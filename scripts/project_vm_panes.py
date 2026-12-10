@@ -314,6 +314,59 @@ def maintenance_command(argv: list[str], *, upgrade: bool, run: Callable = subpr
     return started
 
 
+def install_release_command(
+    argv: list[str],
+    *,
+    shared_root: Path | None = None,
+    owner_uid: int = 0,
+    run: Callable = subprocess.run,
+    print_func: Callable[[str], None] = print,
+) -> int:
+    """`switchyard vm-install-release <slug> [<commit>]` (SYRD-1014): install a host-verified Switchyard release into
+    the slug's project VM through root's panes rule (or as root), without upgrading or restarting the tenant."""
+    from scripts import project_vm_release as vm_release
+    from scripts import release_notice
+
+    if len(argv) not in (1, 2) or any(arg.startswith("-") for arg in argv):
+        print_func("switchyard: usage: switchyard vm-install-release <slug> [<commit>]: install a host-installed "
+                   "Switchyard release into a project VM (default: the host's current release)")
+        return 2
+    slug = argv[0]
+    root_dir = shared_root if shared_root is not None else vm_release.SHARED_ROOT
+    if len(argv) == 2:
+        commit = argv[1]
+        if not vm_release.COMMIT_RE.fullmatch(commit):
+            print_func(f"switchyard: commit must be a 40-character commit hash, not {commit!r}; nothing was run")
+            return 2
+    else:
+        try:
+            commit = release_notice.installed_release(root_dir, owner_uid=owner_uid)
+        except (OSError, ValueError) as exc:
+            print_func(f"switchyard: cannot read this host's installed release ({exc}); nothing was run")
+            return 1
+    try:
+        vm_release.verified_host_release(commit, shared_root=root_dir, owner_uid=owner_uid)
+    except vm_release.VmReleaseError as exc:
+        print_func(f"switchyard: release {commit} is not installed as a trusted release on this host ({exc}); "
+                   "nothing was run")
+        return 1
+    account = vm_project(slug)
+    if not account:
+        print_func(f"switchyard: {slug!r} has no project VM on this host (no record of one it believes in "
+                   f"{board_identity.VM_STATUS_DIR}); `switchyard status` lists this host's projects. Nothing was run")
+        return 1
+    sudo = os.environ.get("SWITCHYARD_SUDO_BIN", "sudo")
+    tail = [account, str(RUNNER), "pane", slug, "install-release", commit]
+    if os.geteuid() != 0 and run([sudo, "-n", "-l", "-u", *tail], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, cwd="/").returncode != 0:
+        print_func(f"switchyard: sudo would ask for a password to reach {slug}'s VM; nothing was run. "
+                   f"{_no_rule(slug, account)}")
+        return 1
+    os.chdir("/")  # the VM account may not enter the User's directory
+    done = run([sudo, "-n", "-u", *tail], stdin=subprocess.DEVNULL)
+    return done.returncode
+
+
 def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher: Callable | None = None,
                  print_func: Callable[[str], None] = print) -> int:
     from scripts import team_launcher as launcher

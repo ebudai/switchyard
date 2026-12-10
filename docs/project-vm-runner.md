@@ -375,6 +375,60 @@ anything more: the guest scripts are fixed, and nothing the caller types reaches
 with `sudo -n -l` first, so nothing is stopped when sudo would ask for a password. Do not interrupt `vm-upgrade`
 while pacman runs: Ctrl-C ends the connection to the guest mid-upgrade.
 
+## Switchyard releases in the VM
+
+A VM tenant's Director hears of a new Switchyard release installed on the host the same way a host tenant's does, and
+the User installs that release into the VM in one command before the Director upgrades its tenant (SYRD-1014).
+
+### How a VM tenant hears of a new host release
+
+At the end of `sudo ./install` on the host, and on root's `switchyard-release-notice.timer` (two minutes after boot
+and every five minutes, `scripts/release_notice.py --pending`), host root checks both host tenants and project VMs:
+
+- **Discovery:** root reads the trusted VM status records under `/var/lib/switchyard-vm-status` (the same trust check
+  as syrd's board reads, `board_identity._read_vm_record`). A host tenant of the same slug still running on the host
+  wins; an archived host copy marked `moved_to: "vm"` is handled as the VM tenant it is.
+- **No direct host write to the guest database, and no relay widening:** host root invokes the VM runner as the VM
+  account (`switchyard-project-vm release-notice <slug> inspect|tell`, not under `pane`). Over the VM's pinned ssh,
+  `scripts/vm_release_notice.py` runs as root inside the guest, verifies `vm_placement.vm_placed(<slug>)`, finds the
+  tenant's database strictly from guest root's own provision and registry records, proves the guest board's running
+  release via `effective_unit(<slug>)`, and records the notice through the guest's own `ticket_board.note_release_available`
+  (superuser-only). The reports relay and guest network isolation are untouched, and notices work whether or not the
+  VM has a `report-parent`. On a guest running an older release that predates `vm_release_notice.py`, the runner runs
+  the same logic against the guest's existing `/opt/switchyard/current` modules.
+- **Once per release, real upgrades only:** the host applies the same ancestry rules as for host tenants (SYRD-918,
+  SYRD-940, SYRD-943). An equal release, an older release, a release already contained in one the guest board was told
+  of, a timer rerun, or a VM restart adds nothing. A stopped VM is listed under `not told` and picked up once it
+  starts and the timer runs.
+
+### How a VM tenant takes a new release
+
+Nothing upgrades or restarts the VM or its tenant automatically. The notice names the commits between the guest's
+running release and the host's new release, any of the tenant's upstream reports closed on host boards that the
+release resolves, and the exact steps:
+
+1. **The User installs the host's release into the VM** (from the host, with no password):
+
+   ```
+   switchyard vm-install-release sapi [<commit>]
+   ```
+
+   Without `<commit>`, it uses the host's root-verified `/opt/switchyard/current`. It goes through the existing panes
+   rule (`pane sapi install-release <commit>`), admitting only a caller the VM records as its User (`board-ui-user`)
+   or root. On the host it verifies `/opt/switchyard/releases/<commit>` is root-owned and matches its manifest, then
+   streams that release into the guest. Inside the guest, as root, it verifies `vm_placement` before writing anything,
+   unpacks into `/opt/switchyard/releases/<commit>` atomically with root ownership and exact modes (leaving an existing
+   release directory untouched), and activates `/opt/switchyard/current` and `/usr/local/bin/switchyard` via
+   `scripts/install-switchyard --activate-release <commit>`. Nothing of the tenant is upgraded or restarted.
+2. **The tenant's Director upgrades and deploys its tenant in the VM**, as for any tenant:
+
+   ```
+   switchyard privileged-action sapi preview-upgrade commit=<commit>
+   switchyard privileged-action sapi upgrade-tenant-release commit=<commit>
+   switchyard privileged-action sapi deploy-release commit=<commit>
+   switchyard release-status sapi
+   ```
+
 ## Reports to a board on the host
 
 A tenant in a VM files reports to its report parent on the host, follows them up, and hears when they close, as a

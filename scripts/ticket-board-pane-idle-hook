@@ -55,12 +55,11 @@ SESSION_START_HOOK_SOURCES = {"hermes.on_session_start", "copilot.sessionStart"}
 PANE_SWITCH_TURN_SOURCE_PREFIXES = ("gemini.",)
 #: Must match notify_listener.TURN_START_EVENTS (SYRD-268).
 TURN_START_EVENTS = frozenset({"UserPromptSubmit", "PreInvocation", "pre_llm_call", "userPromptSubmitted"})
-#: Turn ends whose runtime says what is still running when the turn ends.
-#: Claude Code's Stop input carries `background_tasks`: "In-flight background
-#: work (running/pending + backgrounded) registered in this session ... Empty
-#: array when nothing is in flight" (read in the installed 2.1.284 bundle).
-#: No other runtime's turn end is known to say this, and none is assumed to.
-BACKGROUND_WORK_SOURCES = frozenset({"claude.Stop"})
+#: Turn ends whose runtime says what is still running when the turn ends:
+#: Claude Code's Stop carries `background_tasks` (2.1.284), and agy's Stop
+#: carries `fullyIdle: false` while a background command, subagent or timer is
+#: in flight for reactive wakeup (1.5.27, SYRD-1016). No other runtime is assumed to.
+BACKGROUND_WORK_SOURCES = frozenset({"claude.Stop", "gemini.Stop"})
 #: Hermes runs a background memory/skill review after a turn, in the same session
 #: (SYRD-556): a forked agent with the parent's session id whose own
 #: pre_llm_call, post_llm_call and on_session_end reach these hooks exactly as the
@@ -284,33 +283,32 @@ def _append_resume_history(session_dir: Path, target: str, entry: dict) -> None:
 
 def _background_work(payload: object, source: str, *, pid: int | None = None,
                      proc_root: Path = PROC_ROOT) -> dict | None:
-    """What the runtime says is still running as its turn ends, or None (SYRD-538).
-
-    Only the runtime's own in-flight list counts -- not any live descendant --
-    and only bound to the pane root that wrote it, so the listener can tell it
-    apart from a dead or replaced provider.
-    """
+    """What the runtime says is still running as its turn ends, or None (SYRD-538, SYRD-1016)."""
     if source not in BACKGROUND_WORK_SOURCES or not isinstance(payload, dict):
         return None
-    raw_tasks = payload.get("background_tasks")
-    if not isinstance(raw_tasks, list):
-        return None
-    tasks = [
-        {key: str(task.get(key) or "")[:200] for key in ("id", "type", "status")}
-        for task in raw_tasks
-        if isinstance(task, dict) and str(task.get("id") or "").strip()
-    ]
-    if not tasks:
-        return None
+    if source == "gemini.Stop":
+        # Strict False only: true, absent, or non-bool means fully idle / unknown (fail safe).
+        if payload.get("fullyIdle") is not False and payload.get("fully_idle") is not False:
+            return None
+        exec_num = payload.get("executionNum", payload.get("execution_num", 0))
+        tasks = [{"id": f"execution-{exec_num}", "type": "agy_not_fully_idle", "status": "running"}]
+        session_id = _extract_payload_session_id(payload)
+    else:
+        raw_tasks = payload.get("background_tasks")
+        if not isinstance(raw_tasks, list):
+            return None
+        tasks = [
+            {key: str(task.get(key) or "")[:200] for key in ("id", "type", "status")}
+            for task in raw_tasks
+            if isinstance(task, dict) and str(task.get("id") or "").strip()
+        ]
+        if not tasks:
+            return None
+        session_id = str(payload.get("session_id") or "")
     identity = _pane_root_identity(os.getpid() if pid is None else pid, proc_root)
     if identity is None:
         return None
-    return {
-        "pane_pid": identity[0],
-        "pane_start_time": identity[1],
-        "session_id": str(payload.get("session_id") or ""),
-        "tasks": tasks[:50],
-    }
+    return {"pane_pid": identity[0], "pane_start_time": identity[1], "session_id": session_id, "tasks": tasks[:50]}
 
 
 def _checkout(payload: object) -> dict:
@@ -1221,15 +1219,17 @@ def main(argv: list[str] | None = None) -> int:
         payload = _read_stdin_json(timeout=max(args.stdin_timeout, 1.0))
         _record_provider_failure(state_dir, target, args.source, payload)
     elif args.source in BACKGROUND_WORK_SOURCES:
-        # Read first: this turn end's input says whether the session is done or paused on
-        # background work, and the state written must say which; and its account (SYRD-735).
+        # Read first: this turn end's input says whether the session is done or paused on background work (SYRD-538, SYRD-1016).
         payload = _read_stdin_json(timeout=args.stdin_timeout)
-        refusal = _last_refusal(payload.get("transcript_path")) if isinstance(payload, dict) else {}
-        _write_state(state_dir, target, args.state, source=args.source,
-                     background_work=_background_work(payload, args.source),
-                     checkout={**_checkout(payload), "at": time.time(),
-                               "account": _transcript_facts(payload if isinstance(payload, dict) else {}, None)[1]},
-                     refusal=_refusal_record(args.source, payload, refusal) if refusal.get("evidence") else None)
+        bg = _background_work(payload, args.source)
+        if args.source == "claude.Stop":
+            refusal = _last_refusal(payload.get("transcript_path")) if isinstance(payload, dict) else {}
+            _write_state(state_dir, target, args.state, source=args.source, background_work=bg,
+                         checkout={**_checkout(payload), "at": time.time(),
+                                   "account": _transcript_facts(payload if isinstance(payload, dict) else {}, None)[1]},
+                         refusal=_refusal_record(args.source, payload, refusal) if refusal.get("evidence") else None)
+        else:
+            _write_state(state_dir, target, args.state, source=args.source, background_work=bg)
     elif _is_session_start_hook_source(args.source):
         # Read first: the conversation this SessionStart opened is recorded
         # with the state it writes (SYRD-540).

@@ -1,14 +1,15 @@
-"""Whether a role that ended its turn is still working in the background (SYRD-538).
+"""Whether a role that ended its turn is still working in the background (SYRD-538, SYRD-1016).
 
-A Claude Code turn can end while a background subagent or a backgrounded
-command keeps working, and the session is woken again when it finishes. The
-pane's Stop hook then reads idle, and the unresolved-turn prompt fired at every
-wake: five prompts in four minutes during one Explore job on SYRD-537, each one
-costing the session a turn.
+A Claude Code or agy turn can end while a background subagent, backgrounded
+command or reactive-wakeup task keeps working, and the session is woken again
+when it finishes. The pane's Stop hook then reads idle, and the unresolved-turn
+prompt fired at every wake: five prompts in four minutes during one Explore job
+on SYRD-537, and an unresolved-turn prompt during background `run_command` tasks
+on SYRD-1015 / SYRD-1016.
 
-Claude's own Stop input says which it is: `background_tasks`, the in-flight
-work registered in the session. The pane hook records that list with the pane
-root that wrote it. It counts here only while it can still be true:
+Each runtime's own Stop input says which it is: Claude's `background_tasks` list
+(2.1.284) and agy's `fullyIdle: false` flag (1.5.27). The pane hook records it
+with the pane root that wrote it. It counts here only while it can still be true:
 
 * the recorded pane root is the role's registered provider process, by pid
   AND start time, and that process is still running -- so a provider that died

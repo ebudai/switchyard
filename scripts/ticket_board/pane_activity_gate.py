@@ -530,7 +530,7 @@ class PaneActivityGate:
                 self._forget_confirmed_idle(target)
                 continue
             state = self.state_store.read(target)
-            if state is None or state.state != "idle":
+            if state is None or state.state != "idle" or role in self.background_work_roles([role]):
                 self._forget_confirmed_idle(target)
                 continue
             idle_since[role] = datetime.fromtimestamp(
@@ -543,25 +543,25 @@ class PaneActivityGate:
 
         turn_end_idle_since: dict[str, str] = {}
         idle_states = self._idle_hook_states_by_role(roles)
-        # A turn that ended on live background work did not end the work: it
-        # is no unresolved turn, and a later turn end will be (SYRD-538).
+        # A turn that ended on live background work did not end the work: it is no unresolved turn (SYRD-538, SYRD-1016).
         working = self.background_work_roles(sorted(idle_states))
+        sources = listener.IDLE_TURN_END_SOURCES
         for role, state in idle_states.items():
-            if state.source not in listener.IDLE_TURN_END_SOURCES or role in working:
+            if state.source not in sources or role in working:
                 continue
             target = self.role_targets.get(role)
-            # A turn-end hook only reports that the previous turn finished, and
-            # agy raises PostInvocation between the turns of one review. Consult
-            # the live gate before minting a reminder, exactly as
-            # idle_since_by_role already does for the stall generator, so
-            # generation and delivery agree about who is working (SYRD-32).
-            if target is not None and self.eligibility_busy(target):
+            # Consult the live gate before minting a reminder (SYRD-32), then re-read so a Stop with background_work
+            # landing right after agy's PostInvocation during the probe cannot mint a stale reminder (SYRD-1016).
+            if target is None or self.eligibility_busy(target):
+                if target is not None:
+                    self._forget_confirmed_idle(target)
+                continue
+            latest = self.state_store.read(target)
+            if latest is None or latest.state != "idle" or latest.source not in sources or role in self.background_work_roles([role]):
                 self._forget_confirmed_idle(target)
                 continue
-            if target is None:
-                continue
             turn_end_idle_since[role] = datetime.fromtimestamp(
-                self._confirmed_idle_since(target, state), timezone.utc
+                self._confirmed_idle_since(target, latest), timezone.utc
             ).isoformat()
         return turn_end_idle_since
 

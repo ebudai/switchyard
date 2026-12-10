@@ -66,6 +66,11 @@ STOP_WITH_SUBAGENT = {
                           "description": "Survey the notification system", "agent_type": "Explore"}],
     "session_crons": [],
 }
+#: The shape of agy 1.5.27's Stop input while a background run_command task is still running (SYRD-1016).
+AGY_STOP_NOT_IDLE = {
+    "conversationId": "conv-1016", "hookEventName": "Stop", "executionNum": 0,
+    "terminationReason": "NO_TOOL_CALL", "fullyIdle": False, "continuationActive": False,
+}
 
 
 def check(condition: object, detail: object) -> None:
@@ -156,12 +161,18 @@ def test_the_real_hook_in_a_real_pane_records_the_work_and_its_provider() -> Non
     env = {key: value for key, value in os.environ.items() if not key.startswith("TMUX")}
     env.update({"TMUX_TMPDIR": str(tmp), "HOME": str(tmp)})
     state_dir, session_dir = tmp / "state", tmp / "sessions"
-    payloads = {name: tmp / f"{name}.json" for name in ("subagent", "nothing", "crons")}
+    payloads = {name: tmp / f"{name}.json" for name in (
+        "subagent", "nothing", "crons", "agy_busy", "agy_idle", "agy_missing", "agy_str", "agy_zero")}
     payloads["subagent"].write_text(json.dumps(STOP_WITH_SUBAGENT))
     payloads["nothing"].write_text(json.dumps({**STOP_WITH_SUBAGENT, "background_tasks": []}))
     payloads["crons"].write_text(json.dumps({**STOP_WITH_SUBAGENT, "background_tasks": [],
                                              "session_crons": [{"id": "c1", "schedule": "*/5 * * * *",
                                                                 "recurring": True, "prompt": "check"}]}))
+    payloads["agy_busy"].write_text(json.dumps(AGY_STOP_NOT_IDLE))
+    payloads["agy_idle"].write_text(json.dumps({**AGY_STOP_NOT_IDLE, "fullyIdle": True}))
+    payloads["agy_missing"].write_text(json.dumps({k: v for k, v in AGY_STOP_NOT_IDLE.items() if k != "fullyIdle"}))
+    payloads["agy_str"].write_text(json.dumps({**AGY_STOP_NOT_IDLE, "fullyIdle": "false"}))
+    payloads["agy_zero"].write_text(json.dumps({**AGY_STOP_NOT_IDLE, "fullyIdle": 0}))
 
     def tmux(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["tmux", "-S", str(socket), "-f", "/dev/null", *args],
@@ -222,6 +233,30 @@ def test_the_real_hook_in_a_real_pane_records_the_work_and_its_provider() -> Non
               f"the next turn's start replaces the record: {written}")
         written = run_in_pane(hook("claude.Notification.idle_prompt", ""))
         check("background_work" not in written, f"and a prompt after it has nothing to carry: {written}")
+
+        # SYRD-1016: agy's Stop reports fullyIdle: false while a background command/subagent/timer is in flight.
+        written = run_in_pane(hook("gemini.Stop", "agy_busy"))
+        work = written.get("background_work") or {}
+        check(written["state"] == "idle" and written["source"] == "gemini.Stop", written)
+        check((work.get("pane_pid"), work.get("pane_start_time")) == (identity.pid, identity.start_time)
+              and work.get("session_id") == "conv-1016"
+              and work.get("tasks") == [{"id": "execution-0", "type": "agy_not_fully_idle", "status": "running"}],
+              f"agy Stop fullyIdle=false records background work bound to the pane root: {work}")
+        for source, payload, why in (
+            ("gemini.Stop", "agy_idle", "agy Stop fullyIdle=true clears background work"),
+            ("gemini.Stop", "agy_missing", "agy Stop without fullyIdle fails safe and records nothing"),
+            ("gemini.Stop", "agy_str", "non-bool string fullyIdle fails safe and records nothing"),
+            ("gemini.Stop", "agy_zero", "non-bool int 0 fullyIdle fails safe and records nothing"),
+            ("gemini.PostInvocation", "agy_busy", "PostInvocation is not a Stop background-work source"),
+            ("codex.Stop", "agy_busy", "other runtimes do not interpret fullyIdle"),
+        ):
+            run_in_pane(hook("gemini.Stop", "agy_busy"))
+            written = run_in_pane(hook(source, payload))
+            check("background_work" not in written and written["state"] == "idle", f"{why}: {written}")
+        run_in_pane(hook("gemini.Stop", "agy_busy"))
+        written = run_in_pane(hook("gemini.PreInvocation", "", state="busy"))
+        check("background_work" not in written and written["state"] == "busy",
+              f"agy's reactive wakeup PreInvocation clears background_work: {written}")
     finally:
         tmux("kill-server")
         shutil.rmtree(tmp, ignore_errors=True)
@@ -672,6 +707,100 @@ def test_one_prompt_per_unresolved_episode_on_every_board_shape() -> None:
           f"schema.sql, every migration, and an upgrade end with the same function and the same grants: {definitions}")
     check("ticket_board_listener:EXECUTE" in definitions["fresh"][1] and "-:EXECUTE" not in definitions["fresh"][1],
           f"the listener may run it, PUBLIC may not: {definitions['fresh'][1]}")
+
+
+def test_agy_background_task_suppresses_nudges_and_closes_post_invocation_race() -> None:
+    """SYRD-1016: agy's Stop (fullyIdle=false) suppresses idle/unresolved-turn nudges and closes the PostInvocation->Stop race."""
+    tmp = Path(tempfile.mkdtemp(prefix="syrd1016-agy."))
+    try:
+        proc = FakeProc(tmp)
+        proc.add(900, 1, 10, "tmux: server")
+        proc.add(4100, 900, 5000, "agy")
+        proc.add(4200, 4100, 5100, "python3")
+        registered = SessionIdentity(4100, 5000)
+        state_dir = tmp / "state"
+
+        # 1. agy Stop with fullyIdle=false suppresses turn-end and stall nudges, and defers queued reminders.
+        _stop(state_dir, pid=4200, proc=proc, payload=AGY_STOP_NOT_IDLE, source="gemini.Stop")
+        gate = _gate(state_dir, proc, registered=registered)
+        check(gate.background_work_roles([ROLE]) == {ROLE}
+              and gate.turn_end_idle_since_by_role([ROLE]) == {}
+              and gate.idle_since_by_role([ROLE]) == {},
+              "agy Stop fullyIdle=false suppresses unresolved-turn and idle-stall reminders")
+
+        # 2. Ceiling expiry, provider death, and fullyIdle=true end suppression.
+        _stop(state_dir, pid=4200, proc=proc, payload=AGY_STOP_NOT_IDLE, source="gemini.Stop",
+              at=time.time() - background_work.DEFAULT_LIMIT_SECONDS - 5)
+        check(_gate(state_dir, proc, registered=registered).background_work_roles([ROLE]) == set(),
+              "agy background work older than the ceiling falls back to ordinary nudging")
+        _stop(state_dir, pid=4200, proc=proc, payload=AGY_STOP_NOT_IDLE, source="gemini.Stop")
+        proc.remove(4100)
+        check(_gate(state_dir, proc, registered=registered).background_work_roles([ROLE]) == set(),
+              "if agy dies, its background_work record counts for nothing")
+        proc.add(4100, 900, 5000, "agy")
+        _stop(state_dir, pid=4200, proc=proc, payload={**AGY_STOP_NOT_IDLE, "fullyIdle": True}, source="gemini.Stop")
+        gate = _gate(state_dir, proc, registered=registered)
+        check(gate.background_work_roles([ROLE]) == set() and ROLE in gate.turn_end_idle_since_by_role([ROLE]),
+              "after reactive wakeup completes (fullyIdle=true), unresolved turns are reported normally")
+
+        # 3. Race: listener reads gemini.PostInvocation (~13ms before Stop), and gemini.Stop (fullyIdle=false)
+        #    arrives during eligibility_busy's probe window. Neither turn_end nor idle_since may mint a reminder.
+        HOOK_MODULE._write_state(state_dir, TARGET, "idle", source="gemini.PostInvocation")
+        wrote = [False]
+
+        def write_stop_during_probe(_target: str) -> bool:
+            if not wrote[0]:
+                wrote[0] = True
+                _stop(state_dir, pid=4200, proc=proc, payload=AGY_STOP_NOT_IDLE, source="gemini.Stop")
+            return False
+
+        race_gate = _gate(state_dir, proc, registered=registered)
+        race_gate.eligibility_busy = write_stop_during_probe  # type: ignore[method-assign]
+        check(race_gate.turn_end_idle_since_by_role([ROLE]) == {},
+              "PostInvocation followed by Stop(fullyIdle=false) during probe mints no turn-end nudge")
+
+        HOOK_MODULE._write_state(state_dir, TARGET, "idle", source="gemini.PostInvocation")
+        wrote[0] = False
+        check(race_gate.idle_since_by_role([ROLE]) == {},
+              "PostInvocation followed by Stop(fullyIdle=false) during probe mints no idle-stall nudge")
+
+        # Race 2: PostInvocation followed by PreInvocation (busy) during probe also mints no turn-end nudge.
+        HOOK_MODULE._write_state(state_dir, TARGET, "idle", source="gemini.PostInvocation")
+
+        def write_busy_during_probe(_target: str) -> bool:
+            HOOK_MODULE._write_state(state_dir, TARGET, "busy", source="gemini.PreInvocation")
+            return False
+
+        race_gate.eligibility_busy = write_busy_during_probe  # type: ignore[method-assign]
+        check(race_gate.turn_end_idle_since_by_role([ROLE]) == {},
+              "PostInvocation followed by PreInvocation(busy) during probe mints no turn-end nudge")
+
+        HOOK_MODULE._write_state(state_dir, TARGET, "idle", source="gemini.PostInvocation")
+
+        def write_busy_stop_during_probe(_target: str) -> bool:
+            HOOK_MODULE._write_state(state_dir, TARGET, "busy", source="gemini.Stop")
+            return False
+
+        race_gate.eligibility_busy = write_busy_stop_during_probe  # type: ignore[method-assign]
+        check(race_gate.turn_end_idle_since_by_role([ROLE]) == {},
+              "a busy state written with a turn-end source during probe still mints no turn-end nudge")
+
+        # Control: PostInvocation followed by Stop(fullyIdle=true) during probe still reports the idle turn end.
+        HOOK_MODULE._write_state(state_dir, TARGET, "idle", source="gemini.PostInvocation")
+        wrote[0] = False
+
+        def write_idle_stop_during_probe(_target: str) -> bool:
+            if not wrote[0]:
+                wrote[0] = True
+                _stop(state_dir, pid=4200, proc=proc, payload={**AGY_STOP_NOT_IDLE, "fullyIdle": True},
+                      source="gemini.Stop")
+            return False
+
+        race_gate.eligibility_busy = write_idle_stop_during_probe  # type: ignore[method-assign]
+        check(ROLE in race_gate.turn_end_idle_since_by_role([ROLE]),
+              "control: PostInvocation followed by Stop(fullyIdle=true) still reports the turn end")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main() -> int:

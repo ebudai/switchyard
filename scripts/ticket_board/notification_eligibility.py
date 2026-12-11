@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 from typing import Any, Callable
 
-from . import background_episode, board_stall, project_completion, release_notice_currency, reminder_snooze, stall_episode, work_pause
+from . import background_episode, board_stall, held_notice_currency, project_completion, release_notice_currency, reminder_snooze, stall_episode, work_pause
 
 TERMINAL_STATES = {"done", "cancelled"}
 NUDGE_ELIGIBLE_STATES = {"in_progress", "inspection", "audit", "dat", "director_review", "analysis", "backlog"}
@@ -265,7 +265,11 @@ WHERE q.id = %s AND q.ticket_id = %s
                               detail={"payload": self.ledger.safe_json_payload(payload), "phase": phase})
             self.ledger.forget(notification_id)
             return True
-        if self._notification_is_current(conn, ticket_id, target_role, payload):
+        transition_premise = held_notice_currency.overtaken_transition_reason(
+            conn, notification_id=notification_id, ticket_id=ticket_id,
+            target_role=target_role, kind=kind, payload=payload,
+        )
+        if transition_premise is None and self._notification_is_current(conn, ticket_id, target_role, payload):
             return False
         self.logger.info("Dropping stale notification %s for %s%s: %s", notification_id, ticket_id,
                          f" at {phase}" if phase else "", payload)
@@ -279,7 +283,8 @@ WHERE q.id = %s AND q.ticket_id = %s
                           detail={"payload": safe, **({"phase": phase} if phase else {}),
                                   **({"stall_premise": premise} if premise else {}),
                                   **({"snooze_premise": snooze} if snooze else {}),
-                                  **({"release_premise": release} if release else {})})
+                                  **({"release_premise": release} if release else {}),
+                                  **({"transition_premise": transition_premise} if transition_premise else {})})
         self.ledger.trace(conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role,
                           kind=kind, event="listener_ack",
                           detail={"reason": "stale_notification", **({"phase": phase} if phase else {})})
@@ -288,9 +293,14 @@ WHERE q.id = %s AND q.ticket_id = %s
         return True
 
     @staticmethod
-    def delivered_text(kind: str, payload: str, message: str) -> str:
-        """The text a notice is typed with: a release notice names the release that runs now (SYRD-918)."""
-        return release_notice_currency.delivered_text(kind, payload, message)
+    def delivered_text(kind: str, payload: str, message: str, *, conn: Any = None,
+                       notification_id: int | None = None, attempts: int = 1) -> str:
+        """The text a notice is typed with: a release notice names the release that runs now (SYRD-918),
+        and a requeued notice delayed behind a hold carries its queue age (SYRD-1017)."""
+        text = release_notice_currency.delivered_text(kind, payload, message)
+        return held_notice_currency.annotate_held_text(
+            conn, notification_id=notification_id, attempts=attempts, message=text,
+        )
 
     def _drop_superseded_notification(
         self,

@@ -20,7 +20,7 @@ readonly DRAW_POLL_MS=150
 readonly SUBMIT_VERIFY_BACKOFF_MS=250
 # SYRD-957: the file a staged notice points at, while this send holds it; a held send (75) removes it.
 STAGED_PAYLOAD_PATH=""
-readonly STAGED_PAYLOAD_RETENTION_MINUTES=60
+readonly STAGED_PAYLOAD_RETENTION_MINUTES="${DIRECTORCTL_PAYLOAD_RETENTION_MINUTES:-1440}"
 readonly DEFAULT_TICKET_NOTIFICATION_JOURNAL="/tmp/pgu-ticket-notification-journal.jsonl"
 readonly DEFAULT_TICKET_BOARD_URL="http://127.0.0.1:8770"
 readonly DIRECTOR_TYPING_RETRY_SECONDS=5
@@ -353,10 +353,12 @@ reap_stale_payload_files() {
         return 0
     fi
 
+    local retention="$STAGED_PAYLOAD_RETENTION_MINUTES"
+    [[ "$retention" =~ ^[0-9]+$ ]] || retention=1440
     # Pointer messages tell the recipient to read the staged file later, so
     # keep fresh files and only reap stale ones before creating a new payload.
     find "$tmpdir" -maxdepth 1 -type f -name 'directorctl_payload.*.txt' \
-        -mmin +"$STAGED_PAYLOAD_RETENTION_MINUTES" -delete 2>/dev/null || true
+        -mmin +"$retention" -delete 2>/dev/null || true
 }
 
 stage_payload_file() {

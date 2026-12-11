@@ -67,6 +67,8 @@ class Paths:
     registry_dir: Path = Path("/etc/switchyard/projects")
     unit_dir: Path = Path("/etc/systemd/system")
     owner_uid: int = 0
+    vm_status_dir: Path | None = None
+    anchor: Path = Path("/")
 
     @property
     def config(self) -> Path:
@@ -79,6 +81,14 @@ class Paths:
     @property
     def outbox(self) -> Path:
         return self.state_dir / "outbox.sqlite3"
+
+    def effective_vm_status_dir(self) -> Path | None:
+        """`/var/lib/switchyard-vm-status` on the real host, or an explicit path in tests; None for isolated test dirs."""
+        if self.vm_status_dir is not None:
+            return self.vm_status_dir
+        if self.registry_dir == Path("/etc/switchyard/projects"):
+            return Path("/var/lib/switchyard-vm-status")
+        return None
 
 
 @dataclass
@@ -258,13 +268,23 @@ def save_credential(paths: Paths, lines: list[str]) -> None:
 
 
 def registered(paths: Paths) -> list[str]:
-    """Every project root registered on this host, by its record's name."""
-    try:
-        names = sorted(entry.name[:-len(".json")] for entry in os.scandir(paths.registry_dir)
-                       if entry.name.endswith(".json") and entry.is_file(follow_symlinks=False))
-    except FileNotFoundError:
-        return []
-    return [name for name in names if PROJECT.fullmatch(name)]
+    """Every project root registered on this host, plus project VMs in the VM status directory (SYRD-1018)."""
+    found: set[str] = set()
+    directories = [paths.registry_dir]
+    vm_dir = paths.effective_vm_status_dir()
+    if vm_dir is not None:
+        directories.append(vm_dir)
+    for directory in directories:
+        try:
+            for entry in os.scandir(directory):
+                if entry.name.endswith(".json") and not entry.name.startswith(".") \
+                        and entry.is_file(follow_symlinks=False):
+                    slug = entry.name[:-len(".json")]
+                    if PROJECT.fullmatch(slug):
+                        found.add(slug)
+        except FileNotFoundError:
+            continue
+    return sorted(found)
 
 
 def render_unit(script: str = INSTALLED_SCRIPT) -> str:

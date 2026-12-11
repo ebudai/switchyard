@@ -751,7 +751,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_free_text_argument(await_user, "--request", required=True, help="the action or decision asked of the User")
     notify = subparsers.add_parser(
         "notify-user", help="Director: an ad hoc phone notification to the User through the host bridge; previews "
-                            "unless --confirm names the previewed digest. Advisory: it changes no ticket (SYRD-714)",
+                            "unless --confirm names the previewed digest. Check status with `ticket-board-read user-notices` (SYRD-714/1018)",
     )
     add_free_text_argument(notify, "--title", required=True, help="a short title (80 characters)")
     add_free_text_argument(notify, "--message", required=True, help="the message (300 characters)")

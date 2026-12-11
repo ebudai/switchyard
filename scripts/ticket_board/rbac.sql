@@ -793,4 +793,11 @@ GRANT SELECT ON ticket_board.fresh_start_reports TO ticket_board_service;
 REVOKE EXECUTE ON FUNCTION ticket_board.note_fresh_start(text, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.note_fresh_start(text, jsonb) TO ticket_board_service;
 
+-- SYRD-1018: per-notice delivery status from the host phone bridge, read and written through the board service alone.
+REVOKE ALL ON ticket_board.user_notify_bridge_state, ticket_board.user_notice_deliveries FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION ticket_board.record_user_notice_status(boolean, text, jsonb) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION ticket_board.director_notices_status(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.record_user_notice_status(boolean, text, jsonb) TO ticket_board_service;
+GRANT EXECUTE ON FUNCTION ticket_board.director_notices_status(integer) TO ticket_board_service;
+
 COMMIT;

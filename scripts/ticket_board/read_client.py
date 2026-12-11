@@ -481,6 +481,9 @@ def _build_parser() -> argparse.ArgumentParser:
     cohorts.add_argument("--json", action="store_true", help="print JSON")
     stall = subparsers.add_parser("stall", help="show why the board stall alert has or has not fired (SYRD-637)")
     stall.add_argument("--json", action="store_true", help="print the stall state JSON")
+    notices = subparsers.add_parser("user-notices", help="show recorded Director notify-user notices and their Pushover delivery status (SYRD-1018)")
+    notices.add_argument("--limit", type=int, default=20, help="maximum notices to show (1-50; default 20)")
+    notices.add_argument("--json", action="store_true", help="print JSON")
     ancestors = subparsers.add_parser(
         "report-ancestors", help="list where this project can file reports: its report parent and every ancestor, "
                                  "nearest first, with identity, reachability and credential (SYRD-721)")
@@ -616,6 +619,11 @@ def main(argv: list[str] | None = None) -> int:
 
             payload = client._get_json(client.root_url + "/api/board-stall")
             print_json(payload) if command_wants_json(args) else print(describe(payload))
+        elif command == "user-notices":
+            from . import user_events as ue
+
+            payload = client._get_json(f"{client.root_url}{ue.NOTICES_PATH}?limit={args.limit}")
+            print_json(payload) if command_wants_json(args) else print(ue.describe_notices(payload))
         else:
             raise TicketBoardReadError(f"unknown command: {command}")
         return 0

@@ -119,9 +119,10 @@ def _read_unit(path: Path, *, owner_uid: int, anchor: Path) -> str:
         os.close(fd)
 
 
-def _read_vm_record(path: Path, *, owner_uid: int, anchor: Path) -> str:
-    """The record, read through descriptors: every directory above the status directory root's and writable by nobody
-    else; the status directory writable only by its owner (whom root gave it to); the record that owner's, likewise."""
+def _read_vm_record_with_owner(path: Path, *, owner_uid: int, anchor: Path) -> tuple[str, int]:
+    """(text, status-dir owner uid) for a VM record, read through descriptors: every directory above the status
+    directory root's and writable by nobody else; the status directory writable only by its owner (whom root gave
+    it to); the record that owner's, likewise."""
     absolute, anchor = Path(os.path.abspath(str(path))), Path(os.path.abspath(str(anchor)))
     status_dir = absolute.parent
     if anchor not in status_dir.parents:
@@ -150,19 +151,24 @@ def _read_vm_record(path: Path, *, owner_uid: int, anchor: Path) -> str:
             raise BoardIdentityError(f"{absolute} cannot be opened without following a link ({exc.strerror})") from None
         with os.fdopen(file_fd, "rb") as handle:
             _check(handle.fileno(), str(absolute), holder, directory=False)
-            return handle.read(MAX_VM_RECORD_BYTES).decode("utf-8", "replace")
+            return handle.read(MAX_VM_RECORD_BYTES).decode("utf-8", "replace"), holder
     finally:
         os.close(fd)
 
 
-def vm_board_address(project: str, *, status_dir: Path | None = None, owner_uid: int | None = None,
-                     anchor: Path | None = None) -> tuple[int, str]:
-    """(the board's loopback TCP port, its ticket prefix) for a project in its own VM, from the VM runner's host-side
-    status record (SYRD-907): the port the runner serves on the host's 127.0.0.1, the prefix its board told it."""
+def _read_vm_record(path: Path, *, owner_uid: int, anchor: Path) -> str:
+    """The record, read through descriptors: every directory above the status directory root's and writable by nobody
+    else; the status directory writable only by its owner (whom root gave it to); the record that owner's, likewise."""
+    return _read_vm_record_with_owner(path, owner_uid=owner_uid, anchor=anchor)[0]
+
+
+def vm_board_address_with_owner(project: str, *, status_dir: Path | None = None, owner_uid: int | None = None,
+                                anchor: Path | None = None) -> tuple[int, str, int]:
+    """(board loopback port, ticket prefix, VM status directory owner uid) for a project in its own VM (SYRD-1018)."""
     unit_name(project)  # the same check of the slug
     path = (status_dir or VM_STATUS_DIR) / f"{project}.json"
-    text = _read_vm_record(path, owner_uid=TRUSTED_OWNER_UID if owner_uid is None else owner_uid,
-                           anchor=anchor or ANCHOR)
+    text, holder = _read_vm_record_with_owner(path, owner_uid=TRUSTED_OWNER_UID if owner_uid is None else owner_uid,
+                                              anchor=anchor or ANCHOR)
     try:
         record = json.loads(text)
     except ValueError:
@@ -175,6 +181,15 @@ def vm_board_address(project: str, *, status_dir: Path | None = None, owner_uid:
         raise BoardIdentityError(f"{path} names no board port")
     if not isinstance(prefix, str) or not TICKET_PREFIX.fullmatch(prefix):
         raise BoardIdentityError(f"{path} names no ticket prefix yet: the VM's board has not answered its runner")
+    return port, prefix, holder
+
+
+def vm_board_address(project: str, *, status_dir: Path | None = None, owner_uid: int | None = None,
+                     anchor: Path | None = None) -> tuple[int, str]:
+    """(the board's loopback TCP port, its ticket prefix) for a project in its own VM, from the VM runner's host-side
+    status record (SYRD-907): the port the runner serves on the host's 127.0.0.1, the prefix its board told it."""
+    port, prefix, _holder = vm_board_address_with_owner(project, status_dir=status_dir, owner_uid=owner_uid,
+                                                        anchor=anchor)
     return port, prefix
 
 
@@ -586,6 +601,61 @@ def board_get_for(project: str, *, unit_dir: Path | None = None, owner_uid: int 
         return request(request_path, min(limit, MAX_ANSWER_BYTES))
 
     return get
+
+
+def board_post_for(project: str, *, unit_dir: Path | None = None, owner_uid: int | None = None,
+                   anchor: Path | None = None, main_pid: Callable[[str], int] = unit_main_pid,
+                   service_uid: Callable[[str], int] = lambda user: pwd.getpwnam(user).pw_uid,
+                   runtime_unit: Callable[[str], EffectiveUnit] | None = None,
+                   ) -> Callable[[str, dict[str, Any], int], Any]:
+    """A `board_post(path, payload, limit)` over the same kernel-proven Unix socket as `board_get_for` (SYRD-1018)."""
+    path, disk_user = unit_endpoint(project, unit_dir=unit_dir, owner_uid=owner_uid, anchor=anchor)
+    if runtime_unit is not None or main_pid is unit_main_pid:
+        runtime = (runtime_unit or effective_unit)(project)
+        user, expected_pid = runtime.user, runtime.main_pid
+        if user != disk_user:
+            raise BoardIdentityError(f"{unit_name(project)}'s effective User={user} differs from its root unit")
+    else:
+        user, expected_pid = disk_user, main_pid(unit_name(project))
+    try:
+        expected_uid = service_uid(user)
+    except KeyError:
+        raise BoardIdentityError(f"{project}'s board account {user} does not exist") from None
+
+    def post(request_path: str, payload: dict[str, Any], limit: int = MAX_ANSWER_BYTES) -> Any:
+        if not request_path.startswith("/api/"):
+            raise BoardIdentityError(f"refusing to post to {project}'s board at {request_path!r}")
+        encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
+        cap = min(limit, MAX_ANSWER_BYTES)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(TIMEOUT_SECONDS)
+            try:
+                sock.connect(path)
+            except OSError as exc:
+                raise BoardIdentityError(f"{project}'s board socket {path} does not answer ({exc.strerror})") from None
+            _check_peer(sock, path, project, user, expected_uid, expected_pid)
+            connection = _ProvenConnection(sock)
+            connection.request("POST", request_path, body=encoded, headers={
+                "Host": "localhost", "Content-Type": "application/json",
+                "Content-Length": str(len(encoded)), "Connection": "close",
+            })
+            response = connection.getresponse()
+            body = response.read(cap + 1)
+            if response.status == 404:
+                return None
+            if response.status not in (200, 201):
+                raise BoardIdentityError(f"{project}'s board answered POST {request_path} with HTTP {response.status}")
+            if len(body) > cap:
+                raise BoardIdentityError(f"{project}'s board answered POST {request_path} with more than {cap} bytes")
+            try:
+                return json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise BoardIdentityError(f"{project}'s board answered POST {request_path} with no JSON") from None
+        finally:
+            sock.close()
+
+    return post
 
 
 # -- root's readers of a tenant board (SYRD-769) ----------------------------------------------------------------------

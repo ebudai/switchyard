@@ -53,10 +53,12 @@ if __name__ == "__main__" and not __package__:
 sys.dont_write_bytecode = True
 
 from scripts import board_supervisor_spec  # noqa: E402
+from scripts import tenant_placement  # noqa: E402
 from scripts import user_notify_pushover as pushover  # noqa: E402
 from scripts import user_notify_setup as setup  # noqa: E402
 from scripts import user_notify_store as store  # noqa: E402
-from scripts.ticket_board import board_identity, director_notice, phone_text  # noqa: E402
+from scripts import user_notify_transport as transport_mod  # noqa: E402
+from scripts.ticket_board import board_identity, director_notice, phone_text, user_events  # noqa: E402
 from scripts.ticket_board import privileged_operations  # noqa: E402,F401 -- board_identity's trusted-release check
 
 EVENT_LIMIT = 20
@@ -90,14 +92,25 @@ def _process_is_live(pid: int, start_time: int) -> bool:
     return pid > 0 and peer_identity.session_is_live(peer_identity.SessionIdentity(pid, start_time))
 
 
-def default_reader(project: str, path: str) -> Any:
-    return board_identity.board_get_for(project)("", path, ANSWER_LIMIT)
+def default_reader(project: str, path: str, paths: setup.Paths | None = None) -> Any:
+    return transport_mod.board_read(project, path, paths or setup.Paths(), limit=ANSWER_LIMIT)
+
+
+def default_address(project: str, paths: setup.Paths | None = None) -> tuple[int, str]:
+    return transport_mod.board_address(project, paths or setup.Paths())
+
+
+def default_reporter(project: str, payload: dict[str, Any], paths: setup.Paths | None = None) -> Any:
+    return transport_mod.board_post(project, user_events.DELIVERY_PATH, payload, paths or setup.Paths(),
+                                    limit=ANSWER_LIMIT)
 
 
 def default_director_record(project: str, registry_dir: Path, *, runtime_root: Path = RUNTIME_ROOT) -> dict | None:
     """The Director's last self-restart record for a registered project, or None: read as root through the
     no-follow tenant-document reader -- no link anywhere, the file the pane-state directory's owner's or root's, one
     link, nobody else able to write it. Anything else, a missing file included, is no record."""
+    if tenant_placement.moved_to(project, registry_dir) == "vm":
+        return None  # SYRD-1018: a VM tenant's Director runs in the guest, not on host /run/user or host /proc
     import pwd
 
     from scripts import team_launcher as launcher
@@ -116,19 +129,18 @@ def default_director_record(project: str, registry_dir: Path, *, runtime_root: P
 
 
 def default_board_state(project: str, *, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-                        supervisor: board_supervisor_spec.Paths | None = None) -> str:
-    """`failed`, `active` or anything else systemd (or the board supervisor, for a supervised board) says."""
-    supervisor = supervisor or board_supervisor_spec.Paths()
-    if os.path.lexists(supervisor.tenant_record(project)):
-        try:
-            tenants = json.loads(supervisor.status_path().read_text()).get("tenants") or []
-        except (OSError, ValueError, AttributeError):
-            return "unknown"
-        state = next((t.get("state") for t in tenants if isinstance(t, dict) and t.get("project") == project), "")
-        return {"failed": "failed", "running": "active"}.get(str(state), str(state) or "unknown")
-    result = runner(["systemctl", "show", "-p", "ActiveState", "--value", board_identity.unit_name(project)],
-                    capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
-    return result.stdout.strip() if result.returncode == 0 else "unknown"
+                        supervisor: board_supervisor_spec.Paths | None = None,
+                        paths: setup.Paths | None = None) -> str:
+    """`failed`, `active`, `inactive`, or `unknown` for a VM tenant, supervised board, or systemd board unit."""
+    return transport_mod.board_state(project, paths or setup.Paths(), runner=runner, supervisor=supervisor)
+
+
+def _event_id_from_key(key: str) -> int | None:
+    parts = key.split(":")
+    if len(parts) >= 4 and parts[2].isdigit():
+        value = int(parts[2])
+        return value if value > 0 else None
+    return None
 
 
 def log_line(**fields: Any) -> None:
@@ -207,14 +219,21 @@ def allowed(config: setup.Config, project: str, kind: str, detail: str = "") -> 
 
 class Bridge:
     def __init__(self, paths: setup.Paths, *, outbox: store.Outbox | None = None,
-                 reader: Callable[[str, str], Any] = default_reader,
-                 address: Callable[[str], tuple[int, str]] = board_identity.unit_board_address,
-                 board_state: Callable[[str], str] = default_board_state,
+                 reader: Callable[[str, str], Any] | None = None,
+                 address: Callable[[str], tuple[int, str]] | None = None,
+                 board_state: Callable[[str], str] | None = None,
+                 reporter: Callable[[str, dict[str, Any]], Any] | None = None,
                  transport: Any = None, serve_status: Callable[[], dict[str, Any]] = setup.serve_status,
                  clock: Callable[[], float] = time.time, log: Callable[..., None] = log_line,
                  director_record: Callable[[str], dict | None] | None = None,
                  live: Callable[[int, int], bool] | None = None) -> None:
-        self.paths, self.reader, self.address, self.board_state = paths, reader, address, board_state
+        self.paths = paths
+        self.reader = reader or (lambda project, path: default_reader(project, path, paths))
+        self.address = address or (lambda project: default_address(project, paths))
+        self.board_state = board_state or (lambda project: default_board_state(project, paths=paths))
+        self.reporter = reporter if reporter is not None else (
+            (lambda project, body: default_reporter(project, body, paths)) if reader is None else None
+        )
         self.director_record = director_record or (lambda project: default_director_record(project, paths.registry_dir))
         self.live = live or _process_is_live
         self.outbox = outbox or store.Outbox(paths.outbox, clock=clock)
@@ -234,7 +253,43 @@ class Bridge:
         read = {project: self.read_tenant(project, config) for project in projects}
         self.outbox.expire()
         sent = self.send_due(config) if not allowed(config, HOST_PROJECT, "test") else []
+        for project in projects:
+            if read.get(project) == "ok":
+                self.report_delivery_status(project, config)
         return {"read": read, "sent": sent}
+
+    def report_delivery_status(self, project: str, config: setup.Config) -> None:
+        """Report non-secret bridge health and recent `director_ad_hoc` outcomes back to `project`'s board (SYRD-1018)."""
+        if self.reporter is None:
+            return
+        problem = allowed(config, project, "director_ad_hoc")
+        if not problem:
+            try:
+                setup.read_credential(self.paths)
+            except setup.SetupError as exc:
+                problem = pushover.clean_text(exc, 300)
+        statuses = []
+        for row in self.outbox.recent_for_project(project, kind="director_ad_hoc", limit=30):
+            event_id = _event_id_from_key(str(row.get("key") or ""))
+            if event_id is None:
+                continue
+            statuses.append({
+                "event_id": event_id,
+                "state": str(row.get("state") or ""),
+                "reason": pushover.clean_text(row.get("reason"), 300),
+                "attempts": int(row.get("attempts") or 0),
+                "receipt": pushover.clean_text(row.get("receipt"), 128),
+                "finished_at": row.get("finished"),
+            })
+        try:
+            self.reporter(project, {
+                "bridge_enabled": bool(config["enabled"]),
+                "bridge_problem": problem,
+                "statuses": statuses,
+            })
+        except Exception as exc:  # noqa: BLE001 - best-effort visibility; never blocks reading or sending
+            self.log(event="report_delivery_failed", project=project,
+                     detail=pushover.redact(pushover.clean_text(exc, 300)))
 
     def read_tenant(self, project: str, config: setup.Config) -> str:
         try:

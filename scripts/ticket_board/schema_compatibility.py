@@ -154,6 +154,9 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1077_syrd974_nudges_wait_out_provider_holds.sql": OlderCode(
         True, "adds nudge_owner_held and replaces notify_idle_stall_nudges and notify_due_nudges with the same "
         "signatures; they queue no owner nudge for a role under a provider hold, which older listeners never needed"),
+    "pgu1078_syrd1018_user_notice_delivery.sql": OlderCode(
+        True, "adds user_notify_bridge_state and user_notice_deliveries tables and record_user_notice_status / "
+        "director_notices_status functions that only the new board routes call; older code never touches them"),
 }
 
 

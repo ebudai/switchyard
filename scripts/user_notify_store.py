@@ -225,3 +225,9 @@ class Outbox:
     def recent(self, state: str, limit: int = 10) -> list[dict[str, Any]]:
         return [dict(row) for row in self.db.execute(
             "SELECT * FROM outbox WHERE state = ? ORDER BY seq DESC LIMIT ?", (state, limit))]
+
+    def recent_for_project(self, project: str, kind: str = "director_ad_hoc", limit: int = 30) -> list[dict[str, Any]]:
+        """Most recent outbox rows for `project` and `kind`, for reporting delivery status back to the board."""
+        return [dict(row) for row in self.db.execute(
+            "SELECT * FROM outbox WHERE project = ? AND kind = ? ORDER BY seq DESC LIMIT ?",
+            (project, kind, limit))]

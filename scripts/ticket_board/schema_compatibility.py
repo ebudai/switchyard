@@ -157,6 +157,11 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1078_syrd1018_user_notice_delivery.sql": OlderCode(
         True, "adds user_notify_bridge_state and user_notice_deliveries tables and record_user_notice_status / "
         "director_notices_status functions that only the new board routes call; older code never touches them"),
+    "pgu1079_syrd1020_review_scope.sql": OlderCode(
+        True, "adds validate_review_scopes, review_role_accepts_ticket, and review_default_owner and updates "
+        "validate_declared_workflow, enforce_declared_ticket_update, balance_review_stage_skipping, and "
+        "review_return_fall_back with the same signatures; a workflow with no review_scope behaves identically, "
+        "and a workflow declaring review_scope is enforced by the database even under an older listener"),
 }
 
 

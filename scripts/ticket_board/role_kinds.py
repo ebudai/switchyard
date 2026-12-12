@@ -16,9 +16,16 @@ SYRD-673 returns Audit's findings to it because it produced the revision.
 tickets whose named gate flag the Director has set (a designer takes design
 work only). The Director's own assignment is not limited by it.
 
+`review_scope` narrows a reviewer in a shared review stage (SYRD-1020): the
+reviewer receives only reviews whose named gate flag is set, and by default
+(`exclusive: true`) unscoped co-owners do not take those flagged reviews either
+(`exclusive: false` allows unscoped co-owners to take overflow). Director
+placement still wins.
+
 Every rule here is also the database's (`ticket_board.role_has_kind`,
-`validate_declared_workflow`, `router_assign`); this module asks first so a
-document is refused before it is sent.
+`validate_declared_workflow`, `validate_review_scopes`, `router_assign`,
+`review_role_accepts_ticket`); this module asks first so a document is refused
+before it is sent.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 IMPLEMENTER = "implementer"
+REVIEWER = "reviewer"
 #: The combinations a role may declare: its kind -> the further kinds it may also do.
 ADDITIONAL_KINDS = {"draft": frozenset({IMPLEMENTER})}
 
@@ -52,9 +60,21 @@ def scope_flag(role: dict[str, Any] | None) -> str | None:
     return flag if isinstance(flag, str) else None
 
 
+def review_scope(role: dict[str, Any] | None) -> tuple[str, bool] | None:
+    """(gate_flag, exclusive) for a reviewer with `review_scope`, or None when unscoped (SYRD-1020)."""
+    scope = (role or {}).get("review_scope")
+    if not isinstance(scope, dict) or not isinstance(scope.get("flag"), str):
+        return None
+    exclusive = scope.get("exclusive", True)
+    return (scope["flag"], exclusive) if type(exclusive) is bool else None
+
+
 def validate_role_kinds(cfg: dict[str, Any], need: Callable[[bool, str], None]) -> None:
-    """`additional_kinds` and `routing_scope`, when a role declares them; absent changes nothing."""
+    """`additional_kinds`, `routing_scope`, and `review_scope`, when a role declares them; absent changes nothing."""
     flags = cfg.get("flags") or {}
+    review_stages = [s for s in (cfg.get("stages") or []) if s.get("kind") == "review"]
+    review_owners = {owner for stage in review_stages for owner in (stage.get("owners") or [])}
+    role_by_name = {role["name"]: role for role in cfg["roles"]}
     for role in cfg["roles"]:
         name = role["name"]
         if "additional_kinds" in role:
@@ -74,7 +94,23 @@ def validate_role_kinds(cfg: dict[str, Any], need: Callable[[bool, str], None]) 
                  f"routing_scope names an undeclared gate flag {scope['flag']!r}: {name}")
             need(has_kind(role, IMPLEMENTER),
                  f"routing_scope limits what Router gives an Implementation owner; {name} does no implementation work")
+        if "review_scope" in role:
+            scope = role["review_scope"]
+            need(isinstance(scope, dict) and "flag" in scope and set(scope) <= {"flag", "exclusive"}
+                 and isinstance(scope.get("flag"), str)
+                 and ("exclusive" not in scope or type(scope["exclusive"]) is bool),
+                 f"review_scope must be {{\"flag\": <gate flag>[, \"exclusive\": true|false]}}: {name}")
+            need(scope["flag"] in flags and flags[scope["flag"]]["kind"] == "gate",
+                 f"review_scope names an undeclared gate flag {scope['flag']!r}: {name}")
+            need(has_kind(role, REVIEWER) and name in review_owners,
+                 f"review_scope limits what reviews a reviewer receives; {name} must be a reviewer owning a review stage")
         if cfg.get("scheduling") is not None and role.get("ephemeral") is True and has_kind(role, IMPLEMENTER):
             need("routing_scope" not in role,
                  f"{name} has a routing_scope and would claim pulled work of any kind; make it non-ephemeral "
                  "or drop the scope")
+    for stage in review_stages:
+        owners = stage.get("owners") or []
+        # workflow_config.validate already requires every stage owner to be active.
+        if any("review_scope" in role_by_name.get(owner, {}) for owner in owners):
+            need(any("review_scope" not in role_by_name.get(owner, {}) for owner in owners),
+                 f"review stage {stage['name']} has a review_scope owner and must keep at least one active unscoped owner")

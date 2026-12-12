@@ -8142,6 +8142,7 @@ BEGIN
                          AND EXISTS (SELECT FROM jsonb_array_elements(cfg->'stages') x WHERE x->>'name' = 'research')));
     END IF;
     PERFORM ticket_board.validate_router_declaration(cfg);  -- SYRD-599
+    PERFORM ticket_board.validate_review_scopes(cfg);  -- SYRD-1020
 END;
 $$;
 
@@ -8320,7 +8321,7 @@ DECLARE cfg jsonb:=ticket_board.declared_workflow(); doc jsonb:=to_jsonb(propose
         nullif(current_setting('ticket_board.workflow_actor',true),''),
         ticket_board.current_app_actor()); target text;
     reset text; flag record; owners text[]; fallback text; loops int:=0;
-    queued_for text; reserved_by text; origin jsonb; returned_to text; return_why text;
+    queued_for text; reserved_by text; origin jsonb; returned_to text; return_why text; fallback_to text;
 BEGIN
     IF actor IS NULL THEN RAISE EXCEPTION 'configured ticket writes require a registered actor' USING ERRCODE='42501'; END IF;
     -- A narrated override moves a ticket the declared workflow will not: that
@@ -8646,16 +8647,30 @@ BEGIN
         returned_to:=ticket_board.review_return_reviewer(previous.id,target);
         IF returned_to IS NOT NULL THEN
             return_why:=ticket_board.review_return_unavailable(target,returned_to,clock_timestamp());
+            IF return_why IS NULL AND NOT ticket_board.review_role_accepts_ticket(cfg, target, returned_to, doc) THEN
+                return_why:='its review scope no longer admits this ticket';
+            END IF;
             IF return_why IS NULL THEN
                 proposed.assignee:=returned_to;
-            ELSE
+            ELSIF EXISTS (SELECT 1 FROM unnest(owners) o
+                           WHERE o <> returned_to AND ticket_board.review_role_accepts_ticket(cfg, target, o, doc)) THEN
                 PERFORM set_config('ticket_board.review_return_fallback',jsonb_build_object('ticket',previous.id,
                     'stage',target,'role',returned_to,'why',return_why)::text,true);
+            ELSIF returned_to = ANY(owners) AND ticket_board.review_role_accepts_ticket(cfg, target, returned_to, doc) THEN
+                -- SYRD-1020: returned_to is the only owner whose review_scope admits this ticket; keep it there.
+                proposed.assignee:=returned_to;
             END IF;
         END IF;
     END IF;
     IF cardinality(owners)>0 AND NOT proposed.assignee=ANY(owners)
-       AND NOT ticket_board.router_holds(target,proposed.assignee) THEN proposed.assignee:=owners[1]; END IF;
+       AND NOT ticket_board.router_holds(target,proposed.assignee) THEN
+        IF dest->>'kind'='review' THEN
+            fallback_to:=ticket_board.review_default_owner(cfg, target, doc);
+            proposed.assignee:=coalesce(fallback_to, owners[1]);
+        ELSE
+            proposed.assignee:=owners[1];
+        END IF;
+    END IF;
     IF previous.manually_controlled AND tr->>'primitive'='approve' THEN
         -- Record the decision but retain the deliberate stage/owner hold. The
         -- executor creates the durable handoff after activity triggers finish.
@@ -28679,6 +28694,7 @@ CREATE OR REPLACE FUNCTION ticket_board.record_review_return()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE action_name text := nullif(current_setting('ticket_board.workflow_action', true), '');
     fallback jsonb := nullif(current_setting('ticket_board.review_return_fallback', true), '')::jsonb;
+    first_owner text;
 BEGIN
     IF ticket_board.declared_stage_kind(OLD.state) = 'review' THEN
         IF action_name IS NOT NULL
@@ -28697,9 +28713,13 @@ BEGIN
     IF fallback->>'ticket' = NEW.id AND fallback->>'stage' = NEW.state THEN
         PERFORM set_config('ticket_board.review_return_fallback', '', true);
         DELETE FROM ticket_board.review_returns WHERE ticket_id = NEW.id AND stage = NEW.state;
+        SELECT (s->'owners'->>0) INTO first_owner
+          FROM jsonb_array_elements(coalesce(ticket_board.declared_workflow()->'stages', '[]'::jsonb)) s
+         WHERE s->>'name' = NEW.state;
         PERFORM ticket_board.append_ticket_comment(NEW.id, 'ticket_board_service', format(
-            'Review return in %s: %s kicked this back, but cannot take the rework (%s), so it lands with %s, the first '
-            'owner, and may be balanced.', NEW.state, fallback->>'role', fallback->>'why', NEW.assignee));
+            'Review return in %s: %s kicked this back, but cannot take the rework (%s), so it lands with %s%s, and '
+            'may be balanced.', NEW.state, fallback->>'role', fallback->>'why', NEW.assignee,
+            CASE WHEN NEW.assignee = first_owner THEN ', the first owner' ELSE '' END));
     END IF;
     RETURN NULL;
 END;
@@ -28718,7 +28738,7 @@ CREATE TRIGGER tickets_z_review_return AFTER UPDATE OF state ON ticket_board.tic
 CREATE OR REPLACE FUNCTION ticket_board.review_return_fall_back(p_stage text, p_now timestamptz, p_not_running jsonb)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE cfg jsonb := ticket_board.declared_workflow(); owners text[]; r record; why text; moved ticket_board.tickets;
-    fell jsonb := '[]'::jsonb;
+    fallback_to text; fell jsonb := '[]'::jsonb;
 BEGIN
     PERFORM ticket_board.require_ticket_board_listener('review_return_fall_back');
     SELECT ARRAY(SELECT jsonb_array_elements_text(x->'owners')) INTO owners
@@ -28727,7 +28747,7 @@ BEGIN
         RETURN fell;
     END IF;
     FOR r IN
-        SELECT t.id, t.assignee FROM ticket_board.tickets t
+        SELECT t.id, t.assignee, to_jsonb(t) AS doc FROM ticket_board.tickets t
           JOIN ticket_board.review_returns rr ON rr.ticket_id = t.id AND rr.stage = t.state AND rr.role = t.assignee
           JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id
          WHERE t.state = p_stage
@@ -28740,13 +28760,21 @@ BEGIN
     LOOP
         why := coalesce(ticket_board.review_return_unavailable(p_stage, r.assignee, p_now),
                         nullif(btrim(coalesce(p_not_running->>r.assignee, '')), ''));
+        IF why IS NULL AND NOT ticket_board.review_role_accepts_ticket(cfg, p_stage, r.assignee, r.doc) THEN
+            why := 'its review scope no longer admits this ticket';
+        END IF;
         CONTINUE WHEN why IS NULL;
+        -- SYRD-1020: do not give up a return onto an excluded unscoped owner when no other owner accepts this ticket.
+        CONTINUE WHEN NOT EXISTS (
+            SELECT 1 FROM unnest(owners) o
+             WHERE o <> r.assignee AND ticket_board.review_role_accepts_ticket(cfg, p_stage, o, r.doc));
+        fallback_to := coalesce(ticket_board.review_default_owner(cfg, p_stage, r.doc), owners[1]);
         DELETE FROM ticket_board.review_returns WHERE ticket_id = r.id AND stage = p_stage;
         moved := NULL;
-        IF r.assignee <> owners[1] THEN
+        IF r.assignee <> fallback_to THEN
             PERFORM set_config('ticket_board.review_balance_ticket', r.id, true);
             PERFORM set_config('ticket_board.workflow_actor', 'board', true);
-            UPDATE ticket_board.tickets SET assignee = owners[1]
+            UPDATE ticket_board.tickets SET assignee = fallback_to
              WHERE id = r.id AND state = p_stage AND assignee = r.assignee
             RETURNING * INTO moved;
             PERFORM set_config('ticket_board.workflow_actor', '', true);
@@ -28757,9 +28785,11 @@ BEGIN
                 moved.id || CASE WHEN moved.title <> '' THEN ' -- ' || moved.title ELSE '' END || ' is now assigned to you');
         END IF;
         PERFORM ticket_board.append_ticket_comment(r.id, 'ticket_board_service', format(
-            'Review return in %s: %s kicked this back, but cannot take the rework (%s), so it lands with %s, the first '
-            'owner, and may be balanced.', p_stage, r.assignee, why, owners[1]));
-        fell := fell || jsonb_build_object('ticket', r.id, 'from', r.assignee, 'to', owners[1], 'why', why);
+            CASE WHEN fallback_to = owners[1]
+                 THEN 'Review return in %s: %s kicked this back, but cannot take the rework (%s), so it lands with %s, the first owner, and may be balanced.'
+                 ELSE 'Review return in %s: %s kicked this back, but cannot take the rework (%s), so it lands with %s and may be balanced.'
+            END, p_stage, r.assignee, why, fallback_to));
+        fell := fell || jsonb_build_object('ticket', r.id, 'from', r.assignee, 'to', fallback_to, 'why', why);
     END LOOP;
     RETURN fell;
 END;
@@ -28826,6 +28856,8 @@ BEGIN
            AND NOT ticket_board.review_placement_current(t.id)
            -- SYRD-875: a rework with the reviewer that kicked it back stays with it, handed over or not yet.
            AND NOT ticket_board.review_return_held(t.id)
+           -- SYRD-1020: respect declared reviewer flag scopes (and exclusivity) before moving a review.
+           AND ticket_board.review_role_accepts_ticket(cfg, p_stage, p_to, to_jsonb(t))
            AND NOT EXISTS (SELECT FROM ticket_board.notification_trace nt
                             WHERE nt.ticket_id = t.id AND nt.target_role = t.assignee AND nt.ticket_state_at_event = p_stage
                               AND nt.kind = 'transition' AND nt.event = 'send')
@@ -30094,3 +30126,129 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_boar
         ), '[]'::jsonb)
     );
 $$;
+
+-- SYRD-1020 (pgu1079): reviewer flag scope (`review_scope`) for shared review stages.
+--
+-- A reviewer owning a review stage may declare `review_scope: {"flag": "<gate_flag>"}` (with optional
+-- `"exclusive": true|false`, defaulting to `true`). A scoped reviewer receives only reviews carrying that gate flag
+-- (on initial landing, balancing, and review-return fallback). When `exclusive` is true (default), unscoped co-owners
+-- do not take flagged reviews automatically; when `exclusive` is false, unscoped co-owners can balance overflow while
+-- flagged tickets still land on the matching scoped reviewer first. Director placement always wins.
+CREATE OR REPLACE FUNCTION ticket_board.validate_review_scopes(cfg jsonb)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    r jsonb;
+    s jsonb;
+    scope jsonb;
+    bad_keys text[];
+BEGIN
+    FOR r IN SELECT value FROM jsonb_array_elements(coalesce(cfg->'roles', '[]'::jsonb)) LOOP
+        IF NOT (r ? 'review_scope') THEN
+            CONTINUE;
+        END IF;
+        scope := r->'review_scope';
+        IF jsonb_typeof(scope) <> 'object' THEN
+            RAISE EXCEPTION 'invalid review_scope: must be an object naming a declared gate flag: %', r->>'name';
+        END IF;
+        SELECT array_agg(k) INTO bad_keys
+          FROM jsonb_object_keys(scope) k
+         WHERE k NOT IN ('flag', 'exclusive');
+        IF NOT (scope ? 'flag')
+           OR coalesce(cardinality(bad_keys), 0) > 0
+           OR jsonb_typeof(scope->'flag') <> 'string'
+           OR (scope ? 'exclusive' AND jsonb_typeof(scope->'exclusive') <> 'boolean') THEN
+            RAISE EXCEPTION 'invalid review_scope: must be {"flag": <gate flag>[, "exclusive": true|false]}: %', r->>'name';
+        END IF;
+        IF cfg->'flags'->(scope->>'flag')->>'kind' IS DISTINCT FROM 'gate' THEN
+            RAISE EXCEPTION 'invalid review_scope: names an undeclared gate flag %: %', scope->>'flag', r->>'name';
+        END IF;
+        IF r->>'kind' IS DISTINCT FROM 'reviewer'
+           OR NOT EXISTS (
+               SELECT 1 FROM jsonb_array_elements(coalesce(cfg->'stages', '[]'::jsonb)) st
+                WHERE st->>'kind' = 'review' AND coalesce(st->'owners' ? (r->>'name'), false)
+           ) THEN
+            RAISE EXCEPTION 'invalid review_scope: must be on a reviewer owning a review stage: %', r->>'name';
+        END IF;
+    END LOOP;
+    FOR s IN SELECT value FROM jsonb_array_elements(coalesce(cfg->'stages', '[]'::jsonb)) LOOP
+        IF s->>'kind' <> 'review' THEN
+            CONTINUE;
+        END IF;
+        IF EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements_text(coalesce(s->'owners', '[]'::jsonb)) o(name)
+              JOIN jsonb_array_elements(coalesce(cfg->'roles', '[]'::jsonb)) ro ON ro->>'name' = o.name
+             WHERE ro ? 'review_scope'
+        -- validate_declared_workflow already requires every stage owner to be active.
+        ) AND NOT EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements_text(coalesce(s->'owners', '[]'::jsonb)) o(name)
+              JOIN jsonb_array_elements(coalesce(cfg->'roles', '[]'::jsonb)) ro ON ro->>'name' = o.name
+             WHERE NOT (ro ? 'review_scope')
+        ) THEN
+            RAISE EXCEPTION 'review stage % has a review_scope owner and must keep at least one active unscoped owner', s->>'name';
+        END IF;
+    END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.validate_review_scopes(jsonb) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ticket_board.review_role_accepts_ticket(
+    cfg jsonb,
+    p_stage text,
+    p_role text,
+    p_ticket jsonb
+)
+RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    role_def jsonb;
+    scope jsonb;
+BEGIN
+    SELECT r INTO role_def
+      FROM jsonb_array_elements(coalesce(cfg->'roles', '[]'::jsonb)) r
+     WHERE r->>'name' = p_role;
+    IF role_def IS NULL THEN
+        RETURN false;
+    END IF;
+    scope := role_def->'review_scope';
+    IF scope IS NOT NULL AND jsonb_typeof(scope) = 'object' THEN
+        RETURN ticket_board.workflow_flag(p_ticket, scope->>'flag', cfg);
+    END IF;
+    RETURN NOT EXISTS (
+        SELECT 1
+          FROM jsonb_array_elements(coalesce(cfg->'stages', '[]'::jsonb)) s,
+               jsonb_array_elements_text(coalesce(s->'owners', '[]'::jsonb)) o(name),
+               jsonb_array_elements(coalesce(cfg->'roles', '[]'::jsonb)) co
+         WHERE s->>'name' = p_stage
+           AND co->>'name' = o.name
+           AND coalesce((co->>'active')::boolean, false)
+           AND co ? 'review_scope'
+           AND jsonb_typeof(co->'review_scope') = 'object'
+           AND coalesce((co->'review_scope'->>'exclusive')::boolean, true)
+           AND ticket_board.workflow_flag(p_ticket, co->'review_scope'->>'flag', cfg)
+    );
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.review_role_accepts_ticket(jsonb, text, text, jsonb) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ticket_board.review_default_owner(
+    cfg jsonb,
+    p_stage text,
+    p_ticket jsonb
+)
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    WITH stage_owners AS (
+        SELECT o.name, o.ord, r
+          FROM jsonb_array_elements(coalesce(cfg->'stages', '[]'::jsonb)) s,
+               jsonb_array_elements_text(coalesce(s->'owners', '[]'::jsonb)) WITH ORDINALITY AS o(name, ord)
+          JOIN jsonb_array_elements(coalesce(cfg->'roles', '[]'::jsonb)) r ON r->>'name' = o.name
+         WHERE s->>'name' = p_stage
+           AND coalesce((r->>'active')::boolean, false)
+           AND ticket_board.review_role_accepts_ticket(cfg, p_stage, o.name, p_ticket)
+    )
+    SELECT name
+      FROM stage_owners
+     ORDER BY (NOT (r ? 'review_scope')), ord
+     LIMIT 1;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.review_default_owner(jsonb, text, jsonb) FROM PUBLIC;

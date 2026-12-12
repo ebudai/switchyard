@@ -45,6 +45,12 @@ _HINT = re.compile(r"\b(?:esc|confirm|select|continue)\b", re.IGNORECASE)
 _BOX_SIDES = re.compile(r"^(\s*)│ ?|\s*│\s*$")
 #: How far above its footer a question's options may start.
 _OPTION_ROWS = 24
+#: SYRD-1021: Gemini CLI / agy inline feedback survey banner above the composer:
+#: "How's the CLI experience so far? Help us improve: [1] Good [2] Fine [3] Bad [0] Skip".
+_SURVEY_PREFIXES = ("how's the cli experience so far?", "how is the cli experience so far?")
+_SURVEY_OPTION = re.compile(r"\[(?P<key>\d+)\]\s*(?P<label>[^\[\]]+?)(?=\s*\[\d+\]|\s*$)")
+_SURVEY_LABEL = re.compile(r"^[A-Za-z][A-Za-z0-9 /-]{0,24}$")
+_SURVEY_BOTTOM_ROWS = 10
 
 PROVIDER_PROMPT_PREFIX = "provider_prompt:"
 
@@ -96,6 +102,11 @@ KINDS: dict[str, tuple[str, str]] = {
         "press Esc in the pane, which chooses nothing -- the board does that itself while the role's provider is "
         "held -- and never \"Switch to usage credits\"; the hold delivers its work once the limit resets",
     ),
+    # SYRD-1021: Gemini CLI / agy shows an inline experience survey above the input box.
+    "feedback_survey": (
+        "a CLI feedback survey (\"How's the CLI experience so far?\")",
+        "press 0 (Skip) in the pane to dismiss it",
+    ),
     "menu": (
         "an unanswered menu",
         "answer it in the pane",
@@ -118,14 +129,40 @@ def open_prompt(lines: list[str]) -> ProviderPrompt | None:
     rows = [_BOX_SIDES.sub("", str(line)).rstrip() for line in lines]
     filled = [index for index, row in enumerate(rows) if row.strip()]
     footer = next((index for index in reversed(filled[-3:]) if _is_footer(rows[index])), None)
-    if footer is None:
-        return None
-    options = _options_above(rows, footer)
-    if len(options) < 2:
-        return None
-    text = " ".join(rows[max(0, footer - _OPTION_ROWS):footer + 1]).lower()
-    kind = next((name for name, markers in _MARKERS if any(marker in text for marker in markers)), "menu")
-    return ProviderPrompt(kind, tuple(options))
+    if footer is not None:
+        options = _options_above(rows, footer)
+        if len(options) >= 2:
+            text = " ".join(rows[max(0, footer - _OPTION_ROWS):footer + 1]).lower()
+            kind = next((name for name, markers in _MARKERS if any(marker in text for marker in markers)), "menu")
+            return ProviderPrompt(kind, tuple(options))
+    return _inline_feedback_survey(rows, filled)
+
+
+def _inline_feedback_survey(rows: list[str], filled: list[int]) -> ProviderPrompt | None:
+    """Recognise Gemini CLI / agy's inline feedback survey banner above the composer (SYRD-1021).
+
+    Restricted to the bottom chrome (`_SURVEY_BOTTOM_ROWS` non-empty rows) and
+    requiring the line itself to start with the survey question (no prose,
+    bullet, quote or prompt prefix) plus clean bracketed hotkey options
+    including ``[0] Skip``, so transcript mentions of the survey never trigger.
+    """
+    tail = filled[-_SURVEY_BOTTOM_ROWS:]
+    for pos, index in enumerate(tail):
+        stripped = rows[index].strip()
+        if not stripped.lower().startswith(_SURVEY_PREFIXES):
+            continue
+        parts = [stripped]
+        for next_index in tail[pos + 1:pos + 3]:
+            nxt = rows[next_index].strip()
+            if nxt.count("─") >= 40 or nxt[:1] in CURSOR_GLYPHS or nxt[:1] in "╭╰┌└":
+                break
+            parts.append(nxt)
+        combined = " ".join(parts)
+        parsed = [(m.group("key"), m.group("label").strip()) for m in _SURVEY_OPTION.finditer(combined)]
+        if len(parsed) >= 2 and all(_SURVEY_LABEL.fullmatch(label) for _, label in parsed) \
+                and any(key == "0" and label.lower() == "skip" for key, label in parsed):
+            return ProviderPrompt("feedback_survey", tuple(f"[{key}] {label}" for key, label in parsed))
+    return None
 
 
 def _options_above(rows: list[str], footer: int) -> list[str]:

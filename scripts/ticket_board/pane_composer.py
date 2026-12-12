@@ -73,6 +73,10 @@ INPUT_BOX_BOTTOM, INPUT_BOX_BOTTOM_FILL = "╹", "▀"
 INPUT_BOX_BAR = "┃"
 #: Hermes's running-turn mark before its prompt glyph (SYRD-734).
 BUSY_PROMPT_MARKS = frozenset("⚕")
+#: CLI status-footer shortcut hint drawn below an idle composer (SYRD-1021).
+#: Gemini CLI / agy draws ``? for shortcuts`` (often with right-aligned status),
+#: and Claude/Codex draw ``? for shortcuts`` or ``← for agents · ? for shortcuts``.
+FOOTER_SHORTCUT_HINT = "? for shortcuts"
 
 
 def _is_rule(line: str) -> bool:
@@ -149,6 +153,95 @@ def _prompted(line: str) -> bool:
     return bool(stripped) and stripped[0] in PROMPT_GLYPHS
 
 
+def _is_footer_hint(line: str) -> bool:
+    """Whether `line` is a CLI status-footer shortcut hint rather than typed input (SYRD-1021).
+
+    Prompted rows (e.g. ``> ? for shortcuts``) are never footer hints, so a
+    human who actually types that phrase into the composer still counts as
+    composing.
+    """
+    if _prompted(line):
+        return False
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if stripped == FOOTER_SHORTCUT_HINT:
+        return True
+    if stripped.startswith(FOOTER_SHORTCUT_HINT) and stripped[len(FOOTER_SHORTCUT_HINT)].isspace():
+        return True
+    return stripped.endswith("· " + FOOTER_SHORTCUT_HINT)
+
+
+def _is_box_edge(line: str, corners: frozenset[str]) -> bool:
+    """A rounded or square box edge (e.g. ``╭───╮`` or ``╰───╯``), even in a narrow box (SYRD-1021)."""
+    stripped = line.strip()
+    return len(stripped) >= 4 and stripped[0] in corners and stripped[-1] in corners and stripped.count(RULE_CHAR) >= 2
+
+
+def _strip_box_sides(line: str) -> str:
+    """Strip vertical box borders ``│`` from a row inside a boxed composer (SYRD-1021)."""
+    stripped = line.strip()
+    if stripped.startswith("│"):
+        stripped = stripped[1:]
+    if stripped.endswith("│"):
+        stripped = stripped[:-1]
+    return stripped
+
+
+def _footer_row_for_cursor(lines: list[str], cursor_y: int) -> int | None:
+    """The status-footer hint row the cursor sits on (or on an empty row directly below), else None."""
+    if _is_footer_hint(lines[cursor_y]):
+        return cursor_y
+    if cursor_y > 0 and not lines[cursor_y].strip() and _is_footer_hint(lines[cursor_y - 1]):
+        return cursor_y - 1
+    return None
+
+
+def _composer_above_footer(lines: list[str], footer_y: int) -> tuple[bool, str] | None:
+    """Read the composer directly above a status-footer hint row, whatever its shape (SYRD-1021).
+
+    Returns ``(composing, text)`` only when a recognised composer sits directly
+    above ``footer_y`` (Copilot filled input box, rounded/square boxed composer,
+    closed ruled composer, or unruled prompted/multiline composer). Returns
+    ``None`` when no composer shape is recognised so callers fail closed.
+    """
+    prev = next((i for i in range(footer_y - 1, -1, -1) if lines[i].strip()), None)
+    if prev is None:
+        return None
+    if _input_box_edge(lines[prev], INPUT_BOX_BOTTOM, INPUT_BOX_BOTTOM_FILL) and prev > 0:
+        box = _input_box(lines, prev - 1)
+        if box is not None:
+            texts = [t for t in _input_box_texts(lines, box) if t]
+            return bool(texts), "\n".join(texts)
+    if _is_box_edge(lines[prev], BOX_BOTTOM_CORNERS):
+        top = next((i for i in range(prev - 1, -1, -1) if _is_box_edge(lines[i], BOX_TOP_CORNERS) or _is_rule(lines[i])), None)
+        if top is not None and _is_box_edge(lines[top], BOX_TOP_CORNERS):
+            interior = [_strip_box_sides(lines[r]) for r in range(top + 1, prev)]
+            if interior and any(_prompted(row) for row in interior):
+                texts = [t for row in interior if not _is_footer_hint(row) and (t := _text(row))]
+                return bool(texts), "\n".join(texts)
+        return None
+    if _is_rule(lines[prev]):
+        if not _has_corner(lines[prev], BOX_TOP_CORNERS | BOX_BOTTOM_CORNERS):
+            top = next((i for i in range(prev - 1, -1, -1) if _is_rule(lines[i])), None)
+            if top is not None and not _has_corner(lines[top], BOX_BOTTOM_CORNERS):
+                interior = [lines[r] for r in range(top + 1, prev)]
+                if interior and any(_prompted(row) for row in interior):
+                    texts = [t for row in interior if not _is_footer_hint(row) and (t := _text(row))]
+                    return bool(texts), "\n".join(texts)
+        return None
+    if _prompted(lines[prev]):
+        rows = _draft_rows_above(lines, prev, lines[prev]) + [prev]
+        texts = [t for r in rows if (t := _text(lines[r]))]
+        return bool(texts), "\n".join(texts)
+    if lines[prev][:1].isspace():
+        cont = _draft_rows_above(lines, prev + 1, "")
+        if cont:
+            texts = [t for r in cont if (t := _text(lines[r]))]
+            return bool(texts), "\n".join(texts)
+    return None
+
+
 def _composer_shaped(line: str) -> bool:
     """A line that can belong to a composer: blank, prompted, or an indented continuation."""
     return not line.strip() or _prompted(line) or line[:1].isspace()
@@ -186,6 +279,10 @@ def composing(lines: list[str], cursor_x: int, cursor_y: int, home_x: int = 2) -
     lines = list(lines) + [""] * (cursor_y + 1 - len(lines))
     if (box := _input_box(lines, cursor_y)) is not None:
         return any(_input_box_texts(lines, box))
+    if (footer_y := _footer_row_for_cursor(lines, cursor_y)) is not None:
+        above_footer = _composer_above_footer(lines, footer_y)
+        if above_footer is not None:
+            return above_footer[0]
     cursor_line = lines[cursor_y]
     # On the cursor's own line only what is left of it counts: right of a
     # cursor at home is where an empty box shows its placeholder, and right of
@@ -224,6 +321,10 @@ def composer_text(lines: list[str], cursor_x: int, cursor_y: int) -> str | None:
     lines = list(lines) + [""] * (cursor_y + 1 - len(lines))
     if (box := _input_box(lines, cursor_y)) is not None:
         return "\n".join(text for text in _input_box_texts(lines, box) if text)
+    if (footer_y := _footer_row_for_cursor(lines, cursor_y)) is not None:
+        above_footer = _composer_above_footer(lines, footer_y)
+        if above_footer is not None:
+            return above_footer[1]
     above, below = _bounding_rules(lines, cursor_y)
     ruled = above is not None and (below is not None or all(_composer_shaped(l) for l in lines[above + 1:cursor_y]))
     if ruled:

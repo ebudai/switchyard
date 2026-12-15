@@ -20813,7 +20813,11 @@ BEGIN
     -- already the Director's news.
     SELECT * INTO sibling FROM ticket_board.provider_quota_holds h
     WHERE h.state = 'held' AND h.runtime = reg.runtime AND h.role <> p_role AND h.notified
-      AND (h.reset_at = v_reset OR (h.reset_at IS NULL AND v_reset IS NULL AND abs(extract(epoch FROM h.deadline - v_deadline)) < 600))
+      AND coalesce(h.evidence->>'limit', '') = coalesce(p_evidence->>'limit', '')
+      AND (
+          (h.reset_at IS NOT NULL AND v_reset IS NOT NULL AND abs(extract(epoch FROM h.reset_at - v_reset)) < 60)
+          OR (h.reset_at IS NULL AND v_reset IS NULL AND abs(extract(epoch FROM h.deadline - v_deadline)) < 600)
+      )
     ORDER BY h.id LIMIT 1;
     INSERT INTO ticket_board.provider_quota_holds (role, runtime, generation, pid, process_start, provider_session, target,
                                                    state, evidence, evidence_at, evidence_turn, reset_at, deadline,

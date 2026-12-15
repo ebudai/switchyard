@@ -166,6 +166,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces notify_ticket_state_transition with the same trigger signature; appends the User's "
         "same-transaction Send to Director message to the Director's transition notification text, which older "
         "boards and listeners deliver unchanged"),
+    "pgu1081_syrd1022_agy_quota_siblings.sql": OlderCode(
+        True, "replaces note_provider_quota with the same signature and return keys; sibling coalescing now also "
+        "matches limit bucket and a 60s reset window for relative reset durations, which older listeners call identically"),
 }
 
 

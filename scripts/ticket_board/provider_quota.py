@@ -52,6 +52,31 @@ _CODEX_QUOTA = re.compile(r"^■ You[’']ve hit your usage limit\.")
 _CODEX_BILLING = re.compile(r"^■ Quota exceeded\. Check your plan and billing details\.")
 _CODEX_RESET = re.compile(r"try again at (?P<mon>[A-Z][a-z]{2}) (?P<day>\d{1,2})(?:st|nd|rd|th), (?P<year>\d{4}) "
                           r"(?P<hour>\d{1,2}):(?P<minute>\d{2}) (?P<ampm>AM|PM)")
+#: SYRD-1022: agy (Gemini CLI) draws its error at the margin with `⚠ ` above the ruled `>` composer,
+#: optionally followed by `Error ID: <uuid>`, with a relative reset duration (`Resets in 44h55m14s.`).
+AGY_PROMPT = ">"
+_AGY_EVENT_MARK = "⚠ "
+_AGY_ERROR_ID = re.compile(r"^Error ID:\s*\S+", re.IGNORECASE)
+_AGY_QUOTA_MARKERS = (
+    "individual quota reached",
+    "allocation quota reached",
+    "limit for this account is used up",
+)
+_AGY_QUOTA_FALLBACK = re.compile(r"\bquota\s+exhausted\b", re.IGNORECASE)
+_AGY_QUOTA_QUALIFIER = re.compile(r"\b(?:resets?\s+in|upgrade|limits?|allowance)\b", re.IGNORECASE)
+_AGY_NON_QUOTA = re.compile(
+    r"\b(?:billing\s+account|add\s+ai\s+credits|payment|unauthenticated|sign\s+in|502\s+bad\s+gateway)\b",
+    re.IGNORECASE,
+)
+_RELATIVE_RESET = re.compile(
+    r"\b(?:resets?\s+in|try\s+again\s+in)\s+(?P<dur>(?:\d+\s*[dhms]\s*)+)",
+    re.IGNORECASE,
+)
+_DURATION_PART = re.compile(r"(\d+)\s*([dhms])", re.IGNORECASE)
+_DURATION_UNITS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+_RULE_CHAR = "─"
+_RULE_MIN = 40
+_BOX_CORNERS = frozenset("╭┌╮┐╰└╯┘")
 
 
 def _clock(hour: int, ampm: str) -> int:
@@ -128,6 +153,132 @@ def codex_quota(lines: list[str], cursor_y: int, *, zone: str | None = None) -> 
     # How many quota lines the screen holds: a newly emitted one adds one; an old one still showing does not.
     count = sum(1 for line in lines if _CODEX_QUOTA.match(line))
     return {"kind": "quota", "reset_at": reset, "limit": "", "message": message, "count": count}
+
+
+def parse_relative_reset(text: str, observed: float) -> float | None:
+    """When "Resets in 44h55m14s." or "it resets in 2d1h30m" means, relative to `observed` (SYRD-1022)."""
+    match = _RELATIVE_RESET.search(text or "")
+    if not match:
+        return None
+    total = 0
+    for amount, unit in _DURATION_PART.findall(match.group("dur")):
+        total += int(amount) * _DURATION_UNITS[unit.lower()]
+    return observed + total if total > 0 else None
+
+
+def _is_plain_rule(line: str) -> bool:
+    stripped = line.strip()
+    return line.count(_RULE_CHAR) >= _RULE_MIN and not (stripped and (stripped[0] in _BOX_CORNERS or stripped[-1] in _BOX_CORNERS))
+
+
+def _allowance_from_text(text: str) -> str:
+    low = (text or "").lower()
+    if "claude" in low:
+        return "claude"
+    if "gemini" in low or "orchestrator" in low:
+        return "gemini"
+    return ""
+
+
+def agy_allowance(lines: list[str], model: str = "") -> str:
+    """Which agy quota allowance is active ('gemini', 'claude', or ''), from the pane footer else declared model (SYRD-1022)."""
+    filled = [line.strip() for line in lines if line.strip()]
+    for line in reversed(filled[-3:]):
+        if _is_plain_rule(line):
+            break
+        parts = [part.strip() for part in line.split("·")]
+        for part in parts:
+            if allowance := _allowance_from_text(part):
+                return allowance
+    return _allowance_from_text(model)
+
+
+def _agy_transcript_end(lines: list[str], cursor_y: int) -> int | None:
+    """Row index immediately below the last transcript line above agy's `>` composer, or None if not an agy prompt."""
+    if not 0 <= cursor_y < len(lines):
+        return None
+    # Locate the `>` prompt row at cursor_y or within 3 rows above (e.g. cursor parked on `? for shortcuts` footer).
+    prompt_y = None
+    for row in range(cursor_y, max(-1, cursor_y - 4), -1):
+        if lines[row].lstrip().startswith(AGY_PROMPT):
+            prompt_y = row
+            break
+    if prompt_y is None:
+        return None
+    # If the composer is ruled above the prompt row, transcript ends right above that top rule.
+    if prompt_y > 0 and _is_plain_rule(lines[prompt_y - 1]):
+        return prompt_y - 1
+    return prompt_y
+
+
+def _is_agy_quota_text(text: str) -> bool:
+    low = text.lower()
+    if _AGY_NON_QUOTA.search(low):
+        return False
+    if any(marker in low for marker in _AGY_QUOTA_MARKERS):
+        return True
+    return bool(_AGY_QUOTA_FALLBACK.search(low) and _AGY_QUOTA_QUALIFIER.search(low))
+
+
+def _count_agy_quota_blocks(lines: list[str], end: int) -> int:
+    count = 0
+    idx = 0
+    while idx < end:
+        stripped = lines[idx].lstrip()
+        if stripped.startswith(_AGY_EVENT_MARK):
+            block = [stripped[len(_AGY_EVENT_MARK):].rstrip()]
+            nxt = idx + 1
+            while nxt < end:
+                raw = lines[nxt].strip()
+                if not raw or raw.startswith((_AGY_EVENT_MARK, AGY_PROMPT, "● ", "○ ", "▸ ")) or _is_plain_rule(lines[nxt]):
+                    break
+                if _AGY_ERROR_ID.match(raw):
+                    nxt += 1
+                    break
+                block.append(raw)
+                nxt += 1
+            if _is_agy_quota_text(" ".join(" ".join(block).split())):
+                count += 1
+            idx = nxt
+        else:
+            idx += 1
+    return count
+
+
+def agy_quota(lines: list[str], cursor_y: int, *, observed: float, model: str = "") -> dict[str, Any] | None:
+    """The quota-exhaustion notice ending an agy screen above its `>` composer, joined across wrapped lines (SYRD-1022)."""
+    end = _agy_transcript_end(lines, cursor_y)
+    if end is None or end <= 0:
+        return None
+    block: list[str] = []
+    for line in reversed(lines[:end]):
+        stripped = line.strip()
+        if not stripped:
+            if block:
+                break
+            continue
+        if _is_plain_rule(line):
+            break
+        block.insert(0, line.rstrip())
+        if stripped.startswith((_AGY_EVENT_MARK, AGY_PROMPT, "● ", "○ ", "▸ ")):
+            break
+    if not block or not block[0].lstrip().startswith(_AGY_EVENT_MARK):
+        return None
+    # Strip leading `⚠ ` and any trailing `Error ID: ...` lines when joining wrapped prose.
+    body_lines = [line.strip() for line in block if not _AGY_ERROR_ID.match(line.strip())]
+    if not body_lines:
+        return None
+    body_lines[0] = body_lines[0][len(_AGY_EVENT_MARK):].lstrip()
+    message = " ".join(" ".join(body_lines).split())[:MESSAGE_CHARS]
+    if not _is_agy_quota_text(message):
+        return None
+    return {
+        "kind": "quota",
+        "reset_at": parse_relative_reset(message, observed),
+        "limit": agy_allowance(lines, model=model),
+        "message": message,
+        "count": _count_agy_quota_blocks(lines, end),
+    }
 
 
 def local_zone() -> str | None:

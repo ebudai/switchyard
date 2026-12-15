@@ -43,13 +43,15 @@ DEFAULT_RECHECK_SECONDS = 1800.0
 #: A Codex pane whose last turn did not end normally: its own turn start, or the
 #: listener's rewrite of a stale one, which keeps that turn (pane_activity_gate).
 CODEX_UNENDED = {("busy", "codex.UserPromptSubmit"), ("idle", "listener.stale_codex_busy_recovery")}
+#: SYRD-1022: agy fires its turn-end hook immediately after printing a 429 quota error on screen.
+AGY_ENDED = {("idle", "gemini.PostInvocation"), ("idle", "gemini.Stop"), ("idle", "gemini.AfterAgent")}
 #: SYRD-735: how many times one hold presses Esc on Claude's usage-limit menu before leaving it to a person.
 MENU_PRESSES = 2
 SHARED_SOURCE = "claude.shared_account"
 
 
 #: The provider's own punctuation, said in ASCII: a board in SQL_ASCII counts bytes and would cut a character in half.
-_ASCII = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "·": "-", "■": "*", "…": "...", "—": "-", "–": "-"})
+_ASCII = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "·": "-", "■": "*", "⚠": "!", "…": "...", "—": "-", "–": "-"})
 
 
 def plain(text: str) -> str:
@@ -77,6 +79,20 @@ def _codex_screen(gate: Any, target: str) -> dict[str, Any] | None:
     return provider_quota.codex_quota(capture.stdout.splitlines(), cursor_y, zone=provider_quota.local_zone())
 
 
+def _agy_screen(gate: Any, target: str, *, observed: float, model: str = "") -> tuple[dict[str, Any] | None, bool]:
+    """Read an agy pane for a quota notice; returns (found, screen_readable) (SYRD-1022)."""
+    try:
+        cursor = gate.cursor_position_runner(
+            ["tmux", "display-message", "-p", "-t", exact_tmux_target(target), "#{cursor_x} #{cursor_y} #{pane_height}"],
+            check=True, text=True, capture_output=True, timeout=2.0)
+        capture = gate.capture_pane_runner(["tmux", "capture-pane", "-p", "-t", exact_tmux_target(target)],
+                                           check=True, text=True, capture_output=True, timeout=2.0)
+        cursor_y = int(cursor.stdout.split()[1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None, False
+    return provider_quota.agy_quota(capture.stdout.splitlines(), cursor_y, observed=observed, model=model), True
+
+
 def _registered_process(record: Any, registration: dict[str, Any]) -> bool:
     """Whether a hook's record names the registered provider process: its pid AND its start time, since a reused
     pid, or a replacement in the same pane, is another process."""
@@ -86,7 +102,8 @@ def _registered_process(record: Any, registration: dict[str, Any]) -> bool:
         return False
 
 
-def evidence_for(gate: Any, role: str, target: str, state: Any, registration: dict[str, Any]) -> dict[str, Any] | None:
+def evidence_for(gate: Any, role: str, target: str, state: Any, registration: dict[str, Any],
+                 *, model: str = "", status: dict[str, bool] | None = None) -> dict[str, Any] | None:
     """The quota evidence this pane offers now, as the board takes it; None when there is none."""
     runtime = registration["runtime"]
     found: dict[str, Any] | None = None
@@ -108,6 +125,12 @@ def evidence_for(gate: Any, role: str, target: str, state: Any, registration: di
           and _registered_process(getattr(state, "turn_process", None), registration)):
         found = _codex_screen(gate, target)
         observed, turn, source = state.turn_started_at, f"turn:{state.turn_started_at}", "codex.screen"
+    elif (runtime == "agy" and (state.state, state.source) in AGY_ENDED and state.turn_started_at is not None
+          and _registered_process(getattr(state, "turn_process", None), registration)):
+        found, readable = _agy_screen(gate, target, observed=state.updated_at, model=model)
+        if status is not None:
+            status["unreadable"] = not readable
+        observed, turn, source = state.turn_started_at, f"turn:{state.turn_started_at}", "agy.screen"
     if not found or found.get("kind") != "quota" or observed is None:
         return None
     session = state.last_session_start.get("session_id") if isinstance(state.last_session_start, dict) else ""
@@ -151,13 +174,16 @@ def shared_evidence(role: str, target: str, state: Any, registration: dict[str, 
     }
 
 
-def facts_for(state: Any) -> dict[str, Any]:
+def facts_for(state: Any, *, runtime: str = "", suppress_normal_end: bool = False) -> dict[str, Any]:
     """What can end a hold early: the pane's provider session, and its latest normal turn end."""
     from .pane_activity_gate import IDLE_TURN_END_SOURCES
 
     session = state.last_session_start.get("session_id") if isinstance(state.last_session_start, dict) else ""
-    ended = state.state == "idle" and state.source in IDLE_TURN_END_SOURCES
-    return {"session": str(session or ""), "normal_end_at": provider_quota.iso(state.updated_at) if ended else None}
+    ended = not suppress_normal_end and state.state == "idle" and state.source in IDLE_TURN_END_SOURCES
+    # SYRD-1022: agy fires both PostInvocation and Stop for the same turn; keying normal_end_at on turn_started_at
+    # prevents a Stop for the failed turn from exceeding evidence_at, while any subsequent normal turn recovers it.
+    end_at = (state.turn_started_at if runtime == "agy" and state.turn_started_at is not None else state.updated_at) if ended else None
+    return {"session": str(session or ""), "normal_end_at": provider_quota.iso(end_at)}
 
 
 def _text(value: Any) -> str:
@@ -206,8 +232,14 @@ def run(listener: Any, conn: Any) -> dict[str, Any]:
                 continue
             if state is None:
                 continue
-            facts[role], states[role] = facts_for(state), state
-            evidence = evidence_for(gate, role, target, state, registration)
+            states[role] = state
+            screen_status: dict[str, bool] = {}
+            evidence = evidence_for(gate, role, target, state, registration, status=screen_status)
+            facts[role] = facts_for(
+                state,
+                runtime=registration["runtime"],
+                suppress_normal_end=evidence is not None or bool(screen_status.get("unreadable")),
+            )
             if evidence is not None:
                 row = conn.execute("SELECT ticket_board.note_provider_quota(%s, %s::jsonb)",
                                    (role, json.dumps(evidence, sort_keys=True, ensure_ascii=False))).fetchone()

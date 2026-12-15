@@ -281,8 +281,8 @@ def schema_mirrors_the_migration(root: Path) -> None:
     migrations = sorted((root / "scripts/ticket_board/migrations").glob("pgu*.sql"),
                         key=lambda path: int(re.match(r"pgu(\d+)", path.name).group(1)))
     defining = [path for path in migrations if body(path)]
-    check(defining[-1].name == "pgu1049_syrd838_accept_note_in_notice.sql",
-          f"the newest definition of the transition trigger is SYRD-838's: {defining[-1].name}")
+    check(defining[-1].name == "pgu1080_syrd1023_send_to_director_message_in_notice.sql",
+          f"the newest definition of the transition trigger is SYRD-1023's: {defining[-1].name}")
     check(body(defining[-1]) == body(root / "scripts/ticket_board/schema.sql"),
           "schema.sql carries the migration's copy of the trigger, byte for byte")
 

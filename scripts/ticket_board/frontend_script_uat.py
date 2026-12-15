@@ -326,6 +326,19 @@ SCRIPT_UAT = r"""
             : [...fields, { name: 'text', kind: 'fixed', label: 'Your note', value: note }],
         }, { text: note });
       };
+      // Send to Director always carries what is in the box (or asks for a message if the box is empty),
+      // even when the workflow transition itself does not require a reason (SYRD-1023).
+      const sending = (send) => {
+        const fields = send.fields || [];
+        const field = fields.find((candidate) => candidate.kind !== 'fixed');
+        if (field) {
+          return sent('Send to Director', send, presets(field.name));
+        }
+        return sent('Send to Director', {
+          ...send,
+          fields: [...fields, { name: 'text', kind: 'text', label: 'Your message', required: true }],
+        }, presets('text'));
+      };
       actions.appendChild(uatButton('Ask Director', 'uat-ask', async () => {
         if (limit.hidden) {
           await sent('Ask Director', UAT_ASK, presets('question'));
@@ -341,9 +354,7 @@ SCRIPT_UAT = r"""
           actions.appendChild(button);
         }
         if (send) {
-          const field = (send.fields || []).find((candidate) => candidate.kind !== 'fixed');
-          const button = uatButton('Send to Director', 'uat-send',
-            () => sent('Send to Director', send, field ? presets(field.name) : {}));
+          const button = uatButton('Send to Director', 'uat-send', () => sending(send));
           button.setAttribute('data-uat-decision', 'send');
           actions.appendChild(button);
         }

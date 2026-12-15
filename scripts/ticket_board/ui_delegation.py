@@ -400,8 +400,12 @@ def describe(handler: Any, ticket_id: str) -> dict[str, Any]:
             why = [_field("text", "text", "Why", required=True)] if action.get("require_reason") else []
             mine = "user" in action["actors"] and (not action.get("owner_scoped") or ticket.get("assignee") == "user")
             if mine and not action.get("require_commit"):
-                offer(action["action"], action["label"], "direct", fields + why, to=action["to"],
-                      **_uat_decision(cfg, action))
+                decision = _uat_decision(cfg, action)
+                # SYRD-1023: Send to Director always carries a User message (e.g. user_reopen on
+                # compose_legacy_workflow boards has require_reason=false, so without this the UI dropped it).
+                if decision.get("uat_decision") == "send" and not why:
+                    why = [_field("text", "text", "Your message", required=True)]
+                offer(action["action"], action["label"], "direct", fields + why, to=action["to"], **decision)
                 continue
             if authority not in action["actors"] or not lendable(action["action"]):
                 continue

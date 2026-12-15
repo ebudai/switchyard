@@ -73,6 +73,7 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
         "uat_large_paste_browser_test",
         "uat_link_browser_test",
         "uat_panel_browser_test",
+        "uat_send_to_director_message_browser_test",
         "user_authority_test",
         "user_reopen_return_rework_browser_test",
     ),

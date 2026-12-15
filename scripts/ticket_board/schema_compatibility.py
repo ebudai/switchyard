@@ -162,6 +162,10 @@ DECLARED: dict[str, OlderCode] = {
         "validate_declared_workflow, enforce_declared_ticket_update, balance_review_stage_skipping, and "
         "review_return_fall_back with the same signatures; a workflow with no review_scope behaves identically, "
         "and a workflow declaring review_scope is enforced by the database even under an older listener"),
+    "pgu1080_syrd1023_send_to_director_message_in_notice.sql": OlderCode(
+        True, "replaces notify_ticket_state_transition with the same trigger signature; appends the User's "
+        "same-transaction Send to Director message to the Director's transition notification text, which older "
+        "boards and listeners deliver unchanged"),
 }
 
 

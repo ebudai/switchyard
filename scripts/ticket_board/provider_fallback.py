@@ -1,0 +1,639 @@
+"""Ephemeral role provider fallbacks on quota hold (SYRD-1025).
+
+* **Declaration & validation** (`validate_role_fallbacks`): mirrors Postgres
+  `ticket_board.validate_role_fallbacks` so Python and SQL accept and reject
+  the exact same workflow documents.
+* **Model family & allowance** (`model_family`, `provider_allowance`):
+  consistent across cross-model review independence checks and per-allowance
+  quota hold checks (`agy` Gemini vs `agy` Claude vs separate CLIs).
+* **Listener pass** (`run`):
+  - When an ephemeral role with declared `fallbacks` hits a provider quota hold
+    and is not mid-turn, spawns `scripts/provider_fallback_switch.py` to end
+    its session and start a fresh session on the first unheld fallback, records
+    the switch (`record_role_fallback_switch`), tells the Director once, flags
+    any same-family review conflict, and continues the in-flight ticket there.
+  - Once primary's hold has cleared, restores primary at the next fresh-session
+    boundary (never mid-turn), recording `end_role_fallback`.
+* **Read-only status** (`status`, `GET /api/provider-fallbacks`): every active
+  runtime role's actual runtime, model, mode (`primary` or `fallback N`), and
+  reason.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from . import demand_start, provider_quota, quota_hold
+
+PATH = "/api/provider-fallbacks"
+MAX_FALLBACKS = 8
+RUNTIMES = frozenset({"claude", "codex", "agy", "hermes", "copilot"})
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,79}$")
+EFFORT_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+_OPENAI_RE = re.compile(r"(?:^|[^a-z0-9])(gpt|codex|o1|o3|o4)(?:[^a-z0-9]|$)")
+_CLAUDE_RE = re.compile(r"(claude|opus|sonnet|haiku)")
+_GEMINI_RE = re.compile(r"(gemini|orchestrator)")
+
+SWITCH_SCRIPT = Path(__file__).resolve().parents[1] / "provider_fallback_switch.py"
+BACKOFF_ENV = "TICKET_BOARD_FALLBACK_SWITCH_BACKOFF_SECONDS"
+DEFAULT_BACKOFF_SECONDS = 30.0
+
+
+def model_family(runtime: str, model: str = "") -> str:
+    """Vendor model family (`claude`, `gemini`, `openai`, etc.), matching SQL `ticket_board.model_family`."""
+    low_m = (model or "").strip().lower()
+    if low_m:
+        if _CLAUDE_RE.search(low_m):
+            return "claude"
+        if _GEMINI_RE.search(low_m):
+            return "gemini"
+        if _OPENAI_RE.search(low_m):
+            return "openai"
+        for fam in ("qwen", "llama", "deepseek", "mistral"):
+            if fam in low_m:
+                return fam
+    low_r = (runtime or "").strip().lower()
+    if low_r == "claude":
+        return "claude"
+    if low_r == "codex":
+        return "openai"
+    if low_r == "agy":
+        return "gemini"
+    return ""
+
+
+def provider_allowance(runtime: str, model: str = "") -> str:
+    """Quota allowance bucket for `(runtime, model)`, matching SQL `ticket_board.provider_allowance`."""
+    if (runtime or "").strip().lower() == "agy":
+        return provider_quota._allowance_from_text(model or "")
+    return ""
+
+
+def role_allows_runtime(role_def: Mapping[str, Any] | None, runtime: str) -> bool:
+    """Whether `runtime` is the role's primary runtime or one of its declared ephemeral fallbacks."""
+    if not isinstance(role_def, Mapping) or not runtime:
+        return False
+    if role_def.get("runtime") == runtime:
+        return True
+    if role_def.get("ephemeral") is not True:
+        return False
+    fallbacks = role_def.get("fallbacks")
+    return isinstance(fallbacks, list) and any(
+        isinstance(fb, Mapping) and fb.get("runtime") == runtime for fb in fallbacks
+    )
+
+
+def validate_role_fallbacks(cfg: Mapping[str, Any], need: Callable[[bool, str], None]) -> None:
+    """Validate optional `fallbacks` on workflow roles, identically to SQL `validate_role_fallbacks`."""
+    for role in cfg.get("roles") or []:
+        if not isinstance(role, Mapping) or "fallbacks" not in role:
+            continue
+        name = str(role.get("name") or "")
+        fallbacks = role["fallbacks"]
+        need(
+            isinstance(fallbacks, list),
+            f"invalid fallbacks: must be an array of {{runtime, model}} entries: {name}",
+        )
+        need(
+            role.get("runtime") is not None and role.get("ephemeral") is True,
+            f"invalid fallbacks: only ephemeral roles with a declared runtime may declare provider fallbacks: {name}",
+        )
+        need(
+            len(fallbacks) <= MAX_FALLBACKS,
+            f"invalid fallbacks: at most {MAX_FALLBACKS} fallback entries are allowed: {name}",
+        )
+        seen: set[tuple[str, str]] = set()
+        for entry in fallbacks:
+            need(
+                isinstance(entry, dict),
+                f"invalid fallbacks: each entry must be an object with runtime and model: {name}",
+            )
+            keys = set(entry)
+            need(
+                {"runtime", "model"} <= keys and keys <= {"runtime", "model", "effort"},
+                f"invalid fallbacks: each entry must name a valid runtime and model: {name}",
+            )
+            rt, model = entry.get("runtime"), entry.get("model")
+            need(
+                isinstance(rt, str) and rt in RUNTIMES and isinstance(model, str) and bool(MODEL_RE.fullmatch(model)),
+                f"invalid fallbacks: each entry must name a valid runtime and model: {name}",
+            )
+            if "effort" in entry:
+                effort = entry["effort"]
+                need(
+                    isinstance(effort, str) and bool(EFFORT_RE.fullmatch(effort)),
+                    f"invalid fallbacks: effort must be a non-empty identifier: {name}",
+                )
+            pair = (rt, model)
+            need(
+                pair not in seen,
+                f"invalid fallbacks: duplicate runtime/model entry {rt} / {model}: {name}",
+            )
+            seen.add(pair)
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+def _text(value: Any) -> str:
+    return value.decode("utf-8", errors="replace") if isinstance(value, (bytes, bytearray, memoryview)) else str(value)
+
+
+def _json(value: Any) -> Any:
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        value = value.decode("utf-8", errors="replace")
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _has_fn(conn: Any, signature: str) -> bool:
+    row = conn.execute("SELECT to_regprocedure(%s) IS NOT NULL AS present", (signature,)).fetchone()
+    return bool(row and (row["present"] if isinstance(row, dict) else row[0]))
+
+
+def runtime_match_clause(conn: Any) -> str:
+    """SQL WHERE clause matching `a.runtime` against `r.definition`, supporting fallbacks on pgu1083+ DBs."""
+    try:
+        if _has_fn(conn, "ticket_board.role_allows_runtime(jsonb,text)"):
+            return "ticket_board.role_allows_runtime(r.definition, a.runtime)"
+    except Exception:
+        pass
+    return "r.definition->>'runtime' = a.runtime"
+
+
+def status(app: Any, _query: Any = None) -> dict[str, Any]:
+    """GET /api/provider-fallbacks, read-only; empty on boards older than pgu1083."""
+    with app._pg_connect() as conn:
+        if not _has_fn(conn, "ticket_board.provider_fallback_status(timestamptz)"):
+            return {"roles": [], "active": [], "history": []}
+        row = conn.execute("SELECT ticket_board.provider_fallback_status(clock_timestamp()) AS status").fetchone()
+    raw = row["status"] if isinstance(row, dict) else (row[0] if row else None)
+    return _plain(_json(raw) or {"roles": [], "active": [], "history": []})
+
+
+def active_fallbacks(conn: Any) -> list[dict[str, Any]]:
+    """Active fallback list for embedding into /api/provider-holds; empty on older boards."""
+    if not _has_fn(conn, "ticket_board.provider_fallback_status(timestamptz)"):
+        return []
+    row = conn.execute("SELECT ticket_board.provider_fallback_status(clock_timestamp()) AS status").fetchone()
+    raw = _json(row["status"] if isinstance(row, dict) else (row[0] if row else None)) or {}
+    return _plain(raw.get("active") or [])
+
+
+def note_session(
+    conn: Any,
+    *,
+    ticket_id: str,
+    role: str,
+    runtime: str = "",
+    model: str = "",
+    session_id: str = "",
+    generation: int | None = None,
+    commit_hash: str | None = None,
+) -> dict[str, Any] | None:
+    """Record a role's active session/model on a ticket when pgu1083 is installed."""
+    if not ticket_id or not role:
+        return None
+    try:
+        if not _has_fn(conn, "ticket_board.note_ticket_role_session(text,text,text,text,text,bigint,text)"):
+            return None
+        row = conn.execute(
+            "SELECT ticket_board.note_ticket_role_session(%s, %s, %s, %s, %s, %s, %s) AS res",
+            (ticket_id, role, runtime or "", model or "", session_id or "", generation, commit_hash),
+        ).fetchone()
+        raw = row["res"] if isinstance(row, dict) else (row[0] if row else None)
+        return _json(raw) if raw is not None else None
+    except Exception:
+        return None
+
+
+def _present(listener: Any, conn: Any) -> bool:
+    present = getattr(listener, "_provider_fallbacks_present", None)
+    if present is None:
+        present = _has_fn(
+            conn,
+            "ticket_board.record_role_fallback_switch(text,integer,text,text,text,text,text,text,text,bigint,timestamptz,text)",
+        )
+        listener._provider_fallbacks_present = present
+    return present
+
+
+def _backoff_seconds(environ: Mapping[str, str]) -> float:
+    try:
+        val = float(environ.get(BACKOFF_ENV, "") or DEFAULT_BACKOFF_SECONDS)
+    except ValueError:
+        return DEFAULT_BACKOFF_SECONDS
+    return max(0.0, val)
+
+
+def _target_hold(conn: Any, runtime: str, model: str) -> dict[str, Any]:
+    allowance = provider_allowance(runtime, model)
+    row = conn.execute(
+        "SELECT ticket_board.provider_target_hold_until(%s, %s, clock_timestamp()) AS h",
+        (runtime, allowance),
+    ).fetchone()
+    raw = row["h"] if isinstance(row, dict) else (row[0] if row else None)
+    return _json(raw) or {"held": False}
+
+
+def _active_fallback_map(conn: Any) -> dict[str, dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT id, role, fallback_index, primary_runtime, primary_model, primary_allowance, "
+        "from_runtime, from_model, fallback_runtime, fallback_model, fallback_effort, "
+        "fallback_allowance, reason, hold_id, primary_hold_until "
+        "FROM ticket_board.role_provider_fallbacks WHERE ended_at IS NULL"
+    ).fetchall()
+    keys = (
+        "id", "role", "fallback_index", "primary_runtime", "primary_model", "primary_allowance",
+        "from_runtime", "from_model", "fallback_runtime", "fallback_model", "fallback_effort",
+        "fallback_allowance", "reason", "hold_id", "primary_hold_until",
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        item = (
+            {k: (row[k] if k in {"id", "fallback_index", "hold_id", "primary_hold_until"} or row[k] is None else _text(row[k]))
+             for k in keys}
+            if isinstance(row, dict)
+            else {k: (v if k in {"id", "fallback_index", "hold_id", "primary_hold_until"} or v is None else _text(v))
+                  for k, v in zip(keys, row)}
+        )
+        out[item["role"]] = item
+    return out
+
+
+def _active_quota_holds(conn: Any) -> dict[str, dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT h.id, h.role, h.runtime, h.evidence->>'limit' AS lim, h.deadline "
+        "FROM ticket_board.provider_quota_holds h "
+        "JOIN ticket_board.role_runtime_assignments a ON a.role = h.role AND a.generation = h.generation "
+        "WHERE h.state = 'held' AND h.deadline > clock_timestamp() "
+        "ORDER BY h.id DESC"
+    ).fetchall()
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        role = _text(row["role"] if isinstance(row, dict) else row[1])
+        if role in out:
+            continue
+        out[role] = {
+            "id": int(row["id"] if isinstance(row, dict) else row[0]),
+            "role": role,
+            "runtime": _text(row["runtime"] if isinstance(row, dict) else row[2]),
+            "limit": _text((row["lim"] if isinstance(row, dict) else row[3]) or ""),
+            "deadline": row["deadline"] if isinstance(row, dict) else row[4],
+        }
+    return out
+
+
+def _open_lease_roles(conn: Any) -> set[str]:
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT role FROM ticket_board.execution_leases WHERE ended_at IS NULL"
+        ).fetchall()
+    except Exception:
+        return set()
+    return {_text(r["role"] if isinstance(r, dict) else r[0]) for r in rows}
+
+
+def _in_flight_tickets_for_role(conn: Any, role: str) -> list[str]:
+    rows = conn.execute(
+        "SELECT t.id FROM ticket_board.tickets t "
+        "JOIN ticket_board.workflow_stages s ON s.name = t.state "
+        "WHERE NOT s.is_terminal AND t.assignee = %s AND NOT t.manually_controlled "
+        "AND coalesce(t.queued_for_assignee, '') = '' AND coalesce(t.queued_behind_ticket, '') = '' "
+        "AND NOT EXISTS (SELECT 1 FROM ticket_board.ticket_blockers b WHERE b.ticket_id = t.id AND NOT b.resolved) "
+        "ORDER BY t.ticket_number",
+        (role,),
+    ).fetchall()
+    return [_text(r["id"] if isinstance(r, dict) else r[0]) for r in rows]
+
+
+def _all_clears_pending(conn: Any, tickets: list[str], role: str) -> bool:
+    for ticket_id in tickets:
+        row = conn.execute(
+            "SELECT ticket_board.role_session_clear_pending(%s::text, %s::text) AS pending",
+            (ticket_id, role),
+        ).fetchone()
+        pending = bool(row and (row["pending"] if isinstance(row, dict) else row[0]))
+        if not pending:
+            return False
+    return True
+
+
+def _pane_is_safe_to_switch(gate: Any, role: str, target: str, reg: dict[str, Any], *, on_quota_hold: bool) -> bool:
+    """True only when the role is NOT mid-turn and has no live child work running."""
+    try:
+        state = gate.state_store.read(target)
+    except OSError:
+        return False
+    if state is None:
+        return False
+    runtime = reg.get("runtime", "")
+    idle_ok = state.state == "idle" or (
+        on_quota_hold and runtime == "codex" and (state.state, state.source) in quota_hold.CODEX_UNENDED
+    )
+    if not idle_ok:
+        return False
+    table_reader = getattr(gate, "process_table_reader", None)
+    if callable(table_reader) and reg.get("pid"):
+        try:
+            from . import claude_background_session as cbs, notify_listener as nl
+
+            table = list(table_reader())
+            sample = nl.descendant_work_sample(int(reg["pid"]), table)
+            if getattr(sample, "observed", False):
+                _daemons, other_detached = cbs.partition_detached(sample, table=table, proc_root=Path(gate.proc_root))
+                if other_detached:
+                    return False
+        except Exception:
+            pass
+    return True
+
+
+def _health_models(conn: Any) -> dict[str, str]:
+    try:
+        row = conn.execute("SELECT ticket_board.provider_fallback_status(clock_timestamp()) AS st").fetchone()
+    except Exception:
+        return {}
+    st = _json(row["st"] if isinstance(row, dict) else (row[0] if row else None)) or {}
+    return {
+        str(entry["role"]): str(entry.get("active_model") or "")
+        for entry in (st.get("roles") or [])
+        if isinstance(entry, dict) and entry.get("role") and entry.get("active_model")
+    }
+
+
+def _live_model(reg: dict[str, Any], active_fb: dict[str, Any] | None, *, role: str = "", health_models: Mapping[str, str] = ()) -> str:
+    if active_fb and active_fb.get("fallback_runtime") == reg.get("runtime"):
+        return str(active_fb.get("fallback_model") or "")
+    pid = reg.get("pid")
+    if pid:
+        from . import listener_health
+
+        found = listener_health.model_of(int(pid))
+        if found:
+            return found
+    return str(health_models.get(role) or "") if isinstance(health_models, Mapping) else ""
+
+
+def _apply_switch_result(listener: Any, conn: Any, meta: dict[str, Any], answer: dict[str, Any]) -> bool:
+    action = meta["action"]
+    role = meta["role"]
+    status_val = str(answer.get("status") or "")
+    if action == "switch" and status_val == "switched":
+        conn.execute(
+            "SELECT ticket_board.record_role_fallback_switch("
+            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                role,
+                int(meta["fallback_index"]),
+                meta["primary_runtime"],
+                meta["primary_model"],
+                meta["from_runtime"],
+                meta["from_model"],
+                meta["fallback_runtime"],
+                meta["fallback_model"],
+                meta.get("fallback_effort") or "",
+                meta.get("hold_id"),
+                meta.get("until"),
+                meta.get("reason") or "provider_quota_hold",
+            ),
+        )
+        listener.refresh_workflow(conn)
+        listener.logger.info(
+            "Provider fallback: switched %s from %s (%s) to fallback %s (%s / %s)",
+            role, meta["from_runtime"], meta["from_model"], meta["fallback_index"],
+            meta["fallback_runtime"], meta["fallback_model"],
+        )
+        return True
+    if action == "restore" and status_val == "restored":
+        conn.execute(
+            "SELECT ticket_board.end_role_fallback(%s, %s, %s)",
+            (role, meta.get("reason") or "primary_hold_cleared", True),
+        )
+        listener.refresh_workflow(conn)
+        listener.logger.info(
+            "Provider fallback: restored %s to primary (%s / %s)",
+            role, meta.get("primary_runtime") or "", meta.get("primary_model") or "",
+        )
+        return True
+    listener.logger.warning(
+        "Provider fallback %s for %s did not complete (status=%s): %s",
+        action, role, status_val or "unknown", str(answer.get("detail") or "").strip()[-300:],
+    )
+    return False
+
+
+def _reap_child(listener: Any, conn: Any, child: Any) -> bool:
+    child.wait()
+    out = err = ""
+    for handle, name in zip(getattr(child, "outputs", None) or (), ("out", "err")):
+        handle.seek(0)
+        if name == "out":
+            out = handle.read()
+        else:
+            err = handle.read()
+        handle.close()
+    lines = [line for line in str(out or "").strip().splitlines() if line.strip()]
+    answer: dict[str, Any] = {}
+    if lines:
+        try:
+            parsed = json.loads(lines[-1])
+            if isinstance(parsed, dict):
+                answer = parsed
+        except ValueError:
+            pass
+    if "detail" not in answer and err:
+        answer["detail"] = err
+    return _apply_switch_result(listener, conn, getattr(child, "meta", {}), answer)
+
+
+def _start_switch(
+    listener: Any,
+    conn: Any,
+    meta: dict[str, Any],
+    *,
+    environ: Mapping[str, str],
+    spawn: Callable[..., Any],
+    clock: Callable[[], float],
+) -> bool:
+    """Run the switch via an injected test switcher or the bounded project-account helper."""
+    switcher = getattr(listener, "fallback_switcher", None)
+    if callable(switcher):
+        answer = switcher(dict(meta))
+        return _apply_switch_result(listener, conn, meta, answer if isinstance(answer, dict) else {})
+    if str(environ.get("TICKET_BOARD_PROCESS_AUTHORITY") or "").strip() != "1":
+        return False
+    project = str(getattr(listener, "project", "") or "")
+    if not project:
+        return False
+    config_path = demand_start._config_path(project, environ)
+    cmd = [sys.executable, str(SWITCH_SCRIPT), meta["action"], project, "--config", str(config_path), "--role", meta["role"]]
+    if meta["action"] == "switch":
+        cmd.extend(["--runtime", meta["fallback_runtime"], "--model", meta["fallback_model"]])
+        if meta.get("fallback_effort"):
+            cmd.extend(["--effort", meta["fallback_effort"]])
+    out, err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
+    proc = spawn(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, text=True, start_new_session=True)
+    proc.outputs = (out, err)
+    proc.meta = meta
+    listener._provider_fallback_child = proc
+    listener.__dict__.setdefault("_provider_fallback_attempt_at", {})[meta["role"]] = clock()
+    return True
+
+
+def run(
+    listener: Any,
+    conn: Any,
+    *,
+    environ: Mapping[str, str] | None = None,
+    spawn: Callable[..., Any] | None = None,
+    clock: Callable[[], float] | None = None,
+) -> int:
+    """One listener pass: switch held ephemeral roles to unheld fallbacks, and restore primary once cleared."""
+    gate = getattr(listener.activity_gate, "__self__", None)
+    if gate is None or not hasattr(gate, "state_store") or not _present(listener, conn):
+        return 0
+    workflow = getattr(listener, "workflow", None)
+    if not isinstance(workflow, Mapping):
+        return 0
+    environ = os.environ if environ is None else environ
+    spawn = subprocess.Popen if spawn is None else spawn
+    clock = time.monotonic if clock is None else clock
+    actions = 0
+    try:
+        child = getattr(listener, "_provider_fallback_child", None)
+        if child is not None:
+            if child.poll() is None:
+                return 0
+            if _reap_child(listener, conn, child):
+                actions += 1
+            listener._provider_fallback_child = None
+
+        registrations = {
+            _text(row["role"] if isinstance(row, dict) else row[0]): {
+                "runtime": _text(row["runtime"] if isinstance(row, dict) else row[1]),
+                "generation": int(row["generation"] if isinstance(row, dict) else row[2]),
+                "pid": int(row["process_pid"] if isinstance(row, dict) else row[3]),
+                "start_time": int(row["process_start_time"] if isinstance(row, dict) else row[4]),
+            }
+            for row in conn.execute(
+                "SELECT role, runtime, generation, process_pid, process_start_time "
+                "FROM ticket_board.role_runtime_assignments WHERE process_pid IS NOT NULL"
+            ).fetchall()
+        }
+        active_fbs = _active_fallback_map(conn)
+        holds = _active_quota_holds(conn)
+        leased_roles = _open_lease_roles(conn)
+        health_models = _health_models(conn)
+        backoff = _backoff_seconds(environ)
+        last_attempt: dict[str, float] = listener.__dict__.setdefault("_provider_fallback_attempt_at", {})
+
+        for role_def in workflow.get("roles") or []:
+            if not isinstance(role_def, Mapping) or not role_def.get("active"):
+                continue
+            role = str(role_def.get("name") or "")
+            if role_def.get("ephemeral") is not True:
+                continue
+            fallbacks = role_def.get("fallbacks") or []
+            if not isinstance(fallbacks, list) or not fallbacks:
+                continue
+            reg = registrations.get(role)
+            target = gate.role_targets.get(role)
+            if reg is None or not target:
+                continue
+            active_fb = active_fbs.get(role)
+
+            # Reconcile if operator/manual restart moved the role away from its recorded fallback runtime.
+            if active_fb is not None and reg["runtime"] != active_fb["fallback_runtime"]:
+                conn.execute("SELECT ticket_board.end_role_fallback(%s, %s, %s)", (role, "external_runtime_change", False))
+                active_fb = None
+
+            if role in leased_roles:
+                continue
+            if clock() - last_attempt.get(role, float("-inf")) < backoff:
+                continue
+
+            # 1) Switch on quota hold (Ask 3)
+            hold = holds.get(role)
+            if hold is not None:
+                if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold=True):
+                    continue
+                cur_runtime = reg["runtime"]
+                cur_model = _live_model(reg, active_fb, role=role, health_models=health_models)
+                primary_runtime = active_fb["primary_runtime"] if active_fb else str(role_def.get("runtime") or cur_runtime)
+                primary_model = active_fb["primary_model"] if active_fb else cur_model
+                chosen: tuple[int, Mapping[str, Any]] | None = None
+                for idx, entry in enumerate(fallbacks, 1):
+                    fb_rt = str(entry["runtime"])
+                    fb_model = str(entry["model"])
+                    if (fb_rt, fb_model) == (cur_runtime, cur_model):
+                        continue
+                    # Also never jump onto the exact allowance that just got held on this same runtime.
+                    if fb_rt == cur_runtime and hold.get("limit") and provider_allowance(fb_rt, fb_model) == hold["limit"]:
+                        continue
+                    if not _target_hold(conn, fb_rt, fb_model).get("held"):
+                        chosen = (idx, entry)
+                        break
+                if chosen is None:
+                    continue
+                idx, entry = chosen
+                meta = {
+                    "action": "switch",
+                    "role": role,
+                    "fallback_index": idx,
+                    "primary_runtime": primary_runtime,
+                    "primary_model": primary_model,
+                    "from_runtime": cur_runtime,
+                    "from_model": cur_model,
+                    "fallback_runtime": str(entry["runtime"]),
+                    "fallback_model": str(entry["model"]),
+                    "fallback_effort": str(entry.get("effort") or ""),
+                    "hold_id": hold["id"],
+                    "until": hold["deadline"],
+                    "reason": "provider_quota_hold",
+                }
+                last_attempt[role] = clock()
+                if _start_switch(listener, conn, meta, environ=environ, spawn=spawn, clock=clock):
+                    actions += 1
+                    break
+                continue
+
+            # 2) Switch back when primary hold clears, at a fresh-session boundary (Ask 4)
+            if active_fb is not None:
+                primary_hold = _target_hold(conn, active_fb["primary_runtime"], active_fb["primary_model"])
+                if primary_hold.get("held"):
+                    continue
+                if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold=False):
+                    continue
+                in_flight = _in_flight_tickets_for_role(conn, role)
+                if in_flight and not _all_clears_pending(conn, in_flight, role):
+                    # Keep the active in-flight ticket on its working fallback conversation;
+                    # switch back as soon as the role reaches its next fresh session.
+                    continue
+                meta = {
+                    "action": "restore",
+                    "role": role,
+                    "primary_runtime": active_fb["primary_runtime"],
+                    "primary_model": active_fb["primary_model"],
+                    "reason": "primary_hold_cleared",
+                }
+                last_attempt[role] = clock()
+                if _start_switch(listener, conn, meta, environ=environ, spawn=spawn, clock=clock):
+                    actions += 1
+                    break
+    except Exception as exc:
+        listener.logger.warning("Provider fallback pass failed: %s", exc)
+    return actions

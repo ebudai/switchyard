@@ -114,3 +114,6 @@ def validate_role_kinds(cfg: dict[str, Any], need: Callable[[bool, str], None]) 
         if any("review_scope" in role_by_name.get(owner, {}) for owner in owners):
             need(any("review_scope" not in role_by_name.get(owner, {}) for owner in owners),
                  f"review stage {stage['name']} has a review_scope owner and must keep at least one active unscoped owner")
+    from .provider_fallback import validate_role_fallbacks
+
+    validate_role_fallbacks(cfg, need)

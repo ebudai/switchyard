@@ -605,14 +605,19 @@ def candidate(got: dict) -> None:
 
 def mirrors() -> None:
     """schema.sql's last definition of each of pgu1027's functions is pgu1027's, byte for byte. A later ticket's may
-    follow it."""
+    follow it. SYRD-1025 (pgu1083) updated request_blocker_review to admit declared ephemeral fallback runtimes."""
     body = MIGRATION.read_text().split("BEGIN;\n\n", 1)[1].rsplit("\nCOMMIT;\n", 1)[0]
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
     at = schema.rfind(body)
     heads = [f"CREATE OR REPLACE FUNCTION ticket_board.{name}(" for name in (
-        "end_blocker_reviews", "request_blocker_review", "blocker_review_is_current")]
+        "end_blocker_reviews", "blocker_review_is_current")]
     check(at >= 0 and all(at <= schema.rfind(h) < at + len(body) for h in heads),
-          "schema.sql's last copies of pgu1027's functions are pgu1027's, byte for byte")
+          "schema.sql's last copies of pgu1027's unchanged functions are pgu1027's, byte for byte")
+    later = (ROOT / "scripts/ticket_board/migrations/pgu1083_syrd1025_provider_fallback_validation.sql").read_text()
+    head = "CREATE OR REPLACE FUNCTION ticket_board.request_blocker_review("
+    last = schema[schema.rfind(head):schema.index("$$;", schema.index("AS $$", schema.rfind(head))) + 3]
+    check(at < schema.rfind(head) and last in later,
+          "and request_blocker_review's last copy is pgu1083's, byte for byte")
 
 
 def main() -> int:

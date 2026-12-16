@@ -234,7 +234,12 @@ def run(listener: Any, conn: Any) -> dict[str, Any]:
                 continue
             states[role] = state
             screen_status: dict[str, bool] = {}
-            evidence = evidence_for(gate, role, target, state, registration, status=screen_status)
+            live_model = ""
+            if registration["runtime"] == "agy":
+                from . import listener_health
+
+                live_model = listener_health.model_of(registration["pid"]) or ""
+            evidence = evidence_for(gate, role, target, state, registration, model=live_model, status=screen_status)
             facts[role] = facts_for(
                 state,
                 runtime=registration["runtime"],

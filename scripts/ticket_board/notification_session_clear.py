@@ -300,6 +300,12 @@ class NotificationSessionClear:
                 )
             return False
         recorded = self._record_session_clear(conn, ticket_id, target_role)
+        from . import listener_health, provider_fallback
+
+        gate = self.gate()
+        identity = getattr(gate, "role_identities", {}).get(target_role) if gate is not None else None
+        live_model = listener_health.model_of(identity.pid) if identity is not None else None
+        provider_fallback.note_session(conn, ticket_id=ticket_id, role=target_role, runtime=runtime, model=live_model or "")
         self.cleared.add((ticket_id, target_role))
         self.ledger.trace(
             conn,

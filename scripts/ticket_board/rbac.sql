@@ -805,4 +805,34 @@ REVOKE ALL ON FUNCTION ticket_board.is_runtime_daemon_command(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.note_backgrounded_role_session(text, text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.note_backgrounded_role_session(text, text, text, text) TO ticket_board_listener;
 
+-- SYRD-1025: ephemeral role provider fallbacks, session/commit provenance, and cross-model review flags.
+REVOKE ALL ON ticket_board.role_provider_fallbacks, ticket_board.ticket_role_sessions,
+    ticket_board.ticket_cross_model_flags FROM PUBLIC;
+REVOKE ALL ON SEQUENCE ticket_board.role_provider_fallbacks_id_seq, ticket_board.ticket_role_sessions_id_seq,
+    ticket_board.ticket_cross_model_flags_id_seq FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.model_family(text, text),
+    ticket_board.provider_allowance(text, text),
+    ticket_board.role_allows_runtime(jsonb, text),
+    ticket_board.validate_role_fallbacks(jsonb),
+    ticket_board.provider_target_hold_until(text, text, timestamptz),
+    ticket_board.check_ticket_cross_model_fallback(text, text, integer, text, text),
+    ticket_board.note_ticket_role_session(text, text, text, text, text, bigint, text),
+    ticket_board.record_ticket_commit_provenance(),
+    ticket_board.record_role_fallback_switch(text, integer, text, text, text, text, text, text, text, bigint, timestamptz, text),
+    ticket_board.end_role_fallback(text, text, boolean),
+    ticket_board.provider_fallback_status(timestamptz),
+    ticket_board.ticket_provider_record(text) FROM PUBLIC;
+GRANT SELECT ON ticket_board.role_provider_fallbacks, ticket_board.ticket_role_sessions,
+    ticket_board.ticket_cross_model_flags TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.model_family(text, text),
+    ticket_board.provider_allowance(text, text),
+    ticket_board.role_allows_runtime(jsonb, text),
+    ticket_board.provider_target_hold_until(text, text, timestamptz),
+    ticket_board.provider_fallback_status(timestamptz),
+    ticket_board.ticket_provider_record(text) TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.check_ticket_cross_model_fallback(text, text, integer, text, text),
+    ticket_board.note_ticket_role_session(text, text, text, text, text, bigint, text),
+    ticket_board.record_role_fallback_switch(text, integer, text, text, text, text, text, text, text, bigint, timestamptz, text),
+    ticket_board.end_role_fallback(text, text, boolean) TO ticket_board_listener;
+
 COMMIT;

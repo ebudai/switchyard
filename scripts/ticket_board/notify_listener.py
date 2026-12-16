@@ -49,7 +49,7 @@ from .pane_activity_gate import (
 )
 from .idle_nudges import IdleNudges
 from . import reminder_snooze
-from . import background_authorization, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, delivery_proof, execution_lease_pass, handoff_children, listener_health, project_completion, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, stall_episode, tool_denials, work_pause
+from . import background_authorization, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, delivery_proof, execution_lease_pass, handoff_children, listener_health, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, stall_episode, tool_denials, work_pause
 from .notification_ledger import NotificationLedger
 from .notification_activity_hold import (
     NotificationActivityHold, ActivityTrace, SELF_REMINDER_KINDS,
@@ -698,12 +698,12 @@ FROM ticket_board.claim_notification()
         # use a non-conventional target; reconstructing the name would send
         # work to a missing listener.
         result = conn.execute(
-            """
+            f"""
 SELECT a.role, a.actual_target, a.runtime, a.process_pid, a.process_start_time
 FROM ticket_board.role_runtime_assignments a
 JOIN ticket_board.workflow_roles r ON r.name=a.role
 WHERE (r.definition->>'active')::boolean
-  AND r.definition->>'runtime'=a.runtime
+  AND {provider_fallback.runtime_match_clause(conn)}
   AND r.definition->>'target'=a.actual_target
 """
         )
@@ -729,7 +729,7 @@ WHERE (r.definition->>'active')::boolean
                     assignments[self._decode_text(row[0])] = (
                         self._decode_text(row[1]), self._decode_text(row[2])
                     )
-            self.role_targets = {role: target for role, (target, _runtime) in assignments.items()}
+            self.role_targets = {role: target for role, (target, _runtime) in assignments.items()}; self.role_runtimes.update({role: runtime for role, (_target, runtime) in assignments.items()})
             gate = getattr(self.activity_gate, "__self__", None)
             if isinstance(gate, PaneActivityGate):
                 gate.role_targets = self.role_targets.copy()
@@ -1125,7 +1125,7 @@ WHERE (r.definition->>'active')::boolean
             self.logger.info("LISTEN %s established", self.channel)
             self._log_missing_hook_state()
             while not self.stop_event.is_set():
-                self.refresh_workflow(conn); quota_hold.run(self, conn)  # SYRD-644: holds begin and end before anything is generated or sent
+                self.refresh_workflow(conn); quota_hold.run(self, conn); provider_fallback.run(self, conn)  # SYRD-644/1025: holds and fallbacks before anything is generated or sent
                 # SYRD-537: a due batch's notice is written before any producer runs, so it is the oldest optional row about its members.
                 self.process_reminder_snooze_due(conn)
                 blocked_pane.run(self, conn)  # SYRD-633: every blocked pane, before the reminders that then leave it alone

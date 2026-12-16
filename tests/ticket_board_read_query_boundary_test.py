@@ -86,10 +86,11 @@ def test_legacy_and_configured_sql_bytes_and_parameters() -> None:
     # column, SYRD-113 privileged_jobs; hashes measured from the new SQL.
     # SYRD-851 re-pin: stale since SYRD-595 (e986c496), whose change and those of SYRD-599, 626, 629, 662, 673, 697
     # and 850 each altered this SQL on purpose without re-measuring it; measured again from main's e62f8efd.
+    # SYRD-1025 re-pin: added provider_record column (ticket_board.ticket_provider_record(t.id) / NULL::jsonb).
     expected = {
-        "legacy": "005f5e066bd7d8e52829ba23851e0ca5f56ecd3a1409321de6b225eb22803aff",
-        "configured": "f6a00bc7b05f4d9f65d3aa4b4c484ece1056337952e64f7bc9974820a9935a75",
-        "plan": "3e6dff37dd9e328555a0e71668daf8074fb622a011f36666d571d64bd73b6060",
+        "legacy": "fc474b88b9663d76fc4442cf07b1b40dc5e83b2046be9290cec3e40c4a5acaab",
+        "configured": "efef0c73f4de11806f59b53d66b7e61b476ef706893bf7262a2ca8984f35bff5",
+        "plan": "5f3c57166c6cba3fd97cb2cfa6c82a0b2282504be3ccc2c50679ae7faddca768",
     }
     for name, workflow in (("legacy", None), ("configured", configured_workflow()), ("plan", plan_gated_workflow())):
         conn = ReadOnlyConnection(workflow)

@@ -229,18 +229,14 @@ class TicketBoardApp:
 
     def runtime_assignment_for_process(self, pid: int, start_time: int, uid: int) -> dict[str, Any] | None:
         """Resolve authority from the exact live process recorded by the launcher."""
+        from .provider_fallback import runtime_match_clause
         with self._pg_connect() as conn:
             row = conn.execute(
-                """
-SELECT a.role, a.runtime, a.actual_target, a.worktree, a.session_dir,
+                f"""SELECT a.role, a.runtime, a.actual_target, a.worktree, a.session_dir,
        a.process_pid, a.process_start_time, a.process_uid, a.generation
-FROM ticket_board.role_runtime_assignments AS a
-JOIN ticket_board.workflow_roles AS r ON r.name = a.role
+FROM ticket_board.role_runtime_assignments AS a JOIN ticket_board.workflow_roles AS r ON r.name = a.role
 WHERE a.process_pid = %s AND a.process_start_time = %s AND a.process_uid = %s
-  AND (r.definition->>'active')::boolean
-  AND r.definition->>'runtime' = a.runtime
-  AND r.definition->>'target' = a.actual_target
-""",
+  AND (r.definition->>'active')::boolean AND {runtime_match_clause(conn)} AND r.definition->>'target' = a.actual_target""",
                 (pid, start_time, uid),
             ).fetchone()
             return dict(row) if row else None
@@ -301,17 +297,13 @@ SELECT r.*, ticket_board.note_fresh_start(r.role, %s::jsonb) AS fresh_start_note
         The history and the row itself stay; a role whose registered process has gone is absent here, as the
         listener already treats it (`role_runtime_unassigned`), so no reader takes a dead pane for the role (SYRD-713).
         """
+        from .provider_fallback import runtime_match_clause
         with self._pg_connect() as conn:
             rows = conn.execute(
-                """
-SELECT a.role, a.runtime, a.actual_target, a.worktree, a.session_dir,
+                f"""SELECT a.role, a.runtime, a.actual_target, a.worktree, a.session_dir,
        a.process_pid, a.process_start_time, a.process_uid, a.generation
-FROM ticket_board.role_runtime_assignments AS a
-JOIN ticket_board.workflow_roles AS r ON r.name=a.role
-WHERE (r.definition->>'active')::boolean
-  AND r.definition->>'runtime'=a.runtime
-  AND r.definition->>'target'=a.actual_target
-"""
+FROM ticket_board.role_runtime_assignments AS a JOIN ticket_board.workflow_roles AS r ON r.name=a.role
+WHERE (r.definition->>'active')::boolean AND {runtime_match_clause(conn)} AND r.definition->>'target'=a.actual_target"""
             ).fetchall()
         return {str(row["role"]): dict(row) for row in rows
                 if self.runtime_process_live(int(row["process_pid"]), int(row["process_start_time"]))}

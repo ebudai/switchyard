@@ -126,6 +126,14 @@ def bind_pass(listener: Any, conn: Any, gate: Any, now: float) -> None:
             evidence = {"session_start": start, "cleared_at": cleared}
             conn.execute("SELECT ticket_board.record_ticket_context(%s, %s, %s, %s, %s::jsonb)",
                          (ticket, role, runtime, start["session_id"], json.dumps(evidence)))
+            from . import listener_health, provider_fallback
+
+            ident = getattr(gate, "role_identities", {}).get(role)
+            live_model = listener_health.model_of(ident.pid) if ident is not None else None
+            provider_fallback.note_session(
+                conn, ticket_id=ticket, role=role, runtime=runtime, model=live_model or "",
+                session_id=str(start["session_id"] or ""),
+            )
         elif now - cleared > BIND_SECONDS:
             reason = "no SessionStart after the clear" if not fresh \
                 else f"the SessionStart after the clear reported source {start.get('source')!r}" \

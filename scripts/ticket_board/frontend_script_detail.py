@@ -331,6 +331,14 @@ SCRIPT_DETAIL = """    function selectedTicket() {
         snoozeLine.textContent = snoozeText;
         meta.appendChild(snoozeLine);
       }
+      if (typeof providerRecordLines === 'function') {
+        for (const provText of providerRecordLines(ticket.provider_record)) {
+          const provLine = document.createElement('div');
+          provLine.className = 'detail-provider-record';
+          provLine.textContent = provText;
+          meta.appendChild(provLine);
+        }
+      }
       if (ticket.origin_project || ticket.external_source_ref) {
         const originLine = document.createElement('div');
         const originParts = [];

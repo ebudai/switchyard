@@ -173,6 +173,14 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds is_runtime_daemon_command and note_backgrounded_role_session and updates "
         "request_execution_lease_interrupt with the same signature to refuse runtime daemon leases; older boards and "
         "listeners call request_execution_lease_interrupt identically"),
+    "pgu1083_syrd1025_provider_fallback_validation.sql": OlderCode(
+        True, "adds model_family, provider_allowance, role_allows_runtime, and validate_role_fallbacks and updates "
+        "validate_declared_workflow, register_role_runtime, router_available, set_blocked_reason, and "
+        "request_blocker_review with the same signatures; roles without fallbacks behave identically"),
+    "pgu1084_syrd1025_provider_fallback_state.sql": OlderCode(
+        True, "adds role_provider_fallbacks, ticket_role_sessions, ticket_cross_model_flags, commit provenance trigger, "
+        "and fallback switching/status functions and updates clear_provider_hold with the same signature; older boards "
+        "and listeners never call the new fallback functions and call clear_provider_hold identically"),
 }
 
 

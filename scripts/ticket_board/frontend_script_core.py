@@ -234,6 +234,10 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
       if (auditReturn && !auditReturn.valid) {
         alerts.push({ kind: 'blocked', title: 'Kick-back would be refused', text: `${auditReturn.problem}. Repair: ${auditReturn.repair}.` });
       }
+      // SYRD-1025: same-family fallback vs review role independence flag.
+      if (typeof crossModelAlerts === 'function') {
+        alerts.push(...crossModelAlerts(ticket));
+      }
       return alerts;
     }
 

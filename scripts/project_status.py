@@ -647,7 +647,7 @@ def switchyard_status_command(
             payload["supervised_boards"] = [
                 supervised[slug] for slug in sorted(supervised) if not project or slug == project
             ]
-        from scripts import upstream_report_sinks
+        from scripts import provider_fallback_status, upstream_report_sinks
 
         # SYRD-674: from root-owned registry records only -- no root, no configuration, no token.
         payload["reports"] = upstream_report_sinks.report_status(
@@ -655,6 +655,7 @@ def switchyard_status_command(
         # SYRD-756: each project's pause switch, as its own board answers; absent where the board cannot say.
         payload["work_pauses"] = {config.project: answer for config in configs
                                   if (answer := work_pause_reader(config)) is not None}
+        payload["role_providers"] = provider_fallback_status.status_json(configs)  # SYRD-1025
         if postgres_warning:
             payload["postgres_warning"] = postgres_warning
         if desktop_warnings:
@@ -726,14 +727,14 @@ def switchyard_status_command(
         print_func("")
         for line in pause_lines:
             print_func(line)
-    from scripts import hermes_local_profile
+    from scripts import hermes_local_profile, provider_fallback_status
 
-    # Which roles run Hermes on the local model service, on what exactly, and whether it serves them now (SYRD-692).
-    local_lines = hermes_local_profile.status_lines(configs)
-    if local_lines:
-        print_func("")
-        for line in local_lines:
-            print_func(line)
+    # SYRD-1025: actual runtime, model, and primary/fallback state per role from each running board.
+    for block in (provider_fallback_status.status_lines(configs), hermes_local_profile.status_lines(configs)):
+        if block:
+            print_func("")
+            for line in block:
+                print_func(line)
     from scripts import conversation_adoption
 
     # A conversation a role resumes by adoption is said to be that, not one begun in its worktree (SYRD-694).

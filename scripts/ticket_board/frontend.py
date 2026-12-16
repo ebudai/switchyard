@@ -14,6 +14,8 @@ from .frontend_script_director_capacity import SCRIPT_DIRECTOR_CAPACITY
 from .frontend_script_plan import MARKUP_PLAN_CONTROLS, MARKUP_PLAN_OVERLAY, SCRIPT_PLAN, STYLE_PLAN
 from .frontend_script_project_completion import (MARKUP_PROJECT_BADGE, MARKUP_PROJECT_COMPLETION,
                                                  SCRIPT_PROJECT_COMPLETION, STYLE_PROJECT_COMPLETION)
+from .frontend_script_provider_fallback import (MARKUP_PROVIDER_FALLBACK, SCRIPT_PROVIDER_FALLBACK,
+                                                STYLE_PROVIDER_FALLBACK)
 from .frontend_script_reports import SCRIPT_REPORTS
 from .frontend_script_stage_strip import SCRIPT_STAGE_STRIP, STYLE_STAGE_STRIP
 from .frontend_script_uat import SCRIPT_UAT, STYLE_UAT
@@ -39,7 +41,7 @@ def render_html(*, project: str = "pgu", project_name: str = "PGU", ticket_prefi
     board_title = f"{normalized_name} Ticket Board"
     markup = MARKUP.replace("__TICKET_BOARD_HEADING__</h1>", "__TICKET_BOARD_HEADING__</h1>" + MARKUP_PROJECT_BADGE, 1)  # SYRD-924
     markup = markup.replace("__TICKET_BOARD_HEADING__", html.escape(board_title), 1)
-    markup = markup.replace('        <div id="directorCapacityAlert"', MARKUP_WORK_PAUSE + '        <div id="directorCapacityAlert"', 1)  # SYRD-756
+    markup = markup.replace('        <div id="directorCapacityAlert"', MARKUP_WORK_PAUSE + MARKUP_PROVIDER_FALLBACK + '        <div id="directorCapacityAlert"', 1)  # SYRD-756, SYRD-1025
     lanes = '        <div class="board" id="board"></div>\n      </div>\n'
     markup = markup.replace(lanes, lanes + MARKUP_PROJECT_COMPLETION, 1)  # under the lanes, not above them (SYRD-978)
     markup = markup.replace('            <div id="stageNav"', MARKUP_PLAN_CONTROLS + '            <div id="stageNav"', 1)  # SYRD-850
@@ -59,6 +61,7 @@ def render_html(*, project: str = "pgu", project_name: str = "PGU", ticket_prefi
         + STYLE_UAT
         + STYLE_STAGE_STRIP
         + STYLE_WORK_PAUSE
+        + STYLE_PROVIDER_FALLBACK
         + STYLE_PROJECT_COMPLETION
         + STYLE_PLAN
         + "  </style>\n"
@@ -75,6 +78,7 @@ def render_html(*, project: str = "pgu", project_name: str = "PGU", ticket_prefi
         + SCRIPT_REPORTS
         + SCRIPT_DIRECTOR_CAPACITY
         + SCRIPT_WORK_PAUSE
+        + SCRIPT_PROVIDER_FALLBACK
         + SCRIPT_PROJECT_COMPLETION
         + SCRIPT_PLAN
         + SCRIPT_STAGE_STRIP

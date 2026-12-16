@@ -69,9 +69,13 @@ def status(app: Any) -> dict[str, Any]:
         # SYRD-672: held provider accounts, each with the roles it holds now.
         accounts = conn.execute("SELECT CASE WHEN to_regprocedure('ticket_board.provider_account_hold_status()') IS NULL "
                                 "THEN NULL ELSE ticket_board.provider_account_hold_status() END AS accounts").fetchone()
+        from . import provider_fallback
+
+        fallbacks = provider_fallback.active_fallbacks(conn)
     status = _plain(row["status"])
     found = accounts["accounts"] if isinstance(accounts, dict) else (accounts[0] if accounts else None)
-    return {**status, **({"accounts": _plain(found)} if found is not None else {})}
+    return {**status, **({"accounts": _plain(found)} if found is not None else {}),
+            **({"fallbacks": fallbacks} if fallbacks else {})}
 
 
 def describe(payload: dict[str, Any]) -> str:
@@ -98,4 +102,12 @@ def describe(payload: dict[str, Any]) -> str:
                      + (f"; {h['refusals']} refusal(s) seen" if h.get("refusals") else ""))
         lines.append(f"  clear, once the account is confirmed safe: ticket-board-write clear-provider-account-hold "
                      f"{h['runtime']} --reason-file PATH")
+    for fb in payload.get("fallbacks") or []:
+        until = f" until {fb['until']}" if fb.get("until") else ""
+        cleared = " (primary hold cleared; returns on next fresh session)" if fb.get("primary_hold_cleared") else ""
+        lines.append(
+            f"{fb['role']} on fallback {fb['fallback_index']}: {fb['fallback_runtime']} / {fb['fallback_model']} "
+            f"(primary {fb['primary_runtime']}{(' / ' + fb['primary_model']) if fb.get('primary_model') else ''}, "
+            f"{fb.get('reason') or 'provider_quota_hold'}{until}){cleared}"
+        )
     return "\n".join(lines) if lines else "No provider quota holds."

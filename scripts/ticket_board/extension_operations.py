@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import (audit_return, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, pull_queue, reminder_snooze,
+from . import (audit_return, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, pull_queue, reminder_snooze,
                plan_candidate, plan_view, project_completion, recovery_packet, reopen_restore, report_intake, research_finding, router_role, size_review, uat_instructions, ui_delegation,
                user_events, user_wait, work_pause_ops)
 
@@ -105,7 +105,7 @@ def ticket_fields(row: Any) -> dict[str, Any]:
             "serial_queue": row.get("serial_queue"), "privileged_jobs": row.get("privileged_jobs") or [],
             "routing": row.get("routing"), "context_continuation": row.get("context_continuation"),
             "uat": row.get("uat"), "user_wait": row.get("user_wait"), "audit_return": row.get("audit_return"),
-            "plan_scope": row.get("plan_scope")}
+            "plan_scope": row.get("plan_scope"), "provider_record": row.get("provider_record")}
 
 
 def reservation_fields(app: Any) -> dict[str, Any]:
@@ -166,6 +166,7 @@ def cohort_status(app: Any) -> dict[str, Any]:
 READ_ROUTES = {
     "/api/cohorts": lambda app, _query: cohort_status(app),  # SYRD-628
     "/api/provider-holds": lambda app, _query: provider_hold_status(app),  # SYRD-644
+    provider_fallback.PATH: provider_fallback.status,  # SYRD-1025: active runtime/model and fallback state, read-only
     user_events.PATH: user_events.read,  # SYRD-714: the phone bridge's read; changes nothing
     user_events.NOTICES_PATH: user_events.read_notices,  # SYRD-1018: Director's notify-user delivery status; read-only
     "/api/report-ancestry": lambda app, _query: report_ancestry_status(app),  # SYRD-721

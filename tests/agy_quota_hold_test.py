@@ -137,7 +137,19 @@ def run_unit_checks() -> None:
     check(got_nr is not None and got_nr["kind"] == "quota" and got_nr["reset_at"] is None,
           f"quota exhausted without reset duration yields reset_at=None: {got_nr}")
 
+    # Real agy 1.5.30 offline 429 capture (column-0 `⚠ `, continuation, and `Error ID:`).
+    real_429, r429_row, _ = agy_screen([
+        "⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to",
+        "increase your limits. Resets in 44h55m14s.",
+        "Error ID: 3167f7a6-e40c-4324-a243-725be3be85ed-1",
+    ], footer=GEMINI_FOOTER)
+    got_real = provider_quota.agy_quota(real_429, r429_row, observed=t0)
+    check(got_real is not None and got_real["kind"] == "quota" and got_real["count"] == 1
+          and got_real["reset_at"] == t0 + 44 * 3600 + 55 * 60 + 14 and "Error ID" not in got_real["message"],
+          f"real agy 1.5.30 column-0 429 capture detected cleanly: {got_real}")
+
     # 4. Negative cases: normal reply after earlier quota error, non-`⚠` reply quoting the quota notice,
+    # indented `⚠` quotes inside replies (2-space paragraph & 4-space code block as real agy 1.5.30 draws them),
     # billing, auth, 502, non-agy prompt.
     recovered_lines, rec_row, _ = agy_screen(wrapped + ["", "  All tests passed after retry."])
     check(provider_quota.agy_quota(recovered_lines, rec_row, observed=t0) is None,
@@ -149,6 +161,67 @@ def run_unit_checks() -> None:
     ], footer=GEMINI_FOOTER)
     check(provider_quota.agy_quota(quoted_reply, q_row, observed=t0) is None,
           "a non-'⚠' model reply quoting the quota notice directly above the composer must not hold the role")
+
+    # SYRD-1026: indented `⚠` quotes inside a reply (4-space code block and 2-space paragraph as agy 1.5.30 renders them).
+    indented_code_quote, icq_row, _ = agy_screen([
+        "  Quoted code block:",
+        "",
+        "    ⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",
+        "    44h55m14s.",
+        "    Error ID: f86deb96-9495-449f-99c7-7e891278ae2a-264",
+    ], footer=GEMINI_FOOTER)
+    check(provider_quota.agy_quota(indented_code_quote, icq_row, observed=t0) is None,
+          "a 4-space indented '⚠' quote inside a reply must not trigger a quota hold")
+
+    indented_para_quote, ipq_row, _ = agy_screen([
+        "  Quoted plain paragraph:",
+        "",
+        "  ⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",
+        "  44h55m14s.",
+    ], footer=GEMINI_FOOTER)
+    check(provider_quota.agy_quota(indented_para_quote, ipq_row, observed=t0) is None,
+          "a 2-space indented '⚠' quote inside a reply must not trigger a quota hold")
+
+    # SYRD-1026: an earlier indented `⚠` quote in scrollback must not inflate `_count_agy_quota_blocks`!
+    mixed_count_lines, mc_row, _ = agy_screen([
+        "  Quoted earlier:",
+        "",
+        "    ⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",
+        "    44h55m14s.",
+        "    Error ID: f86deb96-9495-449f-99c7-7e891278ae2a-264",
+        "",
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",
+        "10m.",
+        "Error ID: real-1",
+    ], footer=GEMINI_FOOTER)
+    got_mixed = provider_quota.agy_quota(mixed_count_lines, mc_row, observed=t0)
+    check(got_mixed is not None and got_mixed["count"] == 1,
+          f"earlier indented '⚠' quote must not be counted by _count_agy_quota_blocks: {got_mixed}")
+
+    # SYRD-1026 mutant pin: restoring `.lstrip()` in `agy_quota` or `_count_agy_quota_blocks` MUST break these checks!
+    pq_src = (ROOT / "scripts/ticket_board/provider_quota.py").read_text(encoding="utf-8")
+    m_main = pq_src.replace(
+        "if not block or not block[0].startswith(_AGY_EVENT_MARK):",
+        "if not block or not block[0].lstrip().startswith(_AGY_EVENT_MARK):",
+        1,
+    )
+    check(m_main != pq_src, "SYRD-1026 mutant target present in agy_quota")
+    ns_main: dict[str, object] = {}
+    exec(compile(m_main, "provider_quota_lstrip_mutant", "exec"), ns_main)
+    check(ns_main["agy_quota"](indented_code_quote, icq_row, observed=t0) is not None,
+          "restoring lstrip() in agy_quota would falsely flag the indented quote (mutant killed)")
+
+    m_count = pq_src.replace(
+        "if line.startswith(_AGY_EVENT_MARK):",
+        "if line.lstrip().startswith(_AGY_EVENT_MARK):",
+        1,
+    )
+    check(m_count != pq_src, "SYRD-1026 mutant target present in _count_agy_quota_blocks")
+    ns_count: dict[str, object] = {}
+    exec(compile(m_count, "provider_quota_count_lstrip_mutant", "exec"), ns_count)
+    mut_mixed = ns_count["agy_quota"](mixed_count_lines, mc_row, observed=t0)
+    check(mut_mixed is not None and mut_mixed["count"] == 2,
+          f"restoring lstrip() in _count_agy_quota_blocks would miscount indented quote as 2 (mutant killed): {mut_mixed}")
 
     for label, msg in (
         ("billing", "⚠ Quota exhausted. Increase your limits by adding AI credits to your billing account."),
@@ -464,6 +537,22 @@ def run_end_to_end_checks() -> None:
             app_recovered = [h for h in holds_api()["holds"] if h["role"] == "app"][0]
             check(app_recovered["state"] == "ended" and app_recovered["end_reason"] == "recovered",
                   f"normal agy turn ends the hold as recovered: {app_recovered}")
+
+            # Scenario E (SYRD-1026): a model reply ending with an indented `⚠` quote of the quota notice
+            # (4 spaces, as agy 1.5.30 draws code blocks) must NOT set a provider hold on the role!
+            run_hook("app", "busy", "gemini.PreInvocation")
+            screens[targets["app"]] = agy_screen([
+                "  ✦ The live pane previously showed:",
+                "",
+                "    ⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",
+                "    44h55m14s.",
+                "    Error ID: f86deb96-9495-449f-99c7-7e891278ae2a-264",
+            ], footer=GEMINI_FOOTER)
+            run_hook("app", "idle", "gemini.Stop", {"fullyIdle": True})
+            one_pass()
+            app_holds_after_quote = [h for h in holds_api()["holds"] if h["role"] == "app" and h["state"] == "held"]
+            check(not app_holds_after_quote,
+                  f"indented '⚠' quote inside an agy reply must not hold the role: {app_holds_after_quote}")
         finally:
             server.shutdown()
             server.server_close()

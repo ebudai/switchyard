@@ -224,16 +224,21 @@ def _count_agy_quota_blocks(lines: list[str], end: int) -> int:
     count = 0
     idx = 0
     while idx < end:
-        stripped = lines[idx].lstrip()
-        if stripped.startswith(_AGY_EVENT_MARK):
-            block = [stripped[len(_AGY_EVENT_MARK):].rstrip()]
+        line = lines[idx]
+        # SYRD-1026: measured on agy 1.5.30 — real CLI error blocks start at column 0 (`⚠ `),
+        # while model replies indent paragraphs (2 spaces) and code blocks (4 spaces).
+        if line.startswith(_AGY_EVENT_MARK):
+            block = [line[len(_AGY_EVENT_MARK):].rstrip()]
             nxt = idx + 1
             while nxt < end:
-                raw = lines[nxt].strip()
-                if not raw or raw.startswith((_AGY_EVENT_MARK, AGY_PROMPT, "● ", "○ ", "▸ ")) or _is_plain_rule(lines[nxt]):
+                raw_line = lines[nxt]
+                raw = raw_line.strip()
+                if not raw or raw_line.startswith((_AGY_EVENT_MARK, AGY_PROMPT, "● ", "○ ", "▸ ")) or _is_plain_rule(raw_line):
                     break
-                if _AGY_ERROR_ID.match(raw):
+                if _AGY_ERROR_ID.match(raw_line):
                     nxt += 1
+                    break
+                if raw_line[0].isspace():
                     break
                 block.append(raw)
                 nxt += 1
@@ -246,7 +251,12 @@ def _count_agy_quota_blocks(lines: list[str], end: int) -> int:
 
 
 def agy_quota(lines: list[str], cursor_y: int, *, observed: float, model: str = "") -> dict[str, Any] | None:
-    """The quota-exhaustion notice ending an agy screen above its `>` composer, joined across wrapped lines (SYRD-1022)."""
+    """The quota-exhaustion notice ending an agy screen above its `>` composer, joined across wrapped lines (SYRD-1022).
+
+    Measured on agy 1.5.30 (SYRD-1026): real CLI error blocks draw `⚠ `, wrapped continuations, and `Error ID:` at
+    column 0, whereas model replies indent paragraphs (2 spaces) and code blocks (4 spaces). Accepting only column-0
+    `⚠ ` prevents a reply quoting the notice from setting a false hold.
+    """
     end = _agy_transcript_end(lines, cursor_y)
     if end is None or end <= 0:
         return None
@@ -260,12 +270,12 @@ def agy_quota(lines: list[str], cursor_y: int, *, observed: float, model: str = 
         if _is_plain_rule(line):
             break
         block.insert(0, line.rstrip())
-        if stripped.startswith((_AGY_EVENT_MARK, AGY_PROMPT, "● ", "○ ", "▸ ")):
+        if line.startswith((_AGY_EVENT_MARK, AGY_PROMPT, "● ", "○ ", "▸ ")):
             break
-    if not block or not block[0].lstrip().startswith(_AGY_EVENT_MARK):
+    if not block or not block[0].startswith(_AGY_EVENT_MARK):
         return None
     # Strip leading `⚠ ` and any trailing `Error ID: ...` lines when joining wrapped prose.
-    body_lines = [line.strip() for line in block if not _AGY_ERROR_ID.match(line.strip())]
+    body_lines = [line.strip() for line in block if not _AGY_ERROR_ID.match(line)]
     if not body_lines:
         return None
     body_lines[0] = body_lines[0][len(_AGY_EVENT_MARK):].lstrip()

@@ -169,6 +169,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1081_syrd1022_agy_quota_siblings.sql": OlderCode(
         True, "replaces note_provider_quota with the same signature and return keys; sibling coalescing now also "
         "matches limit bucket and a 60s reset window for relative reset durations, which older listeners call identically"),
+    "pgu1082_syrd1024_claude_daemon_lease_guard.sql": OlderCode(
+        True, "adds is_runtime_daemon_command and note_backgrounded_role_session and updates "
+        "request_execution_lease_interrupt with the same signature to refuse runtime daemon leases; older boards and "
+        "listeners call request_execution_lease_interrupt identically"),
 }
 
 

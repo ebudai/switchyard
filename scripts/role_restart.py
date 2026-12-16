@@ -408,7 +408,11 @@ def refusals(role: Any, facts: dict[str, Any], *, pane: tuple[int, int] | None, 
     if others:
         out.append(f"{role.role}'s pane runs work besides this command (pid {', '.join(map(str, others))}), which its "
                    "restart would end; let it finish first")
+    from scripts.ticket_board import claude_background_session as cbs
+
     for lease in facts["leases"]:
+        if cbs.is_daemon_command(str(lease.get("command") or "")):
+            continue  # SYRD-1024: interrupt-lease refuses runtime daemons; restart-role is their recovery
         out.append(f"{role.role} has a running command under lease {lease.get('id')} "
                    f"({str(lease.get('command') or '')[:80]}); let it finish, or interrupt it first")
     for hold in facts["holds"]:
@@ -491,6 +495,33 @@ def _await_registration(config: Any, role: str, old: tuple[int, int] | None, *, 
     return None
 
 
+def _role_is_busy(
+    role: Any,
+    *,
+    pane_state_dir: Path,
+    runner: Callable[..., Any],
+    proc_root: Path,
+    fallback: Callable[..., bool],
+) -> bool:
+    """Whether `role`'s pane is busy with real work; a backgrounded Claude session is recoverable, not working (SYRD-1024)."""
+    if getattr(fallback, "__name__", "") != "_is_busy" or getattr(fallback, "__module__", "") != "scripts.role_runtime":
+        return bool(fallback(role, pane_state_dir=pane_state_dir, runner=runner))
+    from scripts import team_launcher as launcher
+    from scripts.ticket_board import claude_background_session as cbs
+    from scripts.ticket_board.notify_listener import PaneActivityGate, PaneHookStateStore
+
+    gate = PaneActivityGate(
+        state_store=PaneHookStateStore(pane_state_dir),
+        role_runtimes={role.role: launcher._command_name(role.cli[0])},
+    )
+    gate.role_targets = {role.role: role.target}
+    gate.proc_root = proc_root
+    if not gate.is_busy(role.target):
+        return False
+    trace = gate.last_trace(role.target)
+    return not (trace is not None and trace.reason == cbs.REASON)
+
+
 def restart_role_command(
     config: Any,
     *,
@@ -548,7 +579,8 @@ def restart_role_command(
         own = alive and role_self_restart.own_pane_role(config, [role], runner=runner) is not None
         # The caller's own pane is busy with the very turn that runs this command, which the successor waits out; so
         # there its turn is no refusal, but any other process in the pane is -- the pane's end would kill it.
-        busy = alive and not own and role_runtime._is_busy(role, pane_state_dir=pane_state_dir, runner=role_runner)
+        busy = alive and not own and _role_is_busy(role, pane_state_dir=pane_state_dir, runner=role_runner,
+                                                   proc_root=root, fallback=role_runtime._is_busy)
         # Each named as the kernel names it, so the refusal says what it would end (SYRD-801).
         others = [f"{pid} {_name(pid, root)}".strip() for pid in other_work(pane[0], root)] if own and pane else []
         problems = refusals(role, facts, pane=pane, busy=busy, while_holding=while_holding, others=others)
@@ -636,7 +668,17 @@ def restart_role_command(
                     return None, [], "its pane started, then did not stay up"
             return row, stale, ""
 
-        result = launch("reload" if alive else "attach-or-start")
+        from scripts import claude_session_recover
+        from scripts.ticket_board import claude_background_session as cbs
+
+        daemons = ([(pid, start) for pid, start in before.items() if cbs.is_live_daemon_or_helper_pid(pid, proc_root=root)]
+                   if alive and launcher._command_name(role.cli[0]) == "claude" else [])
+        if daemons:
+            role_runner(launcher.tmux_kill_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            claude_session_recover._stop_verified_daemons(daemons, proc_root=root, sleep=sleep, clock=clock)
+            result = launch("attach-or-start")
+        else:
+            result = launch("reload" if alive else "attach-or-start")
         if result != 0 and alive and before and not any(ended(pid, start, root) for pid, start in before.items()):
             # The launcher refused before it ended anything: every process of the old pane still runs.
             print_func(f"switchyard: refusing to restart {role.role}: the launcher refused it (exit {result}) before "

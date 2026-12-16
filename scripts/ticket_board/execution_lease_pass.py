@@ -71,7 +71,7 @@ from typing import Any, Iterator
 
 from psycopg.types.json import Jsonb
 
-from . import background_child, execution_lease as lease
+from . import background_child, claude_background_session as cbs, execution_lease as lease
 
 #: How long a session runs before it is recorded at all: a short command can reach no deadline.
 MIN_AGE_SECONDS = 60.0
@@ -304,7 +304,11 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
     furniture_until = provider_started + gate.LAUNCHER_SEED_SETTLE_SECONDS
     holders = {holder.key: holder for holder in background_child.describe(sample, sample.detached, (), proc_root=proc_root)
                if holder.detached and holder.pgid > 0 and holder.started_at > furniture_until}
-    holders = {key: holder for key, holder in holders.items() if not _ended(holder, table, proc_root)}
+    daemon_roots, _ = cbs.partition_detached(sample, table=table, proc_root=proc_root)
+    daemon_root_set = set(daemon_roots)
+    holders = {key: holder for key, holder in holders.items()
+               if not _ended(holder, table, proc_root) and holder.pid not in daemon_root_set
+               and not cbs.is_daemon_or_helper_argv(holder.argv)}
     sessions = {holder.session for holder in holders.values()}
     parent_of, session_of = {int(row[0]): int(row[1]) for row in table}, {int(row[0]): int(row[3]) for row in table
                                                                            if len(row) > 3}
@@ -349,6 +353,13 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
             continue
         told += _decide(conn, row, holder, role, turn, terminal, directory, table, proc_root, now)
     for key, row in open_leases.items():
+        # SYRD-1024: a legacy open lease on Claude's own background-session daemon is not ticket work; end it cleanly
+        # so it neither invites interrupt-lease nor blocks restart-role.
+        if key not in holders and not row.get("interrupt") and _is_runtime_daemon_lease(row, table, proc_root):
+            _one(conn, "SELECT ticket_board.end_execution_lease(%s, 'exited', %s)",
+                 (row["id"], "runtime's own background-session daemon (not ticket work)"))
+            seen_at.pop(f"{role}:{key}", None)
+            continue
         # Not under the pane is not gone: an interrupt is carried out, and a lease ended, by its own identity (SYRD-740).
         if key not in holders and not row.get("interrupt") and not lease_sessions(row, table, proc_root):
             _one(conn, "SELECT ticket_board.end_execution_lease(%s, 'exited', %s)", (row["id"], "the process exited"))
@@ -510,10 +521,27 @@ def _session_groups(table: list, session: int, proc_root: Path) -> set[int]:
     return {background_child._process_group(proc_root, pid) for pid in family(table, session)} - {0}
 
 
+def _is_runtime_daemon_lease(row: dict[str, Any], table: list, proc_root: Path) -> bool:
+    """Whether `row` names or points to Claude Code's own background-session daemon (SYRD-1024)."""
+    if cbs.is_daemon_command(_text(row.get("command"))):
+        return True
+    for sid in lease_sessions(row, table, proc_root):
+        for pid in family(table, sid):
+            if cbs.is_live_daemon_or_helper_pid(pid, proc_root=proc_root):
+                return True
+    return False
+
+
 def _step_interrupt(conn: Any, row: dict[str, Any], role: str, terminal: set[str], directory: Path, table: list,
                     proc_root: Path, now: float) -> int:
     interrupt = dict(row["interrupt"])
     stage = _text(interrupt.get("stage"))
+    if _is_runtime_daemon_lease(row, table, proc_root):
+        # SYRD-1024 defense in depth: never signal Claude Code's own background-session daemon, even if an interrupt
+        # was queued before the SQL guard or via a redacted command string.
+        _one(conn, "SELECT ticket_board.record_execution_lease_interrupt(%s, 'done', %s, NULL, NULL)",
+             (row["id"], "refused: process is Claude Code's own background-session daemon (use switchyard restart-role)"))
+        return 1
     session = lease_session(row, table, proc_root)
     groups = {group for each in lease_sessions(row, table, proc_root) for group in _session_groups(table, each, proc_root)}
     if not groups:

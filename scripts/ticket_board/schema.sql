@@ -19807,6 +19807,21 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION ticket_board.is_runtime_daemon_command(p_command text)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+    SELECT coalesce(p_command, '') ~* (
+        '(^|[[:space:]]|/)((node|nodejs|bun)[[:space:]]+[^[:space:]]*/)?claude[[:space:]]+('
+        'daemon[[:space:]]+run([[:space:]]|$)'
+        '|daemon[[:space:]]+.*--origin([[:space:]]|=|$)'
+        '|.*--origin([[:space:]]|=|$).*--spawned-by([[:space:]]|=|$)'
+        '|.*--spawned-by([[:space:]]|=|$).*--origin([[:space:]]|=|$)'
+        '|.*--json-path([[:space:]]|=|$).*--origin([[:space:]]|=|$)'
+        '|.*--origin([[:space:]]|=|$).*--json-path([[:space:]]|=|$)'
+        '|\[redacted\][[:space:]]+\[redacted\][[:space:]]+--origin([[:space:]]|=|$)'
+        ')'
+    );
+$$;
+
 -- The Director asks for a lease's process group to be interrupted; the listener carries it out.
 CREATE OR REPLACE FUNCTION ticket_board.request_execution_lease_interrupt(p_lease bigint, p_reason text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
@@ -19829,6 +19844,10 @@ BEGIN
     END IF;
     IF l.interrupt IS NOT NULL THEN
         RAISE EXCEPTION 'execution lease % is already being interrupted', p_lease;
+    END IF;
+    IF ticket_board.is_runtime_daemon_command(l.command) THEN
+        RAISE EXCEPTION 'refusing to interrupt execution lease %: `%` is the runtime''s own background-session daemon, so interrupting it would kill %''s session; recover the role with switchyard restart-role instead',
+            p_lease, l.command, l.role;
     END IF;
     UPDATE ticket_board.execution_leases SET interrupt = jsonb_build_object(
         'requested_by', who, 'reason', reason, 'requested_at', clock_timestamp(), 'stage', 'requested')
@@ -19894,6 +19913,7 @@ REVOKE ALL ON FUNCTION ticket_board.note_execution_lease_turn(bigint, timestampt
 REVOKE ALL ON FUNCTION ticket_board.note_execution_lease_alert(bigint, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.end_execution_lease(bigint, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.extend_execution_lease(bigint, integer, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.is_runtime_daemon_command(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.request_execution_lease_interrupt(bigint, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.record_execution_lease_interrupt(bigint, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ticket_board.prune_execution_leases() FROM PUBLIC;
@@ -30449,3 +30469,39 @@ BEGIN
     RAISE EXCEPTION 'unsupported trigger operation for notify_ticket_state_transition: %', TG_OP;
 END;
 $$;
+
+CREATE OR REPLACE FUNCTION ticket_board.note_backgrounded_role_session(
+    p_role text, p_episode text, p_ticket_id text, p_message text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    anchor text;
+    dedupe text;
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('note_backgrounded_role_session');
+    IF btrim(coalesce(p_role, '')) = '' OR btrim(coalesce(p_episode, '')) = ''
+            OR btrim(coalesce(p_message, '')) = '' OR length(p_message) > 4000 THEN
+        RETURN false;
+    END IF;
+    dedupe := 'claude_background_session:' || p_role || ':' || p_episode;
+    PERFORM pg_advisory_xact_lock(hashtext(dedupe));
+    IF EXISTS (SELECT 1 FROM ticket_board.ticket_notification_queue q WHERE q.dedupe_key = dedupe)
+       OR EXISTS (SELECT 1 FROM ticket_board.notification_trace nt
+                  WHERE nt.kind = 'ticket_update' AND nt.event = 'enqueue' AND nt.detail->>'dedupe_key' = dedupe) THEN
+        RETURN false;
+    END IF;
+    anchor := coalesce(
+        (SELECT t.id FROM ticket_board.tickets t WHERE t.id = p_ticket_id),
+        ticket_board.provider_hold_anchor(p_role),
+        ticket_board.director_notice_anchor());
+    IF anchor IS NULL THEN
+        RETURN false;
+    END IF;
+    PERFORM ticket_board.enqueue_notification(
+        anchor, 'ticket_update', 'director', p_message,
+        jsonb_build_object('kind', 'claude_background_session', 'id', anchor, 'target_role', 'director',
+                           'role', p_role, 'episode', p_episode, 'message', p_message),
+        dedupe);
+    RETURN true;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.note_backgrounded_role_session(text, text, text, text) FROM PUBLIC;

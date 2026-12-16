@@ -249,7 +249,7 @@ def test_director_to_claude_and_codex(live: Live) -> None:
         check(not leaked, f"Director -> {runtime}: none of the Director's identity or nesting values reached it: {leaked}")
         from scripts import launch_environment
         nesting = sorted(key for key in env if launch_environment.is_runtime_nesting(key)
-                         and key != "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK")
+                         and key not in {"CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "CLAUDE_CODE_DISABLE_AGENT_VIEW"})
         check(not nesting, f"Director -> {runtime}: no runtime nesting variable at all: {nesting}")
         own = {"TICKET_BOARD_CALLER_ROLE": "app", "TICKET_BOARD_PANE_TARGET": "p752-app:0.0"}
         if runtime == "claude":
@@ -258,8 +258,9 @@ def test_director_to_claude_and_codex(live: Live) -> None:
               f"Director -> {runtime}: its pane identity is its own, as its pane command sets it: "
               f"{ {key: env.get(key) for key in own} }")
         if runtime == "claude":
-            check(env.get("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK") == "1",
-                  "only what the target is configured with: the launcher's own Claude setting")
+            check(env.get("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK") == "1"
+                  and env.get("CLAUDE_CODE_DISABLE_AGENT_VIEW") == "1",
+                  "only what the target is configured with: the launcher's own Claude settings")
         live.reset()
 
 

@@ -80,9 +80,9 @@ SEAMS = {
     'PaneActivityGate.composer_snapshot': {'ComposerSnapshot': 1, 'composer_snapshot_from_pane_text': 1},
     'PaneActivityGate._director_startup_hold_trace': {'ActivityTrace': 2},
     'PaneActivityGate._child_work_sample': {'ChildWorkSample': 2, 'descendant_work_sample': 1},
-    'PaneActivityGate.child_work_trace': {'ActivityTrace': 1, 'ChildWorkMemory': 1, 'PRIOR_TURN_CHILD_WORK': 2, 'STALE_PRIOR_TURN_CHILD_WORK': 1},  # SYRD-583: holds built by _holding
+    'PaneActivityGate.child_work_trace': {'ActivityTrace': 1, 'ChildWorkMemory': 1, 'PRIOR_TURN_CHILD_WORK': 2, 'STALE_PRIOR_TURN_CHILD_WORK': 1, 'claude_background_session': 1},  # SYRD-583/1024
     'PaneActivityGate._trusted_idle_source_trace': {'TRUSTED_IDLE_SOURCES': 1},
-    'PaneActivityGate._idle_cursor_trace': {'ActivityTrace': 3},
+    'PaneActivityGate._idle_cursor_trace': {'ActivityTrace': 3, 'claude_background_session': 1},  # SYRD-1024
     'PaneActivityGate._untrusted_idle_source_trace': {'ActivityTrace': 3, 'MIN_RECOVERABLE_HOOK_EPOCH_SECONDS': 1, 'TRUSTED_IDLE_SOURCES': 1},  # SYRD-566: provider_starting
     # SYRD-594: asks the capacity_retry sibling, through notify_listener, whether the turn ended on Codex's capacity error.
     # SYRD-793: one more answer, a Claude pane served without its hook rewritten.

@@ -660,14 +660,11 @@ class PaneActivityGate:
         )
 
     def _target_cursor_state(self, target: str) -> bool | None:
-        self._open_prompt_by_target.pop(target, None)
+        self._open_prompt_by_target.pop(target, None); self.__dict__.setdefault("_claude_screen_lines", {}).pop(target, None)
         try:
             proc = self.cursor_position_runner(
                 ["tmux", "display-message", "-p", "-t", exact_tmux_target(target), "#{cursor_x} #{cursor_y} #{pane_height}"],
-                check=True,
-                text=True,
-                capture_output=True,
-                timeout=2.0,
+                check=True, text=True, capture_output=True, timeout=2.0,
             )
         except (OSError, subprocess.SubprocessError):
             return None
@@ -695,7 +692,7 @@ class PaneActivityGate:
         except (OSError, subprocess.SubprocessError):
             return cursor_x > self.director_composer_home_x
         lines = capture.stdout.splitlines()
-        self._open_prompt_by_target[target] = provider_prompt.open_prompt(lines)
+        self._open_prompt_by_target[target] = provider_prompt.open_prompt(lines); self.__dict__.setdefault("_claude_screen_lines", {})[target] = lines
         return pane_composer.composing(lines, cursor_x, cursor_y, self.director_composer_home_x)
 
     def _open_prompt_trace(self, target: str) -> ActivityTrace | None:
@@ -873,6 +870,9 @@ class PaneActivityGate:
         second = self._child_work_sample(pane_pid)
         if not second.observed:
             return None
+        bg_trace, second = listener.claude_background_session.filter_child_sample(self, target, second)
+        if bg_trace is not None:
+            return bg_trace
         remembered = self._child_work_memory_by_target.get(target)
         known = remembered.pids if remembered is not None else first.pids
         # Only arrivals are movement. A tree that shrinks is a turn finishing,
@@ -1029,9 +1029,8 @@ class PaneActivityGate:
 
     def _idle_cursor_trace(self, target: str, state: PaneHookState, *, check_trusted_working: bool = False) -> ActivityTrace:
         from . import notify_listener as listener
-
         cursor_composing = self._target_cursor_state(target)
-        if (prompt_trace := self._open_prompt_trace(target)) is not None:
+        if (prompt_trace := self._open_prompt_trace(target) or listener.claude_background_session.gate_trace(self, target, state)) is not None:
             return prompt_trace
         if target == self.director_target:
             startup_trace = self._director_startup_hold_trace(state)

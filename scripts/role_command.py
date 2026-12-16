@@ -249,6 +249,8 @@ def pane_path(role: RoleConfig, bin_user: str, base: str, *, user_bin_dirs: list
 
 #: Claude Code's own switch for its refusal fallback (in its binary, 2.1.318; SYRD-672).
 CLAUDE_REFUSAL_FALLBACK_ENV = "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"
+#: Claude Code's own switch for agent view (`claude agents`, `--bg`, `/background`, `←`, on-demand daemon; 2.1.346; SYRD-1024).
+CLAUDE_AGENT_VIEW_DISABLE_ENV = "CLAUDE_CODE_DISABLE_AGENT_VIEW"
 
 
 def cli_command_for_role(
@@ -274,6 +276,9 @@ def cli_command_for_role(
         # SYRD-672: Claude Code re-sends a refused request to another model on the same account unless told not to;
         # a safety refusal is a circuit breaker, so nothing is ever sent again from the refusing pane by itself.
         env[CLAUDE_REFUSAL_FALLBACK_ENV] = "1"
+        # SYRD-1024: pressing Left on an empty prompt moves a Claude Code session to the background under
+        # `claude daemon run --origin transient` and leaves the pane in Agent View while its hook reads idle.
+        env[CLAUDE_AGENT_VIEW_DISABLE_ENV] = "1"
     if pane_state_dir is not None:
         env["TICKET_BOARD_PANE_STATE_DIR"] = str(pane_state_dir.expanduser())
     if session_id:

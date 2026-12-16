@@ -800,4 +800,9 @@ REVOKE EXECUTE ON FUNCTION ticket_board.director_notices_status(integer) FROM PU
 GRANT EXECUTE ON FUNCTION ticket_board.record_user_notice_status(boolean, text, jsonb) TO ticket_board_service;
 GRANT EXECUTE ON FUNCTION ticket_board.director_notices_status(integer) TO ticket_board_service;
 
+-- SYRD-1024: runtime daemon interrupt guard and once-per-episode backgrounded-session Director notice.
+REVOKE ALL ON FUNCTION ticket_board.is_runtime_daemon_command(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.note_backgrounded_role_session(text, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.note_backgrounded_role_session(text, text, text, text) TO ticket_board_listener;
+
 COMMIT;

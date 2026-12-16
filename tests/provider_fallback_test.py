@@ -315,14 +315,28 @@ def test_helper_override_and_refusals(tmp: Path) -> None:
         runtime="agy", model="claude-sonnet-4-5",
         opener=fake_opener(wf, leases=[{"id": 7, "role": "main", "ended_at": None}]),
     )
-    check(ans_lease["status"] == "refused" and "lease" in ans_lease["detail"], f"lease refused: {ans_lease}")
+    check(ans_lease["status"] == "refused" and ans_lease.get("transient") is True and "lease" in ans_lease["detail"],
+          f"lease refused (transient): {ans_lease}")
+
+    # Held lifecycle lock refuses switch transiently (SYRD-1027)
+    from scripts import role_restart as _rr_lock
+    held_lock = _rr_lock._lock(cfg, base_role)
+    try:
+        ans_lock = provider_fallback_switch.switch_role(
+            cfg, config_path=tmp / "syrd.json", role_name="main", action="switch",
+            runtime="agy", model="claude-sonnet-4-5", opener=fake_opener(wf))
+        check(ans_lock["status"] == "refused" and ans_lock.get("transient") is True and "in flight" in ans_lock["detail"],
+              f"lock-busy refused (transient): {ans_lock}")
+    finally:
+        held_lock.close()
 
     # Undeclared fallback refuses switch
     ans_undecl = provider_fallback_switch.switch_role(
         cfg, config_path=tmp / "syrd.json", role_name="main", action="switch",
         runtime="codex", model="gpt-5.6-sol", opener=fake_opener(wf),
     )
-    check(ans_undecl["status"] == "refused" and "not declared" in ans_undecl["detail"], f"undeclared refused: {ans_undecl}")
+    check(ans_undecl["status"] == "refused" and ans_undecl.get("transient") is False and "not declared" in ans_undecl["detail"],
+          f"undeclared refused (actionable): {ans_undecl}")
 
     # Busy hook state refuses switch (never mid-turn!)
     state_dir = tmp / "pane-state"
@@ -337,7 +351,8 @@ def test_helper_override_and_refusals(tmp: Path) -> None:
         opener=fake_opener(wf), pane_state_dir=state_dir,
         runner=lambda *a, **kw: subprocess.CompletedProcess(a[0], 1, stdout="", stderr=""),
     )
-    check(ans_busy["status"] == "refused" and "mid-turn" in ans_busy["detail"], f"busy hook refused: {ans_busy}")
+    check(ans_busy["status"] == "refused" and ans_busy.get("transient") is True and "mid-turn" in ans_busy["detail"],
+          f"busy hook refused (transient): {ans_busy}")
 
     # F1 defense-in-depth: restore refuses if primary hold has not cleared, before touching pane!
     kill_calls: list[list[str]] = []
@@ -352,7 +367,8 @@ def test_helper_override_and_refusals(tmp: Path) -> None:
         opener=fake_opener(wf, primary_hold_cleared=False), pane_state_dir=state_dir,
         runner=tracking_runner,
     )
-    check(ans_still_held["status"] == "refused" and "not cleared" in ans_still_held["detail"] and not kill_calls,
+    check(ans_still_held["status"] == "refused" and ans_still_held.get("transient") is True
+          and "not cleared" in ans_still_held["detail"] and not kill_calls,
           f"restore refused while primary hold still active: {ans_still_held} kills={kill_calls}")
 
     # F2a: Preflight failure refuses BEFORE killing the pane!
@@ -373,7 +389,8 @@ def test_helper_override_and_refusals(tmp: Path) -> None:
             opener=fake_opener(wf), pane_state_dir=state_dir, runner=tracking_runner,
             ensure=lambda *a, **kw: 1, sleep=lambda _: None,
         )
-        check(ans_pre["status"] == "refused" and "claude CLI not found" in ans_pre["detail"] and not kill_calls,
+        check(ans_pre["status"] == "refused" and ans_pre.get("transient") is False
+              and "claude CLI not found" in ans_pre["detail"] and not kill_calls,
               f"preflight failure must refuse without killing pane: {ans_pre} kills={kill_calls}")
 
         # F2c (helper): Live detached non-daemon child work under an idle pane (with no lease) refuses before kill!
@@ -411,8 +428,27 @@ def test_helper_override_and_refusals(tmp: Path) -> None:
             runner=pane_runner, ensure=lambda *a, **kw: 1, sleep=lambda _: None,
             clock=iter([0.0, 30.0, 60.0, 90.0]).__next__,
         )
-        check(ans_detached["status"] == "refused" and "detached child work" in ans_detached["detail"] and not kill_calls,
+        check(ans_detached["status"] == "refused" and ans_detached.get("transient") is True
+              and "detached child work" in ans_detached["detail"] and not kill_calls,
               f"helper must refuse on live detached non-daemon child work: {ans_detached} kills={kill_calls}")
+
+        # SYRD-1027: post-kill failure returns status=failed with pane_killed=True
+        ans_post_kill_fail = provider_fallback_switch.switch_role(
+            cfg, config_path=tmp / "syrd.json", role_name="main", action="switch", runtime="claude", model="claude-opus-5-5",
+            opener=fake_opener(wf, pid=5000, start=100), pane_state_dir=state_dir, proc_root=fake_proc,
+            process_table_reader=lambda: [(5000, 1, 1, 5000, 100.0)], runner=pane_runner, ensure=lambda *a, **kw: 2,
+            sleep=lambda _: None, clock=iter([0.0, 30.0, 60.0]).__next__)
+        check(ans_post_kill_fail["status"] == "failed" and ans_post_kill_fail.get("pane_killed") is True
+              and "exited 2" in ans_post_kill_fail["detail"] and len(kill_calls) == 1,
+              f"post-kill ensure failure: {ans_post_kill_fail} kills={kill_calls}")
+        role_restart._await_registration = lambda *a, **kw: None
+        ans_no_reg = provider_fallback_switch.switch_role(
+            cfg, config_path=tmp / "syrd.json", role_name="main", action="switch", runtime="claude", model="claude-opus-5-5",
+            opener=fake_opener(wf, pid=5000, start=100), pane_state_dir=state_dir, proc_root=fake_proc,
+            process_table_reader=lambda: [(5000, 1, 1, 5000, 100.0)], runner=pane_runner, ensure=lambda *a, **kw: 0,
+            sleep=lambda _: None, clock=iter([0.0, 30.0, 60.0]).__next__)
+        check(ans_no_reg["status"] == "failed" and ans_no_reg.get("pane_killed") is True
+              and "did not register" in ans_no_reg["detail"], f"post-kill registration timeout failure: {ans_no_reg}")
 
         # Happy-path switch & restore through switch_role() with mocked tmux, preflight, ensure, and registration
         ensured_roles: list[Any] = []
@@ -865,6 +901,154 @@ def test_end_to_end_board_and_listener(cluster: Any, tmp: Path) -> None:
                 acts_all_held = provider_fallback.run(listener, conn, environ={"TICKET_BOARD_FALLBACK_SWITCH_BACKOFF_SECONDS": "0"})
                 check(acts_all_held == 0 and len(switched_calls) == calls_before,
                       f"no switch when all fallbacks are held: acts={acts_all_held}")
+
+                # 9. SYRD-1027: Director alerts on post-kill failure and non-transient refusal; silent on transient refusals;
+                # deduped once per episode across retries; recovery commands verified against role_restart.refusals.
+                from scripts import role_restart as rr_mod
+
+                rr_cfg = SimpleNamespace(project="pgu", board_url=base_url)
+                rr_role = SimpleNamespace(role="main")
+
+                def _failure_notices() -> list[tuple[str, dict[str, Any], str]]:
+                    rows = aconn.execute(
+                        "SELECT message, payload, dedupe_key FROM ticket_board.ticket_notification_queue "
+                        "WHERE target_role = 'director' AND payload->>'kind' = 'provider_fallback_failure' ORDER BY id"
+                    ).fetchall()
+                    return [(_dec(r[0]), _dec_json(r[1]) or {}, _dec(r[2])) for r in rows]
+
+                aconn.execute(
+                    "UPDATE ticket_board.provider_quota_holds SET deadline = clock_timestamp() - interval '5 seconds' WHERE id = %s",
+                    (hold2["hold"],),
+                )
+                write_hook("pgu-main:0.0", "idle", "gemini.Stop")
+                env_zero = {"TICKET_BOARD_FALLBACK_SWITCH_BACKOFF_SECONDS": "0"}
+
+                # 9a. Transient "not yet" refusals stay silent (both explicit transient=True and detail-matched).
+                for ans in (
+                    {"status": "refused", "transient": True, "detail": "pane hook state is busy; never switching mid-turn"},
+                    {"status": "refused", "detail": "open execution lease(s): 7"},
+                    {"status": "refused", "detail": "detached child work running under pane"},
+                    {"status": "refused", "detail": "primary provider hold has not cleared"},
+                    {"status": "refused", "detail": "another restart of main is in flight; nothing was changed"},
+                ):
+                    listener.fallback_switcher = lambda _m, _ans=ans: dict(_ans)
+                    check(provider_fallback.run(listener, conn, environ=env_zero) == 0, f"transient refusal: {ans}")
+                check(len(_failure_notices()) == 0, f"transient refusals must send 0 alerts, got {_failure_notices()}")
+
+                # 9b. Actionable pre-kill refusal alerts once, and retry pass sends 0 repeats.
+                listener.fallback_switcher = lambda _m: {"status": "refused", "transient": False, "detail": "agy CLI not found on PATH"}
+                provider_fallback.run(listener, conn, environ=env_zero)
+                provider_fallback.run(listener, conn, environ=env_zero)
+                ref_notices = _failure_notices()
+                check(len(ref_notices) == 1, f"expected 1 alert on actionable refusal + retry, got {ref_notices}")
+                ref_msg = ref_notices[0][0]
+                check("main" in ref_msg and "switch" in ref_msg and "agy / gemini-4-neon-high" in ref_msg
+                      and "agy / claude-sonnet-4-5" in ref_msg and "agy CLI not found on PATH" in ref_msg
+                      and "left untouched" in ref_msg and "restart-role" not in ref_msg, f"refusal wording: {ref_msg}")
+
+                # 9c. Post-kill switch failure names clear-provider-hold prerequisite + restart-role (--while-holding) + primary;
+                # pin against role_restart.refusals (refuses before clear, admits after clear + --while-holding) and trace dedupe.
+                listener.fallback_switcher = lambda _m: {"status": "failed", "pane_killed": True, "detail": "replacement start exited 1"}
+                provider_fallback.run(listener, conn, environ=env_zero)
+                fail_notices = _failure_notices()
+                check(len(fail_notices) == 2, f"expected 1 new alert for post-kill switch failure, got {fail_notices}")
+                fail_msg, _fail_payload, fail_dedupe = fail_notices[-1]
+                check("main" in fail_msg and "switch" in fail_msg and "agy / gemini-4-neon-high" in fail_msg
+                      and "agy / claude-sonnet-4-5" in fail_msg and "replacement start exited 1" in fail_msg
+                      and "ticket-board-write clear-provider-hold main --reason-file PATH" in fail_msg
+                      and '--reason "' not in fail_msg
+                      and f"switchyard restart-role pgu main --while-holding {t3}" in fail_msg
+                      and "primary" in fail_msg.lower() and "not the fallback" in fail_msg, f"switch failure wording: {fail_msg}")
+                facts_held = rr_mod.board_facts(rr_cfg, "main")
+                refs_before = rr_mod.refusals(rr_role, facts_held, pane=None, busy=False, while_holding=(t3,))
+                check(any("held for quota" in r for r in refs_before), f"restart-role must refuse while hold stands: {refs_before}")
+                provider_fallback.run(listener, conn, environ=env_zero)
+                check(len(_failure_notices()) == 2, "retry while queued must not repeat alert")
+                aconn.execute("DELETE FROM ticket_board.ticket_notification_queue WHERE dedupe_key = %s", (fail_dedupe,))
+                provider_fallback.run(listener, conn, environ=env_zero)
+                check(len(_failure_notices()) == 1, "retry after delivery must stay deduped via notification_trace")
+                # Follow the alert's prerequisite (clear-provider-hold) -> role_restart.refusals now returns []!
+                fixture.post_json(base_url, "/api/tickets/actions/clear_provider_hold",
+                                  {"role": "main", "reason": "operator recovery"}, caller="director")
+                refs_after = rr_mod.refusals(rr_role, rr_mod.board_facts(rr_cfg, "main"), pane=None, busy=False, while_holding=(t3,))
+                check(refs_after == [], f"restart-role must succeed after clear-provider-hold + --while-holding: {refs_after}")
+
+                # 9d. Post-kill restore failure alerts once (restart-role works directly with [] refusals), and a second
+                # fallback episode's restore failure produces a distinct alert (pinning fallback_id in episode key).
+                def _run_failed_restore(turn_tag: str, obs_offset_s: int) -> None:
+                    h = _dec_json(conn.execute(
+                        "SELECT ticket_board.note_provider_quota(%s, %s::jsonb)",
+                        ("main", json.dumps({
+                            "runtime": "agy", "generation": current_gen[0], "pid": next_pid[0], "start_time": 300,
+                            "session": f"s-{turn_tag}", "target": "pgu-main:0.0", "source": "agy.screen",
+                            "observed_at": (now_utc + timedelta(seconds=obs_offset_s)).isoformat(), "turn": turn_tag,
+                            "message": "Individual quota reached. Resets in 2h.", "limit": "gemini",
+                            "reset_at": (now_utc + timedelta(hours=2)).isoformat(), "grace_seconds": 10, "recheck_seconds": 60,
+                        })),
+                    ).fetchone()[0])
+                    listener.fallback_switcher = fake_switcher
+                    check(provider_fallback.run(listener, conn, environ=env_zero) == 1, f"switch before failed restore ({turn_tag})")
+                    aconn.execute("UPDATE ticket_board.provider_quota_holds SET deadline = clock_timestamp() - interval '5 seconds' WHERE id = %s", (h["hold"],))
+                    listener.fallback_switcher = lambda _m: {"status": "failed", "pane_killed": True, "detail": "replacement pane did not register"}
+                    provider_fallback.run(listener, conn, environ=env_zero)
+                    provider_fallback.run(listener, conn, environ=env_zero)
+
+                fixture.post_json(base_url, f"/api/tickets/{t3}/actions/defer", {"reason": "park t3 for restore test"}, caller="director")
+                _run_failed_restore("turn:5", 90)
+                rest_notices = _failure_notices()
+                check(len(rest_notices) == 2, f"expected 1 alert on failed restore + retry, got {rest_notices}")
+                rest_msg = rest_notices[-1][0]
+                check("main" in rest_msg and "restore" in rest_msg and "agy / claude-sonnet-4-5" in rest_msg
+                      and "agy / gemini-4-neon-high" in rest_msg and "replacement pane did not register" in rest_msg
+                      and "switchyard restart-role pgu main" in rest_msg and "clear-provider-hold" not in rest_msg
+                      and "primary" in rest_msg.lower(), f"restore failure wording: {rest_msg}")
+                refs_restore = rr_mod.refusals(rr_role, rr_mod.board_facts(rr_cfg, "main"), pane=None, busy=False, while_holding=())
+                check(refs_restore == [], f"restart-role must work directly after failed restore: {refs_restore}")
+                # Complete restore #1, then trigger fallback #2 + failed restore #2 -> must NOT be swallowed by #1's trace!
+                listener.fallback_switcher = fake_switcher
+                check(provider_fallback.run(listener, conn, environ=env_zero) == 1, "complete restore #1")
+                _run_failed_restore("turn:6", 120)
+                check(len(_failure_notices()) == 3, f"second fallback episode restore failure must alert: {_failure_notices()}")
+
+                # 9e. Child helper crash (pane_killed unknown) uses honest "may have been stopped" wording, and spawn failure
+                # raising RuntimeError is caught and alerts once with "left untouched".
+                out_f, err_f = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
+                err_f.write("Traceback: helper crashed\n")
+                listener._provider_fallback_child = SimpleNamespace(
+                    poll=lambda: 1, wait=lambda: 1, returncode=1, outputs=(out_f, err_f),
+                    meta={"action": "switch", "role": "main", "hold_id": 999, "fallback_index": 2,
+                          "primary_runtime": "agy", "primary_model": "gemini-4-neon-high",
+                          "from_runtime": "agy", "from_model": "gemini-4-neon-high",
+                          "fallback_runtime": "claude", "fallback_model": "claude-opus-5-5"},
+                )
+                provider_fallback.run(listener, conn, environ=env_zero)
+                crash_notices = _failure_notices()
+                check(len(crash_notices) == 4 and "Traceback: helper crashed" in crash_notices[-1][0]
+                      and "may have been stopped" in crash_notices[-1][0]
+                      and "The old pane was stopped" not in crash_notices[-1][0], f"reaped crash alert: {crash_notices}")
+
+                listener.fallback_switcher = None
+                try:
+                    acts_spawn_err = provider_fallback.run(
+                        listener, conn,
+                        environ={"TICKET_BOARD_PROCESS_AUTHORITY": "1", "TICKET_BOARD_FALLBACK_SWITCH_BACKOFF_SECONDS": "0"},
+                        spawn=lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("exec failed")),
+                    )
+                    check(acts_spawn_err == 0, f"spawn failure must return 0 actions: {acts_spawn_err}")
+                finally:
+                    listener.fallback_switcher = fake_switcher
+                spawn_notices = _failure_notices()
+                check(len(spawn_notices) == 5 and "could not start fallback helper: exec failed" in spawn_notices[-1][0]
+                      and "left untouched" in spawn_notices[-1][0], f"spawn failure alert: {spawn_notices}")
+
+                # 9f. RBAC: ticket_board_service cannot execute note_provider_fallback_failure.
+                svc_denied = False
+                with psycopg.connect(service_url, autocommit=True) as sconn:
+                    try:
+                        sconn.execute("SELECT ticket_board.note_provider_fallback_failure('main', 'ep', 'msg')")
+                    except psycopg.Error:
+                        svc_denied = True
+                check(svc_denied, "ticket_board_service must not call note_provider_fallback_failure")
         finally:
             nl.session_is_live = orig_sess_live
             app.runtime_process_live = orig_live

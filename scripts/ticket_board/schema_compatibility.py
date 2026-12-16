@@ -181,6 +181,8 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds role_provider_fallbacks, ticket_role_sessions, ticket_cross_model_flags, commit provenance trigger, "
         "and fallback switching/status functions and updates clear_provider_hold with the same signature; older boards "
         "and listeners never call the new fallback functions and call clear_provider_hold identically"),
+    "pgu1085_syrd1027_provider_fallback_failure_notice.sql": OlderCode(
+        True, "adds note_provider_fallback_failure for the listener; older boards and listeners never call it"),
 }
 
 

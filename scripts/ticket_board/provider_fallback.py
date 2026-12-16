@@ -46,6 +46,16 @@ _GEMINI_RE = re.compile(r"(gemini|orchestrator)")
 SWITCH_SCRIPT = Path(__file__).resolve().parents[1] / "provider_fallback_switch.py"
 BACKOFF_ENV = "TICKET_BOARD_FALLBACK_SWITCH_BACKOFF_SECONDS"
 DEFAULT_BACKOFF_SECONDS = 30.0
+_TRANSIENT_REFUSAL_FRAGMENTS = (
+    "another restart of ",
+    "is in flight",
+    "lock held",
+    "open execution lease",
+    "detached child work",
+    "pane hook state is ",
+    "never switching mid-turn",
+    "primary provider hold has not cleared",
+)
 
 
 def model_family(runtime: str, model: str = "") -> str:
@@ -388,6 +398,123 @@ def _live_model(reg: dict[str, Any], active_fb: dict[str, Any] | None, *, role: 
     return str(health_models.get(role) or "") if isinstance(health_models, Mapping) else ""
 
 
+def _failure_note_present(listener: Any, conn: Any) -> bool:
+    present = getattr(listener, "_provider_fallback_failure_note_present", None)
+    if present is None:
+        row = conn.execute(
+            "SELECT to_regprocedure('ticket_board.note_provider_fallback_failure(text, text, text)') IS NOT NULL"
+        ).fetchone()
+        val = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else False
+        present = listener._provider_fallback_failure_note_present = val is True or val in ("t", b"t", 1)
+    return present
+
+
+def _alert_director_failure(listener: Any, conn: Any, role: str, episode: str, message: str) -> bool:
+    if not _failure_note_present(listener, conn):
+        return False
+    row = conn.execute(
+        "SELECT ticket_board.note_provider_fallback_failure(%s, %s, %s)",
+        (role, episode, message),
+    ).fetchone()
+    val = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else False
+    return bool(val is True or val in ("t", b"t", 1))
+
+
+def _is_transient_refusal(answer: Mapping[str, Any]) -> bool:
+    if str(answer.get("status") or "") != "refused":
+        return False
+    if isinstance(answer.get("transient"), bool):
+        return bool(answer["transient"])
+    detail = str(answer.get("detail") or "").strip().lower()
+    return detail == "busy" or any(frag in detail for frag in _TRANSIENT_REFUSAL_FRAGMENTS)
+
+
+def _fmt_provider(runtime: str, model: str) -> str:
+    rt = (runtime or "").strip()
+    md = (model or "").strip()
+    if rt and md:
+        return f"{rt} / {md}"
+    return rt or md or "unknown"
+
+
+def _failure_episode(meta: Mapping[str, Any], status_val: str) -> str:
+    action = str(meta.get("action") or "switch")
+    norm_status = "refused" if status_val == "refused" else "failed"
+    if action == "switch":
+        return (
+            f"switch:hold:{meta.get('hold_id') or 0}:fb:{meta.get('fallback_index') or 0}:"
+            f"{meta.get('fallback_runtime') or ''}:{meta.get('fallback_model') or ''}:{norm_status}"
+        )
+    return (
+        f"restore:fb:{meta.get('fallback_id') or 0}:"
+        f"{meta.get('primary_runtime') or ''}:{meta.get('primary_model') or ''}:{norm_status}"
+    )
+
+
+def _reserved_ticket(conn: Any, role: str) -> str:
+    try:
+        row = conn.execute(
+            "SELECT ticket_id FROM ticket_board.serial_focus WHERE implementer = %s",
+            (role,),
+        ).fetchone()
+        if row:
+            val = row["ticket_id"] if isinstance(row, dict) else row[0]
+            if val:
+                return _text(val)
+    except Exception:
+        pass
+    in_flight = _in_flight_tickets_for_role(conn, role)
+    return in_flight[0] if in_flight else ""
+
+
+def _format_failure_message(
+    listener: Any,
+    meta: Mapping[str, Any],
+    status_val: str,
+    detail: str,
+    *,
+    pane_killed: bool | None,
+    held_ticket: str = "",
+) -> str:
+    action = str(meta.get("action") or "switch")
+    role = str(meta.get("role") or "")
+    from_desc = _fmt_provider(str(meta.get("from_runtime") or ""), str(meta.get("from_model") or ""))
+    if action == "switch":
+        to_desc = _fmt_provider(str(meta.get("fallback_runtime") or ""), str(meta.get("fallback_model") or ""))
+    else:
+        to_desc = _fmt_provider(str(meta.get("primary_runtime") or ""), str(meta.get("primary_model") or ""))
+    primary_desc = _fmt_provider(str(meta.get("primary_runtime") or ""), str(meta.get("primary_model") or ""))
+    clean_detail = (detail or "").strip()[-400:] or f"status={status_val or 'unknown'}"
+    if status_val == "refused" and pane_killed is not True:
+        return (
+            f"Provider fallback {action} refused for {role} (from {from_desc} to {to_desc}): "
+            f"{clean_detail}. The existing pane was left untouched."
+        )
+    project = str(getattr(listener, "project", "") or "").strip()
+    base_cmd = f"switchyard restart-role {project} {role}" if project else f"switchyard restart-role <project> {role}"
+    cmd = f"{base_cmd} --while-holding {held_ticket}" if held_ticket else base_cmd
+    if pane_killed is True:
+        stopped = f"The old pane was stopped and no replacement session is running for {role}."
+    elif pane_killed is False:
+        stopped = f"No replacement session is running for {role}."
+    else:
+        stopped = f"The old pane may have been stopped (or a replacement may be running unrecorded) for {role}."
+    if action == "switch":
+        recovery = (
+            f"While the primary quota hold stands, `switchyard restart-role` refuses; first clear the hold with "
+            f"`ticket-board-write clear-provider-hold {role} --reason-file PATH` (or wait for the hold to expire), "
+            f"then recover with `{cmd}`, which starts {role} on its primary provider ({primary_desc}), not the fallback."
+        )
+    else:
+        recovery = (
+            f"Recover with `{cmd}`, which starts {role} on its primary provider ({primary_desc}), not the fallback."
+        )
+    return (
+        f"Provider fallback {action} failed for {role} (from {from_desc} to {to_desc}): "
+        f"{clean_detail}. {stopped} {recovery}"
+    )
+
+
 def _apply_switch_result(listener: Any, conn: Any, meta: dict[str, Any], answer: dict[str, Any]) -> bool:
     action = meta["action"]
     role = meta["role"]
@@ -429,10 +556,20 @@ def _apply_switch_result(listener: Any, conn: Any, meta: dict[str, Any], answer:
             role, meta.get("primary_runtime") or "", meta.get("primary_model") or "",
         )
         return True
+    detail = str(answer.get("detail") or "").strip()[-400:]
     listener.logger.warning(
         "Provider fallback %s for %s did not complete (status=%s): %s",
-        action, role, status_val or "unknown", str(answer.get("detail") or "").strip()[-300:],
+        action, role, status_val or "unknown", detail[-300:],
     )
+    if _is_transient_refusal(answer):
+        return False
+    pane_killed = answer.get("pane_killed") if isinstance(answer.get("pane_killed"), bool) else None
+    held_ticket = "" if (status_val == "refused" and pane_killed is not True) else _reserved_ticket(conn, role)
+    episode = _failure_episode(meta, status_val)
+    message = _format_failure_message(
+        listener, meta, status_val, detail, pane_killed=pane_killed, held_ticket=held_ticket,
+    )
+    _alert_director_failure(listener, conn, role, episode, message)
     return False
 
 
@@ -455,8 +592,11 @@ def _reap_child(listener: Any, conn: Any, child: Any) -> bool:
                 answer = parsed
         except ValueError:
             pass
-    if "detail" not in answer and err:
-        answer["detail"] = err
+    if "status" not in answer:
+        answer["status"] = "failed"
+    if "detail" not in answer:
+        rc = getattr(child, "returncode", None)
+        answer["detail"] = (err or "").strip() or (f"helper exited {rc}" if rc is not None else "helper returned no status")
     return _apply_switch_result(listener, conn, getattr(child, "meta", {}), answer)
 
 
@@ -486,7 +626,17 @@ def _start_switch(
         if meta.get("fallback_effort"):
             cmd.extend(["--effort", meta["fallback_effort"]])
     out, err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
-    proc = spawn(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, text=True, start_new_session=True)
+    try:
+        proc = spawn(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, text=True, start_new_session=True)
+    except Exception as exc:
+        out.close()
+        err.close()
+        _apply_switch_result(
+            listener, conn, meta,
+            {"status": "refused", "transient": False, "pane_killed": False,
+             "detail": f"could not start fallback helper: {exc}"},
+        )
+        return False
     proc.outputs = (out, err)
     proc.meta = meta
     listener._provider_fallback_child = proc
@@ -626,6 +776,10 @@ def run(
                 meta = {
                     "action": "restore",
                     "role": role,
+                    "fallback_id": active_fb["id"],
+                    "fallback_index": active_fb["fallback_index"],
+                    "from_runtime": active_fb["fallback_runtime"],
+                    "from_model": active_fb["fallback_model"],
                     "primary_runtime": active_fb["primary_runtime"],
                     "primary_model": active_fb["primary_model"],
                     "reason": "primary_hold_cleared",

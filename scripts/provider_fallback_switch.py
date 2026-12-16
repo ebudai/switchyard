@@ -119,18 +119,18 @@ def switch_role(
     try:
         lock = role_restart._lock(config, role)
     except role_restart.Refused as exc:
-        return {"status": "refused", "role": role.role, "detail": str(exc)}
+        return {"status": "refused", "role": role.role, "transient": True, "detail": str(exc)}
     try:
         try:
             facts = role_restart.board_facts(config, role.role, opener=opener)
         except role_restart.Refused as exc:
-            return {"status": "refused", "role": role.role, "detail": str(exc)}
+            return {"status": "refused", "role": role.role, "transient": False, "detail": str(exc)}
         declared = facts["declared"] or {}
         if not declared.get("active", True) or declared.get("ephemeral") is not True:
-            return {"status": "refused", "role": role.role, "detail": "role is not an active ephemeral role"}
+            return {"status": "refused", "role": role.role, "transient": False, "detail": "role is not an active ephemeral role"}
         if facts["leases"]:
             ids = ", ".join(str(row.get("id")) for row in facts["leases"])
-            return {"status": "refused", "role": role.role, "detail": f"open execution lease(s): {ids}"}
+            return {"status": "refused", "role": role.role, "transient": True, "detail": f"open execution lease(s): {ids}"}
 
         if action == "switch":
             declared_fbs = declared.get("fallbacks") or []
@@ -139,7 +139,7 @@ def switch_role(
                 None,
             )
             if matched is None:
-                return {"status": "refused", "role": role.role,
+                return {"status": "refused", "role": role.role, "transient": False,
                         "detail": f"{runtime}/{model} is not declared in {role.role}'s fallbacks"}
             target_role = override_role_config(
                 role, runtime=runtime, model=model, effort=effort or str(matched.get("effort") or ""),
@@ -152,25 +152,25 @@ def switch_role(
                     None,
                 )
                 if active_entry is not None and active_entry.get("primary_hold_cleared") is False:
-                    return {"status": "refused", "role": role.role, "detail": "primary provider hold has not cleared"}
+                    return {"status": "refused", "role": role.role, "transient": True, "detail": "primary provider hold has not cleared"}
             except (OSError, ValueError):
                 pass
             target_role = _fresh_primary_config(role)
         else:
-            return {"status": "refused", "role": role.role, "detail": f"unknown action {action!r}"}
+            return {"status": "refused", "role": role.role, "transient": False, "detail": f"unknown action {action!r}"}
 
         role_runner = launcher.role_process_runner_for(config, role, runner=runner)
         registration = facts["registration"] or {}
         old_pane = role_restart._process(launcher.pane_pid_for_role(role, runner=role_runner), root)
         if old_pane is not None:
             if (registration.get("process_pid"), registration.get("process_start_time")) != old_pane:
-                return {"status": "refused", "role": role.role, "detail": "pane does not match registered provider"}
+                return {"status": "refused", "role": role.role, "transient": False, "detail": "pane does not match registered provider"}
             table = list(process_table_reader() if process_table_reader is not None else gate_mod.read_process_table(proc_root=root))
             sample = nl.descendant_work_sample(old_pane[0], table)
             if getattr(sample, "observed", False):
                 _daemons, other_detached = cbs.partition_detached(sample, table=table, proc_root=root)
                 if other_detached:
-                    return {"status": "refused", "role": role.role, "detail": "detached child work running under pane"}
+                    return {"status": "refused", "role": role.role, "transient": True, "detail": "detached child work running under pane"}
 
         state_dir = pane_state_dir or launcher.default_pane_state_dir_for_user(
             config.run_as_user or launcher.current_user_name(), project=config.project
@@ -183,14 +183,15 @@ def switch_role(
             or (action == "switch" and cur_rt == "codex" and (hook_state.state, hook_state.source) in quota_hold.CODEX_UNENDED)
         )
         if not idle_ok:
-            return {"status": "refused", "role": role.role, "detail": f"pane hook state is {hook_state.state}; never switching mid-turn"}
+            return {"status": "refused", "role": role.role, "transient": True,
+                    "detail": f"pane hook state is {hook_state.state}; never switching mid-turn"}
 
         session_dir = launcher.role_session_dir(config, target_role)
         preflight = role_restart.launch_preflight(
             config, target_role, session_dir=session_dir, pane_state_dir=state_dir, role_runner=role_runner
         )
         if preflight:
-            return {"status": "refused", "role": role.role, "detail": "; ".join(preflight)}
+            return {"status": "refused", "role": role.role, "transient": False, "detail": "; ".join(preflight)}
 
         if old_pane is not None:
             role_runner(launcher.tmux_kill_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -208,12 +209,14 @@ def switch_role(
                 bin_user=config.run_as_user, runner=role_runner,
             )
         if rc != 0:
-            return {"status": "failed", "role": role.role, "detail": f"replacement start exited {rc}"}
+            return {"status": "failed", "role": role.role, "pane_killed": old_pane is not None,
+                    "detail": f"replacement start exited {rc}"}
         row = role_restart._await_registration(
             config, role.role, old_pane, opener=opener, sleep=sleep, clock=clock, proc_root=root, session_alive=session_alive
         )
         if row is None:
-            return {"status": "failed", "role": role.role, "detail": "replacement pane did not register"}
+            return {"status": "failed", "role": role.role, "pane_killed": old_pane is not None,
+                    "detail": "replacement pane did not register"}
         role_restart.reconnect_slots(
             config, config_path=config_path, role_name=role.role, runner=runner, print_func=lambda _msg: None
         )

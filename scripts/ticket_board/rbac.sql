@@ -835,4 +835,8 @@ GRANT EXECUTE ON FUNCTION ticket_board.check_ticket_cross_model_fallback(text, t
     ticket_board.record_role_fallback_switch(text, integer, text, text, text, text, text, text, text, bigint, timestamptz, text),
     ticket_board.end_role_fallback(text, text, boolean) TO ticket_board_listener;
 
+-- SYRD-1027: once-per-episode Director notice when a provider fallback switch or restore fails or is refused.
+REVOKE ALL ON FUNCTION ticket_board.note_provider_fallback_failure(text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.note_provider_fallback_failure(text, text, text) TO ticket_board_listener;
+
 COMMIT;

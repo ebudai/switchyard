@@ -83,6 +83,7 @@ import project_vm, project_vm_attach
 project_vm.account_home = lambda: tmp / "vmstate"
 project_vm.status.DEFAULT_STATUS_DIR = tmp / "var" / "lib" / "switchyard-vm-status"
 project_vm.host_ports.host_board_ports = lambda: {}  # no host tenant's board here
+project_vm.gpu.readiness = lambda *a, **k: ""  # supervisor refusal path tested via status record below
 project_vm_attach.BOOT_WAIT = float(os.environ.get("MAINT_BOOT_WAIT", "5"))
 project_vm_attach.BOOT_POLL = 0.05
 sys.exit(project_vm.main(args[4:]))
@@ -95,6 +96,10 @@ from pathlib import Path
 tmp = Path(os.environ["MAINT_TMP"])
 words = sys.argv[1:]
 assert words[0] == "--user", words
+if words[1] == "is-active":
+    sys.exit(3 if (tmp / "down").exists() else 0)
+if words[1] == "is-enabled":
+    sys.exit(0)
 with open(tmp / "events.log", "a") as log:
     log.write("unit " + words[1] + "\\n")
 guest = tmp / "guest"
@@ -110,6 +115,9 @@ elif words[1] == "start":
     elif mode != "never":
         (tmp / "down").unlink(missing_ok=True)
         (guest / "running").write_text((guest / "installed").read_text())
+        record = {"schema": "switchyard.project-vm-status.v1", "slug": os.environ["MAINT_SLUG"], "state": "running",
+                  "board": {"answers": True}, "updated_at": time.time() + 1}
+        (tmp / "var" / "lib" / "switchyard-vm-status" / (os.environ["MAINT_SLUG"] + ".json")).write_text(json.dumps(record))
 '''
 
 # ssh to the guest, stood in: `true` answers unless the VM is down; the tenant's control helper is recorded; the
@@ -249,7 +257,7 @@ def probes(*words: str) -> list[list[str]]:
 
 
 #: What each host step is, in the events the stand-ins record.
-STOP = ["pane stop", "answers", "tenant stop", "window close"]
+STOP = ["pane stop-panes", "answers", "tenant stop", "window close"]
 UPGRADE = ["pane upgrade", "answers", "upgrade"]
 REBOOT = ["pane reboot", "answers", "facts", "unit stop", "unit start", "answers", "facts"]
 START = ["window open", "pane start", "answers", "tenant start"]
@@ -265,7 +273,7 @@ def test_vm_upgrade_runs_every_step_in_order_and_says_what_changed() -> None:
         vm_json = (tmp / "vmstate" / "vms" / SLUG / "vm.json").read_bytes()
         r = switchyard(tmp, env, "vm-upgrade", SLUG)
         check(r.code == 0 and "RETURNED 0" in r.out, f"it succeeds: {r.code} {r.said[-1500:]}")
-        check([e["argv"] for e in r.sudo[:4]] == probes("stop", "upgrade", "reboot", "start"),
+        check([e["argv"] for e in r.sudo[:4]] == probes("stop-panes", "upgrade", "reboot", "start"),
               f"every pane command it runs is probed first: {r.sudo[:4]}")
         check(all(e["cwd"] == "/" for e in r.sudo[4:]), f"each crossing is run from /: {r.sudo}")
         check(r.events == STOP + UPGRADE + REBOOT + START,
@@ -288,14 +296,14 @@ def test_vm_restart_is_the_same_without_the_upgrade() -> None:
         tmp = Path(name)
         env = stage(tmp)
         r = switchyard(tmp, env, "vm-restart", SLUG)
-        check(r.code == 0 and [e["argv"] for e in r.sudo[:3]] == probes("stop", "reboot", "start")
+        check(r.code == 0 and [e["argv"] for e in r.sudo[:3]] == probes("stop-panes", "reboot", "start")
               and r.events == STOP + REBOOT + START,
               f"stop, restart, wait, start; no upgrade: {r.code} {r.events} {r.said[-800:]}")
         check("packages upgraded" not in r.out and "kernel: 6.12.1-arch1-1 (unchanged)" in r.out
               and "upgrade the VM's system" not in r.out, f"no upgrade said or done: {r.out[-600:]}")
         (tmp / "down").write_text("")  # a VM already down: its restart is what it needs
         r = switchyard(tmp, env, "vm-restart", SLUG)
-        check(r.code == 0 and r.events == ["pane stop", "pane reboot", "unit stop", "unit start", "answers", "facts"]
+        check(r.code == 0 and r.events == ["pane stop-panes", "pane reboot", "unit stop", "unit start", "answers", "facts"]
               + START, f"a VM already down is restarted and its tenant started: {r.code} {r.events} {r.said[-800:]}")
 
 
@@ -361,7 +369,7 @@ def test_an_upgrade_of_a_vm_that_does_not_answer_runs_nothing_more() -> None:
         env = stage(tmp)
         (tmp / "down").write_text("")
         r = switchyard(tmp, env, "vm-upgrade", SLUG)
-        check(r.code == panes.VM_DOWN and r.events == ["pane stop"]
+        check(r.code == panes.VM_DOWN and r.events == ["pane stop-panes"]
               and "does not answer, so its system cannot be upgraded; nothing else was run" in r.out
               and f"`switchyard vm-restart {SLUG}`" in r.out,
               f"VM_DOWN, said, its restart named, nothing more run: {r.code} {r.events} {r.said[-600:]}")
@@ -411,11 +419,11 @@ def test_no_rule_or_a_caller_the_vm_does_not_record_runs_nothing() -> None:
         tmp = Path(name)
         env = stage(tmp)
         r = switchyard(tmp, env, "vm-upgrade", SLUG, MAINT_RULE="no")
-        check(r.code == 1 and [e["argv"] for e in r.sudo] == probes("stop") and r.events == []
+        check(r.code == 1 and [e["argv"] for e in r.sudo] == probes("stop-panes") and r.events == []
               and "sudo would ask for a password" in r.out and f"--desktop-user {ME}" in r.out,
               f"no rule: the first probe alone, nothing stopped: {r.code} {r.sudo} {r.said[-500:]}")
         r = switchyard(tmp, env, "vm-upgrade", SLUG, MAINT_SUDO_UID=str(os.getuid() + 1))
-        check(r.code == 2 and r.events == ["pane stop"] and "is not a User of vmup's VM" in r.err
+        check(r.code == 2 and r.events == ["pane stop-panes"] and "is not a User of vmup's VM" in r.err
               and "tenant did not stop (status 2); nothing else was run" in r.out,
               f"a caller the VM does not record: refused at the first crossing, nothing else: {r.code} {r.events} "
               f"{r.said[-600:]}")
@@ -446,7 +454,7 @@ def test_root_needs_no_rule() -> None:
         tmp = Path(name)
         env = stage(tmp)
         r = switchyard(tmp, env, "vm-upgrade", SLUG, MAINT_ROOT_CALLER="1", MAINT_SUDO_UID="0", MAINT_RULE="no")
-        root_stop = ["pane stop", "answers", "tenant stop"]
+        root_stop = ["pane stop-panes", "answers", "tenant stop"]
         root_start = ["pane start", "answers", "tenant start"]
         check(r.code == 0 and not any("-l" in e["argv"] for e in r.sudo)
               and r.events == root_stop + UPGRADE + REBOOT + root_start,

@@ -250,26 +250,26 @@ to the normal screen and shows the cursor. Left on, the terminal keeps printing 
 waits, its terminal does not echo; what was typed then is discarded before it reattaches.
 
 **Starting, stopping and restarting the tenant.** For a tenant moved into its VM (`switchyard-project-vm-migrate
-to-vm`, which archives the host's copy), the host's own `switchyard start|stop|restart <slug>` runs that verb in the
-VM. It is the same form as for a host tenant, from the User's shell or as `SHELL=/bin/bash pkexec
-/opt/switchyard/current/switchyard start <slug>`. The command sees the host copy archived and moved to the VM, and
-runs `sudo -n -u switchyard-vm switchyard-project-vm pane <slug> start|stop|restart`, through the same rule as the
-tabs. Root needs no rule, and the runner lets root through for these three words only. In the guest, the tenant's
-own `switchyard-tenant-control <slug> start|stop` runs, the bridge a host tenant's `switchyard start` goes through
-for its User, and its output is printed on the host. A restart is a stop, then a start. Nothing runs on the copy
-archived here, and the wrapper asks no root for these verbs on such a slug.
-- **As the User**, as a host tenant's start and stop do through its bridge: a start with no window open opens it
-  (its launch is the start), and over an open window it only starts. A stop closes the window. A restart keeps an
-  open window: the tabs wait on the VM's lock while it runs, then reattach.
-- **A stop** first ends the VM account's attach loops for the slug, so none launches the tenant again (a tab whose
-  display went away does that, above). A window left open by root's stop keeps its tabs, inert.
-- **A VM that does not answer** runs nothing (`present` the same), and the refusal names its start: `sudo -u
-  switchyard-vm /opt/switchyard/current/scripts/switchyard-project-vm start <slug>`. The VM is not started for
-  you: its unit starts it at every boot, so a VM that is down was stopped on purpose or failed.
-- **After a reboot**, the VM, its board and its listener come back, and its roles wait for a start, as a host
-  tenant's do. Nothing starts a host tenant's roles at boot either: its board is a system unit
-  (`provision_board_service.py`, `WantedBy=multi-user.target`) and its listener a lingering user unit, and no unit
-  runs a launch.
+to-vm`, which archives the host's copy), the host's own `switchyard start|stop|restart <slug>` runs that verb through
+the same panes rule as the tabs (`sudo -n -u switchyard-vm switchyard-project-vm pane <slug> ...`), from the User's
+shell or as `SHELL=/bin/bash pkexec /opt/switchyard/current/switchyard start <slug>` (root needs no rule, and the
+runner lets root through for lifecycle words). Nothing runs on the copy archived here, and the wrapper asks no root for
+these verbs on such a slug.
+- **VM power follows the tenant (SYRD-1028):**
+  - **Stop (`switchyard stop <slug>`):** ends the VM account's attach loops, stops the tenant's panes inside the VM,
+    closes the User's window, powers the VM off gracefully through its unit (`stop_vm`, QMP `system_powerdown`, freeing
+    any leased GPU), and disables the VM unit at boot so a stopped tenant stays stopped across a host reboot. Because
+    the tenant's board, UI, report relay and lanes live inside the VM, stopping the tenant takes them offline too
+    (unlike a host tenant, whose board keeps running).
+  - **Start (`switchyard start <slug>`, or bare `switchyard <slug>`):** if the VM's unit is not running, checks host
+    port collisions and GPU lease readiness (failing immediately and naming the card's current driver if a leased GPU
+    is on loan to the host), starts and enables the VM unit so a running tenant comes back after a host reboot, waits
+    boundedly until the status record says the VM's board answers and ssh answers, then starts the panes and opens the
+    window (unless one is already open, or root ran it).
+  - **Restart (`switchyard restart <slug>`):** keeps the VM running and acts on panes only (`stop-panes` / `restart`);
+    if the VM is down it returns `VM_DOWN` without booting it. Use `switchyard vm-restart <slug>` to reboot the VM.
+- **After a host reboot**, a VM that was running at shutdown (unit enabled) boots automatically with its board and
+  listener, and its roles wait for a start; a VM stopped with `switchyard stop <slug>` (unit disabled) stays stopped.
 
 **Root in the VM after a move** (decision 6, SYRD-1001). `switchyard-project-vm-migrate to-vm` installs the tenant's
 root grant in the VM as root there, for its owner and every role account (`/etc/sudoers.d/49-<slug>-vm-root` and
@@ -339,8 +339,8 @@ Nothing runs when:
 - **sudo would ask for a password**, because the host has no panes rule for this account. It names the host setup's
   `--desktop-user` and the VM's `board-ui-user`.
 - **The VM does not answer** (stopped, or still booting). It names the VM's own start, `sudo -u switchyard-vm
-  /opt/switchyard/current/scripts/switchyard-project-vm start sapi`. `switchyard start sapi` would not help here: it
-  starts the tenant in the VM, and refuses the same way while the VM is down.
+  /opt/switchyard/current/scripts/switchyard-project-vm start sapi` (or `switchyard start sapi` to boot the VM and
+  start the tenant).
 
 ## Upgrading or restarting a VM
 
@@ -353,8 +353,8 @@ switchyard vm-restart sapi
 the User runs as themself with no password (SYRD-1009):
 
 1. it says what it will do;
-2. it stops the tenant, as `switchyard stop sapi` does: the window's tabs stop reattaching, the tenant's stop record
-   is written and the window closes;
+2. it stops the tenant's panes without powering off the VM (`pane sapi stop-panes`): the window's tabs stop
+   reattaching, the tenant's stop record is written and the window closes;
 3. it runs the guest's full system upgrade as root there, `pacman -Syu --noconfirm`, showing pacman's output. If the
    upgrade fails it says so, does not restart the VM, and starts the tenant again on the system as it is;
 4. it restarts the VM (the runner's own `stop`, then `start`). A GPU lease stays as it is, and the supervisor checks

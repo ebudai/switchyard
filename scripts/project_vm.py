@@ -516,24 +516,52 @@ def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, 
 # --- start, stop, remove, ssh ------------------------------------------------------------------------------------
 
 
-def start_vm(root: Path, slug: str) -> None:
+def unit_active(slug: str) -> bool:
+    """Whether this VM's user service is currently active."""
+    return systemctl("is-active", "--quiet", unit_name(slug), check=False).returncode == 0
+
+
+def enable_vm(slug: str) -> None:
+    """Ensure this VM's unit is enabled so a running tenant comes back after a host reboot (SYRD-1028)."""
+    if systemctl("is-enabled", "--quiet", unit_name(slug), check=False).returncode != 0:
+        systemctl("enable", unit_name(slug))
+
+
+def disable_vm(slug: str) -> None:
+    """Disable this VM's unit so a stopped tenant stays stopped across a host reboot (SYRD-1028)."""
+    systemctl("disable", unit_name(slug), check=False)
+
+
+def start_vm(root: Path, slug: str, *, enable: bool = True) -> None:
     refuse_root()
-    info = read_info(vm_dir(root, slug))
+    directory = vm_dir(root, slug)
+    info = read_info(directory)
     # SYRD-919: a host tenant made since `create` may hold one of its ports now.
     taken = host_ports.collision(slug, int(info["board_port"]), [int(p) for p in info.get("forward_ports", [])],
                                  host_ports.host_board_ports())
     if taken:
         raise RunnerError(f"{slug}: not started: {taken}. `remove` it and `create` it again with other ports")
+    # SYRD-1028: fail clearly (naming the card's current driver) before starting or enabling the unit if the
+    # leased GPU is on loan to the host or otherwise unready. Skip when the unit is already active so its own
+    # passt stream-port sockets do not trip squatted().
+    if info.get("gpu") and not unit_active(slug):
+        gpu_problem = gpu.readiness(directory, info)
+        if gpu_problem:
+            raise RunnerError(f"{slug}: not started: {gpu_problem}")
     systemctl("start", unit_name(slug))
+    if enable:
+        systemctl("enable", unit_name(slug))
     say(f"{slug}: started ({unit_name(slug)}); `status {slug}` shows when its board answers")
 
 
-def stop_vm(root: Path, slug: str) -> None:
+def stop_vm(root: Path, slug: str, *, disable: bool = True) -> None:
     """Stop the service: the supervisor asks the guest to power off, and waits for it."""
     refuse_root()
     read_info(vm_dir(root, slug))
     systemctl("stop", unit_name(slug))
-    say(f"{slug}: stopped")
+    if disable:
+        disable_vm(slug)
+    say(f"{slug}: stopped" + (" (disabled at boot)" if disable else ""))
 
 
 def remove(root: Path, status_dir: Path, slug: str, *, confirm: str) -> None:
@@ -697,15 +725,24 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         # SYRD-1005: `shell` is the runner's own ssh verb, after the pane's caller check; only it takes `-- COMMAND`.
         # SYRD-1009: `reboot` is the runner's own stop and start, their lines on stderr (stdout carries its facts).
+        # SYRD-1028: `start`/`present` boot a stopped VM and wait for its board; `stop` powers it off after panes stop.
         slug, root = head[at + 1], state_root(options.state_dir)
 
-        def restart() -> None:
+        def _quiet(fn, *a, **kw):
             with contextlib.redirect_stdout(sys.stderr):
-                stop_vm(root, slug)
-                start_vm(root, slug)
+                return fn(*a, **kw)
+
+        def restart() -> None:
+            _quiet(stop_vm, root, slug, disable=False)
+            _quiet(start_vm, root, slug, enable=False)
 
         return panes.main(directory, info, head[at + 2:], command=words if "--" in argv else None,
                           ssh=lambda command: ssh_vm(root, slug, command), restart=restart,
+                          start_vm=lambda: _quiet(start_vm, root, slug),
+                          stop_vm=lambda: _quiet(stop_vm, root, slug),
+                          enable_vm=lambda: _quiet(enable_vm, slug),
+                          disable_vm=lambda: _quiet(disable_vm, slug),
+                          unit_active=lambda: unit_active(slug),
                           status=lambda: status.read(Path(options.status_dir), slug))
     if "_supervise" in head:  # the unit's own command: not for people
         at = head.index("_supervise")

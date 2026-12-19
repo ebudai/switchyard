@@ -86,8 +86,9 @@ import project_vm_supervisor as supervisor
 import vm_placement
 
 SLOT = re.compile(r"[0-5]|viewer")
-#: The tenant's lifecycle verbs a pane takes (SYRD-999), each run in the guest by the tenant's own control helper.
-LIFECYCLE = ("start", "stop", "restart")
+#: The tenant's lifecycle verbs a pane takes (SYRD-999, SYRD-1028): `stop` powers the VM off after stopping panes;
+#: `stop-panes` stops only the panes inside a running VM (for `restart`, `vm-upgrade`, `vm-restart`).
+LIFECYCLE = ("start", "stop", "stop-panes", "restart")
 RUNNER_COMMAND = "/opt/switchyard/current/scripts/switchyard-project-vm"
 HELPERS = "/usr/local/lib/switchyard"
 HANDOFF_LIMIT = 8192
@@ -101,6 +102,8 @@ TERMINAL_RESET = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2
 #: How recently a `present` by another tab counts, so a window's tabs reattaching together launch the tenant once.
 PRESENT_FRESH = 60.0
 SSH_LOST = 255
+#: The runner's answer when booting the VM failed (port collision, GPU on loan to host, or supervisor failure); said.
+VM_START_FAILED = 74
 #: The runner's answer when the guest does not answer: nothing was run (EX_TEMPFAIL; a guest script's own exits are small).
 VM_DOWN = 75
 #: paste_image.MAX_IMAGE_BYTES: a handed-over image is refused past this, here as on a host.
@@ -300,22 +303,159 @@ def end_attaches(slug: str, *, proc: Path = Path("/proc"), kill: Callable = os.k
     return ended
 
 
-def lifecycle(directory: Path, info: dict, verb: str, *, run: Callable = subprocess.run, now: Callable = time.time,
-              end: Callable = end_attaches) -> int:
-    """`verb` for the tenant in the guest, under the tabs' lock; nothing run when the guest does not answer."""
+def board_answers(record: dict, *, since: float = 0.0) -> bool:
+    """Whether the supervisor's status record says this VM is running and its board answers (fresh since `since`)."""
+    if not isinstance(record, dict) or record.get("state") != "running":
+        return False
+    if since and float(record.get("updated_at") or 0) < since:
+        return False
+    board = record.get("board")
+    return isinstance(board, dict) and board.get("answers") is True
+
+
+def ensure_vm_up(
+    directory: Path,
+    info: dict,
+    *,
+    start_vm: Callable[[], object] | None,
+    enable_vm: Callable[[], object] | None = None,
+    disable_vm: Callable[[], object] | None = None,
+    unit_active: Callable[[], bool] | None = None,
+    status: Callable[[], dict] | None = None,
+    run: Callable = subprocess.run,
+    now: Callable = time.time,
+    sleep: Callable = time.sleep,
+) -> int:
+    """Ensure this VM is running and its guest + board answer before starting tenant panes (SYRD-1028).
+
+    When the unit is already active and the guest already answers, proceeds immediately (ensuring the unit is
+    enabled at boot) so a tenant whose board was stopped inside a running VM is resumed by tenant-control rather
+    than waiting on a stopped board. When the unit is down, calls `start_vm` (which checks host port collisions
+    and GPU lease readiness) and waits boundedly until both the status record reports `board.answers` and ssh
+    answers. Returns 0 when ready, VM_START_FAILED on start/supervisor failure, or VM_DOWN on timeout.
+    """
     slug = info["slug"]
-    if vm_down(directory, info, run=run):
-        return VM_DOWN
-    with open(directory / "pane-present.lock", "a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if verb == "stop":
+    if start_vm is None:
+        return VM_DOWN if vm_down(directory, info, run=run) else 0
+    active = bool(unit_active()) if unit_active is not None else guest_answers(directory, info, run=run)
+    if active:
+        if enable_vm is not None:
+            try:
+                enable_vm()
+            except SystemExit as stop:
+                print(stop.code if isinstance(stop.code, str) else f"switchyard-project-vm: {slug}'s unit enable "
+                      f"ended with status {stop.code}", file=sys.stderr)
+                return VM_START_FAILED
+        if guest_answers(directory, info, run=run):
+            return 0
+        started, wait_began = 0.0, now()
+    else:
+        started = wait_began = now()
+        try:
+            start_vm()
+        except SystemExit as stop:
+            print(stop.code if isinstance(stop.code, str) else f"switchyard-project-vm: {slug}'s VM did not start "
+                  f"(status {stop.code})", file=sys.stderr)
+            return VM_START_FAILED
+    print(f"switchyard-project-vm: waiting up to {BOOT_WAIT:.0f}s for {slug}'s VM and board to answer", file=sys.stderr)
+    while True:
+        record = status() if status is not None else {}
+        if record.get("state") == "failed" and float(record.get("updated_at") or 0) >= started:
+            print(f"switchyard-project-vm: {slug}'s VM did not start: "
+                  f"{vm_status.printable(record.get('why') or 'its supervisor recorded a failure')}", file=sys.stderr)
+            if not active and disable_vm is not None:
+                try:
+                    disable_vm()
+                except SystemExit:
+                    pass
+            return VM_START_FAILED
+        board_ok = board_answers(record, since=started) if status is not None else True
+        if board_ok and guest_answers(directory, info, run=run):
+            return 0
+        if now() - wait_began >= BOOT_WAIT:
+            account = pwd.getpwuid(os.getuid()).pw_name
+            if guest_answers(directory, info, run=run) and not board_ok:
+                print(f"switchyard-project-vm: {slug}'s VM booted, but its board did not answer within {BOOT_WAIT:.0f}s "
+                      f"(`sudo -u {account} {RUNNER_COMMAND} status {slug}`)", file=sys.stderr)
+            else:
+                print(f"switchyard-project-vm: {slug}'s VM was started but its guest did not answer within "
+                      f"{BOOT_WAIT:.0f}s; it may still be booting (`sudo -u {account} {RUNNER_COMMAND} status "
+                      f"{slug}`)", file=sys.stderr)
+            return VM_DOWN
+        sleep(BOOT_POLL)
+
+
+def lifecycle(
+    directory: Path,
+    info: dict,
+    verb: str,
+    *,
+    run: Callable = subprocess.run,
+    now: Callable = time.time,
+    sleep: Callable = time.sleep,
+    end: Callable = end_attaches,
+    start_vm: Callable[[], object] | None = None,
+    stop_vm: Callable[[], object] | None = None,
+    enable_vm: Callable[[], object] | None = None,
+    disable_vm: Callable[[], object] | None = None,
+    unit_active: Callable[[], bool] | None = None,
+    status: Callable[[], dict] | None = None,
+) -> int:
+    """`verb` for the tenant (and VM power for `start`/`stop`, SYRD-1028), under the tabs' lock."""
+    slug = info["slug"]
+    if verb in ("restart", "stop-panes") or (verb == "stop" and stop_vm is None):
+        if vm_down(directory, info, run=run):
+            return VM_DOWN
+        guest_verb = "stop" if verb == "stop-panes" else verb
+        with open(directory / "pane-present.lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if guest_verb == "stop":
+                ended = end(slug)
+                if ended:
+                    print(f"switchyard-project-vm: detached {ended} tab{'s' if ended != 1 else ''} of {slug}'s window, "
+                          "so none starts it again", file=sys.stderr)
+            code = run(ssh_argv(directory, info, lifecycle_script(slug, guest_verb), tty=False),
+                       stdin=subprocess.DEVNULL).returncode
+            if code == 0 and guest_verb != "stop":
+                (directory / "pane-present.at").write_text(str(now()))
+        return code
+    if verb == "stop":
+        with open(directory / "pane-present.lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
             ended = end(slug)
             if ended:
                 print(f"switchyard-project-vm: detached {ended} tab{'s' if ended != 1 else ''} of {slug}'s window, so "
                       "none starts it again", file=sys.stderr)
-        code = run(ssh_argv(directory, info, lifecycle_script(slug, verb), tty=False),
+            if guest_answers(directory, info, run=run):
+                code = run(ssh_argv(directory, info, lifecycle_script(slug, "stop"), tty=False),
+                           stdin=subprocess.DEVNULL).returncode
+                if code != 0:
+                    return code
+            elif unit_active is not None and unit_active():
+                print(f"switchyard-project-vm: {slug}'s guest does not answer, but its VM unit is active; powering it "
+                      "off", file=sys.stderr)
+            else:
+                print(f"switchyard-project-vm: {slug}'s VM is already stopped; ensuring it stays disabled at boot",
+                      file=sys.stderr)
+            try:
+                stop_vm()
+            except SystemExit as stop:
+                print(stop.code if isinstance(stop.code, str) else f"switchyard-project-vm: {slug}'s VM did not stop "
+                      f"(status {stop.code})", file=sys.stderr)
+                return 1
+            print(f"switchyard-project-vm: {slug}'s VM is powered off (disabled at boot). Its board, UI, report relay "
+                  f"and lanes are inside the VM and are now offline until `switchyard start {slug}`.", file=sys.stderr)
+        return 0
+    # verb == "start"
+    with open(directory / "pane-present.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        up = ensure_vm_up(directory, info, start_vm=start_vm, enable_vm=enable_vm, disable_vm=disable_vm,
+                          unit_active=unit_active, status=status, run=run, now=now, sleep=sleep)
+        if up != 0:
+            return up
+        code = run(ssh_argv(directory, info, lifecycle_script(slug, "start"), tty=False),
                    stdin=subprocess.DEVNULL).returncode
-        if code == 0 and verb != "stop":
+        if code == 0:
             (directory / "pane-present.at").write_text(str(now()))
     return code
 
@@ -565,7 +705,10 @@ def attach(directory: Path, info: dict, slot: str, *, call: Callable = subproces
 
 def main(directory: Path, info: dict, words: list[str], environ: dict | None = None, stdin=None, *,
          command: list[str] | None = None, ssh: Callable[[list[str]], int] | None = None,
-         restart: Callable[[], object] | None = None, status: Callable[[], dict] | None = None) -> int:
+         restart: Callable[[], object] | None = None, start_vm: Callable[[], object] | None = None,
+         stop_vm: Callable[[], object] | None = None, enable_vm: Callable[[], object] | None = None,
+         disable_vm: Callable[[], object] | None = None, unit_active: Callable[[], bool] | None = None,
+         status: Callable[[], dict] | None = None) -> int:
     environ = dict(os.environ if environ is None else environ)
     if words == ["shell"] and ssh is not None:  # SYRD-1005: `switchyard vm SLUG`, as the runner's own ssh verb
         try:
@@ -615,12 +758,24 @@ def main(directory: Path, info: dict, words: list[str], environ: dict | None = N
         print(f"switchyard-project-vm: {refusal}", file=sys.stderr)
         return 2
     if action in LIFECYCLE:
-        return lifecycle(directory, info, action)
+        return lifecycle(directory, info, action, start_vm=start_vm, stop_vm=stop_vm, enable_vm=enable_vm,
+                         disable_vm=disable_vm, unit_active=unit_active, status=status)
     if action == "attach":
         return attach(directory, info, slot)
-    if vm_down(directory, info):
-        return VM_DOWN
-    code, text = present(directory, info)
+    if start_vm is None:
+        if vm_down(directory, info):
+            return VM_DOWN
+        code, text = present(directory, info)
+    else:
+        with open(directory / "pane-present.lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            up = ensure_vm_up(directory, info, start_vm=start_vm, enable_vm=enable_vm, disable_vm=disable_vm,
+                              unit_active=unit_active, status=status)
+            if up != 0:
+                return up
+            code, text = present(directory, info)
+            if code == 0:
+                (directory / "pane-present.at").write_text(str(time.time()))
     if code != 0:
         print(f"switchyard-project-vm: {info['slug']}'s launch in its VM ended with status {code}", file=sys.stderr)
         return code or 1

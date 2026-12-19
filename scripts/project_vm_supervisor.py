@@ -732,7 +732,9 @@ class Supervisor:
         if now >= self.next_probe:
             self.record["board"] = probe_board(int(self.info["board_port"]),
                                                self.record.get("board", {}).get("ticket_prefix", ""))
-            self.next_probe = now + BOARD_PROBE_EVERY
+            # SYRD-1028: while booting (board not answering yet), re-probe at status.INTERVAL so
+            # `switchyard start <vm-tenant>` sees readiness promptly; steady state stays at BOARD_PROBE_EVERY.
+            self.next_probe = now + (BOARD_PROBE_EVERY if self.record["board"].get("answers") else status.INTERVAL)
 
     def power_off(self) -> str:
         """Ask the guest to power off, wait for it, and stop qemu only if it does not. Returns how it ended."""

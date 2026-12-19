@@ -252,11 +252,11 @@ def test_a_start_with_no_window_opens_it_as_a_host_tenants_start_does() -> None:
         handoff = tmp / "guesthome" / ".local" / "state" / "switchyard" / "projects" / SLUG / f"{SLUG}-presentation-handoff.json"
         check(not handoff.exists(), "the hand-off is taken, not left for a later window")
         r = switchyard(tmp, env, "restart", SLUG)
-        check(r.exit == ["EXIT 0 []"] and r.sudo == [pane("stop"), pane("present")]
+        check(r.exit == ["EXIT 0 []"] and r.sudo == [pane("stop-panes"), pane("present")]
               and r.helper == [f"{SLUG} stop", f"{SLUG} start"] and "WINDOW" in r.out,
-              f"a restart with no window: stop, then the start that opens it: {r.sudo} {r.helper} {r.err[-800:]}")
+              f"a restart with no window: stop-panes, then the start that opens it: {r.sudo} {r.helper} {r.err[-800:]}")
         r = switchyard(tmp, env, "restart", SLUG, LIFE_HELPER_EXIT="4")
-        check(r.exit == ["EXIT 4 []"] and r.sudo == [pane("stop")] and r.helper == [f"{SLUG} stop"]
+        check(r.exit == ["EXIT 4 []"] and r.sudo == [pane("stop-panes")] and r.helper == [f"{SLUG} stop"]
               and "WINDOW" not in r.out, f"a stop that failed starts nothing: {r.sudo} {r.helper} {r.exit}")
         r = switchyard(tmp, env, "start", SLUG, LIFE_SHOWING="1")
         check(r.sudo == [pane("start")] and "WINDOW" not in r.out, f"never a second window: {r.sudo} {r.out[-300:]}")
@@ -349,13 +349,13 @@ def test_root_is_a_caller_for_the_lifecycle_words_only() -> None:
         except attach.PaneRefusal:
             check(True, "")
     seen = []
-    with Patched(attach, lifecycle=lambda d, i, verb: seen.append(verb) or 0, present=lambda *a, **k: (0, ""),
+    with Patched(attach, lifecycle=lambda d, i, verb, **k: seen.append(verb) or 0, present=lambda *a, **k: (0, ""),
                  vm_down=lambda *a, **k: False, attach=lambda *a, **k: seen.append("attach") or 0), \
             redirect_stderr(io.StringIO()):
         codes = [attach.main(Path("/v"), {"slug": SLUG, **info}, words, {"SUDO_UID": "0"})
-                 for words in (["start"], ["stop"], ["restart"], ["present"], ["attach", "0"])]
-    check(codes[:3] == [0, 0, 0] and codes[3:] == [2, 2] and seen == ["start", "stop", "restart"],
-          f"root may start, stop and restart the tenant, never open or attach a window as the VM's User: {codes} {seen}")
+                 for words in (["start"], ["stop"], ["stop-panes"], ["restart"], ["present"], ["attach", "0"])]
+    check(codes[:4] == [0, 0, 0, 0] and codes[4:] == [2, 2] and seen == ["start", "stop", "stop-panes", "restart"],
+          f"root may start, stop, stop-panes and restart the tenant, never open or attach a window: {codes} {seen}")
 
 
 def test_a_stop_ends_this_accounts_attach_loops_for_the_slug_alone() -> None:
@@ -491,6 +491,246 @@ def test_a_host_tenants_restart_is_its_stop_then_its_start() -> None:
             check(tenant_restart.restart_command([SLUG], run=lambda *a, **k: check(False, "no host run")) == 0
                   and seen == [(SLUG, "restart")], f"a moved tenant's restart is its VM's: {seen}")
     check(Path(program).is_file(), f"the launcher it reruns is this release's own `switchyard`: {program}")
+
+
+# --- SYRD-1028: VM power follows tenant start/stop, boot enablement, GPU lease and start errors ---------------------
+
+POWER_SUDO = '''import json, os, sys
+from pathlib import Path
+tmp = Path(os.environ["LIFE_TMP"])
+args = sys.argv[1:]
+with open(tmp / "sudo.log", "a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:3] != ["-n", "-u", os.environ["LIFE_ACCOUNT"]] or args[3] != os.environ["LIFE_RUNNER"] or args[4] != "pane":
+    print("stand-in sudo: not the panes rule: " + repr(args), file=sys.stderr)
+    sys.exit(1)
+sys.path[:0] = [os.environ["LIFE_SCRIPTS"]]
+os.environ["SUDO_UID"] = os.environ["LIFE_SUDO_UID"]
+import project_vm, project_vm_attach
+project_vm.account_home = lambda: tmp / "vmstate"
+project_vm.status.DEFAULT_STATUS_DIR = tmp / "var" / "lib" / "switchyard-vm-status"
+ports_raw = os.environ.get("LIFE_HOST_PORTS", "{}")
+project_vm.host_ports.host_board_ports = lambda: {int(k): v for k, v in json.loads(ports_raw).items()}
+if os.environ.get("LIFE_GPU_DEVICES"):
+    project_vm.gpu.DEVICES = Path(os.environ["LIFE_GPU_DEVICES"])
+project_vm_attach.BOOT_WAIT = float(os.environ.get("LIFE_BOOT_WAIT", "5"))
+project_vm_attach.BOOT_POLL = 0.05
+# Delayed board readiness: if LIFE_BOARD_AFTER > 0, board answers only after N status reads following boot.
+board_after = int(os.environ.get("LIFE_BOARD_AFTER", "0"))
+orig_read = project_vm.status.read
+reads = [0]
+def phased_read(sdir, slug):
+    rec = orig_read(sdir, slug)
+    if board_after and (tmp / "booting_board").exists():
+        reads[0] += 1
+        if reads[0] >= board_after:
+            (tmp / "booting_board").unlink(missing_ok=True)
+            rec = {**rec, "state": "running", "board": {"answers": True}, "updated_at": rec.get("updated_at", 0) + 1}
+            project_vm.status.write(sdir, slug, rec)
+            with open(tmp / "events.log", "a") as ev:
+                ev.write("board ready\\n")
+    return rec
+project_vm.status.read = phased_read
+sys.exit(project_vm.main(args[4:]))
+'''
+
+POWER_SYSTEMCTL = '''import json, os, sys, time
+from pathlib import Path
+tmp = Path(os.environ["LIFE_TMP"])
+slug = os.environ["LIFE_SLUG"]
+words = sys.argv[1:]
+assert words[0] == "--user", words
+verb = words[1]
+if verb == "is-active":
+    sys.exit(0 if (tmp / "hung-active").exists() else (3 if (tmp / "down").exists() else 0))
+if verb == "is-enabled":
+    sys.exit(0 if (tmp / "enabled").exists() else 1)
+with open(tmp / "events.log", "a") as ev:
+    ev.write(f"unit {verb}\\n")
+sfile = tmp / "var" / "lib" / "switchyard-vm-status" / f"{slug}.json"
+if verb == "disable":
+    (tmp / "enabled").unlink(missing_ok=True)
+elif verb == "enable":
+    (tmp / "enabled").write_text("1")
+elif verb == "stop":
+    (tmp / "down").write_text("")
+    sfile.write_text(json.dumps({"schema": "switchyard.project-vm-status.v1", "slug": slug, "state": "stopped",
+                                 "board": {}, "updated_at": time.time()}))
+elif verb == "start":
+    mode = os.environ.get("LIFE_VM_START", "ok")
+    if mode == "sup-fail":
+        sfile.write_text(json.dumps({"schema": "switchyard.project-vm-status.v1", "slug": slug, "state": "failed",
+                                     "why": "passt failed\\x1b[2J", "updated_at": time.time() + 1}))
+    elif mode == "board-never":
+        (tmp / "down").unlink(missing_ok=True)
+        sfile.write_text(json.dumps({"schema": "switchyard.project-vm-status.v1", "slug": slug, "state": "running",
+                                     "board": {"answers": False}, "updated_at": time.time() + 1}))
+    elif mode == "delayed-board":
+        (tmp / "down").unlink(missing_ok=True)
+        (tmp / "booting_board").write_text("1")
+        sfile.write_text(json.dumps({"schema": "switchyard.project-vm-status.v1", "slug": slug, "state": "running",
+                                     "board": {"answers": False}, "updated_at": time.time() + 1}))
+    else:
+        (tmp / "down").unlink(missing_ok=True)
+        sfile.write_text(json.dumps({"schema": "switchyard.project-vm-status.v1", "slug": slug, "state": "running",
+                                     "board": {"answers": True}, "updated_at": time.time() + 1}))
+'''
+
+POWER_GUEST_HELPER = '''#!/bin/bash
+echo "tenant $2" >> "$LIFE_TMP/events.log"
+echo "$1 $2" >> "$LIFE_TMP/helper.log"
+echo "guest: $1 $2 done"
+if [ "$2" = start ]; then
+  mkdir -p "$LIFE_TMP/guesthome/.local/state/switchyard/projects/$1"
+  cp "$LIFE_TMP/handoff.json" "$LIFE_TMP/guesthome/.local/state/switchyard/projects/$1/$1-presentation-handoff.json"
+fi
+exit "${LIFE_HELPER_EXIT:-0}"
+'''
+
+
+def _stage_power(tmp: Path, *, gpu_lease: bool = False) -> dict:
+    env = stage(tmp)
+    (tmp / "run").mkdir(exist_ok=True)
+    (tmp / "enabled").write_text("1")
+    write(tmp / "host" / "sudo", f"#!{sys.executable}\n" + POWER_SUDO, 0o755)
+    write(tmp / "hostbin" / "systemctl", f"#!{sys.executable}\n" + POWER_SYSTEMCTL, 0o755)
+    write(tmp / "helpers" / SLUG / "switchyard-tenant-control", POWER_GUEST_HELPER, 0o755)
+    status_file = tmp / "var" / "lib" / "switchyard-vm-status" / f"{SLUG}.json"
+    status_file.write_text(json.dumps({"schema": board_identity.VM_STATUS_SCHEMA, "slug": SLUG, "state": "running",
+                                       "board": {"answers": True}, "board_port": 21527, "updated_at": 1.0}))
+    info = json.loads((tmp / "vmstate" / "vms" / SLUG / "vm.json").read_text())
+    info.update(forward_ports=[], mem_mib=8192, memlock_mib=9216)
+    if gpu_lease:
+        info["gpu"] = {"group": "13", "functions": ["0000:01:00.0", "0000:01:00.1"]}
+    (tmp / "vmstate" / "vms" / SLUG / "vm.json").write_text(json.dumps(info))
+    return {**env, "XDG_RUNTIME_DIR": str(tmp / "run"), "LIFE_SLUG": SLUG}
+
+
+def _run_power(tmp: Path, env: dict, *argv: str, **changes: str) -> SimpleNamespace:
+    (tmp / "events.log").unlink(missing_ok=True)
+    r = switchyard(tmp, env, *argv, **changes)
+    ev = tmp / "events.log"
+    r.events = ev.read_text().splitlines() if ev.exists() else []
+    return r
+
+
+def test_vm_power_follows_tenant_stop_start_restart_and_boot_state() -> None:
+    with tempfile.TemporaryDirectory(dir="/tmp") as name:
+        tmp = Path(name)
+        env = _stage_power(tmp)
+        # 1. Stop: panes stop BEFORE VM power-off, unit disabled for boot, board offline stated plainly, window closed.
+        r = _run_power(tmp, env, "stop", SLUG, LIFE_SHOWING="1")
+        check(r.exit == ["EXIT 0 []"] and r.events == ["tenant stop", "unit stop", "unit disable"]
+              and (tmp / "down").exists() and not (tmp / "enabled").exists()
+              and f"CLOSED {SLUG} {ME}" in r.out and "offline" in (r.out + r.err) and "board" in (r.out + r.err)
+              and "report relay" in (r.out + r.err) and "lanes" in (r.out + r.err),
+              f"stop powers off VM after panes and disables boot: {r.exit} {r.events} {r.out} {r.err}")
+
+        # 1b. Stopping an already-stopped VM succeeds cleanly and keeps it disabled.
+        r = _run_power(tmp, env, "stop", SLUG, LIFE_SHOWING="0")
+        check(r.exit == ["EXIT 0 []"] and r.events == ["unit stop", "unit disable"] and not (tmp / "enabled").exists(),
+              f"idempotent stop on already-stopped VM: {r.exit} {r.events} {r.err}")
+
+        # 1c. Stopping a VM whose unit is active but whose guest does not answer ssh still powers it off and disables it.
+        (tmp / "hung-active").write_text("1")
+        (tmp / "enabled").write_text("1")
+        try:
+            r = _run_power(tmp, env, "stop", SLUG, LIFE_SHOWING="0")
+            check(r.exit == ["EXIT 0 []"] and r.events == ["unit stop", "unit disable"]
+                  and "guest does not answer, but its VM unit is active" in r.err and not (tmp / "enabled").exists(),
+                  f"hung-guest stop still powers off VM: {r.exit} {r.events} {r.err}")
+        finally:
+            (tmp / "hung-active").unlink(missing_ok=True)
+
+        # 2. Restart while VM is DOWN refuses (VM_DOWN) and NEVER boots the VM.
+        for showing in ("0", "1"):
+            r = _run_power(tmp, env, "restart", SLUG, LIFE_SHOWING=showing)
+            check(r.exit == [f"EXIT {attach.VM_DOWN} []"] and r.events == [] and (tmp / "down").exists(),
+                  f"restart on down VM (showing={showing}) never boots it: {r.exit} {r.events}")
+
+        # 3. Start while VM is DOWN (no window -> present): ignores stale pre-start board=True record,
+        # boots VM, enables at boot, waits for fresh board=True, then starts panes.
+        (tmp / "var" / "lib" / "switchyard-vm-status" / f"{SLUG}.json").write_text(json.dumps({
+            "schema": board_identity.VM_STATUS_SCHEMA, "slug": SLUG, "state": "running",
+            "board": {"answers": True}, "updated_at": 1.0,
+        }))
+        r = _run_power(tmp, env, "start", SLUG, LIFE_SHOWING="0", LIFE_VM_START="delayed-board", LIFE_BOARD_AFTER="2")
+        check(r.exit == ["EXIT 0 []"]
+              and r.events == ["unit start", "unit enable", "board ready", "tenant start"]
+              and not (tmp / "down").exists() and (tmp / "enabled").exists() and "WINDOW" in r.out,
+              f"start boots VM, waits for board, then starts panes & opens window: {r.exit} {r.events} {r.out} {r.err}")
+
+        # 4. Restart while VM is UP keeps VM running (never touches unit stop/disable) for both window states!
+        for showing in ("0", "1"):
+            r = _run_power(tmp, env, "restart", SLUG, LIFE_SHOWING=showing)
+            check(r.exit == ["EXIT 0 []"] and r.events == ["tenant stop", "tenant start"]
+                  and not (tmp / "down").exists() and (tmp / "enabled").exists(),
+                  f"restart (showing={showing}) keeps VM up: {r.exit} {r.events} {r.err}")
+
+        # 5. Failed tenant stop inside VM must NOT power off or disable the VM!
+        r = _run_power(tmp, env, "stop", SLUG, LIFE_SHOWING="1", LIFE_HELPER_EXIT="4")
+        check(r.exit == ["EXIT 4 []"] and r.events == ["tenant stop"]
+              and not (tmp / "down").exists() and (tmp / "enabled").exists() and "CLOSED" not in r.out,
+              f"failed guest stop leaves VM up: {r.exit} {r.events}")
+
+        # 6. Start on an ALREADY-running VM whose unit was disabled skips unit start, re-enables boot, starts panes.
+        (tmp / "enabled").unlink(missing_ok=True)
+        r = _run_power(tmp, env, "start", SLUG, LIFE_SHOWING="1")
+        check(r.exit == ["EXIT 0 []"] and r.events == ["unit enable", "tenant start"] and (tmp / "enabled").exists(),
+              f"start on running VM re-enables boot without restarting unit: {r.exit} {r.events}")
+
+        # 7. Root can stop (power off) and start (boot + wait + start panes) with no window.
+        r = _run_power(tmp, env, "stop", SLUG, LIFE_ROOT_CALLER="1", LIFE_SUDO_UID="0")
+        check(r.exit == ["EXIT 0 []"] and r.events == ["tenant stop", "unit stop", "unit disable"]
+              and (tmp / "down").exists() and "CLOSED" not in r.out, f"root stop powers off: {r.exit} {r.events}")
+        r = _run_power(tmp, env, "start", SLUG, LIFE_ROOT_CALLER="1", LIFE_SUDO_UID="0")
+        check(r.exit == ["EXIT 0 []"] and r.events == ["unit start", "unit enable", "tenant start"]
+              and not (tmp / "down").exists() and (tmp / "enabled").exists() and "WINDOW" not in r.out,
+              f"root start boots VM and starts tenant: {r.exit} {r.events}")
+
+
+def test_vm_start_errors_port_collision_gpu_loan_supervisor_failure_and_board_timeout() -> None:
+    with tempfile.TemporaryDirectory(dir="/tmp") as name:
+        tmp = Path(name)
+        env = _stage_power(tmp, gpu_lease=True)
+        (tmp / "down").write_text("")
+        (tmp / "enabled").unlink(missing_ok=True)
+
+        # 1. GPU on loan to host (nvidia / snd_hda_intel) fails clearly, naming drivers, without starting or enabling VM.
+        fake_pci = tmp / "pci"
+        for fn, drv in (("0000:01:00.0", "nvidia"), ("0000:01:00.1", "snd_hda_intel")):
+            (fake_pci / fn).mkdir(parents=True)
+            (fake_pci / fn / "driver").symlink_to(f"/sys/bus/pci/drivers/{drv}")
+        r = _run_power(tmp, env, "start", SLUG, LIFE_GPU_DEVICES=str(fake_pci))
+        check(r.exit == ["EXIT 1 []"] and r.events == [] and not (tmp / "enabled").exists()
+              and "0000:01:00.0 on nvidia" in r.err and "0000:01:00.1 on snd_hda_intel" in r.err
+              and "--desktop-user" not in (r.out + r.err) and "WINDOW" not in r.out,
+              f"GPU on loan fails clearly naming driver: {r.exit} {r.events} {r.out} {r.err}")
+
+        # 2. Port collision fails clearly before systemctl start/enable and before GPU check.
+        r = _run_power(tmp, env, "start", SLUG, LIFE_HOST_PORTS=json.dumps({"21527": "hostapp"}))
+        check(r.exit == ["EXIT 1 []"] and r.events == [] and not (tmp / "enabled").exists()
+              and "21527" in r.err and "hostapp" in r.err and "--desktop-user" not in (r.out + r.err),
+              f"port collision refuses before starting unit: {r.exit} {r.events} {r.err}")
+
+        # Clear GPU lease from vm.json to exercise supervisor failure and board timeout paths.
+        vpath = tmp / "vmstate" / "vms" / SLUG / "vm.json"
+        info = json.loads(vpath.read_text())
+        info.pop("gpu", None)
+        vpath.write_text(json.dumps(info))
+
+        # 3. Supervisor failure during boot terminates wait promptly with printable reason and disables unit.
+        r = _run_power(tmp, env, "start", SLUG, LIFE_VM_START="sup-fail", LIFE_BOOT_WAIT="60")
+        check(r.exit == ["EXIT 1 []"] and r.events == ["unit start", "unit enable", "unit disable"]
+              and not (tmp / "enabled").exists() and "passt failed\\x1b[2J" in r.err and "\x1b" not in r.err
+              and "tenant start" not in r.events,
+              f"supervisor failure stops wait and disables unit: {r.exit} {r.events} {r.err}")
+
+        # 4. Guest boots but board never answers -> bounded timeout (VM_DOWN), no panes started.
+        r = _run_power(tmp, env, "start", SLUG, LIFE_VM_START="board-never", LIFE_BOOT_WAIT="0.2")
+        check(r.exit == [f"EXIT {attach.VM_DOWN} []"] and "tenant start" not in r.events
+              and "board did not answer" in r.err and f"status {SLUG}" in r.err,
+              f"board timeout returns VM_DOWN without starting panes: {r.exit} {r.events} {r.err}")
 
 
 def main() -> int:

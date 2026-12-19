@@ -57,6 +57,8 @@ from scripts.ticket_board.project_provision import SHARED_RELEASE_CURRENT
 
 RUNNER = Path(SHARED_RELEASE_CURRENT) / "scripts" / "switchyard-project-vm"
 PANE_PROGRAM = Path(SHARED_RELEASE_CURRENT) / "scripts" / "switchyard-pane-window"
+#: The runner's status when booting the VM failed (port clash, GPU on loan, supervisor failure); it said why.
+VM_START_FAILED = 74
 #: The runner's status when the guest does not answer and nothing was run (project_vm_attach.VM_DOWN); it said why.
 VM_DOWN = 75
 
@@ -135,10 +137,16 @@ def showing(slug: str, uid: int, proc: Path = Path("/proc")) -> int:
     return found
 
 
-def lifecycle(slug: str, verb: str, *, discard: list[str] | tuple = (), run: Callable = subprocess.run,
-              process_launcher: Callable | None = None, print_func: Callable[[str], None] = print) -> int:
+def lifecycle(slug: str, verb: str, *, discard: list[str] | tuple = (), power_vm: bool = True,
+              run: Callable = subprocess.run, process_launcher: Callable | None = None,
+              print_func: Callable[[str], None] = print) -> int:
     """`switchyard start|stop|restart <slug>` for a tenant moved into its VM: the verb run there, its output passed on,
     its status returned. As the User through root's panes rule, or as root (`pkexec`), which needs no rule.
+
+    SYRD-1028: `stop` (when `power_vm` is True) stops the tenant's panes and then powers the VM off (taking its board,
+    UI, report relay and lanes offline, and disabling the VM unit at boot); `start` boots a stopped VM and waits for
+    its board before starting the panes; `restart` (and `power_vm=False`, used by `vm-upgrade`/`vm-restart`) keeps the
+    VM up and acts on panes only.
 
     For the User, as a host tenant's start and stop do through its bridge (command_crossing): a start opens the window
     -- `open_windows`, whose `present` is the start -- unless one is open already, whose tabs reattach by themselves;
@@ -158,20 +166,31 @@ def lifecycle(slug: str, verb: str, *, discard: list[str] | tuple = (), run: Cal
     user = os.geteuid() != 0
     if user and verb in ("start", "restart") and not showing(slug, os.getuid()):
         if verb == "restart":
-            code = _in_vm(slug, account, "stop", run=run, print_func=print_func)
+            code = _in_vm(slug, account, "stop-panes", run=run, print_func=print_func)
             if code != 0:
                 return code
         return open_windows(slug, run=run, process_launcher=process_launcher, print_func=print_func)
-    code = _in_vm(slug, account, verb, run=run, print_func=print_func)
+    pane_verb = "stop-panes" if verb == "stop" and not power_vm else verb
+    code = _in_vm(slug, account, pane_verb, run=run, print_func=print_func)
     if code == 0 and user and verb == "stop":
         return launcher.close_desktop_presentation(slug, caller=launcher.current_user_name(), print_func=print_func)
     return code
 
 
 def _in_vm(slug: str, account: str, verb: str, *, run: Callable, print_func: Callable[[str], None]) -> int:
-    print_func(f"switchyard: {slug} runs in its own VM; {verb} there")
+    if verb == "stop":
+        print_func(f"switchyard: {slug} runs in its own VM; stopping its tenant and powering the VM off "
+                   "(its board, UI, report relay and lanes are inside the VM and will go offline)")
+    elif verb == "stop-panes":
+        print_func(f"switchyard: {slug} runs in its own VM; stop there (keeping the VM running)")
+    elif verb == "start":
+        print_func(f"switchyard: {slug} runs in its own VM; starting its VM if stopped and starting the tenant there")
+    else:
+        print_func(f"switchyard: {slug} runs in its own VM; {verb} there")
     done = run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug, verb],
                stdin=subprocess.DEVNULL)
+    if done.returncode == VM_START_FAILED:
+        return 1
     if done.returncode not in (0, VM_DOWN) and os.geteuid() != 0:
         print_func(f"switchyard: {slug}'s {verb} in its VM ended with status {done.returncode}. {_no_rule(slug, account)}")
     return done.returncode
@@ -250,7 +269,7 @@ def maintenance_command(argv: list[str], *, upgrade: bool, run: Callable = subpr
                    f"{board_identity.VM_STATUS_DIR}); `switchyard status` lists this host's projects. Nothing was run")
         return 1
     sudo = os.environ.get("SWITCHYARD_SUDO_BIN", "sudo")
-    words = ("stop", "upgrade", "reboot", "start") if upgrade else ("stop", "reboot", "start")
+    words = ("stop-panes", "upgrade", "reboot", "start") if upgrade else ("stop-panes", "reboot", "start")
     for word in words if os.geteuid() != 0 else ():
         if run([sudo, "-n", "-l", "-u", account, str(RUNNER), "pane", slug, word], stdin=subprocess.DEVNULL,
                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/").returncode != 0:
@@ -269,7 +288,7 @@ def maintenance_command(argv: list[str], *, upgrade: bool, run: Callable = subpr
     def start_again() -> int:
         return lifecycle(slug, "start", run=run, process_launcher=process_launcher, print_func=print_func)
 
-    code = lifecycle(slug, "stop", run=run, process_launcher=process_launcher, print_func=print_func)
+    code = lifecycle(slug, "stop", power_vm=False, run=run, process_launcher=process_launcher, print_func=print_func)
     if code == VM_DOWN and upgrade:
         print_func(f"switchyard: {slug}'s VM does not answer, so its system cannot be upgraded; nothing else was run. "
                    f"`switchyard vm-restart {slug}` restarts it")
@@ -395,6 +414,8 @@ def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher:
     print_func(f"switchyard: {slug} runs in its own VM; starting it there and opening its window here")
     done = run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug,
                 "present"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    if done.returncode == VM_START_FAILED:  # SYRD-1028: the runner already said why the VM did not start
+        return 1
     if done.returncode == VM_DOWN:  # SYRD-999: the VM said why, and named its start
         return done.returncode
     if done.returncode != 0:

@@ -11,6 +11,7 @@ from .frontend_script_core import SCRIPT_CORE
 from .frontend_script_delegation import SCRIPT_DELEGATION
 from .frontend_script_detail import SCRIPT_DETAIL
 from .frontend_script_director_capacity import SCRIPT_DIRECTOR_CAPACITY
+from .frontend_script_markdown import SCRIPT_MARKDOWN, STYLE_MARKDOWN
 from .frontend_script_plan import MARKUP_PLAN_CONTROLS, MARKUP_PLAN_OVERLAY, SCRIPT_PLAN, STYLE_PLAN
 from .frontend_script_project_completion import (MARKUP_PROJECT_BADGE, MARKUP_PROJECT_COMPLETION,
                                                  SCRIPT_PROJECT_COMPLETION, STYLE_PROJECT_COMPLETION)
@@ -59,6 +60,7 @@ def render_html(*, project: str = "pgu", project_name: str = "PGU", ticket_prefi
         "  <style>\n"
         + STYLE
         + STYLE_UAT
+        + STYLE_MARKDOWN
         + STYLE_STAGE_STRIP
         + STYLE_WORK_PAUSE
         + STYLE_PROVIDER_FALLBACK
@@ -71,6 +73,7 @@ def render_html(*, project: str = "pgu", project_name: str = "PGU", ticket_prefi
         + "  <script>\n"
         + f"    const BOARD_IDENTITY = Object.freeze({identity_script});\n"
         + SCRIPT_CORE
+        + SCRIPT_MARKDOWN
         + SCRIPT_DETAIL
         + SCRIPT_DELEGATION
         + SCRIPT_UAT

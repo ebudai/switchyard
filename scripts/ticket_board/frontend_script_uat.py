@@ -8,7 +8,9 @@ its confirmation where the ticket goes and who acts next. A ticket without
 current instructions shows the Director's latest explicit UAT request, if one
 can be identified, or says plainly that the Director must prepare the steps.
 Markdown links in that text open their http or https target; any other link,
-and anything inside code, stays the text it is (SYRD-729).
+and anything inside code, stays the text it is (SYRD-729). Safe Markdown
+formatting (bold, italic, nested ordered and unordered lists, links, inline and
+fenced code) is rendered strictly through DOM APIs with no raw HTML (SYRD-1029).
 
 Accept takes what is in the box too: it is posted as the User's comment by the
 acceptance itself, in the same write, and the Director's notice for the
@@ -17,81 +19,10 @@ in the panel, and the box keeps what was typed.
 """
 
 SCRIPT_UAT = r"""
-    // A Markdown link, [label](target): the target may hold balanced parentheses, never whitespace (SYRD-729).
-    const UAT_LINK = /\[([^\[\]\n]+)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)/g;
-
-    // Whether a link may open its target: an absolute http or https URL, nothing else.
-    function uatLinkSafe(target) {
-      try {
-        return ['http:', 'https:'].includes(new URL(target).protocol);
-      } catch (failure) {
-        return false;
-      }
-    }
-
-    // Plain text, its safe Markdown links made anchors: label and target set as text and an attribute, never markup.
-    // A link with any other target stays its own text.
-    function uatLinkedText(fragment, text) {
-      let shown = 0;
-      for (const match of text.matchAll(UAT_LINK)) {
-        if (!uatLinkSafe(match[2])) {
-          continue;
-        }
-        if (match.index > shown) {
-          fragment.appendChild(document.createTextNode(text.slice(shown, match.index)));
-        }
-        const link = document.createElement('a');
-        link.setAttribute('href', match[2]);
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.textContent = match[1];
-        fragment.appendChild(link);
-        shown = match.index + match[0].length;
-      }
-      if (shown < text.length) {
-        fragment.appendChild(document.createTextNode(text.slice(shown)));
-      }
-    }
-
-    // Text with its commands kept literal and copyable: ```fenced``` blocks and `inline` code (SYRD-629), and its
-    // links outside them clickable (SYRD-729).
+    // Safe Markdown subset for UAT steps, questions and replies: bold/italic, nested lists, safe links,
+    // and copyable inline/fenced code, with zero raw HTML (SYRD-629, SYRD-729, SYRD-1029).
     function uatRichText(text) {
-      const fragment = document.createDocumentFragment();
-      String(text || '').split('```').forEach((segment, index) => {
-        if (index % 2 === 1) {
-          const block = document.createElement('div');
-          block.className = 'uat-code-block';
-          const pre = document.createElement('pre');
-          const code = document.createElement('code');
-          code.textContent = segment.replace(/^[a-z]*\n/, '').replace(/\n$/, '');
-          pre.appendChild(code);
-          const copy = document.createElement('button');
-          copy.type = 'button';
-          copy.className = 'uat-copy';
-          copy.textContent = 'Copy';
-          copy.addEventListener('click', async () => {
-            try {
-              await navigator.clipboard.writeText(code.textContent);
-              copy.textContent = 'Copied';
-            } catch (failure) {
-              copy.textContent = 'Select and copy';
-            }
-          });
-          block.append(pre, copy);
-          fragment.appendChild(block);
-          return;
-        }
-        segment.split('`').forEach((piece, inner) => {
-          if (inner % 2 === 1) {
-            const code = document.createElement('code');
-            code.textContent = piece;
-            fragment.appendChild(code);
-          } else if (piece) {
-            uatLinkedText(fragment, piece);
-          }
-        });
-      });
-      return fragment;
+      return renderSafeMarkdown(text, { ticketLinks: false, copyableCode: true });
     }
 
     // The Director's latest comment that is explicitly a UAT request, for a ticket with no structured steps.
@@ -128,7 +59,7 @@ SCRIPT_UAT = r"""
       }
       if (body !== undefined) {
         const text = document.createElement('div');
-        text.className = 'uat-part-text';
+        text.className = 'uat-part-text md-content';
         text.appendChild(typeof body === 'string' ? uatRichText(body) : body);
         section.appendChild(text);
       }

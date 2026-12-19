@@ -705,8 +705,8 @@ SCRIPT_DETAIL = """    function selectedTicket() {
           }
           header.append(ts);
           const text = document.createElement('div');
-          text.className = 'body-text linked-text';
-          appendLinkedTicketText(text, comment.text);
+          text.className = 'body-text linked-text md-content';
+          text.appendChild(renderSafeMarkdown(comment.text, { ticketLinks: true, copyableCode: true }));
           item.append(header, text);
           list.appendChild(item);
         });

@@ -25,7 +25,8 @@ def main() -> int:
     assert "linkedPreview('Rendered Preview', ticket.implementation, '(no implementation yet)')" in HTML
     assert "linkedPreview('Rendered Preview', ticket.audit_prompt, '(no audit notes yet)')" in HTML
     assert "blockedByLinksLabel.textContent = 'Linked Tickets';" in HTML
-    assert "appendLinkedTicketText(text, comment.text);" in HTML
+    assert "renderSafeMarkdown(comment.text, { ticketLinks: true, copyableCode: true })" in HTML
+    assert "function mdAppendTicketRefs(parent, text)" in HTML
     assert "commentUrgent.type = 'checkbox';" in HTML
     assert "await submitComment(ticket.id, commentWho.value, commentText.value, null, commentUrgent.checked);" in HTML
     assert "urgent: !!patch.comment.urgent" in HTML

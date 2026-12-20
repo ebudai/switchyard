@@ -236,15 +236,20 @@ def _audit(cfg: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _routes(cfg: dict[str, Any], impl: str) -> list[dict[str, Any]]:
-    """The Director's ordinary routes into Implementation: moves from an owned, non-review stage before it."""
+    """The Director's ordinary routes into Implementation: moves from an owned, non-review stage before it.
+
+    A pull policy's ready stage is not one: work there is already admitted, and the Director's start from it puts
+    admitted work on a worker (SYRD-915). Counting it made the research stage refuse every project on benches (v2gap).
+    """
     from .workflow_config import DIRECTOR_ROLE, parking_stage_names
 
     stages = {s["name"]: s for s in cfg["stages"]}
     parking = parking_stage_names(cfg)
+    ready = (cfg.get("scheduling") or {}).get("ready_stage")
     return [t for t in cfg["transitions"]
             if t["to"] == impl and t["primitive"] == "move" and t["actors"] == [DIRECTOR_ROLE]
             and t["from"] not in parking and stages[t["from"]]["kind"] in ("system", "draft")
-            and t["from"] != RESEARCH_STAGE]
+            and t["from"] != RESEARCH_STAGE and t["from"] != ready]
 
 
 def _triage(cfg: dict[str, Any], impl: str) -> str:

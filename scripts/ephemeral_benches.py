@@ -32,6 +32,7 @@ from typing import Any, Mapping
 from scripts import worker_pool
 from scripts.worker_pool import DocumentChange, WorkerIdentity
 from scripts.worker_pool_command import WorkerPool
+from scripts.ticket_board.research_stage import REVIEW_STAGE as RESEARCH_REVIEW_STAGE
 
 IMPLEMENTER_BENCH = "impl"
 #: Not `audit`: a persistent role named `audit-2` exists on a tenant, and `<pool>-<N>` would count it as a member.
@@ -172,15 +173,19 @@ def status(document: Mapping[str, Any], *, review_stage: str = DEFAULT_REVIEW_ST
     impl_stage = _stage(document, implementation_stage(document)) or {}
     review = _stage(document, review_stage) or {}
     bench = set(members(document, IMPLEMENTER_BENCH)) | set(members(document, AUDITOR_BENCH))
-    def persistent(stage, kind):
+    def persistent(stage, kind, companions=()):
         """The roles a bench replaces: owners of this stage (active, as the validator requires of owners) of the
-        bench's kind that own no other stage. A role that also owns another -- the Inspector, a designer who also
-        implements -- does more than the bench does, so it is left exactly as it is."""
+        bench's kind that own no other stage but its `companions`. A role that also owns another -- the Inspector, a
+        designer who also implements -- does more than the bench does, so it is left exactly as it is. The research
+        stage's review is the auditor's own work, owned by whoever owns the review stage (SYRD-842), so an auditor
+        that also owns it is still the one the bench replaces, and the bench takes both (v2gap)."""
+        allowed = {stage.get("name"), *companions}
         return [owner for owner in stage.get("owners") or []
                 if owner not in bench and ((_role(document, owner) or {}).get("kind") == kind)
-                and _ownership(document, owner)[0] == [stage.get("name")]]
+                and stage.get("name") in _ownership(document, owner)[0]
+                and set(_ownership(document, owner)[0]) <= allowed]
     return BenchStatus(is_enabled(document), members(document, IMPLEMENTER_BENCH), members(document, AUDITOR_BENCH),
-                       persistent(impl_stage, IMPLEMENTER), persistent(review, REVIEWER))
+                       persistent(impl_stage, IMPLEMENTER), persistent(review, REVIEWER, (RESEARCH_REVIEW_STAGE,)))
 
 
 def _check_concurrency(size: int) -> int:

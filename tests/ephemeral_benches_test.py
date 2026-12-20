@@ -225,6 +225,36 @@ def test_disable_restores_the_document_exactly() -> None:
           "switching to benches again works on the restored document")
 
 
+def test_an_auditor_that_also_reviews_research_is_replaced_with_both_duties() -> None:
+    """v2gap: `switchyard new` with the research stage and the benches refused, because the research stage's review
+    belongs to audit's owner and the bench only replaced a reviewer owning `audit` alone."""
+    from scripts.ticket_board.research_stage import REVIEW_STAGE, with_research_stage
+
+    before = valid(with_research_stage(document(), researcher={"runtime": "agy", "template_role": "main",
+                                                               "slot": None}), "the example with a Researcher")
+    check(stage(before, REVIEW_STAGE)["owners"] == ["audit"], "the research review is audit's, as SYRD-842 makes it")
+    try:
+        on = benches.enable(before, project=PROJECT, concurrency=2)
+    except benches.BenchRefusal as refusal:
+        raise AssertionError(f"FAILED CHECK: the benches compose over the research stage: {refusal}") from None
+    after = valid(on.document, "the benches over the research stage")
+    check(stage(after, REVIEW_STAGE)["owners"] == ["auditor-1", "auditor-2"]
+          and stage(after, "audit")["owners"] == ["auditor-1", "auditor-2"],
+          f"the auditors take both reviews: {[(s['name'], s['owners']) for s in after['stages']]}")
+    check(role(after, "audit")["active"] is False and set(on.snapshot["roles"]["audit"]["stages"])
+          == {"audit", REVIEW_STAGE}, f"audit is deactivated and its restore names both: {on.snapshot['roles']}")
+    research_moves = [t for t in after["transitions"] if t["from"] == REVIEW_STAGE and t["actors"] != ["director"]]
+    check(research_moves and all(t["actors"] == ["auditor-1", "auditor-2"] for t in research_moves),
+          f"the research review's sign-off and kick-back are the auditors': {research_moves}")
+    back = valid(benches.disable(after, on.snapshot).document, "the restored document")
+    check(stage(back, REVIEW_STAGE)["owners"] == ["audit"] and role(back, "audit")["active"] is True,
+          "disable gives both reviews back to audit")
+    other = copy.deepcopy(before)
+    stage(other, "analysis")["owners"].append("audit")  # a reviewer that does more than review still stays
+    check("no active reviewer owns audit" in refused(lambda: benches.enable(other, project=PROJECT)),
+          "a reviewer owning any other stage is still not one the bench replaces")
+
+
 def test_refusals_say_why() -> None:
     doc = document()
     on = benches.enable(doc, project=PROJECT, concurrency=1).document

@@ -360,6 +360,60 @@ it one of two ways:
 
 ---
 
+## Scoping tickets: one deliverable each
+
+When the User talks through a design, a batch of feedback or a list of ideas, triage
+usually produces **several tickets, not one**. File one ticket for each deliverable that
+can be built, reviewed, and accepted or returned on its own. On a plan-gate board, a
+planned deliverable (such as `D1.2`) may need several tickets, each naming it; don't
+fold a whole planned deliverable into one ticket just because it has one ID.
+
+The board is built to hold many tickets at once. Serial focus limits what *one
+implementer* holds, not what the board holds. The rest wait in the backlog, behind a
+blocker, or in an implementer's queue (`ready` on a pull board), and other implementers,
+benches or a designer can take them up in parallel. Folding everything into one ticket
+gains nothing and costs a lot:
+
+- **Review gets worse.** Audit, the Inspector and the User each give one verdict on a
+  ticket's one candidate, so a bundle passes or fails as a whole. One weak part sends
+  every good part back with it, or a reviewer lets a large change through rather than
+  return all of it.
+- **Work runs in series.** A bundle holds one implementer's slot for every part, even
+  where the parts could have run side by side.
+- **Sessions overflow.** A large ticket is more likely to outgrow one session's context,
+  leaving the implementer working from a summary of its own ticket.
+- **Points get lost.** A point the User made, buried as item 9 of 14, is easy to skip,
+  and the ticket closes as Done with it unbuilt.
+
+**How to split.** Ask of each point:
+- Could it be accepted while another is returned?
+- Does it touch a different part of the product, or need a different owner (design
+  rather than code, or another implementer's specialty)?
+- Could it ship before the others?
+
+Any yes means a separate ticket. Keep things together only when they cannot be reviewed
+apart: a change and the test or document that proves it, or two edits that mean nothing
+one without the other.
+
+**Design work too.** A design conversation that covers several features becomes one
+design ticket per feature or open question, each with its own specification, not one
+specification of everything that was said. Where one decision really does gate others,
+file it first and record the order with `set-blockers`. Don't fold the dependent work
+into it. `parent_id` groups related tickets; it orders nothing. On a pull board it also
+lets a worker carry its conversation from one ticket of the group to the next, so set it
+only where that helps (see the board guide, **A package keeps its conversation**).
+
+**Show the split.** When one message from the User becomes several tickets, reply with
+the list: each ticket's id and the point it carries. The User can then see that nothing
+was dropped and nothing was merged. If a point is too vague to scope, ask about it
+rather than filing a catch-all ticket.
+
+**But don't over-file.** One ticket per deliverable is not one ticket per sentence. A
+remark that refines an existing ticket goes on that ticket, as a comment or as an edit
+to its body before work starts, not into a new one.
+
+---
+
 ## Routing and holding
 
 **Triage means advancing or explicitly deferring.** Never park a ticket in `analysis` and
@@ -1587,6 +1641,10 @@ claim, not the prose.
 **Losing a ticket in a legal-but-invisible state.** If a ticket is not on the board where
 someone will look, it does not exist. When you move something to a gated stage, check it
 renders.
+
+**Bundling.** Folding everything the User raised into one ticket, as if work could only
+go one ticket at a time. It can't be reviewed that way, and the board was never limited
+like that. See **Scoping tickets**, above.
 
 **Over-filing.** Every finding does not need a ticket. Filing noise trains people to
 ignore the board.

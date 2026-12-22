@@ -111,7 +111,7 @@ def test_the_shapes_compose_and_turn_off() -> None:
     off = pg.without_plan_gate(designed)
     check("plan" not in off and "plan_change" not in off["flags"] and "routing_scope" not in role(off, "designer"),
           "disable removes the policy, the flag and the designer's routing scope")
-    for kwargs, words in (({}, "one of the two"), ({"owner": "main", "designer": {"runtime": "claude"}}, "one of the two"),
+    for kwargs, words in (({}, "one of the three"), ({"owner": "main", "designer": {"runtime": "claude"}}, "one of the three"),
                           ({"owner": "audit"}, "does not own Implementation"), ({"owner": "router"}, "that can own the plan"),
                           ({"owner": "user"}, "that can own the plan"), ({"owner": "ghost"}, "that can own the plan"),
                           ({"designer": {"runtime": "emacs"}}, "runtime must be one of"),
@@ -723,7 +723,7 @@ def command(cluster) -> None:
             code, out, _ = run(SLUG, "enable", "--owner", "main", "--dry-run")
             check(code == 0 and '"plan_change"' in out and stored() == before, f"a dry run changes nothing: {code}")
             code, _, err = run(SLUG, "enable")
-            check(code != 0 and "one of the two" in err, f"enable needs --owner or --runtime: {err[-200:]}")
+            check(code != 0 and "--owner planner --runtime" in err, f"enable needs --owner or --runtime: {err[-200:]}")
             code, _, err = run(SLUG, "enable", "--owner", "main", "--plan-file", "plan/PLAN.md", "--max-lines", "800")
             check(code == 0 and stored()["plan"] == {"owner": "main", "file": "plan/PLAN.md", "decision_log": LOG,
                                                      "max_lines": 800},

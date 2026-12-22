@@ -48,6 +48,8 @@ from typing import Any, Callable
 FLAG = "plan_change"
 POLICY_KEY = "plan"
 DESIGNER_ROLE = "designer"
+PLANNER_ROLE = "planner"
+PLANNER_KIND = "draft"
 DEFAULT_FILE = "docs/implementation-plan.md"
 DEFAULT_DECISION_LOG = "docs/decision-log.md"
 DEFAULT_MAX_LINES = 1500
@@ -58,6 +60,16 @@ _ID = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}$")
 _FENCE = re.compile(r"^```" + re.escape(INDEX_TAG) + r"[ \t]*\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
 #: Roles that can never own the plan: the board's own identities and the single-purpose roles.
 NOT_OWNERS = frozenset({"director", "user", "unassigned", "router", "librarian", "publisher", "researcher"})
+#: The Planner's remit, stored as its onboarding prompt. docs/onboarding/switchyard-plan-guide.md is the full guide.
+PLANNER_PROMPT = """You are the Planner. You own this project's implementation plan and nothing else. Read docs/onboarding/switchyard-plan-guide.md and load the switchyard-board skill before acting.
+
+A ticket reaches you, in Implementation, only as a plan ticket (`plan_change` gate): creating the initial plan, handling a Director scope change, or re-planning at a milestone boundary. Read that ticket and its comments:
+
+    ticket-board-read ticket <ID> --json
+
+Keep the plan in three levels -- milestone, deliverable, ticket -- with only the current and next milestone detailed, every deliverable naming concrete acceptance criteria, dependencies and owner specialty, and exactly one valid `plan-index` fenced JSON block matching the prose. Keep status, history and rulings out of the plan (rulings go to the decision log, `docs/decision-log.md` unless configured otherwise) and stay within the plan's size limit.
+
+Your candidate commit must change only the plan file and, where a ruling belongs on record, the decision log -- nothing else. Publish it with `switchyard-publish-candidate` and submit it to Audit; Audit reviews the whole plan and the User approves it in User Review before the Director closes it. You do not implement product code, route, integrate or touch non-plan tickets. When your submission is recorded, stop and wait for the next notification."""
 
 
 class PlanIndexError(ValueError):
@@ -143,11 +155,12 @@ def _check_settings(plan_file: str, decision_log: str, max_lines: int) -> None:
 
 
 def with_plan_gate(document: dict[str, Any], *, owner: str | None = None, designer: dict[str, Any] | None = None,
-                   plan_file: str = DEFAULT_FILE, decision_log: str = DEFAULT_DECISION_LOG,
-                   max_lines: int = DEFAULT_MAX_LINES) -> dict[str, Any]:
-    """`document` with the plan gate, owned by the existing `owner` or a new detached Designer (`designer` =
-    `{"runtime", "template_role", "slot"}`), one of the two. Raises ValueError, changing nothing, when it cannot."""
-    from .designer_implementation import with_designer_implementation
+                   planner: dict[str, Any] | None = None, plan_file: str = DEFAULT_FILE,
+                   decision_log: str = DEFAULT_DECISION_LOG, max_lines: int = DEFAULT_MAX_LINES) -> dict[str, Any]:
+    """`document` with the plan gate, owned by an existing `owner`, a new Designer (`designer` =
+    `{"runtime", "template_role", "slot"}`), or a dedicated Planner (`planner` = `{"runtime", "template_role",
+    "slot"}`) -- one of the three. Raises ValueError, changing nothing, when it cannot."""
+    from .designer_implementation import _apply_role_implementation, with_designer_implementation
     from .role_kinds import IMPLEMENTER, has_kind
     from .workflow_config import RUNTIMES, validate
 
@@ -155,9 +168,9 @@ def with_plan_gate(document: dict[str, Any], *, owner: str | None = None, design
     if policy(cfg) is not None:
         raise ValueError(f"plan gate: this workflow already runs the plan gate, owned by {plan_owner(cfg)}; disable it "
                          "first to change its owner")
-    if (owner is None) == (designer is None):
-        raise ValueError("plan gate: name the plan's owner (--owner, an existing role) or a runtime for a new Designer "
-                         "(--runtime) -- one of the two")
+    if sum(x is not None for x in (owner, designer, planner)) != 1:
+        raise ValueError("plan gate: name the plan's owner (--owner, an existing role), a runtime for a new Designer "
+                         "(--runtime), or a Planner (--owner planner --runtime) -- one of the three")
     if FLAG in cfg["flags"]:
         raise ValueError(f"plan gate: this workflow already declares {FLAG}; nothing was changed")
     _check_settings(plan_file, decision_log, max_lines)
@@ -165,28 +178,40 @@ def with_plan_gate(document: dict[str, Any], *, owner: str | None = None, design
     if impl is None:
         raise ValueError("plan gate: this workflow has no Implementation stage for plan tickets")
     roles = {r["name"]: r for r in cfg["roles"]}
-    if designer is not None:
+    created_role: str | None = None
+    if designer is not None or planner is not None:
+        spec = planner if planner is not None else designer
+        assert spec is not None
+        role_name = PLANNER_ROLE if planner is not None else DESIGNER_ROLE
+        label = "Planner" if planner is not None else "Designer"
         project = str(cfg.get("project") or "").strip()
-        runtime = designer.get("runtime")
+        runtime = spec.get("runtime")
         if runtime not in RUNTIMES:
-            raise ValueError(f"designer: runtime must be one of {', '.join(sorted(RUNTIMES))}, not {runtime!r}")
+            raise ValueError(f"{role_name}: runtime must be one of {', '.join(sorted(RUNTIMES))}, not {runtime!r}")
         if not project:
-            raise ValueError("designer: this workflow names no project, so the Designer's pane target cannot be named")
-        existing = roles.get(DESIGNER_ROLE)
-        if existing is not None and (existing["active"] or existing["kind"] != "draft"):
+            raise ValueError(f"{role_name}: this workflow names no project, so the {label}'s pane target cannot be named")
+        existing = roles.get(role_name)
+        if existing is not None and (existing["active"] or existing["kind"] != PLANNER_KIND):
+            if planner is not None:
+                raise ValueError(
+                    f"{role_name}: this workflow already has an active {role_name}; name it with --owner {role_name} "
+                    "without --runtime instead" if existing["active"] else
+                    f"{role_name}: this workflow already has a role named {role_name} that is not a draft Planner")
             raise ValueError("designer: this workflow already has a designer; name it with --owner designer instead")
-        template = designer.get("template_role") or impl["owners"][0]
-        if template not in roles or template == DESIGNER_ROLE:
-            raise ValueError(f"designer: template role {template!r} is not a role of this workflow")
-        new = {
-            "name": DESIGNER_ROLE, "label": "Designer", "kind": "draft", "active": True,
+        template = spec.get("template_role") or next((o for o in impl["owners"] if o != role_name), impl["owners"][0])
+        if template not in roles or template == role_name:
+            raise ValueError(f"{role_name}: template role {template!r} is not a role of this workflow")
+        new: dict[str, Any] = {
+            "name": role_name, "label": label, "kind": PLANNER_KIND, "active": True,
             "capabilities": [c for c in roles[template]["capabilities"] if c != "request_publication"],
-            "runtime": runtime, "target": f"{project}-{DESIGNER_ROLE}:0.0", "slot": designer.get("slot"),
-            "serial": False, "template_role": template, "presentation_label": "Designer",
+            "runtime": runtime, "target": f"{project}-{role_name}:0.0", "slot": spec.get("slot"),
+            "serial": False, "template_role": template, "presentation_label": label,
+            **({"onboarding_prompt": PLANNER_PROMPT} if planner is not None else {}),
         }
-        cfg["roles"] = [new if r["name"] == DESIGNER_ROLE else r for r in cfg["roles"]] if existing else \
+        cfg["roles"] = [new if r["name"] == role_name else r for r in cfg["roles"]] if existing else \
             cfg["roles"] + [new]
-        owner = DESIGNER_ROLE
+        owner = role_name
+        created_role = role_name
     assert owner is not None
     owner = owner.strip().lower()
     chosen = {r["name"]: r for r in cfg["roles"]}.get(owner)
@@ -194,18 +219,21 @@ def with_plan_gate(document: dict[str, Any], *, owner: str | None = None, design
         raise ValueError(f"plan gate: {owner!r} is not an active role of this workflow that can own the plan")
     if not chosen.get("target"):
         raise ValueError(f"plan gate: {owner} has no pane, so the board could not tell it about plan tickets")
-    if owner == DESIGNER_ROLE and not (has_kind(chosen, IMPLEMENTER) and owner in impl["owners"]):
+    if created_role == PLANNER_ROLE:
+        cfg = _apply_role_implementation(cfg, PLANNER_ROLE, routing_flag=FLAG)
+    elif owner == DESIGNER_ROLE and not (has_kind(chosen, IMPLEMENTER) and owner in impl["owners"]):
         cfg = with_designer_implementation(cfg, routing_flag=FLAG)
     elif not (has_kind(chosen, IMPLEMENTER) and owner in impl["owners"]):
         raise ValueError(f"plan gate: {owner} does not own Implementation, where plan tickets are worked; name an "
-                         "Implementation owner or the designer")
+                         "Implementation owner, the designer, or a Planner")
     cfg["flags"].setdefault(FLAG, {"kind": "gate", "default": False})
     cfg[POLICY_KEY] = {"owner": owner, "file": plan_file, "decision_log": decision_log, "max_lines": max_lines}
     return validate(cfg)
 
 
 def without_plan_gate(document: dict[str, Any]) -> dict[str, Any]:
-    """`document` without the plan gate. The plan owner keeps its roles; the designer's routing scope goes."""
+    """`document` without the plan gate. Existing owners keep their roles; the designer's routing scope goes, and a
+    dedicated Planner is retired (kept inactive for ticket attribution)."""
     from .workflow_config import validate
 
     cfg = validate(copy.deepcopy(document))
@@ -216,6 +244,16 @@ def without_plan_gate(document: dict[str, Any]) -> dict[str, Any]:
         if (role.get("routing_scope") or {}).get("flag") == FLAG:
             role.pop("routing_scope")
     cfg["flags"].pop(FLAG, None)
+    planner = next((r for r in cfg["roles"] if r["name"] == PLANNER_ROLE and r["kind"] == PLANNER_KIND), None)
+    if planner is not None and planner["active"]:
+        planner["active"] = False
+        planner.pop("slot", None)
+        for stage in cfg["stages"]:
+            if PLANNER_ROLE in stage["owners"]:
+                stage["owners"] = [o for o in stage["owners"] if o != PLANNER_ROLE]
+        for tr in cfg["transitions"]:
+            if PLANNER_ROLE in tr["actors"]:
+                tr["actors"] = [a for a in tr["actors"] if a != PLANNER_ROLE]
     return validate(cfg)
 
 
@@ -223,8 +261,12 @@ def validate_plan_gate(cfg: dict[str, Any], need: Callable[[bool, str], None]) -
     """The gate's shape, wherever it is declared."""
     from .role_kinds import IMPLEMENTER, has_kind
 
+    roles = {r["name"]: r for r in cfg["roles"]}
+    planner = roles.get(PLANNER_ROLE)
     value = cfg.get(POLICY_KEY)
     if value is None:
+        need(not (planner and planner["kind"] == PLANNER_KIND and planner["active"]),
+             "invalid planner: an active planner needs the plan gate")
         return
     need(isinstance(value, dict) and set(value) == {"owner", "file", "decision_log", "max_lines"},
          'invalid plan gate: its policy is {"owner", "file", "decision_log", "max_lines"}')
@@ -234,9 +276,10 @@ def validate_plan_gate(cfg: dict[str, Any], need: Callable[[bool, str], None]) -
         need(False, f"invalid plan gate: {exc}")
     need(cfg["flags"].get(FLAG) == {"kind": "gate", "default": False},
          f"invalid plan gate: {FLAG} is a gate that is off unless the director turns it on")
-    roles = {r["name"]: r for r in cfg["roles"]}
     impl = _implementation(cfg) or {"owners": []}
     owner = roles.get(value["owner"])
     need(owner is not None and owner["active"] and value["owner"] not in NOT_OWNERS and bool(owner.get("target"))
          and has_kind(owner, IMPLEMENTER) and value["owner"] in impl["owners"],
          "invalid plan gate: its owner is an active Implementation owner with a pane, never a single-purpose role")
+    need(not (planner and planner["kind"] == PLANNER_KIND and planner["active"] and value["owner"] != PLANNER_ROLE),
+         "invalid planner: an active planner must own the plan")

@@ -60,8 +60,8 @@ PARAMETERS = ("from_artifact", "output_dir", "home_base", "git_init", "print_fun
 FROM_P0 = ("agy_source_origin", "artifact_path", "design_document", "director_onboarding", "include_audit",
            "include_designer", "owner_shell", "owner_user", "project_dir", "resolved_agy_credential_source",
            "resolved_project_name", "resolved_slug", "runner", "selected_audit_roles", "selected_desktop_policy",
-           "selected_implementer_roles", "selected_plan", "selected_benches", "selected_role_efforts", "selected_role_models", "stages")  # SYRD-843: + selected_plan
-FROM_P1 = ("effective_source_repo", "precheck_plan", "selected_role_clis", "selected_router", "selected_documentation", "selected_research", "worktree_branch")  # SYRD-599: Router, as P1 settled it; SYRD-624: the documentation gate
+           "selected_implementer_roles", "selected_benches", "selected_role_efforts", "selected_role_models", "stages")
+FROM_P1 = ("effective_source_repo", "precheck_plan", "selected_role_clis", "selected_router", "selected_documentation", "selected_research", "selected_plan", "worktree_branch")  # SYRD-599: Router, as P1 settled it; SYRD-624: the documentation gate; SYRD-1030: the plan gate
 OWNER = "syrd371-agent"
 
 
@@ -582,7 +582,7 @@ def earlier(tmp: Path, log: list) -> tuple:
                              design_document=tmp / "project" / "DESIGN.md", runner=lambda *a, **k: None)
     p1 = m.NewProjectPreflight(effective_source_repo=tmp / "source", precheck_plan=SimpleNamespace(service_user="s371-board"),
                                selected_role_clis=(("main", "codex"),), selected_router=(), selected_documentation=(), selected_research=(),
-                               worktree_branch="trunk")
+                               selected_plan=(), worktree_branch="trunk")
     return p0, p1
 
 

@@ -362,7 +362,9 @@ def _resolve_new_project_choices(
         project=resolved_slug))
     from scripts import plan_onboarding
 
-    print_func(plan_onboarding.summary_line(selected_plan))  # SYRD-843
+    print_func(plan_onboarding.summary_line(  # SYRD-843, SYRD-1030
+        selected_plan, slot=plan_onboarding.planner_slot(selected_role_clis, selected_documentation, selected_research),
+        project=resolved_slug))
     from scripts import benches_onboarding
 
     print_func(benches_onboarding.summary_line(selected_benches))  # SYRD-915
@@ -450,6 +452,8 @@ class NewProjectPreflight:
     selected_documentation: tuple[tuple[str, str], ...]
     #: The research stage's record after it, which may switch a Researcher's runtime (SYRD-842).
     selected_research: tuple[tuple[str, str], ...]
+    #: The plan gate's record after it, which may switch a Planner's runtime (SYRD-1030).
+    selected_plan: tuple[tuple[str, str], ...]
     worktree_branch: str
 
 
@@ -484,6 +488,7 @@ def _check_new_project_preflight(
     selected_router: tuple[tuple[str, str], ...],
     selected_documentation: tuple[tuple[str, str], ...],
     selected_research: tuple[tuple[str, str], ...],
+    selected_plan: tuple[tuple[str, str], ...],
     stages: ProvisioningStages,
 ) -> NewProjectPreflight:
     from scripts import team_launcher as launcher
@@ -553,12 +558,14 @@ def _check_new_project_preflight(
     # Router's runtime is settled with every role's, so a runtime only Router
     # uses is found missing here too, before anything exists; it stays Router's,
     # never a role to create (SYRD-599).
-    from scripts import documentation_onboarding, research_onboarding, router_onboarding
+    from scripts import documentation_onboarding, plan_onboarding, research_onboarding, router_onboarding
 
     selected_role_clis = launcher.require_agent_clis_for_new_tenant(
-        research_onboarding.with_researcher_cli(documentation_onboarding.with_librarian_cli(
-            router_onboarding.with_router_cli(selected_role_clis, selected_router), selected_documentation),
-            selected_research),
+        plan_onboarding.with_planner_cli(
+            research_onboarding.with_researcher_cli(documentation_onboarding.with_librarian_cli(
+                router_onboarding.with_router_cli(selected_role_clis, selected_router), selected_documentation),
+                selected_research),
+            selected_plan),
         owner_user=owner_user,
         policy=agent_cli_policy,
         sources=launcher._parse_agent_cli_sources(agent_cli_sources),
@@ -566,6 +573,8 @@ def _check_new_project_preflight(
         input_func=input_func,
         print_func=print_func,
     )
+    selected_role_clis, selected_plan = plan_onboarding.settled(
+        selected_role_clis, selected_plan, print_func=print_func)
     selected_role_clis, selected_research = research_onboarding.settled(
         selected_role_clis, selected_research, print_func=print_func)
     selected_role_clis, selected_documentation = documentation_onboarding.settled(
@@ -578,6 +587,7 @@ def _check_new_project_preflight(
         selected_router=selected_router,
         selected_documentation=selected_documentation,
         selected_research=selected_research,
+        selected_plan=selected_plan,
         worktree_branch=worktree_branch,
     )
 
@@ -613,7 +623,6 @@ def _prepare_new_project_accounts(
     selected_audit_roles: tuple[str, ...],
     selected_desktop_policy: dict,
     selected_implementer_roles: tuple[str, ...],
-    selected_plan: tuple[tuple[str, str], ...],
     selected_benches: tuple[tuple[str, str], ...],
     selected_role_efforts: dict[str, str],
     selected_role_models: dict[str, str],
@@ -624,6 +633,7 @@ def _prepare_new_project_accounts(
     selected_router: tuple[tuple[str, str], ...],
     selected_documentation: tuple[tuple[str, str], ...],
     selected_research: tuple[tuple[str, str], ...],
+    selected_plan: tuple[tuple[str, str], ...],
     worktree_branch: str,
 ) -> NewProjectAccounts:
     from scripts import team_launcher as launcher
@@ -649,12 +659,14 @@ def _prepare_new_project_accounts(
     # they can differ -- the owner's own PATH is searched first, so an
     # owner-local copy would win at pane launch and nothing else would say so
     # (SYRD-210).
-    from scripts import documentation_onboarding, research_onboarding, router_onboarding
+    from scripts import documentation_onboarding, plan_onboarding, research_onboarding, router_onboarding
 
     launcher.verify_agent_clis_for_owner(
-        research_onboarding.with_researcher_cli(documentation_onboarding.with_librarian_cli(
-            router_onboarding.with_router_cli(selected_role_clis, selected_router), selected_documentation),
-            selected_research),
+        plan_onboarding.with_planner_cli(
+            research_onboarding.with_researcher_cli(documentation_onboarding.with_librarian_cli(
+                router_onboarding.with_router_cli(selected_role_clis, selected_router), selected_documentation),
+                selected_research),
+            selected_plan),
         owner_user=owner_user,
         owner_home=home_base / owner_user,
         runner=runner,
@@ -784,6 +796,9 @@ def _prepare_new_project_accounts(
         if getattr(artifact, "research", ()) != selected_research:
             # And a Researcher's (SYRD-842).
             research_onboarding.record_research_choice(artifact_path, selected_research, owner_user=owner_user)
+        if getattr(artifact, "plan", ()) != selected_plan:
+            # And a Planner's (SYRD-1030).
+            plan_onboarding.record_plan_choice(artifact_path, selected_plan, owner_user=owner_user)
         launcher._write_switchyard_onboarding_files(
             project_name=resolved_project_name,
             slug=resolved_slug,

@@ -336,9 +336,10 @@ def load_project_design_artifact(path: Path, *, expected_project: str | None = N
         implementers=implementer_roles)
     from scripts import plan_onboarding
 
-    plan = plan_onboarding.artifact_plan(  # SYRD-843
+    plan = plan_onboarding.artifact_plan(  # SYRD-843, SYRD-1030
         project_raw.get("plan"), path=artifact_path,
-        owners=[*(["designer"] if include_designer_raw else []), *implementer_roles])
+        owners=[*(["designer"] if include_designer_raw else []), *implementer_roles],
+        role_names=[role for role, _cli in role_clis])
     from scripts import benches_onboarding
 
     benches = benches_onboarding.artifact_benches(project_raw.get("benches"), path=artifact_path)  # SYRD-915

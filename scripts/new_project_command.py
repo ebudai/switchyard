@@ -230,13 +230,15 @@ def new_project_command(
     from scripts import router_onboarding
     from scripts import documentation_onboarding
     from scripts import research_onboarding
+    from scripts import plan_onboarding
 
     router = design_artifact.router if design_artifact is not None else ()
     documentation = design_artifact.documentation if design_artifact is not None else ()
     research = getattr(design_artifact, "research", ()) if design_artifact is not None else ()
+    plan_gate = getattr(design_artifact, "plan", ()) if design_artifact is not None else ()
     plan, bench_record = new_project_workflow.compose(
         plan, router=router, documentation=documentation, research=research,
-        plan_gate=getattr(design_artifact, "plan", ()) if design_artifact is not None else (),
+        plan_gate=plan_gate,
         benches=getattr(design_artifact, "benches", ()) if design_artifact is not None else (),
         role_clis=role_clis, repository=effective_repository, print_func=print_func,
     )
@@ -366,6 +368,8 @@ def new_project_command(
                                                           owner_user=plan.owner_user)
     if research:
         research_onboarding.record_researcher_runtime(config_path, research=research, owner_user=plan.owner_user)
+    if plan_gate:
+        plan_onboarding.record_planner_runtime(config_path, plan=plan_gate, owner_user=plan.owner_user)
     if design_artifact is not None and from_artifact is not None:
         # The artifact writer copies the declared workflow into the design artifact, which may not carry one; every
         # tenant now has one, so take it out again, or a retry `switchyard new --from` refuses it (SYRD-860).

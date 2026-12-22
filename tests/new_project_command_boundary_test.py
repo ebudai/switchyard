@@ -584,6 +584,7 @@ def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
                                           "from scripts import router_onboarding", "from scripts import root_packet",
                                           "from scripts import owner_writes", "from scripts import documentation_onboarding",
                                           "from scripts import hermes_local_profile", "from scripts import research_onboarding",
+                                          "from scripts import plan_onboarding",
                                           # SYRD-934: the plan gate's (SYRD-843) and the benches' (SYRD-915) moved
                                           # with the whole chain into new_project_workflow, which `switchyard new`
                                           # also runs before "Proceed?".

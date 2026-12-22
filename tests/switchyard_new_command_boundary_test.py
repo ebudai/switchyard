@@ -463,6 +463,10 @@ def with_the_report_choice(label: str, gold: dict) -> dict:
         elif name == "_resolve_new_project_choices":
             kwargs.update(upstream_report_url=given.get("upstream_report_url", ""), upstream_report_board="",
                           no_upstream_report=False)
+        elif name == "_check_new_project_preflight":
+            kwargs.update(selected_plan="resolve_new_project_choices.selected_plan")
+        elif name == "_prepare_new_project_accounts":
+            kwargs.update(selected_plan="check_new_project_preflight.selected_plan")
         elif name == "_prepare_new_project_board":
             kwargs.update(upstream_report="resolve_new_project_choices.upstream_report")
         elif name in ("_launch_new_project_panes", "the rebound panes phase"):

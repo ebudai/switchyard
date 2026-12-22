@@ -158,6 +158,12 @@ def _normalize_catalog(case: dict) -> dict:
             line = line.replace(current_note, "recorded 2026-11-27 (catalog v5)")
             line = line.replace("it starts on agy with Gemini Neon (Low)",
                                 "it starts on agy with Gemini 4 Hydrogen (High)")
+            line = line.replace(
+                "A dedicated Planner runs as one more model session (additional cost) and works with ephemeral benches; an existing role uses no extra session.",
+                "No extra session: the owner is a role the project already has.",
+            )
+            if line.endswith(") planner -- the plan owned by a dedicated Planner, as one more model session"):
+                continue
         out.append([kind, line])
     return {**case, "transcript": out}
 

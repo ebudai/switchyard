@@ -959,19 +959,32 @@ rollout evidence.
 
 ## Scoping from a plan: the optional plan gate
 
-With the plan gate, the project's implementation plan has one owner (the
-designer, or the role named when it was enabled), changes only through plan
-tickets that Audit reviews and the User approves, and is the source you scope
-tickets from. **You never edit the plan.** The full rules -- the three levels,
-the `plan-index` block the board reads, what never goes in the plan, Audit's
-checklist -- are in the [plan guide](switchyard-plan-guide.md).
+With the plan gate, the project's implementation plan has one owner (a
+dedicated **Planner**, the designer, or the role named when it was enabled),
+changes only through plan tickets that Audit reviews and the User approves, and
+is the source you scope tickets from. **You never edit the plan.** The full
+rules -- the three levels, the `plan-index` block the board reads, what never
+goes in the plan, Audit's checklist -- are in the
+[plan guide](switchyard-plan-guide.md).
 
 ```bash
+switchyard plan-gate <project> enable --owner planner --runtime claude [--model M] [--effort E] --dry-run  # a dedicated Planner
 switchyard plan-gate <project> enable --owner designer --dry-run   # an existing role owns the plan
 switchyard plan-gate <project> enable --runtime claude [--template-role audit]   # a new Designer
 switchyard plan-gate <project> enable --owner main --plan-file docs/plan.md --max-lines 1200
-switchyard plan-gate <project> disable   # refused while a plan ticket is open
+switchyard plan-gate <project> disable   # refused while a plan ticket is open; retires a Planner
 ```
+
+A dedicated **Planner** works plan tickets in Implementation, is scoped to
+`plan_change` so Router gives it plan tickets only, takes the next free display
+slot (or runs detached when all six are taken), and is left alone by ephemeral
+benches -- so projects on ephemeral benches can use the plan gate with a
+Planner. To move the plan from an implementer to a Planner: close or cancel any
+open plan ticket, run `switchyard plan-gate <project> disable` (approved plan
+and ticket deliverables stay in the board), then run
+`switchyard plan-gate <project> enable --owner planner --runtime <cli>` (re-passing
+any custom `--plan-file`, `--decision-log`, or `--max-lines`), and have an
+operator record the new role (`pkexec switchyard adopt-workflow <project> --add-role planner`).
 
 **Scoping tickets.** Every ticket you route into Implementation serves a
 deliverable of the approved plan, or is unplanned with a reason (a bug, an ops

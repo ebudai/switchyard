@@ -231,6 +231,35 @@ def _with_researcher_settings(files: dict, args: argparse.Namespace, parser: arg
     return {**files, args.config: json.dumps(payload, indent=2, sort_keys=True) + "\n"}
 
 
+def _with_planner_settings(files: dict, args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
+    """SYRD-1030: a dedicated Planner's launcher entry with its own model and effort -- those named, or reset from
+    the template role when re-enabled on another runtime (never carrying an incompatible retired runtime's model)."""
+    from scripts.plan_onboarding import planner_entry_settings
+    from scripts.ticket_board.plan_gate import PLANNER_ROLE
+    from scripts.workflow_launcher import _tenant_json
+
+    before = _tenant_json(Path(args.config), "") or {}
+    payload = json.loads(files[args.config])
+    entry = next((role for role in payload.get("roles", []) if role.get("role") == PLANNER_ROLE), None)
+    if entry is None:
+        parser.error(f"{args.config} has no projected {PLANNER_ROLE} role")
+    spec = next((r for r in (payload.get("workflow") or {}).get("roles", []) if r.get("name") == PLANNER_ROLE), {})
+    template = next((r for r in before.get("roles", []) if r.get("role") == spec.get("template_role")), None)
+    try:
+        settings = planner_entry_settings(args.runtime, model=args.model or "", effort=args.effort or "",
+                                          retired=(before.get("retired_workflow_roles") or {}).get(PLANNER_ROLE),
+                                          template=template)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not settings:
+        return files
+    for key, value in settings.items():
+        entry.pop(key, None)
+        if value:
+            entry[key] = value
+    return {**files, args.config: json.dumps(payload, indent=2, sort_keys=True) + "\n"}
+
+
 def _document_with_designer_implementation(current: dict, args: argparse.Namespace,
                                            parser: argparse.ArgumentParser) -> dict:
     """SYRD-678: the tenant's own document with its designer also an Implementation owner."""
@@ -315,23 +344,55 @@ def _document_with_research_stage(current: dict, args: argparse.Namespace, parse
 
 
 def _document_with_plan_gate(current: dict, args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
-    """SYRD-843: the tenant's own document with the plan gate on (an existing owner, or a new Designer) or off."""
+    """SYRD-843, SYRD-1030: the tenant's own document with the plan gate on (an existing owner, a new Designer, or a
+    dedicated Planner) or off."""
     from scripts.ticket_board.documentation_gate import free_visible_slot
-    from scripts.ticket_board.plan_gate import (DEFAULT_DECISION_LOG, DEFAULT_FILE, DEFAULT_MAX_LINES, with_plan_gate,
-                                                without_plan_gate)
+    from scripts.ticket_board.plan_gate import (DEFAULT_DECISION_LOG, DEFAULT_FILE, DEFAULT_MAX_LINES, PLANNER_ROLE,
+                                                with_plan_gate, without_plan_gate)
 
     if not current.get("document"):
         parser.error(undeclared(parser))
     try:
         if args.operation == "disable-plan-gate":
-            if args.owner or args.runtime or args.template_role or args.plan_file or args.decision_log or args.max_lines:
-                parser.error("disable-plan-gate takes no owner, runtime or plan settings")
+            if (args.owner or args.runtime or args.model or args.effort or args.template_role
+                    or args.plan_file or args.decision_log or args.max_lines):
+                parser.error("disable-plan-gate takes no owner, runtime, model, effort or plan settings")
             return without_plan_gate(current["document"])
-        if bool(args.owner) == bool(args.runtime):
-            parser.error("enable-plan-gate needs --owner <an existing role> or --runtime <cli> for a new Designer, "
-                         "one of the two")
+        owner_arg = (args.owner or "").strip().lower()
+        if owner_arg == PLANNER_ROLE and args.runtime:
+            if args.model:
+                from scripts.ticket_board.runtime_catalog import retired_model_refusal
+
+                refusal = retired_model_refusal(args.runtime, args.model)
+                if refusal:
+                    parser.error(f"--model: {refusal}")
+            if args.effort:
+                from scripts.ticket_board.runtime_catalog import runtime_takes_effort
+
+                if not runtime_takes_effort(args.runtime):
+                    parser.error(f"--effort: {args.runtime} takes no effort level")
+            planner = {"runtime": args.runtime, "template_role": args.template_role,
+                       "slot": free_visible_slot(current["document"])}
+            print(f"workflow: the Planner takes display slot {planner['slot']}; it appears in the project window "
+                  "once the window is relaunched" if planner["slot"] is not None else
+                  "workflow: all six display slots are taken, so the Planner runs in the background; "
+                  f"`switchyard attach <project> {PLANNER_ROLE}` shows it", file=sys.stderr)
+            return with_plan_gate(current["document"], planner=planner,
+                                  plan_file=args.plan_file or DEFAULT_FILE,
+                                  decision_log=args.decision_log or DEFAULT_DECISION_LOG,
+                                  max_lines=args.max_lines or DEFAULT_MAX_LINES)
+        if owner_arg == PLANNER_ROLE and not args.runtime:
+            active_planner = any(r.get("name") == PLANNER_ROLE and r.get("active")
+                                 for r in current["document"].get("roles") or [])
+            if not active_planner:
+                parser.error(f"enable-plan-gate --owner {PLANNER_ROLE} needs --runtime <cli> to declare a Planner")
+        if bool(owner_arg) == bool(args.runtime):
+            parser.error("enable-plan-gate needs --owner <an existing role>, --runtime <cli> for a new Designer, "
+                         f"or --owner {PLANNER_ROLE} --runtime <cli> for a Planner")
         if args.template_role and not args.runtime:
-            parser.error("--template-role chooses a new Designer's model, so it needs --runtime")
+            parser.error("--template-role chooses a new Designer's or Planner's model, so it needs --runtime")
+        if args.model or args.effort:
+            parser.error(f"--model and --effort are for --owner {PLANNER_ROLE} --runtime <cli>")
         designer = None
         if args.runtime:
             designer = {"runtime": args.runtime, "template_role": args.template_role,
@@ -340,7 +401,7 @@ def _document_with_plan_gate(current: dict, args: argparse.Namespace, parser: ar
                   "once the window is relaunched" if designer["slot"] is not None else
                   "workflow: all six display slots are taken, so the Designer runs in the background; "
                   "`switchyard attach <project> designer` shows it", file=sys.stderr)
-        return with_plan_gate(current["document"], owner=args.owner or None, designer=designer,
+        return with_plan_gate(current["document"], owner=owner_arg or None, designer=designer,
                               plan_file=args.plan_file or DEFAULT_FILE, decision_log=args.decision_log or DEFAULT_DECISION_LOG,
                               max_lines=args.max_lines or DEFAULT_MAX_LINES)
     except ValueError as exc:
@@ -640,7 +701,7 @@ def main(argv=None):
                                          "own default on any other")
     parser.add_argument("--research-directory", help="enable-research-stage: the repository directory findings files "
                                                      "go in (default docs/research)")
-    parser.add_argument("--owner", help="enable-plan-gate: the existing role that owns the plan")
+    parser.add_argument("--owner", help="enable-plan-gate: the existing role that owns the plan, or `planner` with --runtime")
     parser.add_argument("--plan-file", help="enable-plan-gate: the plan file (default docs/implementation-plan.md)")
     parser.add_argument("--decision-log", help="enable-plan-gate: the decision log (default docs/decision-log.md)")
     parser.add_argument("--max-lines", type=int, help="enable-plan-gate: the plan's size limit (default 1500 lines)")
@@ -872,6 +933,8 @@ def main(argv=None):
         files = _with_router_settings(files, args, parser)
     if args.operation == "enable-research-stage" and not args.role:
         files = _with_researcher_settings(files, args, parser)
+    if args.operation == "enable-plan-gate" and (args.owner or "").strip().lower() == "planner" and args.runtime:
+        files = _with_planner_settings(files, args, parser)
     expected = (
         args.expected_revision
         if args.expected_revision is not None

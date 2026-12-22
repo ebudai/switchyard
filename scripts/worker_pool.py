@@ -353,7 +353,7 @@ def serialise_review_lanes(
     for lane in review_admission(result, pool).ambiguous_lanes:
         for owner in lane.owners:
             role = role_named(result, owner)
-            if role is None or role.get("kind") != REVIEWER_KIND or role.get("serial") is True:
+            if role is None or role.get("kind") != REVIEWER_KIND or role.get("serial") is True or owner == "librarian":
                 continue
             role["serial"] = True
             changes.append(

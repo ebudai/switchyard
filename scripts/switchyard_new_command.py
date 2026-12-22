@@ -178,6 +178,7 @@ def switchyard_new_command(
         selected_router=selected_router,
         selected_documentation=selected_documentation,
         selected_research=selected_research,
+        selected_plan=selected_plan,
         stages=stages,
     )
     effective_source_repo = new_project_preflight.effective_source_repo
@@ -186,6 +187,7 @@ def switchyard_new_command(
     selected_router = new_project_preflight.selected_router
     selected_documentation = new_project_preflight.selected_documentation
     selected_research = new_project_preflight.selected_research
+    selected_plan = new_project_preflight.selected_plan
     worktree_branch = new_project_preflight.worktree_branch
     new_project_accounts = launcher._prepare_new_project_accounts(
         from_artifact=from_artifact,
@@ -209,7 +211,6 @@ def switchyard_new_command(
         selected_audit_roles=selected_audit_roles,
         selected_desktop_policy=selected_desktop_policy,
         selected_implementer_roles=selected_implementer_roles,
-        selected_plan=selected_plan,
         selected_benches=selected_benches,
         selected_role_efforts=selected_role_efforts,
         selected_role_models=selected_role_models,
@@ -220,6 +221,7 @@ def switchyard_new_command(
         selected_router=selected_router,
         selected_documentation=selected_documentation,
         selected_research=selected_research,
+        selected_plan=selected_plan,
         worktree_branch=worktree_branch,
     )
     provision_dir = new_project_accounts.provision_dir

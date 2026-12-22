@@ -415,14 +415,17 @@ def switchyard_main(argv: list[str] | None = None) -> int:
                 "--role gives the research to an existing role instead, and --runtime and --model choose the "
                 "Researcher's own. disable is refused while a ticket is in Research or its review."
             ) if research else (
-                "Turn the optional plan gate on or off. With it, a designer owns the project's implementation plan "
+                "Turn the optional plan gate on or off. With it, one owner keeps the project's implementation plan "
                 "-- milestones, deliverables, tickets, with a machine-readable index -- and changes it only through "
                 "plan tickets, which Audit reviews against its plan checklist and the User approves. The Director "
                 "scopes tickets from the approved plan and never edits it: each ticket names its deliverable, or is "
                 "unplanned with a reason, before it enters Implementation, and what the plan does not cover is a "
                 "scope change (ticket-board-write request-scope-change). --owner gives the plan to an existing role "
-                "(the designer, or an Implementation owner); --runtime declares a new detached Designer. disable is "
-                "refused while a plan ticket is open."
+                "(the designer, or an Implementation owner); --owner planner --runtime <cli> declares a dedicated "
+                "Planner (scoped to plan tickets and left alone by ephemeral benches); --runtime <cli> alone declares "
+                "a new Designer. To move the plan from an implementer to a Planner, close or cancel any open plan "
+                "ticket, run disable (the approved plan and ticket deliverables stay in the board), then enable "
+                "--owner planner --runtime <cli>. disable is refused while a plan ticket is open and retires a Planner."
             ) if plan else (
                 "Show, set, or clear the onboarding prompt a role receives when its next "
                 "conversation starts fresh. A running conversation is never interrupted or "
@@ -449,9 +452,11 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             parser.add_argument("action", choices=("enable", "disable"))
         if plan:
             parser.add_argument("action", choices=("enable", "disable"))
-            parser.add_argument("--owner", help="enable: the existing role that owns the plan")
-            parser.add_argument("--runtime", help="enable: the agent CLI a new Designer runs on")
-            parser.add_argument("--template-role", help="enable --runtime: the role whose model the Designer starts from")
+            parser.add_argument("--owner", help="enable: the existing role that owns the plan, or `planner` with --runtime")
+            parser.add_argument("--runtime", help="enable: the agent CLI a new Designer (alone) or Planner (with --owner planner) runs on")
+            parser.add_argument("--model", help="enable --owner planner --runtime: the Planner's model")
+            parser.add_argument("--effort", help="enable --owner planner --runtime: the Planner's effort")
+            parser.add_argument("--template-role", help="enable --runtime: the role whose model a new Designer or Planner starts from")
             parser.add_argument("--plan-file", help="enable: the plan file (default docs/implementation-plan.md)")
             parser.add_argument("--decision-log", help="enable: the decision log (default docs/decision-log.md)")
             parser.add_argument("--max-lines", type=int, help="enable: the plan's size limit (default 1500 lines)")
@@ -508,7 +513,8 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             return workflow_manage.main(forwarded + (["--dry-run"] if args.dry_run else []))
         if plan:
             forwarded = [f"{args.action}-plan-gate", "--board-url", config.board_url, "--config", str(entry.config_path)]
-            for flag, value in (("--owner", args.owner), ("--runtime", args.runtime), ("--template-role", args.template_role),
+            for flag, value in (("--owner", args.owner), ("--runtime", args.runtime), ("--model", args.model),
+                                ("--effort", args.effort), ("--template-role", args.template_role),
                                 ("--plan-file", args.plan_file), ("--decision-log", args.decision_log),
                                 ("--max-lines", str(args.max_lines) if args.max_lines else None)):
                 forwarded += [flag, value] if value else []

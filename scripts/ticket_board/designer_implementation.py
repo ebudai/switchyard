@@ -34,36 +34,54 @@ from .workflow_config import NAME, validate
 DESIGNER_ROLE = "designer"
 
 
-def with_designer_implementation(document: dict[str, Any], *, routing_flag: str | None = None) -> dict[str, Any]:
-    """`document` with the designer also an Implementation owner. Raises ValueError, changing nothing, when it cannot."""
-    cfg = validate(copy.deepcopy(document))
-    designer = next((r for r in cfg["roles"] if r["name"] == DESIGNER_ROLE), None)
-    if designer is None or designer["kind"] != "draft" or not designer["active"]:
-        raise ValueError("designer implementation: this workflow has no active designer of kind draft; provision the "
-                         "project with its designer first")
-    if not designer.get("target"):
-        raise ValueError("designer implementation: the designer has no pane, so the board could not tell it about "
+def _apply_role_implementation(cfg: dict[str, Any], role_name: str, *,
+                               routing_flag: str | None = None) -> dict[str, Any]:
+    """Mutate a validated `cfg` in place so `role_name` (an active `draft` role) also owns Implementation."""
+    is_designer = role_name == DESIGNER_ROLE
+    prefix = "designer implementation" if is_designer else f"{role_name} implementation"
+    label = f"the {role_name}"
+    role = next((r for r in cfg["roles"] if r["name"] == role_name), None)
+    if role is None or role["kind"] != "draft" or not role["active"]:
+        if is_designer:
+            raise ValueError("designer implementation: this workflow has no active designer of kind draft; provision the "
+                             "project with its designer first")
+        raise ValueError(f"{prefix}: this workflow has no active {role_name} of kind draft")
+    if not role.get("target"):
+        raise ValueError(f"{prefix}: {label} has no pane, so the board could not tell it about "
                          "Implementation work; give it a pane first")
     impl = [s for s in cfg["stages"] if s["kind"] == "implementation"]
     if len(impl) != 1:
-        raise ValueError("designer implementation: cannot tell which stage is Implementation; edit the document by hand")
+        raise ValueError(f"{prefix}: cannot tell which stage is Implementation; edit the document by hand")
     stage = impl[0]
-    if has_kind(designer, IMPLEMENTER) and DESIGNER_ROLE in stage["owners"]:
-        raise ValueError("designer implementation: the designer already owns Implementation; nothing was changed")
+    if has_kind(role, IMPLEMENTER) and role_name in stage["owners"]:
+        raise ValueError(f"{prefix}: {label} already owns Implementation; nothing was changed")
     owners = set(stage["owners"])
-    designer["additional_kinds"] = [IMPLEMENTER]
-    stage["owners"] = [*stage["owners"], DESIGNER_ROLE]
+    role["additional_kinds"] = [IMPLEMENTER]
+    stage["owners"] = [*stage["owners"], role_name]
     ready = (cfg.get("scheduling") or {}).get("ready_stage")
     for tr in cfg["transitions"]:
         touches = tr["from"] == stage["name"] or tr["to"] == stage["name"]
         claim = tr["from"] == ready and tr["to"] == stage["name"]
-        if touches and not claim and owners <= set(tr["actors"]) and DESIGNER_ROLE not in tr["actors"]:
-            tr["actors"] = [*tr["actors"], DESIGNER_ROLE]
+        if touches and not claim and owners <= set(tr["actors"]) and role_name not in tr["actors"]:
+            tr["actors"] = [*tr["actors"], role_name]
     if routing_flag is not None:
         if not NAME.fullmatch(routing_flag):
-            raise ValueError(f"designer implementation: {routing_flag!r} is not a flag name")
+            raise ValueError(f"{prefix}: {routing_flag!r} is not a flag name")
         flag = cfg["flags"].setdefault(routing_flag, {"kind": "gate", "default": False})
         if flag["kind"] != "gate":
-            raise ValueError(f"designer implementation: {routing_flag} is a {flag['kind']} flag, not a gate the Director sets")
-        designer["routing_scope"] = {"flag": routing_flag}
-    return validate(cfg)
+            raise ValueError(f"{prefix}: {routing_flag} is a {flag['kind']} flag, not a gate the Director sets")
+        role["routing_scope"] = {"flag": routing_flag}
+    return cfg
+
+
+def with_role_implementation(document: dict[str, Any], role_name: str, *,
+                             routing_flag: str | None = None) -> dict[str, Any]:
+    """`document` with an active `draft` role (the designer, or the plan gate's Planner) also an Implementation owner.
+    Raises ValueError, changing nothing, when it cannot."""
+    cfg = validate(copy.deepcopy(document))
+    return validate(_apply_role_implementation(cfg, role_name, routing_flag=routing_flag))
+
+
+def with_designer_implementation(document: dict[str, Any], *, routing_flag: str | None = None) -> dict[str, Any]:
+    """`document` with the designer also an Implementation owner. Raises ValueError, changing nothing, when it cannot."""
+    return with_role_implementation(document, DESIGNER_ROLE, routing_flag=routing_flag)

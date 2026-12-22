@@ -98,6 +98,7 @@ ARTIFACT_ROLE_BLOCKS: dict[str, tuple[str, str, object]] = {
     "researcher": ("research", "stage", "researcher"),
     "librarian": ("documentation", "gate", "librarian"),
     "router": ("router", "enabled", True),
+    "planner": ("plan", "owner", "planner"),
 }
 
 #: The artifact's per-role tables, and which of the role's settings each records.
@@ -110,7 +111,8 @@ def artifact_role_fields(project: Mapping[str, Any], role_name: str) -> list[str
               if isinstance(project.get(key), Mapping) and role_name in project[key]]
     block = ARTIFACT_ROLE_BLOCKS.get(role_name)
     if block is not None and isinstance(project.get(block[0]), Mapping) and project[block[0]].get(block[1]) == block[2]:
-        fields.append(f"project.{block[0]}")
+        if block[0] != "plan" or "runtime" in project[block[0]]:
+            fields.append(f"project.{block[0]}")
     return fields
 
 

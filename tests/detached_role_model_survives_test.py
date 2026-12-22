@@ -37,7 +37,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
 
 import role_runtime_consistency_test as harness  # noqa: E402
 from scripts import (  # noqa: E402
-    documentation_onboarding, research_onboarding, role_runtime, router_onboarding, runtime_projection,
+    documentation_onboarding, plan_onboarding, research_onboarding, role_runtime, router_onboarding, runtime_projection,
     team_launcher as launcher,
 )
 
@@ -50,10 +50,11 @@ ROLES = {
     #: To a runtime that takes no effort: the effort the Librarian was made with leaves its block with it.
     "librarian": (("claude", "claude-opus-5-5", "high"), ("agy", "gemini-4-neon-high", None)),
     "router": (("claude", "claude-haiku-5-5", "high"), ("codex", "gpt-5.5", "low")),
+    "planner": (("claude", "claude-opus-5-5", "high"), ("codex", "gpt-5.6-sol", "medium")),
     "audit": (("claude", "claude-opus-5-5", "high"), ("claude", "claude-sonnet-5-5", "low")),
 }
-DETACHED = ("researcher", "librarian", "router")
-BLOCK = {"researcher": "research", "librarian": "documentation", "router": "router"}
+DETACHED = ("researcher", "librarian", "router", "planner")
+BLOCK = {"researcher": "research", "librarian": "documentation", "router": "router", "planner": "plan"}
 
 
 def check(condition: object, detail: str) -> None:
@@ -113,6 +114,8 @@ class Tenant:
                                       "model": made["librarian"][1], "effort": made["librarian"][2]},
                     "router": {"enabled": True, "runtime": made["router"][0], "model": made["router"][1],
                                "effort": made["router"][2]},
+                    "plan": {"owner": "planner", "runtime": made["planner"][0], "model": made["planner"][1],
+                             "effort": made["planner"][2]},
                 },
             }, indent=2, sort_keys=True) + "\n")
         self.board = harness.StrictBoard(document=document())
@@ -173,6 +176,7 @@ class Tenant:
         documentation_onboarding.record_librarian_runtime(self.config_path, None, documentation=design.documentation,
                                                           owner_user=owner)
         router_onboarding.record_router_runtime(self.config_path, None, router=design.router, owner_user=owner)
+        plan_onboarding.record_planner_runtime(self.config_path, plan=design.plan, owner_user=owner)
 
 
 def runs_on(entry: dict) -> dict[str, str]:

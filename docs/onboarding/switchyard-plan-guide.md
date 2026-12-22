@@ -1,9 +1,10 @@
 # Switchyard Plan Guide
 
 The onboarding document for the **plan gate**: how a project's implementation
-plan is written, changed, reviewed and used. Read it if you own the plan (the
-project's designer, or the role `switchyard plan-gate` named), if you are Audit
-reviewing a plan ticket, or if you are the Director scoping work from the plan.
+plan is written, changed, reviewed and used. Read it if you own the plan (a
+dedicated **Planner**, the project's designer, or the role `switchyard plan-gate`
+named), if you are Audit reviewing a plan ticket, or if you are the Director
+scoping work from the plan.
 
 It is project-agnostic. Examples use `PGU-123`; your project has its own prefix.
 
@@ -125,8 +126,10 @@ project's choosing:
 
 1. Freeze the old plan as an archive (for example
    `docs/archive/implementation-plan-2026-11.md`), unchanged. It is history.
-2. Turn the gate on: `switchyard plan-gate <project> enable --owner designer`
-   (or `--runtime <cli>` for a new Designer).
+2. Turn the gate on: `switchyard plan-gate <project> enable --owner planner
+   --runtime <cli>` for a dedicated Planner (recommended, and required when
+   ephemeral benches are enabled), `--owner designer` for an existing designer,
+   or `--runtime <cli>` for a new Designer.
 3. The Director creates the first plan ticket (`ticket-board-write create-ticket
    --plan`) and routes it to the plan owner, who writes a new plan for the
    **remaining work only**, in the three levels, with its index. Rulings the old
@@ -138,3 +141,32 @@ project's choosing:
    Director's route into Implementation is.
 5. Once that plan ticket is closed, the Director names a deliverable, or
    `unplanned` with a reason, on each open ticket before routing it.
+
+## Moving the plan from an implementer to a Planner
+
+A project whose plan is currently owned by an implementer (or the designer) can
+hand plan ownership to a dedicated **Planner** without losing its approved plan
+or any ticket's deliverable record:
+
+1. Finish, close, or cancel any open plan ticket (`disable` is refused while a
+   plan ticket is open).
+2. Disable the plan gate from the Director's pane:
+   `switchyard plan-gate <project> disable`.
+   The approved plan index history and every ticket's deliverable stay in the
+   database.
+3. Re-enable the plan gate with a Planner:
+   `switchyard plan-gate <project> enable --owner planner --runtime <cli>`
+   (pass `--model`, `--effort`, `--plan-file`, `--decision-log`, or `--max-lines`
+   as needed; pass any non-default plan file, decision log, or size limit again
+   because `disable` cleared the policy). The same operation is available
+   directly as `ticket-board-workflow enable-plan-gate --owner planner --runtime <cli>`.
+4. Have an operator record the new `planner` role in root's workflow record
+   (`pkexec switchyard adopt-workflow <project> --add-role planner`), then
+   relaunch the project window (or attach with `switchyard attach <project> planner`)
+   so the Planner session starts.
+
+The Planner is scoped to `plan_change` tickets (so Router sends it plan tickets
+only) and is left alone by ephemeral benches. On a bench board, route plan
+tickets directly to the Planner -- never `admit` them to the pull bench, or a
+bench worker can claim them. Turning the plan gate off again retires the Planner
+(`active: false`, kept for ticket attribution).

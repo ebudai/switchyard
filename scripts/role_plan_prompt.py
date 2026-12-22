@@ -257,11 +257,14 @@ def _prompt_switchyard_role_plan(
     )
     if research is not None:
         plan.append(research)
-    # The plan gate, likewise optional and off by default: owned by the designer, or an implementer (SYRD-843).
+    # The plan gate, likewise optional and off by default: owned by the designer, an implementer, or a Planner (SYRD-843, SYRD-1030).
     from scripts import plan_onboarding
 
-    gate = plan_onboarding.prompt_plan([entry.role for entry in plan if entry.role == "designer"] + list(implementers),
-                                       input_func=input_func, print_func=print_func)
+    gate = plan_onboarding.prompt_plan(
+        [entry.role for entry in plan if entry.role == "designer"] + list(implementers),
+        runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
+        input_func=input_func, print_func=print_func,
+    )
     if gate is not None:
         plan.append(gate)
     from scripts import benches_onboarding
@@ -287,7 +290,7 @@ def _prompt_switchyard_role_choices(
             input_func=input_func, print_func=print_func
         )
         if selection.role not in ("router", "librarian", "documentation-gate", "researcher", "research-stage",
-                                  "plan-gate")
+                                  "plan-gate", "planner")
     )
 
 

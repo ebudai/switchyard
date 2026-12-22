@@ -135,13 +135,17 @@ def check_repair(
             if problem and problem not in problems:
                 problems.append(problem)
     if not problems and model:
-        owner_user, owner_args = launcher._owner_catalog_args(config)
-        catalog = launcher.runtime_catalog.owner_model_catalog(runtime, runner=runner, owner_args=owner_args)
-        if catalog is None:
-            problems.append(f"{runtime} on {owner_user or 'the project account'} could not list its models to check {model!r} against")
-        elif launcher.runtime_catalog.model_absent_from(catalog, model) is not None:
-            offered = ", ".join(choice.value for choice in catalog.choices)
-            problems.append(f"{runtime} on {owner_user or 'the project account'} does not offer {model!r}; it offers: {offered}")
+        refusal = launcher.runtime_catalog.retired_model_refusal(runtime, model)
+        if refusal:
+            problems.append(refusal)
+        else:
+            owner_user, owner_args = launcher._owner_catalog_args(config)
+            catalog = launcher.runtime_catalog.owner_model_catalog(runtime, runner=runner, owner_args=owner_args)
+            if catalog is None:
+                problems.append(f"{runtime} on {owner_user or 'the project account'} could not list its models to check {model!r} against")
+            elif launcher.runtime_catalog.model_absent_from(catalog, model) is not None:
+                offered = ", ".join(choice.value for choice in catalog.choices)
+                problems.append(f"{runtime} on {owner_user or 'the project account'} does not offer {model!r}; it offers: {offered}")
     if problems:
         raise RoleRuntimeRefusal(
             f"switchyard: root may only repair a stopped role's model while {config.project}'s Director is not "

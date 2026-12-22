@@ -718,6 +718,12 @@ def director_onboarding_state(
         return "pending", "the board carries no workflow document yet"
     if not _document_director_onboarding_marker(document):
         return "pending", "the board's workflow document does not carry the migration marker"
+    from scripts.ticket_board.provider_fallback import retired_fallback_moves
+
+    retired_fb = retired_fallback_moves(document)
+    if retired_fb:
+        summary = ", ".join(f"{role}: {old} -> {new}" for role, _rt, old, new in retired_fb)
+        return "pending", f"the board's workflow document carries retired fallback models ({summary})"
     if not projected:
         return "pending", "the local projection does not carry the migration marker"
     return "done", ""

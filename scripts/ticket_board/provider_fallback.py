@@ -103,7 +103,12 @@ def role_allows_runtime(role_def: Mapping[str, Any] | None, runtime: str) -> boo
 
 
 def validate_role_fallbacks(cfg: Mapping[str, Any], need: Callable[[bool, str], None]) -> None:
-    """Validate optional `fallbacks` on workflow roles, identically to SQL `validate_role_fallbacks`."""
+    """Validate optional `fallbacks` on workflow roles, identically to SQL `validate_role_fallbacks`.
+
+    Deliberately does not refuse retired models: `workflow_config.validate` also runs when reading or projecting an
+    already-stored document (e.g. `notify_listener.refresh_workflow`, `workflow_launcher.project_roles`). Newly
+    submitted documents are checked by `refuse_retired_role_fallbacks` (SYRD-1034).
+    """
     for role in cfg.get("roles") or []:
         if not isinstance(role, Mapping) or "fallbacks" not in role:
             continue
@@ -149,6 +154,90 @@ def validate_role_fallbacks(cfg: Mapping[str, Any], need: Callable[[bool, str], 
                 f"invalid fallbacks: duplicate runtime/model entry {rt} / {model}: {name}",
             )
             seen.add(pair)
+
+
+def retired_fallback_moves(cfg: Mapping[str, Any] | None) -> list[tuple[str, str, str, str]]:
+    """Each stored role fallback naming a model retired outright: (role, runtime, old_model, new_model) (SYRD-1034)."""
+    from .runtime_catalog import retired_model_replacement
+
+    moves: list[tuple[str, str, str, str]] = []
+    for role in (cfg or {}).get("roles") or []:
+        if not isinstance(role, Mapping):
+            continue
+        fallbacks = role.get("fallbacks")
+        if not isinstance(fallbacks, list):
+            continue
+        name = str(role.get("name") or "")
+        for entry in fallbacks:
+            if not isinstance(entry, Mapping):
+                continue
+            rt, model = str(entry.get("runtime") or ""), str(entry.get("model") or "").strip()
+            replacement = retired_model_replacement(rt, model)
+            if replacement:
+                moves.append((name, rt, model, replacement))
+    return moves
+
+
+def migrate_retired_fallbacks(cfg: Mapping[str, Any]) -> tuple[dict[str, Any], list[tuple[str, str, str, str]]]:
+    """Copy of `cfg` with every retired fallback model moved to its replacement, deduplicated in order (SYRD-1034)."""
+    import copy
+    from .runtime_catalog import retired_model_replacement
+
+    updated = copy.deepcopy(dict(cfg))
+    moves: list[tuple[str, str, str, str]] = []
+    for role in updated.get("roles") or []:
+        if not isinstance(role, dict):
+            continue
+        fallbacks = role.get("fallbacks")
+        if not isinstance(fallbacks, list):
+            continue
+        name = str(role.get("name") or "")
+        rewritten: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for entry in fallbacks:
+            if not isinstance(entry, dict):
+                rewritten.append(entry)
+                continue
+            rt, model = str(entry.get("runtime") or ""), str(entry.get("model") or "").strip()
+            replacement = retired_model_replacement(rt, model)
+            if replacement:
+                moves.append((name, rt, model, replacement))
+                entry = {**entry, "model": replacement}
+                model = replacement
+            pair = (rt, model)
+            if pair not in seen:
+                seen.add(pair)
+                rewritten.append(entry)
+        role["fallbacks"] = rewritten
+    return updated, moves
+
+
+def refuse_retired_role_fallbacks(cfg: Mapping[str, Any], *, existing: Mapping[str, Any] | None = None) -> None:
+    """Refuse a newly submitted workflow document whose `fallbacks` introduce a retired model (SYRD-1034).
+
+    Retired fallbacks already stored in `existing` are allowed through so unrelated workflow changes on a tenant not
+    yet upgraded are not blocked; any new retired fallback (or any at all when `existing` is None) is refused,
+    naming its replacement.
+    """
+    from .runtime_catalog import retired_model_refusal
+
+    carried = {(role, rt, old) for role, rt, old, _new in retired_fallback_moves(existing)}
+    for role in cfg.get("roles") or []:
+        if not isinstance(role, Mapping):
+            continue
+        fallbacks = role.get("fallbacks")
+        if not isinstance(fallbacks, list):
+            continue
+        name = str(role.get("name") or "")
+        for entry in fallbacks:
+            if not isinstance(entry, Mapping):
+                continue
+            rt, model = str(entry.get("runtime") or ""), str(entry.get("model") or "").strip()
+            if (name, rt, model) in carried:
+                continue
+            refusal = retired_model_refusal(rt, model)
+            if refusal:
+                raise ValueError(f"invalid fallbacks: {refusal}: {name}")
 
 
 def _plain(value: Any) -> Any:

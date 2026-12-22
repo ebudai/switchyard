@@ -201,7 +201,7 @@ def _with_router_settings(files: dict, args: argparse.Namespace, parser: argpars
 
 
 def _with_researcher_settings(files: dict, args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
-    """SYRD-889: a new Researcher's launcher entry with its own model -- the one named, else Gemini 4 Hydrogen (High) on
+    """SYRD-889/1034: a new Researcher's launcher entry with its own model -- the one named, else Gemini Neon (Low) on
     agy -- and no effort on a runtime that takes none. On any other runtime with no --model, the template role's model
     and effort, as before: kept from the projection on a first enable, and written back over a retired entry's when
     the Researcher is turned on again on a runtime other than the one that entry ran (research_onboarding)."""
@@ -216,9 +216,12 @@ def _with_researcher_settings(files: dict, args: argparse.Namespace, parser: arg
         parser.error(f"{args.config} has no projected {RESEARCHER_ROLE} role")
     spec = next((r for r in (payload.get("workflow") or {}).get("roles", []) if r.get("name") == RESEARCHER_ROLE), {})
     template = next((r for r in before.get("roles", []) if r.get("role") == spec.get("template_role")), None)
-    settings = researcher_entry_settings(args.runtime, model=args.model or "",
-                                         retired=(before.get("retired_workflow_roles") or {}).get(RESEARCHER_ROLE),
-                                         template=template)
+    try:
+        settings = researcher_entry_settings(args.runtime, model=args.model or "",
+                                             retired=(before.get("retired_workflow_roles") or {}).get(RESEARCHER_ROLE),
+                                             template=template)
+    except ValueError as exc:
+        parser.error(f"--model: {exc}")
     if not settings:
         return files
     for key, value in settings.items():
@@ -289,8 +292,14 @@ def _document_with_research_stage(current: dict, args: argparse.Namespace, parse
                          "from, so it needs --runtime")
         researcher = None
         if not args.role:
-            # A new Researcher. Without --runtime, the default one: agy on Gemini 4 Hydrogen (High) (SYRD-889).
+            # A new Researcher. Without --runtime, the default one: agy on Gemini Neon (Low) (SYRD-1034).
             args.runtime = args.runtime or RESEARCHER_DEFAULT_RUNTIME
+            if args.model:
+                from scripts.ticket_board.runtime_catalog import retired_model_refusal
+
+                refusal = retired_model_refusal(args.runtime, args.model)
+                if refusal:
+                    parser.error(f"--model: {refusal}")
             researcher = {"runtime": args.runtime, "template_role": args.template_role,
                           # The window's next free display slot, or the background when all six are taken.
                           "slot": free_visible_slot(current["document"])}
@@ -625,7 +634,7 @@ def main(argv=None):
                                                 "whose launcher model the Librarian starts from")
     parser.add_argument("--model", help="enable-router: Router's model; default claude-haiku-5-5 on claude, the "
                                         "runtime's own default on any other. enable-research-stage: a new "
-                                        "Researcher's model; default gemini-4-hydrogen-high on agy, the template "
+                                        "Researcher's model; default gemini-4-neon-low on agy, the template "
                                         "role's on any other")
     parser.add_argument("--effort", help="enable-router: Router's effort; default high on claude, the runtime's "
                                          "own default on any other")
@@ -659,7 +668,10 @@ def main(argv=None):
     if args.operation == "validate":
         if not args.document:
             parser.error("validate requires --document")
+        from scripts.ticket_board.provider_fallback import refuse_retired_role_fallbacks
+
         cfg = validate(json.loads(args.document.read_text()))
+        refuse_retired_role_fallbacks(cfg)
         files = projection_files(args.config, cfg) if args.config else {}
         print(
             json.dumps(
@@ -723,19 +735,26 @@ def main(argv=None):
     elif args.operation == "migrate-director-onboarding":
         # The same migration the apply tail performs, exposed so upgrade and recovery can
         # invoke it deliberately. Short-circuits when there is nothing to fill, so
-        # running it repeatedly costs no revision and no journal.
+        # running it repeatedly costs no revision and no journal. Also moves any stored
+        # retired fallback models (e.g. Hydrogen -> Helium, SYRD-1034) in the board's
+        # workflow document.
         from scripts import team_launcher as launcher
+        from scripts.ticket_board.provider_fallback import migrate_retired_fallbacks
 
         if not current.get("document"):
             print(json.dumps({"migrated": False, "reason": "no active workflow configuration"}))
             return 0
         candidate = copy.deepcopy(current["document"])
+        candidate, fallback_moves = migrate_retired_fallbacks(candidate)
         project_dir = _project_dir_for(args.config, candidate)
-        if project_dir is None:
+        if project_dir is None and not fallback_moves:
             print(json.dumps({"migrated": False, "reason": "project directory could not be resolved"}))
             return 0
-        candidate, outcome = launcher.seed_director_onboarding(candidate, project_dir)
-        if not outcome.changed:
+        outcome_changed = False
+        if project_dir is not None:
+            candidate, outcome = launcher.seed_director_onboarding(candidate, project_dir)
+            outcome_changed = outcome.changed
+        if not outcome_changed and not fallback_moves:
             # The board is migrated, but a previous run may have committed the board
             # change and then failed to write the projection. Retrying must repair that
             # rather than report success over a stale projection.
@@ -754,6 +773,11 @@ def main(argv=None):
         # persisted. Short-circuiting on "nothing seeded" would drop it, and a later
         # clear would then look like a legacy gap and be refilled.
         cfg = validate(candidate)
+        for role_name, rt, old, new in fallback_moves:
+            verb = "would move" if args.dry_run else "moved"
+            proj = str(cfg.get("project") or args.config.stem)
+            print(f"switchyard: {verb} {proj}'s {role_name} fallback ({rt}) from {old}, a retired model, to {new}",
+                  file=sys.stderr)
         # Preflight against the board that is actually running. A pre-phase-one release
         # rejects the new fields, and there is no write we can make it accept: the
         # correct next step is to deploy phase one, not to fail the upgrade that would
@@ -814,7 +838,10 @@ def main(argv=None):
     else:
         if not args.document:
             parser.error("apply requires --document")
+        from scripts.ticket_board.provider_fallback import refuse_retired_role_fallbacks
+
         cfg = validate(json.loads(args.document.read_text()))
+        refuse_retired_role_fallbacks(cfg, existing=current.get("document"))
         files = projection_files(args.config, cfg)
     rollback_baseline = current
     if args.operation == "apply" and current["document"] is None:
@@ -822,11 +849,25 @@ def main(argv=None):
             parser.error(
                 "first activation requires --rollback-document for a validated explicit baseline"
             )
+        from scripts.ticket_board.provider_fallback import refuse_retired_role_fallbacks
+
         baseline = validate(json.loads(args.rollback_document.read_text()))
+        refuse_retired_role_fallbacks(baseline)
         projection_files(args.config, baseline)
         rollback_baseline = {**current, "document": baseline}
     cfg = _migrate_director_onboarding(args.config, cfg)
     files = projection_files(args.config, cfg)
+    if args.operation == "migrate-director-onboarding" and fallback_moves:
+        from scripts.role_model_selection import FALLBACKS_MOVED_KEY, _now
+
+        payload = json.loads(files[args.config])
+        prior_log = payload.get(FALLBACKS_MOVED_KEY)
+        log = list(prior_log) if isinstance(prior_log, list) else []
+        when = _now()
+        for role_name, rt, old, new in fallback_moves:
+            log.append({"role": role_name, "runtime": rt, "from": old, "to": new, "at": when})
+        payload[FALLBACKS_MOVED_KEY] = log
+        files = {**files, args.config: json.dumps(payload, indent=2, sort_keys=True) + "\n"}
     if args.operation == "enable-router":
         files = _with_router_settings(files, args, parser)
     if args.operation == "enable-research-stage" and not args.role:

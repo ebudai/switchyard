@@ -178,6 +178,14 @@ def new_project_command(
     # The project directory this command was handed is root's own choice of where the owner's project lives: root's
     # writes for the owner go there by descriptor, while it is a real directory the owner owns (SYRD-608).
     owner_writes.trust_project_root(effective_owner, effective_repository)
+    if role_models:
+        from scripts.ticket_board.runtime_catalog import retired_model_refusal
+
+        cli_by_role = dict(role_clis)
+        for role_name, model in role_models.items():
+            refusal = retired_model_refusal(cli_by_role.get(role_name, ""), str(model or ""))
+            if refusal:
+                raise SystemExit(f"switchyard: {role_name}: {refusal}. Nothing was created.")
     if worktree_policy not in launcher.WORKTREE_POLICIES:
         raise SystemExit(f"team-launcher: worktree policy must be one of {sorted(launcher.WORKTREE_POLICIES)}")
     plan = launcher.build_plan(

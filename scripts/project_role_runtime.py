@@ -123,11 +123,16 @@ def set_project_role_runtime_command(
     if profile is not None or keeps_local:
         chosen_model = model
     elif model is not None:
-        # Explicit, and checked against the owner's own list rather than taken
-        # on faith. Refused rather than replaced: substituting a model nobody
-        # asked for is what this ticket forbids.
+        # Explicit, and checked against retired models and the owner's own list
+        # rather than taken on faith. Refused rather than replaced: substituting
+        # a model nobody asked for is what this ticket forbids.
         chosen_model = model.strip()
         if chosen_model:
+            from scripts.ticket_board.runtime_catalog import retired_model_refusal
+
+            refusal = retired_model_refusal(runtime, chosen_model)
+            if refusal:
+                raise SystemExit(f"switchyard: {refusal}. Nothing was changed.")
             unavailable = launcher.runtime_catalog.model_absent_from(
                 launcher.runtime_catalog.owner_model_catalog(
                     runtime, runner=runner, owner_args=owner_args

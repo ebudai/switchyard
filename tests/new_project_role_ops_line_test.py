@@ -144,6 +144,24 @@ def before(got: dict) -> None:
           f"main: the refused ops is the fifth attempt and ends the question: {got['four refused, then main ops']}")
 
 
+def _normalize_catalog(case: dict) -> dict:
+    """Normalize intentional recorded-catalog version/date and Researcher-default label updates (SYRD-1034) when
+    comparing transcripts with BEFORE."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from scripts.ticket_board import runtime_catalog as rc
+
+    current_note = f"recorded {rc.CATALOG_RECORDED} (catalog v{rc.CATALOG_VERSION})"
+    out = []
+    for kind, line in case["transcript"]:
+        if isinstance(line, str):
+            line = line.replace(current_note, "recorded 2026-11-27 (catalog v5)")
+            line = line.replace("it starts on agy with Gemini Neon (Low)",
+                                "it starts on agy with Gemini 4 Hydrogen (High)")
+        out.append([kind, line])
+    return {**case, "transcript": out}
+
+
 def candidate(got: dict, base: dict) -> None:
     for label in ("main ops", "main,ops", "main OPS"):
         case = got[label]
@@ -163,7 +181,7 @@ def candidate(got: dict, base: dict) -> None:
     mixed = got["three refused, ops among unknowns, then main"]
     check(mixed["plan"] == ["director", "main", "ops"] and "switchyard: no choice matches 'zz'" in shown(mixed),
           f"a line refused for an unknown name is one attempt, not one more for the ops on it: {mixed['plan']}")
-    check(got["main director"] == base["main director"]
+    check(_normalize_catalog(got["main director"]) == base["main director"]
           and "switchyard: no choice matches 'director'" in shown(got["main director"]),
           f"director on the numbered line is answered as on main: {shown(got['main director'])[-12:]}")
     check(got["plain field"] == base["plain field"] and "switchyard: no choice matches 'ops'" in shown(got["plain field"]),

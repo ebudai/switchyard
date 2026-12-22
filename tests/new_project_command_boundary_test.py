@@ -587,7 +587,9 @@ def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
                                           # SYRD-934: the plan gate's (SYRD-843) and the benches' (SYRD-915) moved
                                           # with the whole chain into new_project_workflow, which `switchyard new`
                                           # also runs before "Proceed?".
-                                          "from scripts import new_project_workflow"]}
+                                          "from scripts import new_project_workflow",
+                                          # SYRD-1034: refuse retired models in role_models before creating anything.
+                                          "from scripts.ticket_board.runtime_catalog import retired_model_refusal"]}
         check(imports[:1] == (["from scripts import team_launcher as launcher"] if expected else [])
               and sorted(imports[1:] if expected else imports) == sorted(nested.get(name, []))
               and (not expected or ast.unparse(node.body[first]) == imports[0]),

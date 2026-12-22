@@ -439,6 +439,124 @@ elif case == "retired":
     result["unrelated_dry"] = upgrade(config, dry_run=True)
     result["unrelated"] = upgrade(config)
     result["unrelated_models"] = models()
+elif case == "retired_hydrogen":
+    # SYRD-1034: Hydrogen is retired outright (unlike Opus 5, a retired default). Even an explicit pick
+    # (`model_selected_at`) at a current catalog version, on a tenant already marked for `claude-opus-5`, moves to
+    # Helium at the same level; Neon Low, Helium and an explicit Opus 5 pick stay untouched.
+    from scripts.ticket_board import runtime_catalog as rcat
+    build()
+    raw = json.loads(CONFIG.read_text())
+    raw["retired_defaults_moved"] = ["claude-opus-5"]
+    for entry in raw["roles"]:
+        if entry["role"] == "director":
+            entry["model"] = "claude-opus-5"
+            entry["model_selected_at"] = "2026-12-20T00:00:00.000+00:00"
+        elif entry["role"] == "audit":
+            entry["model"] = "claude-opus-5-5"
+            entry["model_selected_at"] = "2026-12-20T00:00:00.000+00:00"
+        elif entry["role"] == "ops":
+            entry["model"] = "claude-opus-5-5"
+            entry["model_selected_at"] = "2026-12-20T00:00:00.000+00:00"
+        elif entry["role"] == "research":
+            entry["cli"] = ["agy"]
+            entry["model"] = "gemini-4-neon-low"
+            entry.pop("effort", None)
+    raw["roles"].extend([
+        {"role": "researcher", "cli": ["agy"], "model": "gemini-4-hydrogen-high", "detached": True,
+         "model_selected_at": "2026-12-20T00:00:00.000+00:00", "workdir": str(HOME / "worktrees" / "researcher")},
+        {"role": "h_low", "cli": ["agy"], "model": "gemini-4-hydrogen-low", "detached": True,
+         "model_selected_at": "2026-12-20T00:00:00.000+00:00", "workdir": str(HOME / "worktrees" / "h_low")},
+        {"role": "h_med", "cli": ["agy"], "model": "gemini-4-hydrogen-medium", "detached": True,
+         "model_selected_at": "2026-12-20T00:00:00.000+00:00", "workdir": str(HOME / "worktrees" / "h_med")},
+        {"role": "h_xhigh", "cli": ["agy"], "model": "gemini-4-hydrogen-xhigh", "detached": True,
+         "model_selected_at": "2026-12-20T00:00:00.000+00:00", "workdir": str(HOME / "worktrees" / "h_xhigh")},
+        {"role": "helium_keep", "cli": ["agy"], "model": "gemini-helium-high", "detached": True,
+         "model_selected_at": "2026-12-20T00:00:00.000+00:00", "workdir": str(HOME / "worktrees" / "helium_keep")},
+    ])
+    # Audit F3: disabled role saved on Hydrogen in `retired_workflow_roles` must move on upgrade too.
+    raw["retired_workflow_roles"] = {
+        "librarian": {"role": "librarian", "cli": ["agy"], "model": "gemini-4-hydrogen-medium", "detached": True,
+                      "model_selected_at": "2026-12-20T00:00:00.000+00:00",
+                      "workdir": str(HOME / "worktrees" / "librarian")},
+    }
+    # Audit F1: stored workflow fallbacks in config, workflow.json, plan.json, and artifact must move and deduplicate.
+    stored_wf = {
+        "schema": "switchyard.workflow.v1", "project": PROJECT,
+        "roles": [
+            {"name": "director", "label": "Director", "kind": "system", "active": True, "runtime": "claude",
+             "target": "otto-director:0.0", "slot": 0, "capabilities": []},
+            {"name": "main", "label": "Main", "kind": "implementer", "active": True, "runtime": "agy",
+             "ephemeral": True, "target": "otto-main:0.0", "slot": 1, "capabilities": [],
+             "fallbacks": [
+                 {"runtime": "agy", "model": "gemini-4-hydrogen-high"},
+                 {"runtime": "agy", "model": "gemini-helium-high"},
+                 {"runtime": "agy", "model": "gemini-4-hydrogen-low"},
+             ]},
+            {"name": "librarian", "label": "Librarian", "kind": "support", "active": False, "runtime": "agy",
+             "target": "otto-librarian:0.0", "slot": None, "capabilities": []},
+        ],
+        "stages": [], "transitions": [], "flags": {}, "remove_stages": [],
+    }
+    raw["workflow"] = stored_wf
+    CONFIG.write_text(json.dumps(raw, indent=2) + "\n")
+    wf_path = PROVISION / "workflow.json"
+    plan_path = PROVISION / "plan.json"
+    wf_path.write_text(json.dumps(stored_wf, indent=2) + "\n")
+    plan_path.write_text(json.dumps({"workflow": stored_wf}, indent=2) + "\n")
+    artifact_path = PROVISION.parent / "otto.project.json"
+    artifact = json.loads(artifact_path.read_text())
+    artifact["workflow"] = stored_wf
+    artifact["project"]["catalog_version"] = rcat.CATALOG_VERSION
+    artifact["project"]["research"] = {"stage": "researcher", "runtime": "agy", "model": "gemini-4-hydrogen-high"}
+    artifact["project"]["documentation"] = {"gate": "librarian", "runtime": "agy", "model": "gemini-4-hydrogen-medium"}
+    artifact["project"]["role_models"] = {
+        "director": "claude-opus-5", "h_low": "gemini-4-hydrogen-low",
+        "h_med": "gemini-4-hydrogen-medium", "h_xhigh": "gemini-4-hydrogen-xhigh",
+        "research": "gemini-4-neon-low", "helium_keep": "gemini-helium-high",
+    }
+    artifact_path.write_text(json.dumps(artifact, indent=2) + "\n")
+    config = launcher.load_project_config(PROJECT, CONFIG)
+    result["dry"] = upgrade(config, dry_run=True)
+    result["dry_models"] = models()
+    unchanged = (CONFIG.read_text(), artifact_path.read_text(), wf_path.read_text(), plan_path.read_text())
+    result["failed"] = complete_upgrade(config, finish=1)
+    result["failed_untouched"] = (CONFIG.read_text(), artifact_path.read_text(), wf_path.read_text(), plan_path.read_text()) == unchanged
+    result["applied"] = complete_upgrade(config)
+    result["applied_models"] = models()
+    after_raw = json.loads(CONFIG.read_text())
+    result["applied_marks"] = {
+        "tenant": after_raw.get("retired_defaults_moved"),
+        "roles": {r["role"]: (r.get("retired_default_moved") or {}).get("from") for r in after_raw["roles"]},
+        "retired_roles": {k: [v.get("model"), (v.get("retired_default_moved") or {}).get("from")]
+                          for k, v in (after_raw.get("retired_workflow_roles") or {}).items()},
+        "fallbacks_moved": after_raw.get("retired_fallbacks_moved"),
+    }
+    result["workflow_fallbacks"] = {
+        "config": next(r for r in after_raw["workflow"]["roles"] if r["name"] == "main")["fallbacks"],
+        "workflow_json": next(r for r in json.loads(wf_path.read_text())["roles"] if r["name"] == "main")["fallbacks"],
+        "plan_json": next(r for r in json.loads(plan_path.read_text())["workflow"]["roles"] if r["name"] == "main")["fallbacks"],
+        "artifact": next(r for r in json.loads(artifact_path.read_text())["workflow"]["roles"] if r["name"] == "main")["fallbacks"],
+    }
+    # Re-enabling the disabled librarian via workflow_launcher.project_roles restores it on Helium, never Hydrogen.
+    from scripts import workflow_launcher as wl
+    from scripts.ticket_board import workflow_config as wcfg
+    saved_val = wl.validate
+    wl.validate = lambda d, project=None: d
+    try:
+        reenabled_wf = json.loads(json.dumps(after_raw["workflow"]))
+        next(r for r in reenabled_wf["roles"] if r["name"] == "librarian")["active"] = True
+        projected = wl.project_roles(after_raw, reenabled_wf)
+        result["reenabled_librarian"] = next(r for r in projected["roles"] if r["role"] == "librarian").get("model")
+    finally:
+        wl.validate = saved_val
+    result["artifact"] = json.loads(artifact_path.read_text())["project"]
+    config = launcher.load_project_config(PROJECT, CONFIG)
+    researcher_role = next(r for r in config.roles if r.role == "researcher")
+    result["researcher_command"] = " ".join(
+        launcher.cli_command_for_role(researcher_role, session_dir=launcher.role_session_dir(config, researcher_role), resume=False)
+    )
+    # A second upgrade after the move does nothing.
+    result["again_dry"] = upgrade(config, dry_run=True)
 else:
     raise SystemExit(f"unknown case {case}")
 print("RESULT " + json.dumps(result))
@@ -575,9 +693,90 @@ def main() -> int:
               "switchyard: the upgrade changed ops's model from claude-opus-5-5 to claude-sonnet-5, which nothing asked it to do"]},
           f"after its phases the upgrade fails on a role model one of them put back, and on nothing else: {phases}")
     retired()
+    retired_hydrogen()
     in_process()
     print(f"role_model_selection_test: {CHECKS} checks ok")
     return 0
+
+
+def retired_hydrogen() -> None:
+    """SYRD-1034: an upgrade moves a tenant's Hydrogen Researcher (and every Hydrogen level), disabled roles in
+    `retired_workflow_roles`, and stored workflow fallbacks to Helium at the same level, even when chosen explicitly
+    (`model_selected_at`) at a current catalog version, and records every move."""
+    expected_moves = {
+        "researcher": ("gemini-4-hydrogen-high", "gemini-helium-high"),
+        "h_low": ("gemini-4-hydrogen-low", "gemini-helium-low"),
+        "h_med": ("gemini-4-hydrogen-medium", "gemini-helium-medium"),
+        "h_xhigh": ("gemini-4-hydrogen-xhigh", "gemini-helium-xhigh"),
+        "librarian": ("gemini-4-hydrogen-medium", "gemini-helium-medium"),
+    }
+    expected_fb = [
+        ("main", "agy", "gemini-4-hydrogen-high", "gemini-helium-high"),
+        ("main", "agy", "gemini-4-hydrogen-low", "gemini-helium-low"),
+    ]
+    done = run_child(ROOT, "retired_hydrogen")
+    dry = done["dry"]
+    dry_role_lines = [line for line in dry["printed"] if "a retired model" in line and "fallback" not in line]
+    dry_fb_lines = [line for line in dry["printed"] if "a retired model" in line and "fallback" in line]
+    check(dry["reached"] == ["pin"] and len(dry_role_lines) == 5
+          and all(f"switchyard: would move otto's {role} from {old}, a retired model, to {new};" in line
+                  for (role, (old, new)), line in zip(expected_moves.items(), dry_role_lines))
+          and not any("director" in line or "research " in line or "helium_keep" in line for line in dry_role_lines)
+          and done["dry_models"]["researcher"][0] == "gemini-4-hydrogen-high",
+          f"retired_hydrogen: dry run lists all 4 active + 1 disabled Hydrogen roles as retired models, leaves Neon Low, "
+          f"Helium and explicit Opus 5 alone, and writes nothing: {dry} {done['dry_models']}")
+    check(len(dry_fb_lines) == 2
+          and all(f"switchyard: would move otto's {r} fallback ({rt}) from {old}, a retired model, to {new}" == line
+                  for (r, rt, old, new), line in zip(expected_fb, dry_fb_lines)),
+          f"retired_hydrogen: dry run lists stored Hydrogen fallback moves: {dry_fb_lines}")
+    failed = done["failed"]
+    check(failed["code"] == 1 and done["failed_untouched"]
+          and len([l for l in failed["printed"] if "did not move" in l and "a retired model" in l]) == 7,
+          f"retired_hydrogen: a failed upgrade leaves config, workflow.json, plan.json and artifact untouched: {failed}")
+    applied = done["applied"]
+    check(applied["code"] == 0
+          and len([l for l in applied["printed"] if l.startswith("switchyard: moved ") and "a retired model" in l]) == 7,
+          f"retired_hydrogen: applied upgrade reports all 5 role moves + 2 fallback moves: {applied}")
+    for role, (old, new) in expected_moves.items():
+        if role == "librarian":
+            continue
+        check(done["applied_models"][role][0] == new and done["applied_marks"]["roles"][role] == old,
+              f"retired_hydrogen: {role} moved to {new} with move record from {old}: "
+              f"{done['applied_models'][role]} {done['applied_marks']['roles'][role]}")
+    check(done["applied_marks"]["retired_roles"]["librarian"] == ["gemini-helium-medium", "gemini-4-hydrogen-medium"]
+          and done["reenabled_librarian"] == "gemini-helium-medium",
+          f"retired_hydrogen: disabled librarian in retired_workflow_roles moved to Helium and re-enables on Helium: "
+          f"{done['applied_marks']['retired_roles']} {done['reenabled_librarian']}")
+    expected_deduped = [{"runtime": "agy", "model": "gemini-helium-high"}, {"runtime": "agy", "model": "gemini-helium-low"}]
+    check(all(val == expected_deduped for val in done["workflow_fallbacks"].values()),
+          f"retired_hydrogen: stored fallbacks moved and deduplicated across config, workflow.json, plan.json and "
+          f"artifact: {done['workflow_fallbacks']}")
+    check(len(done["applied_marks"]["fallbacks_moved"]) == 2
+          and [(m["role"], m["runtime"], m["from"], m["to"]) for m in done["applied_marks"]["fallbacks_moved"]] == expected_fb,
+          f"retired_hydrogen: fallback moves recorded in retired_fallbacks_moved: {done['applied_marks']['fallbacks_moved']}")
+    check(done["applied_models"]["research"][0] == "gemini-4-neon-low"
+          and done["applied_models"]["helium_keep"][0] == "gemini-helium-high"
+          and done["applied_models"]["director"][0] == "claude-opus-5"
+          and done["applied_marks"]["roles"]["research"] is None
+          and done["applied_marks"]["roles"]["helium_keep"] is None
+          and done["applied_marks"]["roles"]["director"] is None,
+          f"retired_hydrogen: Neon Low, Helium and explicit Opus 5 are unaffected: {done['applied_models']} "
+          f"{done['applied_marks']}")
+    check(done["applied_marks"]["tenant"] == ["claude-opus-5"],
+          f"retired_hydrogen: retired_defaults_moved tracks only retired defaults, never retired models: "
+          f"{done['applied_marks']['tenant']}")
+    check(done["artifact"]["research"] == {"stage": "researcher", "runtime": "agy", "model": "gemini-helium-high"}
+          and done["artifact"]["documentation"] == {"gate": "librarian", "runtime": "agy", "model": "gemini-helium-medium"}
+          and done["artifact"]["role_models"]["h_low"] == "gemini-helium-low"
+          and done["artifact"]["role_models"]["h_med"] == "gemini-helium-medium"
+          and done["artifact"]["role_models"]["h_xhigh"] == "gemini-helium-xhigh"
+          and done["artifact"]["role_models"]["research"] == "gemini-4-neon-low"
+          and done["artifact"]["role_models"]["director"] == "claude-opus-5",
+          f"retired_hydrogen: artifact research/documentation blocks and role_models follow: {done['artifact']}")
+    check("--model gemini-helium-high" in done["researcher_command"],
+          f"retired_hydrogen: Researcher takes Helium at its next ordinary start: {done['researcher_command']}")
+    check(not any("retired" in line for line in done["again_dry"]["printed"]),
+          f"retired_hydrogen: subsequent upgrade has nothing left to move: {done['again_dry']}")
 
 
 def retired() -> None:

@@ -33,22 +33,25 @@ STAGE_MARKER = "research-stage"
 STAGES = ("off", "role", "researcher")
 RESEARCHER_KEYS = ("runtime", "model", "effort")
 _RECORD_KEYS = frozenset({"stage", "role", *RESEARCHER_KEYS})
-#: The runtime the menu offers first for a Researcher, agy, whose model question then offers Gemini 4 Hydrogen (High)
-#: first (SYRD-889; `research_stage.RESEARCHER_DEFAULT_MODEL`).
+#: The runtime the menu offers first for a Researcher, agy, whose model question then offers Gemini Neon (Low)
+#: first (SYRD-1034, superseding SYRD-889; `research_stage.RESEARCHER_DEFAULT_MODEL`).
 RESEARCHER_DEFAULT_CLI = RESEARCHER_DEFAULT_RUNTIME
 
 
 def researcher_launcher_settings(runtime: str, *, model: str = "") -> dict[str, str]:
-    """What a new Researcher's projected launcher entry is given in place of its template role's (SYRD-889): `model`
-    when named, else `research_stage.researcher_default_model(runtime)`, and no effort on a runtime that takes none.
-    {} -- the template's model and effort stay -- when there is neither, which is `--runtime` on anything but agy with
-    no --model, as before. Here rather than in research_stage, which the board serves and so must not import the
+    """What a new Researcher's projected launcher entry is given in place of its template role's (SYRD-889, SYRD-1034):
+    `model` when named, else `research_stage.researcher_default_model(runtime)`, and no effort on a runtime that takes
+    none. {} -- the template's model and effort stay -- when there is neither, which is `--runtime` on anything but agy
+    with no --model, as before. Here rather than in research_stage, which the board serves and so must not import the
     runtime catalog."""
-    from scripts.ticket_board.runtime_catalog import runtime_takes_effort
+    from scripts.ticket_board.runtime_catalog import retired_model_refusal, runtime_takes_effort
 
     chosen = model.strip() or researcher_default_model(runtime)
     if not chosen:
         return {}
+    refusal = retired_model_refusal(runtime, chosen)
+    if refusal:
+        raise ValueError(refusal)
     return {"model": chosen, **({} if runtime_takes_effort(runtime) else {"effort": ""})}
 
 
@@ -57,8 +60,8 @@ def researcher_entry_settings(runtime: str, *, model: str = "", retired: dict[st
     """What `research-stage enable` writes on a new Researcher's projected launcher entry.
 
     A Researcher turned back on is projected from its own retired entry (`workflow_launcher.project_roles`), which
-    resets only the CLI when the runtime changes. A model and effort chosen for another runtime -- agy's Gemini 4
-    Hydrogen and no effort, since SYRD-889 the default -- would start a Claude or Codex pane on a model it cannot run
+    resets only the CLI when the runtime changes. A model and effort chosen for another runtime -- agy's Gemini Neon
+    (Low) and no effort, the default -- would start a Claude or Codex pane on a model it cannot run
     (Audit, SYRD-889). So when `retired` ran another runtime, the model and effort start from the `template` role's,
     as a first enable's do; `researcher_launcher_settings` then applies the named model or agy's default over them.
     """
@@ -86,7 +89,7 @@ def research_field(implementers: Sequence[str]) -> Any:
             *(launcher.Choice(f"role:{name}", name, f"research done by {name}; no extra session or cost")
               for name in implementers),
             launcher.Choice("researcher", "researcher", "research done by a Researcher, as one more model session; "
-                            "it starts on agy with Gemini 4 Hydrogen (High), and you can choose others next"),
+                            "it starts on agy with Gemini Neon (Low), and you can choose others next"),
         ),
         default="off",
     )
@@ -130,7 +133,7 @@ def prompt_researcher_runtime(
 ) -> Any:
     """The Researcher's runtime, then that runtime's model and effort: the fields every role is asked with
     (`_prompt_role_runtime_plan`), with the model's default chosen once the runtime is known, as Router's is. On agy,
-    Gemini 4 Hydrogen (High) (SYRD-889); on any other runtime, its own first model, as before. agy takes no effort, so
+    Gemini Neon (Low) (SYRD-1034); on any other runtime, its own first model, as before. agy takes no effort, so
     none is asked for it."""
     from scripts import team_launcher as launcher
 
@@ -281,6 +284,10 @@ def artifact_research(raw: object, *, path: Path, role_names: Sequence[str],
                          "implementer research")
     values = {"runtime": runtime, "model": str(raw.get("model") or "").strip(),
               "effort": str(raw.get("effort") or "").strip()}
+    if values["model"]:
+        refusal = launcher.runtime_catalog.retired_model_refusal(runtime, values["model"])
+        if refusal:
+            raise SystemExit(f"{path}: {refusal}")
     if values["effort"] and not launcher.runtime_catalog.runtime_takes_effort(runtime):
         raise SystemExit(f"{path} gives the Researcher an effort, which {runtime} does not take")
     return (("stage", "researcher"), *((key, values[key]) for key in RESEARCHER_KEYS if values[key]))

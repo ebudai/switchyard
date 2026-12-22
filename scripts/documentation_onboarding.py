@@ -227,6 +227,10 @@ def artifact_documentation(raw: object, *, path: Path, role_names: Sequence[str]
                          "the Director-owned gate")
     values = {"runtime": runtime, "model": str(raw.get("model") or "").strip(),
               "effort": str(raw.get("effort") or "").strip()}
+    if values["model"]:
+        refusal = launcher.runtime_catalog.retired_model_refusal(runtime, values["model"])
+        if refusal:
+            raise SystemExit(f"{path}: {refusal}")
     if values["effort"] and not launcher.runtime_catalog.runtime_takes_effort(runtime):
         raise SystemExit(f"{path} gives the Librarian an effort, which {runtime} does not take")
     return (("gate", "librarian"), *((key, values[key]) for key in LIBRARIAN_KEYS if values[key]))

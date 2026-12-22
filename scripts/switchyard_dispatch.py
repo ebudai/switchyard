@@ -411,7 +411,7 @@ def switchyard_main(argv: list[str] | None = None) -> int:
                 "or a no-commit reason that is the finding. Audit reviews its evidence when the ticket keeps "
                 "needs_audit, and the finding comes back to the Director in triage to close on (publish-finding, "
                 "where the Publisher runs and the finding has a commit), act on with new tickets, or return. The Director is told once when a timebox passes with no finding; the board "
-                "stops nothing. Plain enable declares a new detached Researcher on agy with gemini-4-hydrogen-high; "
+                "stops nothing. Plain enable declares a new detached Researcher on agy with gemini-4-neon-low; "
                 "--role gives the research to an existing role instead, and --runtime and --model choose the "
                 "Researcher's own. disable is refused while a ticket is in Research or its review."
             ) if research else (
@@ -459,7 +459,7 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             parser.add_argument("action", choices=("enable", "disable"))
             parser.add_argument("--role", help="enable: an existing role that does the research")
             parser.add_argument("--runtime", help="enable: the agent CLI a new Researcher role runs on (default agy)")
-            parser.add_argument("--model", help="enable: a new Researcher's model (default gemini-4-hydrogen-high on "
+            parser.add_argument("--model", help="enable: a new Researcher's model (default gemini-4-neon-low on "
                                                 "agy, the template role's on any other runtime)")
             parser.add_argument("--template-role", help="enable --runtime: the role whose launcher entry the "
                                                         "Researcher starts from, and its model and effort on any "

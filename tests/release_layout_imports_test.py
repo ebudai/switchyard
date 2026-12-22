@@ -78,7 +78,6 @@ EXCEPTIONS = {
 CLIENT_ONLY = {
     "design_stage": "the design stage's composer, run only by `switchyard design-stage` from the repository root",
     "router_setup": "Router's composer, run only by `switchyard router` and the launcher from the repository root",
-    "runtime_catalog": "the runtime menu, imported only by router_setup and the repository-root launcher and setup commands",
     "terminal_select": "the launcher's terminal picker, imported only from the repository root",
 }
 CHECKS = 0

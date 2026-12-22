@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """SYRD-899: `set-role-runtime --model` records the role's model everywhere it is recorded, and an upgrade keeps it.
 
-ocstab (2026-11-28, releases 1d116d9 to 17f3ee5): the User moved the Researcher from `gemini-4-hydrogen-high` to
-`gemini-4-neon-high`, and after the upgrades and the reboot it was back on Hydrogen. The Director ran
-`switchyard set-role-runtime ocstab researcher --cli agy --model gemini-4-neon-high`: the launcher entry said Neon,
-and `.switchyard/ocstab.project.json` still said `"research": {"model": "gemini-4-hydrogen-high", ...}`, so the
+ocstab (2026-11-28, releases 1d116d9 to 17f3ee5): the User moved the Researcher from its earlier agy default to
+`gemini-4-neon-high`, and after the upgrades and the reboot it was back on the old model. The Director ran
+`switchyard set-role-runtime ocstab researcher --cli agy --model gemini-4-neon-high`: the launcher entry said Neon High,
+and `.switchyard/ocstab.project.json` still said `"research": {"model": "<earlier default>", ...}`, so the
 Director hand-edited it. The switch rewrote the role's entry, and the artifact only when the tenant carried a
 declared workflow -- and then only its `workflow`, never the role's own block.
 
@@ -46,7 +46,7 @@ PROJECT = "porter"
 #: Each role kind, what `switchyard new` gave it, and the change the User makes with `set-role-runtime`.
 ROLES = {
     #  role         made with: runtime, model, effort                  chosen: runtime, model, effort
-    "researcher": (("agy", "gemini-4-hydrogen-high", ""), ("agy", "gemini-4-neon-high", None)),
+    "researcher": (("agy", "gemini-4-neon-low", ""), ("agy", "gemini-4-neon-high", None)),
     #: To a runtime that takes no effort: the effort the Librarian was made with leaves its block with it.
     "librarian": (("claude", "claude-opus-5-5", "high"), ("agy", "gemini-4-neon-high", None)),
     "router": (("claude", "claude-haiku-5-5", "high"), ("codex", "gpt-5.5", "low")),
@@ -294,9 +294,9 @@ def test_ocstab_the_same_command_repairs_an_artifact_left_behind_without_a_resta
     try:
         result, refused, said = tenant.choose(host, "researcher")
         check(result is not None, f"switched: {refused} {said}")
-        # ocstab on 2026-11-28 before the hand edit: the entry on Neon, the artifact on Hydrogen.
+        # ocstab on 2026-11-28 before the hand edit: the entry on Neon High, the artifact on the initial default.
         stale = json.loads(tenant.artifact.read_text())
-        stale["project"]["research"]["model"] = "gemini-4-hydrogen-high"
+        stale["project"]["research"]["model"] = "gemini-4-neon-low"
         tenant.artifact.write_text(json.dumps(stale, indent=2, sort_keys=True) + "\n")
         before = host.processes[f"{PROJECT}-researcher"].pid
         result, refused, _ = tenant.choose(host, "researcher")
@@ -395,12 +395,12 @@ class DeclaredTenant:
                                                                         "slot": None})
         self.artifact = self.config_path.parent.parent / f"{PROJECT}.project.json"
         self.artifact.write_text(json.dumps({"workflow": document, "project": {
-            "slug": PROJECT, "research": {"stage": "researcher", "runtime": "agy", "model": "gemini-4-hydrogen-high"},
+            "slug": PROJECT, "research": {"stage": "researcher", "runtime": "agy", "model": "gemini-4-neon-low"},
         }}, indent=2, sort_keys=True) + "\n")
         workflow_manage.apply_files(projection_files(self.config_path, document))
         raw = json.loads(self.config_path.read_text())
         entry = next(item for item in raw["roles"] if item["role"] == "researcher")
-        entry["model"] = "gemini-4-hydrogen-high"
+        entry["model"] = "gemini-4-neon-low"
         self.config_path.write_text(json.dumps(raw, indent=2, sort_keys=True) + "\n")
         self.board = harness.StrictBoard(document=json.loads(json.dumps(document)))
         (tmp / "host").mkdir()
@@ -420,7 +420,7 @@ class DeclaredTenant:
 def test_ocstab_a_declared_tenant_keeps_the_projected_workflow_beside_the_role_record(tmp: Path) -> None:
     tenant = DeclaredTenant(tmp)
     try:
-        check(tenant.written() == ("agy", {"stage": "researcher", "runtime": "agy", "model": "gemini-4-hydrogen-high"}),
+        check(tenant.written() == ("agy", {"stage": "researcher", "runtime": "agy", "model": "gemini-4-neon-low"}),
               f"the tenant starts with the Researcher on agy everywhere: {tenant.written()}")
         result, refused, said = tenant.switch("claude", "claude-opus-5-5")
         check(result is not None and not refused, f"the switch succeeds: {refused} {said}")
@@ -443,10 +443,10 @@ def test_ocstab_the_no_op_repair_keeps_the_projected_workflow_beside_the_role_re
     try:
         result, refused, said = tenant.switch("claude", "claude-opus-5-5")
         check(result is not None, f"switched: {refused} {said}")
-        # Both halves of the artifact left behind: its workflow on agy, its record on Hydrogen.
+        # Both halves of the artifact left behind: its workflow on agy, its record on the initial default.
         stale = json.loads(tenant.artifact.read_text())
         next(role for role in stale["workflow"]["roles"] if role["name"] == "researcher")["runtime"] = "agy"
-        stale["project"]["research"].update(runtime="agy", model="gemini-4-hydrogen-high")
+        stale["project"]["research"].update(runtime="agy", model="gemini-4-neon-low")
         tenant.artifact.write_text(json.dumps(stale, indent=2, sort_keys=True) + "\n")
         result, refused, _ = tenant.switch("claude", "claude-opus-5-5")
         check(result is not None and not result.live_session_changed and result.projection_written

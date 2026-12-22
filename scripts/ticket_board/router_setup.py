@@ -86,8 +86,15 @@ def router_defaults(runtime: str) -> tuple[str, str]:
 def router_launcher_settings(runtime: str, *, model: str = "", effort: str = "") -> dict[str, str]:
     """The model and effort Router's launcher entry carries: those named, else `router_defaults(runtime)`. An
     empty value means none is recorded, so the runtime's own default applies. Never the template role's."""
+    from scripts.ticket_board import runtime_catalog
+
     default_model, default_effort = router_defaults(runtime)
-    return {"model": model.strip() or default_model, "effort": effort.strip() or default_effort}
+    chosen_model = model.strip() or default_model
+    if chosen_model:
+        refusal = runtime_catalog.retired_model_refusal(runtime, chosen_model)
+        if refusal:
+            raise ValueError(refusal)
+    return {"model": chosen_model, "effort": effort.strip() or default_effort}
 
 
 def _transition(source: str, destination: str, action: str, label: str, actors: list[str]) -> dict[str, Any]:

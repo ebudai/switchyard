@@ -39,16 +39,16 @@ import subprocess
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
-from scripts.ticket_board.prompt_schema import Choice
+from .prompt_schema import Choice
 
 #: Bumped when the recorded tables below change, so a project can record which
 #: version of this data it was configured against.
-CATALOG_VERSION = 5
+CATALOG_VERSION = 6
 
 #: When the recorded tables were last checked against the repository. A date an
 #: operator can compare against, in the shape the launcher already uses for
 #: vendor strings it knows will drift.
-CATALOG_RECORDED = "2026-11-27"
+CATALOG_RECORDED = "2026-12-21"
 
 PROVENANCE_RECORDED = "recorded"
 #: The `unverified_because` of a caller that has already said, once, why its recorded lists are not checked against
@@ -122,12 +122,16 @@ RUNTIMES: tuple[Choice, ...] = (
 #:     (`.switchyard/provision/syrd.json`, effort high).
 #:   agy -- `tests/team_launcher_test_helpers.py`'s agy catalog, the shape
 #:     `agy models` returns: gemini-3.7-flash-high, gemini-3.7-pro.
-#:   agy -- gemini-4-hydrogen-high, a new Researcher's default
+#:   agy -- gemini-4-neon-low, a new Researcher's default
 #:     (`research_stage.RESEARCHER_DEFAULT_MODEL`): the User's decision on
-#:     SYRD-889 (2026-11-27, "lets change that to gemini 4 hydrogen high
-#:     please"), and listed by `agy models` on this host that day as
-#:     "gemini-4-hydrogen-high  Gemini 4 Hydrogen (High)", beside -low, -medium
-#:     and -xhigh. Last, so no other role's agy default moves.
+#:     SYRD-1034 (2026-12-21, "thinking researcher should be neon low"), listed
+#:     by `agy models` on 2026-12-21 beside -medium, -high and -xhigh. Placed
+#:     after `gemini-3.7-flash-high` so no other role's agy default moves.
+#:   agy -- gemini-helium-high, an explicit choice replacing the retired Gemini
+#:     Hydrogen family: the User on 2026-12-20/21 ("hydrogen has been superceded
+#:     by helium", "hydrogen is being superceded by helium so it should be
+#:     retired"), listed by `agy models` on 2026-12-21 as `gemini-helium-{low,
+#:     medium,high,xhigh}` (no `4-` in Helium's id).
 #:   hermes -- nothing. See the module docstring.
 #:   copilot -- the built-in catalog `copilot help config` printed on 1.0.101
 #:     (tests/fixtures/copilot-1.0.101/help-config.txt), first entries only. It is
@@ -148,7 +152,8 @@ RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
     "agy": (
         Choice("gemini-3.7-flash-high", "Gemini 3.7 Flash High", "configured for inspector"),
         Choice("gemini-3.7-pro", "Gemini 3.7 Pro"),
-        Choice("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)", "a new Researcher's default"),
+        Choice("gemini-4-neon-low", "Gemini Neon (Low)", "a new Researcher's default"),
+        Choice("gemini-helium-high", "Gemini Helium (High)", "explicit choice, replacing retired Gemini Hydrogen"),
     ),
     "hermes": (),
     "copilot": (
@@ -205,25 +210,56 @@ LIVE_MODEL_COMMANDS: dict[str, tuple[str, ...]] = {
 }
 
 
-#: Models Switchyard once configured by default and has since replaced, per runtime: retired -> replacement.
+#: Models retired outright on a runtime: retired -> replacement (SYRD-1034).
 #:
-#: The User, 2026-11-26 (SYRD-886): "I have been manually changing model versions myself, nothing used opus 5 for a
-#: while now". A configuration still naming `claude-opus-5` is a stale default the User overrode by hand, not a pick.
-#: `switchyard upgrade` moves such a role to the replacement (`role_model_selection.retired_default_moves`), and a
-#: role's session running the retired model while configured with its replacement is no drift
-#: (`role_model_selection.role_model_drift`): it takes the replacement at its next ordinary restart.
-RETIRED_DEFAULT_MODELS: dict[str, dict[str, str]] = {
-    "claude": {"claude-opus-5": "claude-opus-5-5"},
+#: Unlike a retired default below (`claude-opus-5`, which stays selectable when chosen explicitly), a retired model
+#: is superseded outright: new configuration refuses it and names its replacement, and `switchyard upgrade` moves
+#: every role still configured with it -- even when chosen explicitly or at a current catalog version.
+#: The User, 2026-12-20/21: "hydrogen has been superceded by helium", "hydrogen is being superceded by helium so it
+#: should be retired".
+RETIRED_MODELS: dict[str, dict[str, str]] = {
+    "agy": {
+        "gemini-4-hydrogen-low": "gemini-helium-low",
+        "gemini-4-hydrogen-medium": "gemini-helium-medium",
+        "gemini-4-hydrogen-high": "gemini-helium-high",
+        "gemini-4-hydrogen-xhigh": "gemini-helium-xhigh",
+    },
 }
 
-#: The catalog version from which each retired default was no longer the default. A tenant whose project artifact
-#: records this version or later chose it explicitly, so an upgrade leaves it alone. `claude-opus-5` stopped being
-#: Claude's default at v2, when SYRD-778 put Opus 5.5 first.
+#: Models Switchyard moves roles off on `switchyard upgrade`, per runtime: retired -> replacement.
+#:
+#: Includes both retired defaults (Opus 5: stale default only, still selectable explicitly; SYRD-886) and models
+#: retired outright (`RETIRED_MODELS`: moved even when chosen explicitly, refused in new configuration; SYRD-1034).
+#: `switchyard upgrade` moves roles via `role_model_selection.retired_default_moves`, and a Claude role's session
+#: running a retired default while configured with its replacement is no drift (`role_model_selection.role_model_drift`):
+#: it takes the replacement at its next ordinary restart.
+RETIRED_DEFAULT_MODELS: dict[str, dict[str, str]] = {
+    "claude": {"claude-opus-5": "claude-opus-5-5"},
+    **{runtime: dict(models) for runtime, models in RETIRED_MODELS.items()},
+}
+
+#: The catalog version from which each retired DEFAULT (never a model retired outright in `RETIRED_MODELS`) was no
+#: longer the default. A tenant whose project artifact records this version or later chose it explicitly, so an
+#: upgrade leaves it alone. `claude-opus-5` stopped being Claude's default at v2, when SYRD-778 put Opus 5.5 first.
 RETIRED_DEFAULT_SINCE_CATALOG: dict[str, int] = {"claude-opus-5": 2}
 
 
+def retired_model_replacement(runtime: str, model: str) -> str:
+    """What replaces `model` on `runtime` when it is retired outright (never selectable, always moved on upgrade), else ""."""
+    return RETIRED_MODELS.get(runtime, {}).get(model.strip(), "")
+
+
+def retired_model_refusal(runtime: str, model: str) -> str:
+    """Why `model` on `runtime` is refused in new configuration, naming its replacement, or "" when not retired outright."""
+    cleaned = model.strip()
+    replacement = retired_model_replacement(runtime, cleaned)
+    if not replacement:
+        return ""
+    return f"{cleaned} is retired on {runtime}; use {replacement} instead"
+
+
 def retired_default_replacement(runtime: str, model: str) -> str:
-    """What replaces `model` on `runtime` when it is a retired default, else ""."""
+    """What replaces `model` on `runtime` when an upgrade moves roles off it (retired default or retired model), else ""."""
     return RETIRED_DEFAULT_MODELS.get(runtime, {}).get(model.strip(), "")
 
 

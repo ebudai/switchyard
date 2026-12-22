@@ -34,12 +34,15 @@ stale default, not a choice, where three things hold: the tenant was made when
 it was still the default (its artifact's `catalog_version` is older than
 `RETIRED_DEFAULT_SINCE_CATALOG`, or it has none), nothing recorded it as a
 choice (no `model_selected_at`), and no upgrade has moved the tenant before
-(`retired_defaults_moved`). `switchyard upgrade` moves each such role to the
-replacement once, listing it on a dry run first (`retired_default_moves`), and
-changes nothing else about it. A role it moved carries `retired_default_moved`,
-and its session running the retired model is no drift until it has run the
-replacement since: the process from before the move takes it at its next
-ordinary restart. Every explicit pick, and any other drift, is held as above.
+(`retired_defaults_moved`). A model retired outright (`runtime_catalog.RETIRED_MODELS`,
+SYRD-1034) is never exempt by any of those three: every role configured with it
+moves on upgrade, even if chosen explicitly or at a current catalog version.
+`switchyard upgrade` moves each such role to its replacement, listing it on a
+dry run first (`retired_default_moves`), and changes nothing else about it. A
+role it moved carries `retired_default_moved`, and a Claude role's session
+running the retired model is no drift until it has run the replacement since:
+the process from before the move takes it at its next ordinary restart. Every
+explicit pick of a non-retired model, and any other drift, is held as above.
 
 Launcher facilities are read from `scripts.team_launcher` when a function runs.
 This module never imports `team_launcher` at its top.
@@ -67,6 +70,8 @@ SELECTED_AT_KEY = "model_selected_at"
 TENANT_MOVED_KEY = "retired_defaults_moved"
 #: On a role an upgrade moved: {"from": the retired default, "at": when}. A later recorded choice clears it.
 ROLE_MOVED_KEY = "retired_default_moved"
+#: Stored workflow fallback entries an upgrade moved off a retired model (SYRD-1034).
+FALLBACKS_MOVED_KEY = "retired_fallbacks_moved"
 KEEP_RUNNING = "running"
 KEEP_CONFIGURED = "configured"
 KEEP_CHOICES = (KEEP_RUNNING, KEEP_CONFIGURED)
@@ -436,11 +441,17 @@ def _tenant_retired_state(config_path: Path) -> tuple[dict[str, Any], int, dict[
 
 
 def retired_default_moves(config_path: Path) -> dict[str, tuple[str, str]]:
-    """Each role still on a stale retired default, and the model that replaced it (SYRD-886).
+    """Each active or disabled (`retired_workflow_roles`) role on a retired model or a stale retired default, and the
+    model that replaced it (SYRD-886, SYRD-1034).
 
-    Stale only when the tenant was made while it was the default (`RETIRED_DEFAULT_SINCE_CATALOG`), no upgrade has
-    moved this tenant off it before (`TENANT_MOVED_KEY`), and nothing recorded it as the role's choice
-    (`model_selected_at`). Anything else is somebody's pick, kept.
+    Two distinct cases:
+    - **Retired model** (`RETIRED_MODELS`): superseded outright, never selectable again. Moves even when chosen
+      explicitly (`model_selected_at`), at a current catalog version (`RETIRED_DEFAULT_SINCE_CATALOG` does not
+      exempt it), after an earlier upgrade marked `TENANT_MOVED_KEY`, or when saved disabled in
+      `retired_workflow_roles` (so re-enabling the role brings it back on the replacement, never on the retired model).
+    - **Retired default** (`RETIRED_DEFAULT_MODELS`, not in `RETIRED_MODELS`): stays selectable explicitly, and
+      moves only when stale -- made before `RETIRED_DEFAULT_SINCE_CATALOG`, no upgrade has moved this tenant off
+      it before (`TENANT_MOVED_KEY`), and nothing recorded it as the role's choice (`model_selected_at`).
     """
     from scripts import team_launcher as launcher
 
@@ -450,45 +461,111 @@ def retired_default_moves(config_path: Path) -> dict[str, tuple[str, str]]:
     done = set(done) if isinstance(done, list) else set()
     moves: dict[str, tuple[str, str]] = {}
     for entry in raw.get("roles") or []:
-        if not isinstance(entry, dict) or entry.get(SELECTED_AT_KEY):
+        if not isinstance(entry, dict):
             continue
         cli = entry.get("cli")
+        runtime = str(cli[0]) if isinstance(cli, list) and cli else ""
         model = str(entry.get("model") or "").strip()
-        replacement = catalog.retired_default_replacement(str(cli[0]) if isinstance(cli, list) and cli else "", model)
+        retired = catalog.retired_model_replacement(runtime, model)
+        if retired:
+            moves[str(entry.get("role") or "")] = (model, retired)
+            continue
+        if entry.get(SELECTED_AT_KEY):
+            continue
+        replacement = catalog.retired_default_replacement(runtime, model)
         if replacement and model not in done and version < catalog.RETIRED_DEFAULT_SINCE_CATALOG.get(model, 0):
             moves[str(entry.get("role") or "")] = (model, replacement)
+    retired_roles = raw.get("retired_workflow_roles")
+    if isinstance(retired_roles, dict):
+        for role_name, entry in retired_roles.items():
+            if not isinstance(entry, dict) or role_name in moves:
+                continue
+            cli = entry.get("cli")
+            runtime = str(cli[0]) if isinstance(cli, list) and cli else ""
+            model = str(entry.get("model") or "").strip()
+            retired = catalog.retired_model_replacement(runtime, model)
+            if retired:
+                moves[str(role_name)] = (model, retired)
+    return moves
+
+
+def retired_fallback_moves(config_path: Path) -> list[tuple[str, str, str, str]]:
+    """Each stored workflow fallback naming a retired model across the tenant's local workflow files (SYRD-1034)."""
+    from scripts import team_launcher as launcher
+    from scripts.ticket_board import provider_fallback
+
+    raw, _version, artifact, _artifact_path = _tenant_retired_state(config_path)
+    docs: list[Any] = [raw.get("workflow"), (artifact or {}).get("workflow")]
+    for sibling, key in ((config_path.parent / "workflow.json", None), (config_path.parent / "plan.json", "workflow")):
+        if sibling.is_file():
+            loaded, _problem = launcher.read_tenant_document_no_follow(sibling, what=f"{sibling.name}")
+            if isinstance(loaded, dict):
+                docs.append(loaded if key is None else loaded.get(key))
+    seen: set[tuple[str, str, str, str]] = set()
+    moves: list[tuple[str, str, str, str]] = []
+    for doc in docs:
+        if not isinstance(doc, Mapping):
+            continue
+        for move in provider_fallback.retired_fallback_moves(doc):
+            if move not in seen:
+                seen.add(move)
+                moves.append(move)
     return moves
 
 
 class HeldRoleSelections(dict):
-    """Each role's (cli, model, effort) before an upgrade, and the retired-default moves it makes once it succeeds.
+    """Each role's (cli, model, effort) before an upgrade, and the retired-model/default moves it makes once it succeeds.
 
-    A dict, so every reader of the selections reads them as before. `moves` is written only by
+    A dict, so every reader of the selections reads them as before. `moves` and `fallback_moves` are written only by
     `role_selections_after_upgrade`, after the upgrade's phases succeeded and only when `apply` (not a dry run): a
-    failed upgrade leaves the tenant's configuration as it was (SYRD-886).
+    failed upgrade leaves the tenant's configuration as it was (SYRD-886, SYRD-1034).
     """
 
     moves: Mapping[str, tuple[str, str]] = {}
+    fallback_moves: tuple[tuple[str, str, str, str], ...] = ()
     apply: bool = False
 
 
-def _held(config_path: Path, moves: Mapping[str, tuple[str, str]], *, apply: bool) -> HeldRoleSelections:
+def _held(
+    config_path: Path,
+    moves: Mapping[str, tuple[str, str]],
+    *,
+    fallback_moves: Sequence[tuple[str, str, str, str]] = (),
+    apply: bool,
+) -> HeldRoleSelections:
     held = HeldRoleSelections(_role_selections(config_path))
-    held.moves, held.apply = dict(moves), apply
+    held.moves, held.fallback_moves, held.apply = dict(moves), tuple(fallback_moves), apply
     return held
 
 
-def _record_retired_moves(config: ProjectConfig | None, *, config_path: Path, moves: Mapping[str, tuple[str, str]]) -> bool:
-    """Move each role to its replacement, model only, mark the tenant moved, and say whether anything was written.
+def _record_retired_moves(
+    config: ProjectConfig | None,
+    *,
+    config_path: Path,
+    moves: Mapping[str, tuple[str, str]],
+    fallback_moves: Sequence[tuple[str, str, str, str]] = (),
+) -> bool:
+    """Move each role, disabled role (`retired_workflow_roles`), and stored workflow fallback to its replacement,
+    mark the tenant moved for retired defaults, and say whether anything was written.
 
     `model_selected_at` is left alone: the move is nobody's choice, so turns before it still count as drift.
+    Models retired outright (`RETIRED_MODELS`) are never recorded in `TENANT_MOVED_KEY`, because they are never
+    exempt from moving. Both `project.role_models`, detached role blocks (`project.research`, etc.), and stored
+    workflow copies (`raw["workflow"]`, `workflow.json`, `plan.json`, `artifact["workflow"]`) follow.
     """
-    from scripts import team_launcher as launcher
+    from scripts import runtime_projection, team_launcher as launcher
+    from scripts.ticket_board import provider_fallback
 
+    catalog = launcher.runtime_catalog
     raw, _version, artifact, artifact_path = _tenant_retired_state(config_path)
-    retired = sorted(model for table in launcher.runtime_catalog.RETIRED_DEFAULT_MODELS.values() for model in table)
+    retired_defaults = sorted(
+        model
+        for rt, table in catalog.RETIRED_DEFAULT_MODELS.items()
+        for model in table
+        if not catalog.retired_model_replacement(rt, model)
+    )
     done = raw.get(TENANT_MOVED_KEY) if isinstance(raw.get(TENANT_MOVED_KEY), list) else []
-    if not moves and set(retired) <= set(done):
+    if not moves and not fallback_moves and set(retired_defaults) <= set(done):
         return False
     when = _now()
     for entry in raw.get("roles") or []:
@@ -496,21 +573,88 @@ def _record_retired_moves(config: ProjectConfig | None, *, config_path: Path, mo
         if name in moves:
             entry["model"] = moves[name][1]
             entry[ROLE_MOVED_KEY] = {"from": moves[name][0], "at": when}
-    raw[TENANT_MOVED_KEY] = sorted(set(done) | set(retired))
+    retired_roles = raw.get("retired_workflow_roles")
+    if isinstance(retired_roles, dict):
+        for name, entry in retired_roles.items():
+            if isinstance(entry, dict) and name in moves:
+                old, new = moves[name]
+                if str(entry.get("model") or "").strip() == old:
+                    entry["model"] = new
+                    entry[ROLE_MOVED_KEY] = {"from": old, "at": when}
+    recorded_fb: list[tuple[str, str, str, str]] = []
+    if isinstance(raw.get("workflow"), dict):
+        migrated_wf, wf_moves = provider_fallback.migrate_retired_fallbacks(raw["workflow"])
+        if wf_moves:
+            raw["workflow"] = migrated_wf
+            recorded_fb.extend(wf_moves)
+    if fallback_moves or recorded_fb:
+        all_fb = list(dict.fromkeys([*recorded_fb, *fallback_moves]))
+        prior_log = raw.get(FALLBACKS_MOVED_KEY)
+        log = list(prior_log) if isinstance(prior_log, list) else []
+        for role_name, rt, old, new in all_fb:
+            log.append({"role": role_name, "runtime": rt, "from": old, "to": new, "at": when})
+        raw[FALLBACKS_MOVED_KEY] = log
+    raw[TENANT_MOVED_KEY] = sorted(set(done) | set(retired_defaults))
     owner = str(raw.get("run_as_user") or "") if config is None else (config.run_as_user or "")
     launcher._write_json_atomic(config_path, raw, owner_user=owner)
-    table = (artifact or {}).get("project", {}).get("role_models") if isinstance((artifact or {}).get("project"), dict) else None
-    if isinstance(table, dict) and any(table.get(name) == old for name, (old, _new) in moves.items()):
-        for name, (old, new) in moves.items():
-            if table.get(name) == old:
-                table[name] = new
-        launcher._write_json_atomic(artifact_path, artifact, owner_user=owner)
+    for sibling, key in ((config_path.parent / "workflow.json", None), (config_path.parent / "plan.json", "workflow")):
+        if not sibling.is_file():
+            continue
+        loaded, _problem = launcher.read_tenant_document_no_follow(sibling, what=sibling.name)
+        if not isinstance(loaded, dict):
+            continue
+        target_wf = loaded if key is None else loaded.get(key)
+        if isinstance(target_wf, dict):
+            migrated_wf, wf_moves = provider_fallback.migrate_retired_fallbacks(target_wf)
+            if wf_moves:
+                if key is None:
+                    loaded = migrated_wf
+                else:
+                    loaded[key] = migrated_wf
+                launcher._write_json_atomic(sibling, loaded, owner_user=owner)
+    if isinstance(artifact, dict):
+        artifact_changed = False
+        project = artifact.get("project")
+        if isinstance(project, dict):
+            table = project.get("role_models")
+            if isinstance(table, dict):
+                for name, (old, new) in moves.items():
+                    if table.get(name) == old:
+                        table[name] = new
+                        artifact_changed = True
+            for name, (old, new) in moves.items():
+                block_spec = runtime_projection.ARTIFACT_ROLE_BLOCKS.get(name)
+                if block_spec is None:
+                    continue
+                block_key, marker_key, marker_value = block_spec
+                block = project.get(block_key)
+                if isinstance(block, dict) and block.get(marker_key) == marker_value and block.get("model") == old:
+                    block["model"] = new
+                    artifact_changed = True
+        if isinstance(artifact.get("workflow"), dict):
+            migrated_wf, wf_moves = provider_fallback.migrate_retired_fallbacks(artifact["workflow"])
+            if wf_moves:
+                artifact["workflow"] = migrated_wf
+                artifact_changed = True
+        if artifact_changed:
+            launcher._write_json_atomic(artifact_path, artifact, owner_user=owner)
     return True
 
 
+def _is_retired_model(model: str) -> bool:
+    from scripts import team_launcher as launcher
+
+    return any(model in table for table in launcher.runtime_catalog.RETIRED_MODELS.values())
+
+
 def _move_text(project: str, role_name: str, old: str, new: str) -> str:
-    return (f"{project}'s {role_name} from {old}, a retired default, to {new}; its effort, runtime and conversation "
+    kind = "a retired model" if _is_retired_model(old) else "a retired default"
+    return (f"{project}'s {role_name} from {old}, {kind}, to {new}; its effort, runtime and conversation "
             "stay as they are, and nothing restarts it for this")
+
+
+def _fallback_move_text(project: str, role_name: str, runtime: str, old: str, new: str) -> str:
+    return f"{project}'s {role_name} fallback ({runtime}) from {old}, a retired model, to {new}"
 
 
 def hold_role_selections_for_upgrade(
@@ -534,6 +678,7 @@ def hold_role_selections_for_upgrade(
     refusal, list what would move.
     """
     moves = retired_default_moves(config_path)
+    fallback_moves = retired_fallback_moves(config_path)
     judged = replace(config, roles=tuple(
         replace(role, model=moves[role.role][1]) if role.role in moves else role for role in config.roles))
     drifts = role_model_drift(judged, config_path=config_path, moving=moves)
@@ -541,6 +686,8 @@ def hold_role_selections_for_upgrade(
     if dry_run or refused:
         for role_name, (old, new) in moves.items():
             print_func(f"switchyard: would move {_move_text(config.project, role_name, old, new)}")
+        for role_name, rt, old, new in fallback_moves:
+            print_func(f"switchyard: would move {_fallback_move_text(config.project, role_name, rt, old, new)}")
     for drift in drifts:
         print_func(f"switchyard: {drift.describe()}")
     if drifts and not keep:
@@ -549,7 +696,7 @@ def hold_role_selections_for_upgrade(
                 f"switchyard: an upgrade of {config.project} would refuse here: restarting those roles "
                 "would replace what they chose. Name which each keeps with --role-models running|configured."
             )
-            return _held(config_path, moves, apply=False)
+            return _held(config_path, moves, fallback_moves=fallback_moves, apply=False)
         print_func(
             f"switchyard: refusing to upgrade {config.project}: restarting those roles would replace "
             "what they chose. Nothing was stopped or written. Re-run with --role-models running to keep "
@@ -571,7 +718,7 @@ def hold_role_selections_for_upgrade(
             print_func(f"switchyard: {verb} {role_name}'s {kept or 'configured model and effort'} as its choice")
         if not dry_run:
             record_role_selections(judged, config_path=config_path, selections=selections)
-    return _held(config_path, moves, apply=not dry_run)
+    return _held(config_path, moves, fallback_moves=fallback_moves, apply=not dry_run)
 
 
 def role_selections_after_upgrade(
@@ -601,12 +748,17 @@ def role_selections_after_upgrade(
     # Only now, after every phase succeeded: a failed upgrade leaves the configuration as it was (SYRD-886).
     if isinstance(before, HeldRoleSelections) and before.apply:
         moves = retired_default_moves(config_path) if result == 0 else before.moves
+        fallback_moves = retired_fallback_moves(config_path) if result == 0 else list(before.fallback_moves)
         project = str(_tenant_retired_state(config_path)[0].get("project") or config_path.stem)
         if result == 0:
-            _record_retired_moves(None, config_path=config_path, moves=moves)
+            _record_retired_moves(None, config_path=config_path, moves=moves, fallback_moves=fallback_moves)
         for role_name, (old, new) in moves.items():
             print_func(f"switchyard: {'moved' if result == 0 else 'did not move'} "
                        f"{_move_text(project, role_name, old, new)}"
+                       + ("" if result == 0 else ": the upgrade did not succeed, so the next one moves it"))
+        for role_name, rt, old, new in fallback_moves:
+            print_func(f"switchyard: {'moved' if result == 0 else 'did not move'} "
+                       f"{_fallback_move_text(project, role_name, rt, old, new)}"
                        + ("" if result == 0 else ": the upgrade did not succeed, so the next one moves it"))
     return result
 
@@ -648,6 +800,10 @@ def reconcile_role_models_command(
             model = _validate_model_identifier(model)
         except ValueError as exc:
             raise SystemExit(f"switchyard: --model {model!r}: {exc}. Nothing was changed.") from exc
+        for target in targets:
+            refusal = launcher.runtime_catalog.retired_model_refusal(launcher._role_cli_name(target), model)
+            if refusal:
+                raise SystemExit(f"switchyard: --model {refusal}. Nothing was changed.")
         selections: dict[str, tuple[str | None, str | None]] = {role.role: (model, None) for role in targets}
     else:
         drifts = role_model_drift(config, config_path=config_path, roles=targets)

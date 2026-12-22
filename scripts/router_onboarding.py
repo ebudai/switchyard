@@ -249,6 +249,10 @@ def artifact_router(raw: object, *, path: Path, implementer_roles: Sequence[str]
     if ROUTER_ROLE in implementer_roles:
         raise SystemExit(f"{path} names an implementer {ROUTER_ROLE!r}, which Router needs; rename it or leave Router off")
     values = {"runtime": runtime, "model": str(raw.get("model") or "").strip(), "effort": str(raw.get("effort") or "").strip()}
+    if values["model"]:
+        refusal = launcher.runtime_catalog.retired_model_refusal(runtime, values["model"])
+        if refusal:
+            raise SystemExit(f"{path}: {refusal}")
     if values["effort"] and not launcher.runtime_catalog.runtime_takes_effort(runtime):
         raise SystemExit(f"{path} gives Router an effort, which {runtime} does not take")
     # What the artifact leaves out is Router's default, as on every other path that creates a Router: Haiku 5.5 at

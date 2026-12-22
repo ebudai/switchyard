@@ -330,11 +330,11 @@ WHERE (r.definition->>'active')::boolean AND {runtime_match_clause(conn)} AND r.
         }
 
     def apply_workflow(self, document: Any, *, expected_revision: int, dry_run: bool, caller_role: str) -> dict[str, Any]:
-        from . import pull_queue
-        from .workflow_config import validate
+        from . import provider_fallback, pull_queue, workflow_config
         if caller_role != "director":
             raise PermissionError("only director may configure workflow")
-        cfg = validate(document, project=self.project)
+        cfg = workflow_config.validate(document, project=self.project)
+        provider_fallback.refuse_retired_role_fallbacks(cfg, existing=self.workflow_configuration())
         # SYRD-572: serialized first, every lock wait bounded, retried, refused plainly.
         result = workflow_locking.apply_workflow_bounded(
             self._pg_connect, cfg, expected_revision=expected_revision, dry_run=dry_run, caller_role=caller_role,

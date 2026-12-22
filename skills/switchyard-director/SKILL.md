@@ -241,7 +241,7 @@ to you. The full guide is the "Research spikes" section of
 `docs/onboarding/switchyard-director-guide.md`.
 
 - Turn it on with `switchyard research-stage <project> enable`, a new Researcher
-  on agy with `gemini-4-hydrogen-high`. Add `--role <role>` to give the research
+  on agy with `gemini-4-neon-low`. Add `--role <role>` to give the research
   to an existing role instead, or `--runtime <cli>` (and `--model`) for another
   runtime. `disable` once Research is empty.
 - A research ticket states the question, a timebox and what a usable answer looks

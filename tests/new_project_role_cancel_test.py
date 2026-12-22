@@ -152,6 +152,24 @@ def before(got: dict) -> None:
           f"main: `gameplay cancel` makes a role named cancel: {got['gameplay cancel']['plan']}")
 
 
+def _normalize_catalog(case: dict) -> dict:
+    """Normalize intentional recorded-catalog version/date and Researcher-default label updates (SYRD-1034) when
+    comparing transcripts with BEFORE."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from scripts.ticket_board import runtime_catalog as rc
+
+    current_note = f"recorded {rc.CATALOG_RECORDED} (catalog v{rc.CATALOG_VERSION})"
+    out = []
+    for kind, line in case["transcript"]:
+        if isinstance(line, str):
+            line = line.replace(current_note, "recorded 2026-11-27 (catalog v5)")
+            line = line.replace("it starts on agy with Gemini Neon (Low)",
+                                "it starts on agy with Gemini 4 Hydrogen (High)")
+        out.append([kind, line])
+    return {**case, "transcript": out}
+
+
 def candidate(got: dict, base: dict) -> None:
     for label, prefix in PREFIX.items():
         case = got[label]
@@ -160,7 +178,7 @@ def candidate(got: dict, base: dict) -> None:
     for label, message in ATTEMPTS.items():
         check(got[label]["plan"] == {"refused": message},
               f"{label}: running out of attempts keeps its message: {got[label]['plan']}")
-        check(got[label] == base[label] or label == "runtime attempts",
+        check(_normalize_catalog(got[label]) == base[label] or label == "runtime attempts",
               f"{label}: and is answered as on main")
     gameplay = got["gameplay cancel"]
     check(gameplay["plan"] == ["director", "gameplay", "ops"]

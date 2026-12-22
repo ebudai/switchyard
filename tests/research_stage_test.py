@@ -777,16 +777,16 @@ def command(cluster) -> None:
             check(code == 0 and not role(stored(), "researcher")["active"]
                   and not any(r["role"] == "researcher" for r in json.loads(config_path.read_text())["roles"]),
                   f"disable turns the Researcher off on the board and in the launcher: {code} {err[-300:]}")
-            # SYRD-889: plain enable is a new Researcher on agy with Gemini 4 Hydrogen (High), and no effort. A
+            # SYRD-889/1034: plain enable is a new Researcher on agy with Gemini Neon (Low), and no effort. A
             # Researcher turned back on is projected from its own retired launcher entry
             # (workflow_launcher.project_roles); turned on again on another runtime than that entry ran, its model and
-            # effort are the template's again, never agy's Hydrogen on a Claude or Codex pane (Audit's finding).
+            # effort are the template's again, never agy's default on a Claude or Codex pane (Audit's finding).
             template = ("the-template-model", "the-template-effort")
             for args, runtime, model, effort in (
                     (("--runtime", "claude", "--model", "claude-opus-5-5"), "claude", "claude-opus-5-5", template[1]),
                     ((), "agy", rs.RESEARCHER_DEFAULT_MODEL, None),
                     (("--runtime", "agy"), "agy", rs.RESEARCHER_DEFAULT_MODEL, None),
-                    (("--runtime", "agy", "--model", "gemini-4-hydrogen-xhigh"), "agy", "gemini-4-hydrogen-xhigh", None),
+                    (("--runtime", "agy", "--model", "gemini-helium-high"), "agy", "gemini-helium-high", None),
                     (("--runtime", "claude"), "claude", *template),
                     ((), "agy", rs.RESEARCHER_DEFAULT_MODEL, None),
                     (("--runtime", "codex"), "codex", *template),

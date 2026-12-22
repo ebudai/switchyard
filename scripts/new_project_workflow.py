@@ -37,6 +37,14 @@ def compose(
     # one for an older tenant, so the composers work on it at once; a workflow given to it is used instead.
     plan = router_onboarding.declared_by_default(plan, role_clis=role_clis, repository=repository,
                                                  print_func=print_func)
+    wf = getattr(plan, "workflow", None)
+    if isinstance(wf, dict):
+        from scripts.ticket_board.provider_fallback import refuse_retired_role_fallbacks
+
+        try:
+            refuse_retired_role_fallbacks(wf)
+        except ValueError as exc:
+            raise SystemExit(f"switchyard: {exc}") from None
     # Router before anything is rendered, so the packet, root's record and the launcher config all carry it (SYRD-599).
     if router:
         plan = router_onboarding.plan_with_router(plan, router=router, role_clis=role_clis, repository=repository,

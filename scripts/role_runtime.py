@@ -466,20 +466,13 @@ def preflight(
     current_model = str(getattr(role, "model", "") or "")
     board_runtime = _declared_runtime(document, role_name)
     argument_changes, argument_refusal = _argument_changes(config_path, role_name, runtime, model=model, effort=effort, owner_user=owner)
-    # A model-only change restarts the role exactly as a runtime change does,
-    # so it earns the same readiness and busy checks. Asking "is the runtime
-    # changing" skipped both for the one repair this ticket exists to enable.
-    # So does a board that declares something else: the launcher alone is not
-    # the whole of what the role runs (SYRD-525).
+    # A model-only change restarts the role as a runtime change does, earning readiness and busy checks (SYRD-525).
     changing = (
-        current != runtime
-        or (board_runtime is not None and board_runtime != runtime)
-        or (model is not None and model != current_model)
-        or bool(argument_changes)
-        or bool(argument_refusal)
+        current != runtime or (board_runtime is not None and board_runtime != runtime)
+        or (model is not None and model != current_model) or bool(argument_changes) or bool(argument_refusal)
     )
-
-    blockers: list[str] = []
+    retired_refusal = runtime_catalog.retired_model_refusal(runtime, model) if model else ""
+    blockers: list[str] = [retired_refusal] if retired_refusal else []
     if changing:
         blockers.extend(_readiness_blockers(config, role, runtime, runner=runner))
         blockers.extend(_verifiable_projection_blockers(config_path, role_name, runtime, model=model, effort=effort,

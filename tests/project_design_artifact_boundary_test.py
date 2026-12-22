@@ -507,7 +507,9 @@ def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
                   "from scripts import research_onboarding",  # and SYRD-842's research stage
                   "from scripts import plan_onboarding",  # and SYRD-843's plan gate
                   "from scripts import benches_onboarding",  # and SYRD-915's ephemeral benches
-                  "from scripts import hermes_local_profile"] if name == "load_project_design_artifact" else [])
+                  "from scripts import hermes_local_profile",
+                  "from scripts.ticket_board.runtime_catalog import retired_model_refusal"]  # SYRD-1034: retired models
+                 if name == "load_project_design_artifact" else [])
         check(imports == (["from scripts import team_launcher as launcher"] if expected else []) + later and (not expected or ast.unparse(node.body[first]) == imports[0]),
               f"{name}: the launcher imported first thing when it reads one, and nothing otherwise: {imports}")
         skip = {id(y) for part in [node.returns, *(a.annotation for a in node.args.args + node.args.kwonlyargs), *[d for d in node.args.kw_defaults if d]]

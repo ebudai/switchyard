@@ -82,9 +82,11 @@ def _model_field(
     the previous runtime's models with a new label.
     """
     announced: set[str] = set()
+    selected_runtime = [""]
 
     def choices(answers: Mapping[str, Any]) -> tuple[Choice, ...]:
         runtime = str(answers.get("runtime") or "")
+        selected_runtime[0] = runtime
         found = runtime_catalog.model_catalog(
             runtime, configured=configured, runner=runner, owner_args=owner_args,
             unverified_because=unverified_because,
@@ -95,7 +97,18 @@ def _model_field(
             # operator choosing from the first should know it (SYRD-115).
             announced.add(runtime)
             print_func(f"  ({found.note})")
-        return with_existing_value(found.choices, configured)
+        offered = tuple(
+            choice for choice in found.choices
+            if not runtime_catalog.retired_model_replacement(runtime, choice.value)
+        )
+        return with_existing_value(offered, configured)
+
+    def validate_model(value: str) -> str:
+        cleaned = _validate_model_identifier(value)
+        refusal = runtime_catalog.retired_model_refusal(selected_runtime[0], cleaned)
+        if refusal:
+            raise ValueError(refusal)
+        return cleaned
 
     return Field(
         name="model",
@@ -106,7 +119,7 @@ def _model_field(
         default=configured or None,
         allow_custom=True,
         custom_title="A model not listed here",
-        validate=_validate_model_identifier,
+        validate=validate_model,
         required=False,
     )
 

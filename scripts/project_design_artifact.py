@@ -307,6 +307,14 @@ def load_project_design_artifact(path: Path, *, expected_project: str | None = N
     role_models = launcher._artifact_role_value_pairs(
         project_raw.get("role_models"), path=artifact_path, field="project.role_models"
     )
+    if role_models:
+        from scripts.ticket_board.runtime_catalog import retired_model_refusal
+
+        cli_by_role = dict(role_clis)
+        for role_name, model in role_models:
+            refusal = retired_model_refusal(cli_by_role.get(role_name, ""), model)
+            if refusal:
+                raise SystemExit(f"{artifact_path}: {role_name}: {refusal}")
     role_efforts = launcher._artifact_role_value_pairs(
         project_raw.get("role_efforts"), path=artifact_path, field="project.role_efforts"
     )

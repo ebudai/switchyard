@@ -351,6 +351,15 @@ def _ask_one(
             if len(narrowed) == 1:
                 print_func(f"switchyard: one match: {narrowed[0].display}")
             continue
+        if field.validate is not None:
+            try:
+                field.validate(raw)
+            except (ValueError, SystemExit) as exc:
+                print_func(f"switchyard: {exc}")
+                visible = tuple(choices)
+                offset = 0
+                default = _default_value(field, choices)
+                continue
         print_func(f"switchyard: no choice matches {raw!r}")
         visible = tuple(choices)
         offset = 0

@@ -194,6 +194,11 @@ DECLARED: dict[str, OlderCode] = {
         "note_ticket_complexity_applied, record_ticket_token_usage, and complexity_report while keeping 3-arg "
         "router_assign and ticket_routing with the same signatures; older boards and listeners call existing functions "
         "identically"),
+    "pgu1088_syrd1038_autonomous_mode.sql": OlderCode(
+        True, "adds autonomous_mode_sessions, autonomous_mode_audit, autonomous_mode_releases, triggers, and "
+        "autonomous-mode functions, and replaces ticket_current_reserved_ticket, notify_ticket_state_transition, "
+        "ticket_turn_is_resolved, end_provider_hold, note_provider_quota, and resume_work with the same signatures; "
+        "with autonomous mode off by default older boards and listeners behave identically"),
 }
 
 

@@ -34,6 +34,11 @@ class WorkPauseWrites:
         """End the pause, whichever mode, with why."""
         return self._post("/actions/resume_work", {"reason": reason}, caller_role=caller_role)
 
+    def set_autonomous_mode(self, enabled: bool, *, reason: str = "", caller_role: str | None = None) -> dict[str, Any]:
+        """Turn autonomous mode on or off (User or Director only, SYRD-1038)."""
+        return self._post("/actions/set_autonomous_mode", {"enabled": enabled, "reason": reason},
+                          caller_role=caller_role)
+
 
 class ProjectCompletionWrites:
     """Mixed into TicketBoardWriteClient: the Director may reopen a project the User marked complete (SYRD-924). Only the

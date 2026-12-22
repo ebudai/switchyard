@@ -410,6 +410,17 @@ once at the resume if still current. Stall, idle-owner and lease clocks do not r
 `ticket-board-read pause`; it also heads `ticket-board-read director` and shows on the board page and in `switchyard
 status`. Prefer a pause to `switchyard stop` whenever the board itself should stay up.
 
+## Autonomous mode
+
+When your provider is out of quota, the User can toggle **autonomous mode** on from the board page (off by default;
+only you and the User may change it, and you can turn it off with `ticket-board-write autonomous-mode --off
+[--reason-file PATH]`). While on (and not paused -- **drain wins**), tickets in Director-owned review stages release
+their implementers' serial slots so queued work starts; other review stages (including the User's review stage) still hold. Each release stays sticky
+until the ticket returns to implementation, is deferred, or finishes, so advancing a released ticket never freezes an
+implementer's current work and a kick-back queues behind it. Your **first board write** (or a cleared Director quota
+hold) turns autonomous mode off automatically and delivers **one** return summary listing each released ticket's stage,
+candidate and base (individual notices were folded while it was on). Read its state with `ticket-board-read autonomous`.
+
 ## A project marked complete
 
 A project has a `completed` flag, false until the User marks it complete from the board page. The board refuses it

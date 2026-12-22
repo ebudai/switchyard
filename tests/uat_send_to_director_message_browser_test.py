@@ -427,10 +427,10 @@ def schema_mirrors_the_migration(root: Path) -> None:
         key=lambda path: int(re.match(r"pgu(\d+)", path.name).group(1)),
     )
     defining = [path for path in migrations if body(path)]
-    check(defining[-1].name == "pgu1080_syrd1023_send_to_director_message_in_notice.sql",
-          f"newest notify_ticket_state_transition migration is pgu1080: {defining[-1].name}")
+    check(defining[-1].name == "pgu1088_syrd1038_autonomous_mode.sql",
+          f"newest notify_ticket_state_transition migration is pgu1088: {defining[-1].name}")
     check(body(defining[-1]) == body(root / "scripts/ticket_board/schema.sql"),
-          "schema.sql mirrors pgu1080 notify_ticket_state_transition byte for byte")
+          "schema.sql mirrors pgu1088 notify_ticket_state_transition byte for byte")
 
 
 def main_first() -> None:

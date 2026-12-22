@@ -885,4 +885,36 @@ GRANT EXECUTE ON FUNCTION ticket_board.check_ticket_review_independence(text, te
     ticket_board.complexity_report(),
     ticket_board.ticket_provider_record(text) TO ticket_board_listener;
 
+-- SYRD-1038: autonomous mode switch, sticky per-ticket releases, audit, and Director return summary.
+REVOKE ALL ON ticket_board.autonomous_mode_sessions, ticket_board.autonomous_mode_audit,
+    ticket_board.autonomous_mode_releases FROM PUBLIC;
+REVOKE ALL ON SEQUENCE ticket_board.autonomous_mode_sessions_id_seq,
+    ticket_board.autonomous_mode_audit_id_seq,
+    ticket_board.autonomous_mode_releases_id_seq FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.stage_is_director_review(text),
+    ticket_board.autonomous_mode_actor(text),
+    ticket_board.actor_is_director(text),
+    ticket_board.current_autonomous_mode(),
+    ticket_board.ticket_autonomous_mode_held(text),
+    ticket_board.resolve_ticket_base_commit(text, text),
+    ticket_board.record_autonomous_mode_release_base(text, text),
+    ticket_board.stamp_autonomous_mode_release(bigint, text),
+    ticket_board.apply_autonomous_mode_releases(),
+    ticket_board.end_autonomous_mode(text, text, text),
+    ticket_board.set_autonomous_mode(boolean, text),
+    ticket_board.auto_disable_autonomous_mode_if_director(),
+    ticket_board.trigger_autonomous_mode_director_write(),
+    ticket_board.record_autonomous_mode_release(),
+    ticket_board.autonomous_mode_status() FROM PUBLIC;
+GRANT SELECT ON ticket_board.autonomous_mode_sessions, ticket_board.autonomous_mode_audit,
+    ticket_board.autonomous_mode_releases TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.stage_is_director_review(text),
+    ticket_board.current_autonomous_mode(),
+    ticket_board.ticket_autonomous_mode_held(text),
+    ticket_board.autonomous_mode_status() TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.actor_is_director(text),
+    ticket_board.record_autonomous_mode_release_base(text, text),
+    ticket_board.set_autonomous_mode(boolean, text),
+    ticket_board.auto_disable_autonomous_mode_if_director() TO ticket_board_service;
+
 COMMIT;

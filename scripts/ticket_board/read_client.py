@@ -414,6 +414,15 @@ def _work_pause(client: Any) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+def _autonomous_mode(client: Any) -> dict[str, Any]:
+    """Autonomous mode state, or empty from an older board (SYRD-1038)."""
+    try:
+        payload = client._get_json(client.root_url + "/api/autonomous-mode")
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def format_director(tickets: list[dict[str, Any]]) -> str:
     if not tickets:
         return "(none)"
@@ -479,6 +488,8 @@ def _build_parser() -> argparse.ArgumentParser:
     leases.add_argument("--json", action="store_true", help="print JSON")
     pause = subparsers.add_parser("pause", help="show the Director's pause switch: mode, set by, reason, since, what is held (SYRD-756)")
     pause.add_argument("--json", action="store_true", help="print JSON")
+    autonomous = subparsers.add_parser("autonomous", help="show autonomous mode: on/off, released tickets, and audit (SYRD-1038)")
+    autonomous.add_argument("--json", action="store_true", help="print JSON")
     holds = subparsers.add_parser("holds", help="show provider quota holds: who, until when, and how to clear (SYRD-644)")
     holds.add_argument("--json", action="store_true", help="print JSON")
     packet = subparsers.add_parser("recovery-packet", help="show a provider safety hold's recovery packet, built by the "
@@ -598,6 +609,11 @@ def main(argv: list[str] | None = None) -> int:
                     from .work_pause import describe as describe_pause
 
                     print(describe_pause(pause) + "\n")
+                autonomous = _autonomous_mode(client)
+                if autonomous.get("enabled"):
+                    from .autonomous_mode_ops import describe as describe_autonomous
+
+                    print(describe_autonomous(autonomous) + "\n")
                 try:  # SYRD-1036: recent complexity pattern & anti-anchoring warning
                     from . import ticket_complexity as tc
 
@@ -612,6 +628,11 @@ def main(argv: list[str] | None = None) -> int:
 
             payload = client._get_json(client.root_url + "/api/work-pause")
             print_json(payload) if command_wants_json(args) else print(describe_pause(payload))
+        elif command == "autonomous":
+            from .autonomous_mode_ops import describe as describe_autonomous
+
+            payload = client._get_json(client.root_url + "/api/autonomous-mode")
+            print_json(payload) if command_wants_json(args) else print(describe_autonomous(payload))
         elif command == "leases":
             import urllib.parse
 

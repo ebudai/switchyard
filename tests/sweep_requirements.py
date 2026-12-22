@@ -65,6 +65,7 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
         # The board UI user's record must be root's to the board, every directory above it included, and inside bwrap
         # `/` is not ("the project record is not trusted: / is not owned by root"): the page is then nobody's. Since
         # SYRD-976 that refuses the User's own decisions, not only the Director operations the page is lent.
+        "autonomous_mode_browser_test",
         "board_ui_delegation_browser_test",
         "router_role_browser_test",
         "tailnet_uat_browser_test",

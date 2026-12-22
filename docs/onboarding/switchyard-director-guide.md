@@ -1391,6 +1391,33 @@ Two things to know after a stop:
 - Hermes keeps the pause notice in the running conversation, but its saved conversation does not: after a restart
   it resumes with the interrupted prompt and the reply, not the notice.
 
+## Autonomous mode (when your quota is out)
+
+When your provider runs out of quota while implementers still have quota, tickets sitting in your final sign-off review
+stages (`dat`, `director_review` -- discovered from the workflow document as review stages owned exclusively by
+`director`) normally hold each implementer's serial slot so queued work behind them never starts.
+
+- **Off by default; User or Director toggle.** The User can turn **autonomous mode** on and off directly from the board
+  page (with a recorded reason; optional when turning off), without asking you. You can also turn it off from the CLI:
+  `ticket-board-write autonomous-mode --off [--reason-file PATH]`. Every change is audited with who, when, reason and
+  trigger; all other roles are refused at both the server and the database.
+- **Sticky per-ticket release.** While autonomous mode is on, tickets in Director-owned review stages release their
+  implementers' serial slots so the next queued ticket wakes (`audit` and `user_review` still hold as before). Each
+  released ticket stays released until its pass ends (rework re-entering implementation, deferring into draft, or
+  reaching a terminal stage), so neither turning autonomous mode off nor advancing that ticket to another review stage
+  can re-reserve an implementer who has already started other work. A kick-back to a busy implementer queues behind
+  their active ticket.
+- **Drain wins.** If work is paused (`drain` or `stop`), autonomous mode starts nothing; pending releases apply only
+  once the pause ends while autonomous mode is still on.
+- **Automatic off.** Autonomous mode turns itself off on your **first board write** after it was turned on (any write
+  proves you have quota again), or when your provider quota hold clears. Turning it off releases nothing and re-holds
+  nothing.
+- **One return summary.** Individual Director transition notices and reminders for tickets released under autonomous
+  mode are folded while the switch is on. When it turns off, you receive **one** summary notice listing each released
+  ticket with its stage, candidate commit and base commit. Review those candidates in order; later candidates built on
+  an earlier base may need a rebase (which is a new commit and goes through Audit again). Inspect the current state
+  anytime with `ticket-board-read autonomous` (also shown at the top of `ticket-board-read director` while on).
+
 ## A project marked complete
 
 Every project has a `completed` flag, false until the User marks the project complete.

@@ -16,16 +16,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from . import board_stall, documentation_gate, read_client, stage_cli, test_tier, workflow_relays, write_client, write_payload
+    from . import autonomous_mode_ops, board_stall, documentation_gate, read_client, stage_cli, test_tier, workflow_relays, write_client, write_payload
 except ImportError:  # pragma: no cover - `python write_client.py` runs outside the package
-    import board_stall
-    import documentation_gate
-    import read_client
-    import stage_cli
-    import test_tier
-    import workflow_relays
-    import write_client
-    import write_payload
+    import autonomous_mode_ops, board_stall, documentation_gate, read_client, stage_cli, test_tier, workflow_relays, write_client, write_payload  # type: ignore[no-redef]
 
 #: SYRD-624: all a Librarian may write. The board refuses anything else regardless.
 LIBRARIAN_COMMANDS = frozenset({"documentation_sign_off", "documentation_no_change", "documentation_kick_back",
@@ -476,6 +469,7 @@ def _build_parser() -> argparse.ArgumentParser:
     test_tier.add_parser(subparsers, add_free_text_argument)  # SYRD-836
     stage_cli.add_research_parsers(subparsers, add_free_text_argument)  # SYRD-842
     stage_cli.add_plan_parsers(subparsers, add_free_text_argument)  # SYRD-843
+    autonomous_mode_ops.add_write_parsers(subparsers, add_free_text_argument)  # SYRD-1038
 
     create = subparsers.add_parser("create-ticket")
     create.add_argument("--title", required=True)
@@ -1137,6 +1131,8 @@ def main(argv: list[str] | None = None) -> int:
             response = client.pause_work(args.mode, reason=args.reason)
         elif command == "resume_work":
             response = client.resume_work(reason=args.reason or "")
+        elif command in autonomous_mode_ops.CLI_COMMANDS:
+            response = autonomous_mode_ops.dispatch_write(client, args, command)
         elif command == "reopen_project":
             response = client.reopen_project(reason=args.reason)
         elif command == "extend_lease":
@@ -1242,7 +1238,8 @@ def main(argv: list[str] | None = None) -> int:
                    "uat_instructions", "extend_lease", "interrupt_lease", "set_cohort_quota", "clear_cohort_quota",
                    "clear_provider_hold", "await_user", "set_audit_return", "report_follow_up", "notify_user",
                    "set_blocked_reason", "request_blocker_review", "hold_provider_account", "restore_reopened",
-                   "clear_provider_account_hold", "pause_work", "resume_work", "reopen_project", "set_complexity_config"}:
+                   "clear_provider_account_hold", "pause_work", "resume_work", "reopen_project",
+                   "set_complexity_config", "autonomous_mode", "set_autonomous_mode"}:
         print(json.dumps(response))
     else:
         print(json.dumps(_ticket_from_response(response)))

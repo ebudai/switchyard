@@ -32,24 +32,29 @@ from urllib import request as urllib_request
 sys.dont_write_bytecode = True
 
 
-def _strip_model_effort_args(extra_args: list[str]) -> list[str]:
+def _strip_model_effort_args(extra_args: list[str], *, strip_resume: bool = False) -> list[str]:
     out: list[str] = []
     skip_next = False
+    value_flags = {"--model", "-m", "--effort", "--reasoning-effort"}
+    prefix_flags = ("--model=", "--effort=", "--reasoning-effort=")
+    if strip_resume:
+        value_flags |= {"--resume", "--conversation"}
+        prefix_flags += ("--resume=", "--conversation=")
     for word in extra_args:
         if skip_next:
             skip_next = False
             continue
-        if word in {"--model", "-m", "--effort", "--reasoning-effort"}:
+        if word in value_flags:
             skip_next = True
             continue
-        if word.startswith(("--model=", "--effort=", "--reasoning-effort=")):
+        if word.startswith(prefix_flags):
             continue
         out.append(word)
     return out
 
 
-def override_role_config(role: Any, *, runtime: str, model: str, effort: str = "") -> Any:
-    """Return an ephemeral in-memory RoleConfig for `(runtime, model, effort)` with fresh session semantics."""
+def override_role_config(role: Any, *, runtime: str, model: str, effort: str = "", resume_session_id: str = "") -> Any:
+    """Return an ephemeral in-memory RoleConfig for `(runtime, model, effort)` with optional session resume."""
     from scripts import role_command, team_launcher as launcher
     from scripts.ticket_board import runtime_catalog
 
@@ -60,7 +65,10 @@ def override_role_config(role: Any, *, runtime: str, model: str, effort: str = "
     resume_flag = role_command.DEFAULT_RESUME_FLAG_BY_CLI.get(runtime, "")
     resume_subcommand = role_command.DEFAULT_RESUME_SUBCOMMAND_BY_CLI.get(runtime, "")
     resolved_effort = effort if runtime_catalog.runtime_takes_effort(runtime) else ""
-    extra = _strip_model_effort_args(list(role.extra_args)) if same_runtime else []
+    extra = _strip_model_effort_args(list(role.extra_args), strip_resume=bool(resume_session_id)) if same_runtime else []
+    sid = str(resume_session_id or "").strip()
+    if sid and resume_mode == "flag" and resume_flag and runtime in {"claude", "copilot"}:
+        extra = [resume_flag, sid, *extra]
     return dataclasses.replace(
         role,
         cli=[runtime],
@@ -90,6 +98,7 @@ def switch_role(
     runtime: str = "",
     model: str = "",
     effort: str = "",
+    resume_session_id: str = "",
     runner: Callable[..., Any] = subprocess.run,
     opener: Callable[..., Any] = urllib_request.urlopen,
     ensure: Callable[..., int] | None = None,
@@ -143,6 +152,16 @@ def switch_role(
                         "detail": f"{runtime}/{model} is not declared in {role.role}'s fallbacks"}
             target_role = override_role_config(
                 role, runtime=runtime, model=model, effort=effort or str(matched.get("effort") or ""),
+            )
+        elif action == "apply-model":
+            from scripts.ticket_board import role_kinds
+
+            if not role_kinds.has_kind(declared, role_kinds.IMPLEMENTER):
+                return {"status": "refused", "role": role.role, "transient": False,
+                        "detail": "complexity model switching applies only to ephemeral implementers"}
+            active_rt = str((facts.get("registration") or {}).get("runtime") or runtime or launcher._command_name(role.cli[0]))
+            target_role = override_role_config(
+                role, runtime=runtime or active_rt, model=model, effort=effort, resume_session_id=resume_session_id,
             )
         elif action == "restore":
             try:
@@ -221,10 +240,11 @@ def switch_role(
             config, config_path=config_path, role_name=role.role, runner=runner, print_func=lambda _msg: None
         )
         return {
-            "status": "switched" if action == "switch" else "restored",
+            "status": {"switch": "switched", "restore": "restored", "apply-model": "applied"}[action],
             "role": role.role,
             "runtime": launcher._command_name(target_role.cli[0]),
             "model": target_role.model,
+            "effort": target_role.effort,
             "old_pid": old_pane[0] if old_pane else None,
             "new_pid": row.get("process_pid"),
         }
@@ -234,13 +254,14 @@ def switch_role(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Switch an ephemeral role pane to a provider fallback or primary (SYRD-1025).")
-    parser.add_argument("action", choices=["switch", "restore"])
+    parser.add_argument("action", choices=["switch", "restore", "apply-model"])
     parser.add_argument("project")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--role", required=True)
     parser.add_argument("--runtime", default="")
     parser.add_argument("--model", default="")
     parser.add_argument("--effort", default="")
+    parser.add_argument("--resume-session", default="")
     args = parser.parse_args(argv)
     from scripts import team_launcher as launcher
 
@@ -253,9 +274,10 @@ def main(argv: list[str] | None = None) -> int:
         runtime=args.runtime,
         model=args.model,
         effort=args.effort,
+        resume_session_id=args.resume_session,
     )
     print(json.dumps(answer, sort_keys=True))
-    return 0 if answer.get("status") in {"switched", "restored"} else 1
+    return 0 if answer.get("status") in {"switched", "restored", "applied"} else 1
 
 
 if __name__ == "__main__":

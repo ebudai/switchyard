@@ -560,7 +560,7 @@ def _build_parser() -> argparse.ArgumentParser:
     router_assign = subparsers.add_parser("router-assign")
     router_assign.add_argument("ticket_id")
     router_assign.add_argument("--assignee", required=True)
-    router_assign.add_argument("--revision", required=True)
+    router_assign.add_argument("--revision", required=True); stage_cli.ticket_complexity.add_router_arguments(router_assign, add_free_text_argument)
 
     router_return = subparsers.add_parser("router-return")
     router_return.add_argument("ticket_id")
@@ -634,7 +634,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     audit_sign = subparsers.add_parser("audit-sign-off")
     audit_sign.add_argument("ticket_id")
-    add_free_text_argument(audit_sign, "--text", required=True)
+    add_free_text_argument(audit_sign, "--text", required=True); stage_cli.ticket_complexity.add_audit_arguments(audit_sign, add_free_text_argument, allow_raise=False)
 
     submit = subparsers.add_parser("submit-to-audit")
     submit.add_argument("ticket_id")
@@ -838,7 +838,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--target-assignee",
         default="",
         help="optional confirmation: under a declared workflow Audit's kick-back returns the ticket to the owner that produced its revision, so this must name that owner; to hand it to someone else, the Director reassigns after the kick-back",
-    )
+    ); stage_cli.ticket_complexity.add_audit_arguments(audit_kick, add_free_text_argument, allow_raise=True)
 
     audit_docs = subparsers.add_parser(
         "audit-documentation-kick-back", help="return a documentation-only finding to the Documentation stage and owner the "
@@ -998,7 +998,7 @@ def main(argv: list[str] | None = None) -> int:
                 needs_audit=args.needs_audit,
                 needs_user_signoff=args.needs_user_signoff,
                 comment_text=args.comment_text,
-                **test_tier.create_fields(args),
+                **test_tier.create_fields(args), **stage_cli.ticket_complexity.create_fields(args),
             )
             response = stage_cli.after_create(client, args, response)
         elif command == "file_bug":
@@ -1033,7 +1033,7 @@ def main(argv: list[str] | None = None) -> int:
         elif command == "reassign":
             response = client.reassign(args.ticket_id, assignee=args.assignee, reason=args.reason)
         elif command == "router_assign":
-            response = client.router_assign(args.ticket_id, assignee=args.assignee, revision=args.revision)
+            response = client.router_assign(args.ticket_id, assignee=args.assignee, revision=args.revision, complexity=args.complexity, complexity_reason=args.complexity_reason)
         elif command == "router_return":
             response = client.router_return(args.ticket_id, reason=args.reason, revision=args.revision)
         elif command == "director_edit":
@@ -1184,9 +1184,9 @@ def main(argv: list[str] | None = None) -> int:
         elif command == "clear_awaiting_role":
             response = client.clear_awaiting_role(args.ticket_id)
         elif command == "audit_sign_off":
-            response = client.audit_sign_off(args.ticket_id, text=args.text)
+            response = client.audit_sign_off(args.ticket_id, text=args.text, needed_complexity=args.needed_complexity)
         elif command in {"audit_kick_back", "audit_documentation_kick_back"}:
-            response = client.audit_kick_back(args.ticket_id, reason=args.reason, target_assignee=args.target_assignee,
+            response = client.audit_kick_back(args.ticket_id, reason=args.reason, target_assignee=args.target_assignee, needed_complexity=getattr(args, "needed_complexity", None), raise_complexity=bool(getattr(args, "raise_complexity", False)), raise_complexity_reason=str(getattr(args, "raise_complexity_reason", "") or ""),
                                               action=command)
         elif command == "director_dat_sign_off":
             response = client.director_dat_sign_off(args.ticket_id, text=args.text)
@@ -1242,7 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
                    "uat_instructions", "extend_lease", "interrupt_lease", "set_cohort_quota", "clear_cohort_quota",
                    "clear_provider_hold", "await_user", "set_audit_return", "report_follow_up", "notify_user",
                    "set_blocked_reason", "request_blocker_review", "hold_provider_account", "restore_reopened",
-                   "clear_provider_account_hold", "pause_work", "resume_work", "reopen_project"}:
+                   "clear_provider_account_hold", "pause_work", "resume_work", "reopen_project", "set_complexity_config"}:
         print(json.dumps(response))
     else:
         print(json.dumps(_ticket_from_response(response)))

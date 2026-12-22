@@ -356,6 +356,22 @@ Sign off on what you actually verified. Say what you ran yourself, with what it
 printed, and what you reused, with the commit and tree it covers. A bare "tests
 pass" with no commit, commands or output is a claim, not evidence.
 
+### Complexity calibration on Audit verdicts
+
+When Audit signs off (`audit-sign-off`) or kicks back (`audit-kick-back`), pass
+`--needed-complexity 1|2|3` to record the reasoning level the ticket actually
+needed (1 = straightforward/mechanical, 2 = moderate design/cross-module,
+3 = hard/subtle reasoning; based on reasoning demand, not diff size). Record it
+for unrated tickets too, so complexity calibrates both ways rather than only
+ratcheting up.
+
+On `audit-kick-back` only, when the kick-back is due to insufficient reasoning
+(not missing tests or scope), you may also raise the ticket's complexity by +1
+(maximum 3) with `--raise-complexity --raise-complexity-reason-file PATH`.
+Raising on `audit-sign-off` or on a ticket already at level 3 is refused
+atomically without moving the ticket. Reviewers keep their own model and effort
+and are never driven by complexity.
+
 ### Test evidence: reuse what is exact, rerun for a reason
 
 The implementer runs the complete validation and records it on the ticket: the

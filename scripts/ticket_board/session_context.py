@@ -94,8 +94,10 @@ def _epoch(value: Any) -> float:
 
 
 def last_session_start(gate: Any, role: str) -> dict | None:
-    target = gate.role_targets.get(role) if gate is not None else None
-    state = gate.state_store.read(target) if target else None
+    targets = getattr(gate, "role_targets", None) if gate is not None else None
+    store = getattr(gate, "state_store", None) if gate is not None else None
+    target = targets.get(role) if isinstance(targets, dict) else None
+    state = store.read(target) if target and store is not None else None
     start = getattr(state, "last_session_start", None)
     return start if isinstance(start, dict) and start.get("session_id") else None
 
@@ -112,32 +114,62 @@ def _worktree(start: dict | None) -> str:
     return str(((start or {}).get("checkout") or {}).get("cwd") or "")
 
 
+def _relaunch_started_at(conn: Any, ticket: str, role: str) -> float | None:
+    """When a complexity pane relaunch launched the fresh session for `(ticket, role)`, return its start epoch."""
+    try:
+        row = conn.execute(
+            "SELECT coalesce(switch_started_at, recorded_at) AS ts "
+            "FROM ticket_board.ticket_complexity_applications "
+            "WHERE ticket_id = %s AND role = %s AND pane_relaunched "
+            "ORDER BY id DESC LIMIT 1",
+            (ticket, role),
+        ).fetchone()
+    except Exception:
+        return None
+    if row is None:
+        return None
+    val = row["ts"] if isinstance(row, dict) else row[0]
+    return _epoch(val) if val is not None else None
+
+
 def bind_pass(listener: Any, conn: Any, gate: Any, now: float) -> None:
-    """Bind each new ticket to the session its clear started, when that is proven."""
+    """Bind each new ticket to the session its clear (or complexity pane relaunch) started, when proven."""
     for row in _rows(conn, "SELECT * FROM ticket_board.pending_ticket_contexts()"):
         ticket, role, cleared_at = (row["ticket_id"], row["role"], row["cleared_at"]) if isinstance(row, dict) else row
         ticket, role = _text(ticket), _text(role)
         cleared = _epoch(cleared_at)
         start = last_session_start(gate, role)
         runtime = listener.role_runtimes.get(role, "")
-        fresh = bool(start) and float(start.get("at", 0)) > cleared - CLEAR_SKEW_SECONDS
-        if fresh and start.get("source") == "clear" and not _other_process(gate, role, start) \
+        relaunch_at = _relaunch_started_at(conn, ticket, role)
+        earliest = min(cleared, relaunch_at) if relaunch_at is not None else cleared
+        fresh = bool(start) and float(start.get("at", 0)) > earliest - CLEAR_SKEW_SECONDS
+        allowed_sources = ("clear", "startup") if relaunch_at is not None else ("clear",)
+        if fresh and start.get("source") in allowed_sources and not _other_process(gate, role, start) \
                 and not _bound_elsewhere(conn, role, start["session_id"]):
             evidence = {"session_start": start, "cleared_at": cleared}
+            if relaunch_at is not None:
+                evidence["relaunch_started_at"] = relaunch_at
             conn.execute("SELECT ticket_board.record_ticket_context(%s, %s, %s, %s, %s::jsonb)",
                          (ticket, role, runtime, start["session_id"], json.dumps(evidence)))
             from . import listener_health, provider_fallback
 
             ident = getattr(gate, "role_identities", {}).get(role)
             live_model = listener_health.model_of(ident.pid) if ident is not None else None
+            live_effort = listener_health.effort_of(ident.pid) if ident is not None else None
+            try:
+                cx_row = conn.execute("SELECT complexity FROM ticket_board.ticket_complexity WHERE ticket_id = %s", (ticket,)).fetchone()
+                cx_lvl = (cx_row["complexity"] if isinstance(cx_row, dict) else cx_row[0]) if cx_row is not None else None
+            except Exception:
+                cx_lvl = None
             provider_fallback.note_session(
                 conn, ticket_id=ticket, role=role, runtime=runtime, model=live_model or "",
+                effort=live_effort or "", complexity=cx_lvl,
                 session_id=str(start["session_id"] or ""),
             )
         elif now - cleared > BIND_SECONDS:
             reason = "no SessionStart after the clear" if not fresh \
                 else f"the SessionStart after the clear reported source {start.get('source')!r}" \
-                if start.get("source") != "clear" else "the SessionStart after the clear was not from its registered process"
+                if start.get("source") not in allowed_sources else "the SessionStart after the clear was not from its registered process"
             conn.execute("SELECT ticket_board.record_ticket_context(%s, %s, %s, NULL, %s::jsonb)",
                          (ticket, role, runtime, json.dumps({"reason": reason, "cleared_at": cleared})))
 

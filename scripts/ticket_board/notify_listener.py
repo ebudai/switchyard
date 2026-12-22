@@ -49,7 +49,7 @@ from .pane_activity_gate import (
 )
 from .idle_nudges import IdleNudges
 from . import reminder_snooze
-from . import background_authorization, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, delivery_proof, execution_lease_pass, handoff_children, listener_health, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, stall_episode, tool_denials, work_pause
+from . import background_authorization, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, complexity_session, delivery_proof, execution_lease_pass, handoff_children, listener_health, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, stall_episode, tool_denials, work_pause
 from .notification_ledger import NotificationLedger
 from .notification_activity_hold import (
     NotificationActivityHold, ActivityTrace, SELF_REMINDER_KINDS,
@@ -458,7 +458,7 @@ class TicketBoardNotifyListener:
             failure_reason=delivery_failure_reason,
             sleeper=sleeper,
             settle_seconds=lambda: self.session_clear_settle_seconds,
-            gate=lambda: getattr(self.activity_gate, "__self__", None), terminal=lambda conn, ticket_id: self.eligibility.terminal(conn, ticket_id),  # SYRD-540/734
+            gate=lambda: getattr(self.activity_gate, "__self__", None), terminal=lambda conn, ticket_id: self.eligibility.terminal(conn, ticket_id), refresh_workflow=self.refresh_workflow,  # SYRD-540/734/1036
         )
         self.dispatch = NotificationDispatch(
             logger=logger,
@@ -1094,7 +1094,7 @@ WHERE (r.definition->>'active')::boolean
                     pane_busy=pane_busy, activity_trace=activity_trace,
                     composer_before=composer_before,
                 ):
-                    self.delivered_count += 1
+                    self.delivered_count += 1; complexity_session.on_delivered(self, conn, ticket_id=ticket_id, target_role=target_role, kind=kind)
                     delivered += 1
             finally:
                 hold.release()
@@ -1132,7 +1132,7 @@ WHERE (r.definition->>'active')::boolean
                 self.process_idle_turn_end_nudges(conn)
                 self.process_idle_stall_nudges(conn)
                 self.process_serial_focus_queue_wakeups(conn)
-                pull_pickup.run(self, conn); review_balance.run(self, conn); delivery_proof.run(self, conn); replaced_delivery.run(self, conn); capacity_retry.run(self, conn); stall_episode.run(self, conn); publisher_pass.run(self, conn); board_stall.run(self, conn); project_completion.run(self, conn); handoff_children.run(self, conn); claude_background_session.run(self, conn); execution_lease_pass.run(self, conn); report_closure.run(self, conn); research_finding.run(self, conn); tool_denials.run(self, conn); listener_health.run(self, conn)  # SYRD-539/745/565/589/594/595/625/637/924/636/1024/616/827/842/891/904
+                pull_pickup.run(self, conn); review_balance.run(self, conn); delivery_proof.run(self, conn); replaced_delivery.run(self, conn); capacity_retry.run(self, conn); stall_episode.run(self, conn); publisher_pass.run(self, conn); board_stall.run(self, conn); project_completion.run(self, conn); handoff_children.run(self, conn); claude_background_session.run(self, conn); execution_lease_pass.run(self, conn); report_closure.run(self, conn); research_finding.run(self, conn); tool_denials.run(self, conn); complexity_session.run_usage(self, conn); listener_health.run(self, conn)  # SYRD-539/745/565/589/594/595/625/637/924/636/1024/616/827/842/891/1036/904
                 image_handoff.run(self)  # SYRD-247: images the desktop owner handed over
                 delivered = self.process_due_notifications(conn, max_notifications=max_notifications)
                 if max_notifications is not None and self.delivered_count >= max_notifications:

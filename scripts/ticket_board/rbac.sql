@@ -839,4 +839,50 @@ GRANT EXECUTE ON FUNCTION ticket_board.check_ticket_cross_model_fallback(text, t
 REVOKE ALL ON FUNCTION ticket_board.note_provider_fallback_failure(text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.note_provider_fallback_failure(text, text, text) TO ticket_board_listener;
 
+-- SYRD-1036: per-ticket complexity, Audit calibration verdicts/raises, review independence, and token usage.
+REVOKE ALL ON ticket_board.ticket_complexity, ticket_board.ticket_complexity_history,
+    ticket_board.ticket_complexity_applications, ticket_board.ticket_complexity_verdicts,
+    ticket_board.ticket_complexity_reworks, ticket_board.ticket_token_usage,
+    ticket_board.project_complexity_config FROM PUBLIC;
+REVOKE ALL ON SEQUENCE ticket_board.ticket_complexity_history_id_seq,
+    ticket_board.ticket_complexity_applications_id_seq,
+    ticket_board.ticket_complexity_verdicts_id_seq,
+    ticket_board.ticket_token_usage_id_seq FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.validate_complexity_input(integer, text),
+    ticket_board.complexity_actor(boolean),
+    ticket_board.track_complexity_rework(),
+    ticket_board.check_ticket_review_independence(text, text, text, text, integer, text, text),
+    ticket_board.ticket_complexity_status(text),
+    ticket_board.set_ticket_complexity(text, integer, text, boolean, boolean),
+    ticket_board.router_assign(text, text, text, integer, text),
+    ticket_board.record_audit_complexity(text, text, integer, boolean, text),
+    ticket_board.set_project_complexity_config(jsonb, boolean, text),
+    ticket_board.note_ticket_role_session(text, text, text, text, text, bigint, text, text, integer, boolean),
+    ticket_board.note_ticket_complexity_applied(text, text, text, text, text, integer, boolean, text, boolean, timestamptz, text),
+    ticket_board.record_ticket_token_usage(text, text, integer, text, text, text, text, integer, text,
+        bigint, bigint, bigint, bigint, bigint, bigint, text, text),
+    ticket_board.complexity_report() FROM PUBLIC;
+GRANT SELECT ON ticket_board.ticket_complexity, ticket_board.ticket_complexity_history,
+    ticket_board.ticket_complexity_applications, ticket_board.ticket_complexity_verdicts,
+    ticket_board.ticket_complexity_reworks, ticket_board.ticket_token_usage,
+    ticket_board.project_complexity_config TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.set_ticket_complexity(text, integer, text, boolean, boolean),
+    ticket_board.router_assign(text, text, text, integer, text),
+    ticket_board.router_assign(text, text, text),
+    ticket_board.ticket_routing(text),
+    ticket_board.record_audit_complexity(text, text, integer, boolean, text),
+    ticket_board.set_project_complexity_config(jsonb, boolean, text),
+    ticket_board.ticket_complexity_status(text),
+    ticket_board.complexity_report(),
+    ticket_board.ticket_provider_record(text) TO ticket_board_service;
+GRANT EXECUTE ON FUNCTION ticket_board.check_ticket_review_independence(text, text, text, text, integer, text, text),
+    ticket_board.check_ticket_cross_model_fallback(text, text, integer, text, text),
+    ticket_board.note_ticket_role_session(text, text, text, text, text, bigint, text, text, integer, boolean),
+    ticket_board.note_ticket_complexity_applied(text, text, text, text, text, integer, boolean, text, boolean, timestamptz, text),
+    ticket_board.record_ticket_token_usage(text, text, integer, text, text, text, text, integer, text,
+        bigint, bigint, bigint, bigint, bigint, bigint, text, text),
+    ticket_board.ticket_complexity_status(text),
+    ticket_board.complexity_report(),
+    ticket_board.ticket_provider_record(text) TO ticket_board_listener;
+
 COMMIT;

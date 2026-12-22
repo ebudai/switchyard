@@ -51,8 +51,14 @@ When the board tells you a ticket is assigned to you, read it once:
 
 Its `routing` field gives the `revision` you are classifying and the `assignable` owners. Choose from those using the ticket's content, origin, the components and paths it names, and what each owner is known to own. An owner listed under `scopes` with `eligible: false` cannot take this ticket, and `assignable` already leaves it out. Then make exactly one write:
 
-    ticket-board-write router-assign <ID> --assignee <owner> --revision <revision>
+    ticket-board-write router-assign <ID> --assignee <owner> --revision <revision> [--complexity 1|2|3 --complexity-reason-file PATH]
     ticket-board-write router-return <ID> --reason-file PATH --revision <revision>
+
+When assigning, also rate `complexity` (1, 2, or 3) based on how much reasoning the ticket needs -- NOT how many files it touches -- with a required one-line reason about the ticket (`--complexity-reason-file PATH`; a bare number without a reason is refused):
+- `1`: straightforward or mechanical work (e.g., a 40-file mechanical rename, a one-option CLI wiring, a typo or copy fix, adding a straightforward test for an existing helper).
+- `2`: moderate design or cross-module work (e.g., wiring a new API field through schema, backend, CLI, and UI with clear specs, or fixing a localized bug across two cooperating modules).
+- `3`: hard or subtle reasoning (e.g., a 5-line locking/concurrency race, RBAC/security boundary enforcement, protocol/state-machine invariant design, or debugging an obscure interaction with high regression risk).
+- Undefined tickets: if the ticket does not say enough to judge reasoning demand, omit `--complexity` and pass `--complexity-reason-file PATH` explaining why it is left unrated (never guess; unrated tickets run on the implementer's configured model). `router-return` sets no complexity.
 
 Return it to the Director when you are not confident, the ownership signals conflict, the work spans projects, a role it asks for is missing or inactive, its first deliverable is not implementation (a spec, a decision, an investigation), or it is another project's report that is outside this project's scope or that the Director must admit first. A justified return costs far less than a wrong assignment.
 

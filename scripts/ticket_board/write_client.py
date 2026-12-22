@@ -671,7 +671,7 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
         needs_inspection: bool = False,
         needs_audit: bool = True,
         needs_user_signoff: bool = False,
-        comment_text: str = "", test_tier: str | None = None, test_tier_reason: str = "",
+        comment_text: str = "", test_tier: str | None = None, test_tier_reason: str = "", complexity: int | None = None, complexity_reason: str = "",
         caller_role: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -687,7 +687,7 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
             "audit_prompt": audit_prompt,
             "needs_inspection": needs_inspection,
             "needs_audit": needs_audit,
-            "needs_user_signoff": needs_user_signoff, **({"test_tier": test_tier, "test_tier_reason": test_tier_reason} if test_tier else {}),
+            "needs_user_signoff": needs_user_signoff, **({"test_tier": test_tier, "test_tier_reason": test_tier_reason} if test_tier else {}), **({"complexity": complexity, "complexity_reason": complexity_reason} if complexity is not None or complexity_reason else {}),
         }
         # Only an assignee the caller chose is sent: an omitted one lets the
         # board place the ticket, an explicit one is a request (SYRD-521).
@@ -765,9 +765,9 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
         payload = {"state": state} if assignee is None else {"state": state, "assignee": assignee}
         return self._ticket_action(ticket_id, "route", payload, caller_role=caller_role)
 
-    def router_assign(self, ticket_id: str, *, assignee: str, revision: str, caller_role: str | None = None) -> dict[str, Any]:
-        """SYRD-599: Router's choice of Implementation owner, for the revision it read."""
-        return self._ticket_action(ticket_id, "router_assign", {"assignee": assignee, "revision": revision},
+    def router_assign(self, ticket_id: str, *, assignee: str, revision: str, complexity: int | None = None, complexity_reason: str = "", caller_role: str | None = None) -> dict[str, Any]:
+        """SYRD-599/1036: Router's choice of Implementation owner and optional complexity, for the revision it read."""
+        return self._ticket_action(ticket_id, "router_assign", {"assignee": assignee, "revision": revision, **({"complexity": complexity} if complexity is not None else {}), **({"complexity_reason": complexity_reason} if complexity_reason else {})},
                                    caller_role=caller_role)
 
     def router_return(self, ticket_id: str, *, reason: str, revision: str, caller_role: str | None = None) -> dict[str, Any]:
@@ -1033,8 +1033,8 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
     def clear_awaiting_role(self, ticket_id: str, *, caller_role: str | None = None) -> dict[str, Any]:
         return self._ticket_action(ticket_id, "clear_awaiting_role", caller_role=caller_role)
 
-    def audit_sign_off(self, ticket_id: str, *, text: str, caller_role: str | None = None) -> dict[str, Any]:
-        return self._ticket_action(ticket_id, "audit_sign_off", {"text": text}, caller_role=caller_role)
+    def audit_sign_off(self, ticket_id: str, *, text: str, needed_complexity: int | None = None, caller_role: str | None = None) -> dict[str, Any]:
+        return self._ticket_action(ticket_id, "audit_sign_off", {"text": text, **({"needed_complexity": needed_complexity} if needed_complexity is not None else {})}, caller_role=caller_role)
 
     def audit_kick_back(
         self,
@@ -1042,12 +1042,11 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
         *,
         reason: str,
         target_assignee: str = "",
+        needed_complexity: int | None = None, raise_complexity: bool = False, raise_complexity_reason: str = "",
         caller_role: str | None = None,
         action: str = "audit_kick_back",  # or audit_documentation_kick_back, the documentation-only return (SYRD-719)
     ) -> dict[str, Any]:
-        payload = {"reason": reason}
-        if target_assignee:
-            payload["target_assignee"] = target_assignee
+        payload: dict[str, Any] = {"reason": reason, **({"target_assignee": target_assignee} if target_assignee else {}), **({"needed_complexity": needed_complexity} if needed_complexity is not None else {}), **({"raise_complexity": True, "raise_complexity_reason": raise_complexity_reason} if raise_complexity else {})}
         return self._ticket_action(ticket_id, action, payload, caller_role=caller_role)
 
     def director_dat_sign_off(self, ticket_id: str, *, text: str = "", caller_role: str | None = None) -> dict[str, Any]:

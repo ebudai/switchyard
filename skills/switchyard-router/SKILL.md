@@ -76,6 +76,35 @@ ticket-board-write router-assign <ID> --assignee <owner> --revision <revision>
 ticket-board-write router-return <ID> --reason-file PATH --revision <revision>
 ```
 
+### Rating complexity inside `router-assign`
+
+When assigning, also pass `--complexity 1|2|3` and `--complexity-reason-file PATH`
+on the same `router-assign` command (or omit `--complexity` with
+`--complexity-reason-file PATH` when the ticket is undefined):
+
+```text
+ticket-board-write router-assign <ID> --assignee <owner> --revision <revision> --complexity 1 --complexity-reason-file PATH
+ticket-board-write router-assign <ID> --assignee <owner> --revision <revision> --complexity-reason-file PATH   # undefined ticket
+```
+
+Complexity (1, 2, or 3) measures **how much reasoning the work needs**, NOT how
+large the diff is, and applies only to ephemeral implementers:
+
+- `1` (straightforward / mechanical): a 40-file mechanical rename, copy/help
+  updates, wiring one field along an existing pattern, simple unit test.
+- `2` (moderate design / cross-module): coordinating a feature across schema,
+  server, CLI, and UI from clear requirements, or fixing a multi-step bug.
+- `3` (hard / subtle): a 5-line locking or concurrency race, security/RBAC
+  boundary design, subtle state-machine/protocol invariant, or high-risk refactor.
+- **Undefined ticket (leave unrated)**: if the ticket does not say enough to
+  judge reasoning demand, omit `--complexity` and pass `--complexity-reason-file PATH`
+  explaining why. Never guess a level; unrated tickets run on the implementer's
+  configured model.
+
+Always pass a concrete, ticket-specific one-line reason with `--complexity`
+(via `--complexity-reason-file PATH`, never inline); a bare number is refused.
+`router-return` never sets complexity.
+
 `router-assign` is a capability, not a transition: it never appears in the
 ticket's `workflow_actions`, and it is yours anyway. Do not look for it there,
 and do not take its absence as a refusal. `router-return` does appear there,

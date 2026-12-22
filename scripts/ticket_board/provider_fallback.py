@@ -302,11 +302,22 @@ def note_session(
     session_id: str = "",
     generation: int | None = None,
     commit_hash: str | None = None,
+    effort: str = "",
+    complexity: int | None = None,
+    new_round: bool = False,
 ) -> dict[str, Any] | None:
-    """Record a role's active session/model on a ticket when pgu1083 is installed."""
+    """Record a role's active session/model/effort/complexity on a ticket when pgu1083/pgu1087 is installed."""
     if not ticket_id or not role:
         return None
     try:
+        if _has_fn(conn, "ticket_board.note_ticket_role_session(text,text,text,text,text,bigint,text,text,integer,boolean)"):
+            row = conn.execute(
+                "SELECT ticket_board.note_ticket_role_session(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) AS res",
+                (ticket_id, role, runtime or "", model or "", session_id or "", generation, commit_hash,
+                 effort or "", complexity, bool(new_round)),
+            ).fetchone()
+            raw = row["res"] if isinstance(row, dict) else (row[0] if row else None)
+            return _json(raw) if raw is not None else None
         if not _has_fn(conn, "ticket_board.note_ticket_role_session(text,text,text,text,text,bigint,text)"):
             return None
         row = conn.execute(

@@ -443,6 +443,15 @@ your correction. So judge it by its misroutes and corrections, which the board r
 against each decision, not by how much it routes, and run `scripts/router_canary.py`
 before trusting a new model (SYRD-599).
 
+**Per-ticket complexity (1 to 3) selects an ephemeral implementer's model and effort (SYRD-1036).**
+Complexity measures **how much reasoning the work needs**, not how big the diff is:
+- `1`: straightforward or mechanical (e.g., a 40-file mechanical rename, copy fix, one-flag wiring).
+- `2`: moderate design or cross-module reasoning (e.g., a well-specified feature across schema, API, CLI, and UI).
+- `3`: hard or subtle reasoning (e.g., a 5-line locking race, RBAC/security boundary, subtle protocol or state-machine invariant).
+- **Unrated (unset)**: when a ticket does not say enough to judge reasoning demand, leave complexity unset (with an optional note explaining why). Unrated tickets run on the implementer's configured model/effort; never guess.
+
+Router sets complexity inside `router-assign` in the same single write (with a required one-line reason via `--complexity-reason-file PATH`; bare numbers are refused, and `router-return` sets no complexity). Without a Router, or to override Router or Audit, use `ticket-board-write set-complexity <id> --complexity 1|2|3 --reason-file PATH` (or `--clear`). The User can also edit complexity on the Board UI and is the **only** role allowed to enable Fable (`--allow-fable` / `--enable-fable`). Complexity applies **only to ephemeral implementers**: non-ephemeral implementers record why it was ignored, and reviewers (`audit`, `inspector`, `librarian`, `router`, `director`, `research`) are never driven by complexity. On `audit-sign-off` and `audit-kick-back`, Audit may record `--needed-complexity 1|2|3` (recorded as `fit`, `too_high`, `too_low`, or `unrated`), and on `audit-kick-back` may raise complexity by +1 (max 3) with `--raise-complexity --raise-complexity-reason-file PATH` (undoable by the Director). Watch the recent-rating pattern in `ticket-board-read director` and `ticket-board-read complexity` (or `switchyard status`) to catch anchoring and verify net token savings per level against the unrated baseline.
+
 **Say which test tier a ticket needs, when the project's tests have tiers.** A ticket's
 test tier is `partial` or `full`, with an optional one-line reason, and only you set it: at
 creation (`ticket-board-write create-ticket ... --test-tier full --test-tier-reason-file F`)

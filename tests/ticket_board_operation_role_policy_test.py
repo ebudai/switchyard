@@ -157,7 +157,8 @@ def test_default_environment() -> None:
     # SYRD-756: the pause switch and its resume: the Director, or the User from the board page.
     assert table["pause_work"] == ["director", "user"] and table["resume_work"] == ["director", "user"]
     assert table["set_project_completed"] == ["director", "user"]  # SYRD-924: the database tells marking from reopening
-    assert len(table) == 71, len(table)  # SYRD-924: set_project_completed; SYRD-843: set_ticket_deliverable, request_scope_change; SYRD-842: set_research_brief; SYRD-756: pause_work, resume_work; SYRD-746: restore_reopened; SYRD-672: hold_provider_account, clear_provider_account_hold; SYRD-548: set_report_intake; SYRD-598: withdraw_signoff; SYRD-626; SYRD-629; SYRD-616: extend_lease, interrupt_lease; SYRD-628: five cohort operations; SYRD-644: clear_provider_hold; SYRD-662: await_user; SYRD-673: set_audit_return; SYRD-714: notify_user; SYRD-723: set_blocked_reason; SYRD-726: request_blocker_review
+    assert table["set_complexity"] == ["director", "user"] and table["set_complexity_config"] == ["director", "user"]  # SYRD-1036: database enforces User-only Fable
+    assert len(table) == 73, len(table)  # SYRD-1036: set_complexity, set_complexity_config; SYRD-924: set_project_completed; SYRD-843: set_ticket_deliverable, request_scope_change; SYRD-842: set_research_brief; SYRD-756: pause_work, resume_work; SYRD-746: restore_reopened; SYRD-672: hold_provider_account, clear_provider_account_hold; SYRD-548: set_report_intake; SYRD-598: withdraw_signoff; SYRD-626; SYRD-629; SYRD-616: extend_lease, interrupt_lease; SYRD-628: five cohort operations; SYRD-644: clear_provider_hold; SYRD-662: await_user; SYRD-673: set_audit_return; SYRD-714: notify_user; SYRD-723: set_blocked_reason; SYRD-726: request_blocker_review
 
 
 def test_role_environment_is_read_at_import() -> None:

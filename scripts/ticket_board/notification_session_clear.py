@@ -6,7 +6,7 @@ import logging
 import subprocess
 from typing import Any, Callable
 
-from . import context_continuation, hermes_ticket_boundary, research_finding, session_context, test_tier
+from . import complexity_session, context_continuation, hermes_ticket_boundary, research_finding, session_context, test_tier
 from .notification_ledger import NotificationLedger
 
 #: What each supported CLI is told, in its own composer, to start the next
@@ -80,6 +80,7 @@ class NotificationSessionClear:
         gate: Callable[[], Any] = lambda: None,
         boundary: Callable[[str], str] | None = None,
         terminal: Callable[[Any, str], bool] = lambda _conn, _ticket_id: False,
+        refresh_workflow: Callable[[Any], None] | None = None,
     ) -> None:
         self.logger = logger
         self.ledger = ledger
@@ -96,6 +97,8 @@ class NotificationSessionClear:
         self.boundary = boundary or (lambda target: hermes_ticket_boundary.open_reason(target))
         #: Whether a ticket is in a terminal stage now (SYRD-734).
         self.terminal = terminal
+        #: Refresh listener workflow & registered PIDs after a pane relaunch (SYRD-1036).
+        self.refresh_workflow = refresh_workflow
         #: (ticket, role) cleared and not yet told its role: the next notice delivered to it is (SYRD-788).
         self.cleared: set[tuple[str, str]] = set()
 
@@ -132,8 +135,14 @@ class NotificationSessionClear:
             return False
         pending = row["role_session_clear_pending"] if isinstance(row, dict) else row[0]
         # A pulled ticket handed back to a pane that no longer holds its
-        # conversation gets it back first, or is parked (SYRD-540).
-        return bool(pending) or self._restore_decision(conn, ticket_id, target_role, handoff=True, probe=True) != "deliver"
+        # conversation gets it back first, or is parked (SYRD-540); an ephemeral
+        # implementer whose pane model differs from the ticket's current complexity
+        # also enters `_clear_role_session` to switch or record why not (SYRD-1036).
+        return (
+            bool(pending)
+            or self._restore_decision(conn, ticket_id, target_role, handoff=True, probe=True) != "deliver"
+            or complexity_session.switch_needed(self, conn, ticket_id, target_role)
+        )
 
     def _first_handoff(self, conn: Any, ticket_id: str, target_role: str) -> bool:
         row = conn.execute("SELECT ticket_board.role_session_clear_pending(%s::text, %s::text) AS p",
@@ -163,6 +172,11 @@ class NotificationSessionClear:
             if cleared_preface(target_role):
                 return f"{cleared_preface(target_role)}\n\n{message}"
         if kind not in SESSION_CLEAR_KINDS or target_role not in self.ephemeral_roles():
+            if kind in SESSION_CLEAR_KINDS:
+                complexity_session.note_non_ephemeral_if_rated(
+                    conn, ticket_id, target_role,
+                    runtime=self.role_runtimes().get(target_role, ""), gate=self.gate(),
+                )
             return message
         return context_continuation.announced(conn, ticket_id, target_role, message)
 
@@ -209,6 +223,15 @@ class NotificationSessionClear:
         command = SESSION_CLEAR_COMMANDS.get(runtime, "")
         handoff = kind in SESSION_CLEAR_KINDS
         if not handoff or not self._first_handoff(conn, ticket_id, target_role):
+            # SYRD-1036: on subsequent hand-offs (Audit raise, returning ticket, rework),
+            # compare pane model with the ticket's current complexity before delivering or restoring.
+            if handoff:
+                cx_sub = complexity_session.before_subsequent_handoff(
+                    self, conn, notification_id=notification_id, ticket_id=ticket_id,
+                    target_role=target_role, kind=kind, target=target, attempts=attempts,
+                )
+                if cx_sub is False:
+                    return False
             # SYRD-540: a pulled ticket whose conversation the pane does not hold.
             # It is never cleared: restored and proven first, or parked.
             decision = self._restore_decision(conn, ticket_id, target_role, handoff=handoff)
@@ -237,11 +260,21 @@ class NotificationSessionClear:
                 self.ledger.requeue(conn, notification_id, attempts,
                                     f"{hermes_ticket_boundary.HERMES_BOUNDARY_OPEN_ERROR}: {reason}")
                 return False
-        # SYRD-626: the next ticket of the same package may continue the pane's conversation instead.
-        continued = context_continuation.before_clear(self, conn, notification_id=notification_id, ticket_id=ticket_id,
+        # SYRD-626/1036: continue a sibling conversation only when the pane's model matches
+        # the child ticket's resolved complexity; otherwise start fresh on the target model.
+        if not complexity_session.should_skip_continuation(self, conn, ticket_id, target_role):
+            continued = context_continuation.before_clear(self, conn, notification_id=notification_id, ticket_id=ticket_id,
+                                                          target_role=target_role, kind=kind, target=target, attempts=attempts)
+            if continued is True:
+                complexity_session.note_continued(self, conn, ticket_id, target_role)
+                return True
+            if continued is False:
+                return False
+        # SYRD-1036: per-ticket complexity selects an ephemeral implementer's model and effort at session start.
+        cx_switched = complexity_session.before_clear(self, conn, notification_id=notification_id, ticket_id=ticket_id,
                                                       target_role=target_role, kind=kind, target=target, attempts=attempts)
-        if continued is not None:
-            return continued
+        if cx_switched is not None:
+            return cx_switched
         if not command:
             self.logger.error(
                 "Holding notification %s for %s: no clear command is known for runtime %r of ephemeral role %s",
@@ -300,12 +333,14 @@ class NotificationSessionClear:
                 )
             return False
         recorded = self._record_session_clear(conn, ticket_id, target_role)
-        from . import listener_health, provider_fallback
+        from . import provider_fallback
 
-        gate = self.gate()
-        identity = getattr(gate, "role_identities", {}).get(target_role) if gate is not None else None
-        live_model = listener_health.model_of(identity.pid) if identity is not None else None
-        provider_fallback.note_session(conn, ticket_id=ticket_id, role=target_role, runtime=runtime, model=live_model or "")
+        live_model, live_effort = complexity_session._running_model_effort(self.gate(), target_role, conn=conn)
+        cx_lvl, _ = complexity_session._ticket_complexity_row(conn, ticket_id)
+        provider_fallback.note_session(
+            conn, ticket_id=ticket_id, role=target_role, runtime=runtime,
+            model=live_model or "", effort=live_effort or "", complexity=cx_lvl,
+        )
         self.cleared.add((ticket_id, target_role))
         self.ledger.trace(
             conn,

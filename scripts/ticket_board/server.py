@@ -572,8 +572,8 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
             payload = dict(payload)
             if "state" in payload:
                 payload["target"] = payload.pop("state")
-            extension_operations.before_transition(self.app, ticket_id, operation, payload, caller_role=caller)
-            ticket = self.app.perform_workflow_action(ticket_id, operation, payload, caller_role=caller)
+            audit_cx = extension_operations.before_transition(self.app, ticket_id, operation, payload, caller_role=caller)
+            ticket = extension_operations.run_transition(self.app, ticket_id, operation, payload, audit_cx, caller_role=caller)
             # Every declared transition is a committed mutation, so it pushes
             # like the per-operation handlers below. Without this an open board
             # sat on the previous stage until someone reloaded it, and the
@@ -583,8 +583,8 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
             return
 
         if operation == "create_ticket":
-            before_signature = self.app.store_signature()
-            created = self.create_ticket_from_payload(payload, caller)
+            before_signature = self.app.store_signature(); extension_operations.before_create(payload, caller_role=caller)
+            created = extension_operations.after_create(self.app, payload, self.create_ticket_from_payload(payload, caller), caller_role=caller)
             self.send_ticket_created(
                 created,
                 before_signature,
@@ -915,7 +915,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
         else:
             raise ValueError(f"unknown ticket operation: {operation}")
 
-        updated = self.app.update_ticket(ticket_id, patch, caller_role=caller)
+        audit_cx = extension_operations.complexity_ops.pop_audit_complexity(operation, dict(payload)) if operation in extension_operations.complexity_ops.AUDIT_ACTIONS else None; extension_operations.complexity_ops.check_audit_complexity(self.app, ticket_id, operation, audit_cx, caller_role=caller); updated = extension_operations.after_transition(self.app, ticket_id, operation, audit_cx, self.app.update_ticket(ticket_id, patch, caller_role=caller), caller_role=caller)
         self.events.notify_change(self.app.store_signature())
         self.send_json({"ticket": updated})
 

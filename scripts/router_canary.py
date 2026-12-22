@@ -46,13 +46,21 @@ BODY_NOTE = ("\n\nRouter canary fixture (SYRD-599): if this reaches an implement
 CLOSED = {"done", "cancelled"}
 
 
-def load_fixtures(path: Path) -> list[dict[str, str]]:
+def load_fixtures(path: Path) -> list[dict[str, Any]]:
     fixtures = json.loads(path.read_text())["fixtures"]
     if not 0 < len(fixtures) <= MAX_FIXTURES:
         raise SystemExit(f"router canary: between 1 and {MAX_FIXTURES} fixtures, not {len(fixtures)}")
+    allowed = {"expect", "title", "body", "expect_complexity"}
+    required = {"expect", "title", "body"}
     for item in fixtures:
-        if set(item) != {"expect", "title", "body"} or not all(isinstance(v, str) and v.strip() for v in item.values()):
-            raise SystemExit(f"router canary: each fixture is exactly expect, title and body: {item}")
+        if not isinstance(item, dict) or not required <= set(item) or not set(item) <= allowed:
+            raise SystemExit(f"router canary: each fixture requires expect, title, body (optional expect_complexity): {item}")
+        if not all(isinstance(item[k], str) and item[k].strip() for k in required):
+            raise SystemExit(f"router canary: expect, title and body must be non-empty strings: {item}")
+        if "expect_complexity" in item and item["expect_complexity"] is not None:
+            exp_cx = item["expect_complexity"]
+            if isinstance(exp_cx, bool) or not isinstance(exp_cx, int) or exp_cx not in (1, 2, 3):
+                raise SystemExit(f"router canary: expect_complexity must be 1, 2, 3, or null: {item}")
     return fixtures
 
 
@@ -65,7 +73,7 @@ def implementation_owners(workflow: dict[str, Any]) -> tuple[str, list[str]]:
     return stage["name"], sorted(o for o in stage["owners"] if roles.get(o, {}).get("active"))
 
 
-def seed(reader: TicketBoardReadClient, writer: TicketBoardWriteClient, fixtures: list[dict[str, str]],
+def seed(reader: TicketBoardReadClient, writer: TicketBoardWriteClient, fixtures: list[dict[str, Any]],
          run_file: Path) -> dict[str, Any]:
     if run_file.exists():
         raise SystemExit(f"router canary: {run_file} already records a run; report or finish it, or choose another file")
@@ -79,7 +87,10 @@ def seed(reader: TicketBoardReadClient, writer: TicketBoardWriteClient, fixtures
                                        state="analysis", assignee="director")
         ticket_id = str((created.get("ticket") or created)["id"])
         writer.route(ticket_id, state=stage)  # no owner named: through Router, or refused if it is not running
-        run["tickets"][ticket_id] = {"expect": item["expect"], "title": item["title"]}
+        entry: dict[str, Any] = {"expect": item["expect"], "title": item["title"]}
+        if "expect_complexity" in item:
+            entry["expect_complexity"] = item["expect_complexity"]
+        run["tickets"][ticket_id] = entry
         run_file.write_text(json.dumps(run, indent=2) + "\n")  # after each, so a failure leaves a finishable record
     run_file.write_text(json.dumps(run, indent=2) + "\n")
     return run
@@ -90,6 +101,10 @@ def report(reader: TicketBoardReadClient, run: dict[str, Any], *, router_turn: f
     board = {str(t["id"]): t for t in reader.get_board().get("tickets", [])}
     rows, totals = [], {k: 0 for k in ("correct_assign", "correct_return", "wrong_assign", "needless_return",
                                        "pending", "misroutes", "director_corrections")}
+    cx_totals = {k: 0 for k in ("scored", "exact", "off_by_1", "off_by_2", "unrated", "expected_unrated_exact",
+                                "unexpected_rated", "corrections")}
+    total_tokens = 0
+    tickets_with_tokens = 0
     for ticket_id, wanted in sorted(run["tickets"].items()):
         ticket = board.get(ticket_id, {})
         decisions = ((ticket.get("routing") or {}).get("decisions")) or []
@@ -103,19 +118,58 @@ def report(reader: TicketBoardReadClient, run: dict[str, Any], *, router_turn: f
         totals[verdict] += 1
         totals["misroutes"] += sum(d.get("outcome") == "misroute" for d in decisions)
         totals["director_corrections"] += sum(d.get("outcome") == "director_correction" for d in decisions)
-        rows.append({"ticket": ticket_id, "expect": wanted["expect"], "verdict": verdict,
-                     "decision": None if first is None else (first.get("assignee") or "return"),
-                     "reason": None if first is None else first.get("reason"), "state": ticket.get("state")})
+
+        cx_obj = ticket.get("complexity") or {}
+        actual_cx = first.get("complexity") if (first and first.get("complexity") is not None) else cx_obj.get("level")
+        cx_reason = (first.get("complexity_reason") if first else None) or cx_obj.get("reason") or cx_obj.get("unrated_reason")
+        cx_verdict = None
+        if "expect_complexity" in wanted and first is not None:
+            exp_cx = wanted["expect_complexity"]
+            cx_totals["scored"] += 1
+            if exp_cx is None:
+                if actual_cx is None:
+                    cx_verdict = "expected_unrated_exact"
+                    cx_totals["expected_unrated_exact"] += 1
+                else:
+                    cx_verdict = "unexpected_rated"
+                    cx_totals["unexpected_rated"] += 1
+            elif actual_cx is None:
+                cx_verdict = "unrated"
+                cx_totals["unrated"] += 1
+            else:
+                diff = abs(int(actual_cx) - int(exp_cx))
+                cx_verdict = "exact" if diff == 0 else (f"off_by_{diff}" if diff in (1, 2) else "off_by_2")
+                cx_totals[cx_verdict] += 1
+        cx_totals["corrections"] += sum(1 for h in (cx_obj.get("history") or []) if h.get("is_correction"))
+        usage_sum = cx_obj.get("usage_summary") or {}
+        t_tok = int(usage_sum.get("total_tokens") or 0)
+        if t_tok > 0:
+            total_tokens += t_tok
+            tickets_with_tokens += 1
+
+        row: dict[str, Any] = {
+            "ticket": ticket_id, "expect": wanted["expect"], "verdict": verdict,
+            "decision": None if first is None else (first.get("assignee") or "return"),
+            "reason": None if first is None else first.get("reason"), "state": ticket.get("state"),
+            "complexity": actual_cx, "complexity_reason": cx_reason,
+        }
+        if "expect_complexity" in wanted:
+            row["expect_complexity"] = wanted["expect_complexity"]
+            row["complexity_verdict"] = cx_verdict
+        if usage_sum.get("sessions"):
+            row["tokens"] = usage_sum
+        rows.append(row)
     decided = len(rows) - totals["pending"]
-    # Every decision is a Router turn. A return, and every wrong assignment, is a
-    # Director turn as well; a wrong assignment is also an implementer's
-    # interruption, observed or not yet observed.
     director_turns = totals["correct_return"] + totals["needless_return"] + totals["wrong_assign"]
     interruptions = totals["wrong_assign"]
     cost = decided * router_turn + director_turns * director_turn + interruptions * interruption
     by_hand = decided * director_turn
+    cx_exact = cx_totals["exact"] + cx_totals["expected_unrated_exact"]
     return {"tickets": rows, "totals": totals, "decided": decided, "skipped": run.get("skipped", []),
             "accuracy": None if not decided else round((totals["correct_assign"] + totals["correct_return"]) / decided, 3),
+            "complexity": {**cx_totals, "accuracy": None if not cx_totals["scored"] else round(cx_exact / cx_totals["scored"], 3)},
+            "usage": {"total_tokens": total_tokens, "tickets_with_tokens": tickets_with_tokens,
+                      "avg_tokens_per_ticket": None if not tickets_with_tokens else round(total_tokens / tickets_with_tokens, 1)},
             "cost": {"router_turns": decided, "director_turns": director_turns, "implementer_interruptions": interruptions,
                      "weights": {"router_turn": router_turn, "director_turn": director_turn, "interruption": interruption},
                      "with_router": cost, "director_routing_by_hand": by_hand, "saved": by_hand - cost}}

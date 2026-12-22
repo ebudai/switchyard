@@ -13,11 +13,12 @@ import argparse
 from typing import Any, Callable
 
 try:
-    from . import documentation_gate, read_client, research_stage, write_client
+    from . import documentation_gate, read_client, research_stage, ticket_complexity, write_client
 except ImportError:  # pragma: no cover - `python write_client.py` runs outside the package
     import documentation_gate  # type: ignore[no-redef]
     import read_client  # type: ignore[no-redef]
     import research_stage  # type: ignore[no-redef]
+    import ticket_complexity  # type: ignore[no-redef]
     import write_client  # type: ignore[no-redef]
 
 #: command (dashes as underscores) -> the declared transition it takes, for the research moves.
@@ -36,7 +37,8 @@ RESEARCH_MOVES = {
 #: research-brief, and set-research-brief, its name as the board's operation.
 RESEARCH_COMMANDS = frozenset({"research_brief", "set_research_brief", *RESEARCH_MOVES})
 #: The plan gate's commands; set-ticket-deliverable is set-deliverable under the board's operation name.
-PLAN_COMMANDS = frozenset({"set_deliverable", "set_ticket_deliverable", "request_scope_change", "plan_ticket"})
+PLAN_COMMANDS = frozenset({"set_deliverable", "set_ticket_deliverable", "request_scope_change", "plan_ticket",
+                           *ticket_complexity.CLI_COMMANDS})
 
 
 def documentation_decision(client: Any, args: argparse.Namespace, command: str) -> dict[str, Any]:
@@ -114,10 +116,12 @@ def add_create_arguments(create: argparse.ArgumentParser, free_text: Callable[..
     create.add_argument("--plan", action="store_true",
                         help="plan-gated boards: a plan ticket, the only way the plan changes; it needs Audit's "
                              "sign-off and the User's acceptance before it is closed")
+    ticket_complexity.add_create_arguments(create, free_text)  # SYRD-1036
 
 
 def add_plan_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
-    """The plan gate's commands (SYRD-843)."""
+    """The plan gate's commands (SYRD-843) and complexity commands (SYRD-1036)."""
+    ticket_complexity.add_parsers(subparsers, free_text)
     deliverable = subparsers.add_parser(
         "set-deliverable", aliases=["set-ticket-deliverable"],
         help="Director: name the deliverable of the approved plan a ticket serves, or that it is unplanned and why")
@@ -202,7 +206,9 @@ def after_create(client: Any, args: argparse.Namespace, response: dict[str, Any]
 
 
 def plan_command(client: Any, args: argparse.Namespace, command: str) -> dict[str, Any]:
-    """One plan gate command."""
+    """One plan gate or complexity command."""
+    if command in ticket_complexity.CLI_COMMANDS:
+        return ticket_complexity.run_cli_command(client, args, command)
     if command in ("set_deliverable", "set_ticket_deliverable"):
         client.set_ticket_deliverable(args.ticket_id, deliverable=args.deliverable or "",
                                       unplanned_reason=_unplanned(args))

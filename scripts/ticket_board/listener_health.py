@@ -59,6 +59,66 @@ def model_of(pid: int, *, proc: Path = Path("/proc")) -> str | None:
     return None
 
 
+def effort_of(pid: int, *, proc: Path = Path("/proc")) -> str | None:
+    """The effort / reasoning-effort value in the process's own command line, or None when unset."""
+    try:
+        argv = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return None
+    words = [word.decode("utf-8", "replace") for word in argv if word]
+    for index, word in enumerate(words):
+        if word.startswith(("--effort=", "--reasoning-effort=")):
+            return word.split("=", 1)[1] or None
+        if word in ("--effort", "--reasoning-effort") and index + 1 < len(words):
+            return words[index + 1] or None
+        if word.startswith("model_reasoning_effort="):
+            return word.split("=", 1)[1].strip("\"'") or None
+        if word in ("-c", "--config") and index + 1 < len(words):
+            nxt = words[index + 1]
+            if nxt.startswith("model_reasoning_effort="):
+                return nxt.split("=", 1)[1].strip("\"'") or None
+    return None
+
+
+def hermes_effort_of(pid: int, *, proc: Path = Path("/proc")) -> str | None:
+    """Read a Hermes process's `agent.reasoning_effort` from its `HERMES_HOME/config.yaml` (SYRD-546/1036)."""
+    try:
+        raw_env = (proc / str(pid) / "environ").read_bytes().split(b"\0")
+    except OSError:
+        return None
+    hermes_home = ""
+    for item in raw_env:
+        if item.startswith(b"HERMES_HOME="):
+            hermes_home = item.split(b"=", 1)[1].decode("utf-8", "replace").strip()
+            break
+    if not hermes_home:
+        return None
+    cfg_path = Path(hermes_home) / "config.yaml"
+    try:
+        text = cfg_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    try:
+        import yaml
+
+        doc = yaml.safe_load(text)
+        if isinstance(doc, dict) and isinstance(doc.get("agent"), dict):
+            val = doc["agent"].get("reasoning_effort")
+            return str(val).strip() or None if val is not None else None
+    except Exception:
+        pass
+    in_agent = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not line[0].isspace():
+            in_agent = stripped == "agent:"
+        elif in_agent and stripped.startswith("reasoning_effort:"):
+            return stripped.split(":", 1)[1].strip().strip("\"'") or None
+    return None
+
+
 def panes(listener: Any, conn: Any) -> dict[str, dict[str, Any]]:
     """What the listener sees of each active, runtime-backed role the board declares."""
     seen: dict[str, dict[str, Any]] = {}

@@ -126,6 +126,9 @@ DEFAULT_OPERATION_ALLOWED_ROLES = {
     "notify_user": {"director"},
     # SYRD-924: only the User marks the project complete; the Director may reopen it. The database checks which.
     "set_project_completed": {"director", "user"},
+    # SYRD-1036: Director or User sets complexity / mappings; Fable opt-in is strictly User-only in the database.
+    "set_complexity": {"director", "user"},
+    "set_complexity_config": {"director", "user"},
 }
 
 #: The two operations that exist to move a ticket the declared workflow will
@@ -141,7 +144,9 @@ OPERATOR_OR_CONTROL_OPERATIONS = frozenset({"hold_provider_account", "clear_prov
                                             "pause_work", "resume_work",  # SYRD-756: the pause switch, the same two
                                             # SYRD-924: the User marks the project complete, the Director may only
                                             # reopen it; the database tells the two apart.
-                                            "set_project_completed"})
+                                            "set_project_completed",
+                                            # SYRD-1036: Director or User sets complexity / mappings; database enforces User-only Fable.
+                                            "set_complexity", "set_complexity_config"})
 
 #: Operations that are COMPOSITIONS of declarable capabilities. A declared
 #: workflow cannot grant these by name: they are deliberately absent from

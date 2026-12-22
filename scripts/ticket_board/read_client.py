@@ -245,6 +245,7 @@ def format_ticket(ticket: dict[str, Any]) -> str:
         f"  manually_controlled: {bool(ticket.get('manually_controlled', False))}",
         f"  regression: {bool(ticket.get('regression', False))}",
         *format_test_tier(ticket),
+        *format_complexity(ticket),
         f"  commit_hash: {ticket.get('commit_hash', '') or '(none)'}",
         "",
         "Blockers:",
@@ -277,6 +278,14 @@ def format_test_tier(ticket: dict[str, Any]) -> list[str]:
     tier = ticket.get("test_tier", flags.get("test_tier")) or ""
     reason = ticket.get("test_tier_reason", flags.get("test_tier_reason")) or "" if tier else ""
     return [f"  test_tier: {tier or '(not set)'}", f"  test_tier_reason: {reason or '(none)'}"]
+
+
+def format_complexity(ticket: dict[str, Any]) -> list[str]:
+    """Per-ticket complexity, resolved model/effort, Audit verdict, and token usage (SYRD-1036)."""
+    from . import ticket_complexity as tc
+
+    lines = tc.format_ticket_complexity(ticket.get("complexity"))
+    return [f"  {line}" for line in lines]
 
 
 def format_user_wait(ticket: dict[str, Any]) -> list[str]:
@@ -484,6 +493,8 @@ def _build_parser() -> argparse.ArgumentParser:
     notices = subparsers.add_parser("user-notices", help="show recorded Director notify-user notices and their Pushover delivery status (SYRD-1018)")
     notices.add_argument("--limit", type=int, default=20, help="maximum notices to show (1-50; default 20)")
     notices.add_argument("--json", action="store_true", help="print JSON")
+    cx = subparsers.add_parser("complexity", help="show per-level complexity calibration, anti-anchoring pattern, and token usage report (SYRD-1036)")
+    cx.add_argument("--json", action="store_true", help="print JSON")
     ancestors = subparsers.add_parser(
         "report-ancestors", help="list where this project can file reports: its report parent and every ancestor, "
                                  "nearest first, with identity, reachability and credential (SYRD-721)")
@@ -587,6 +598,14 @@ def main(argv: list[str] | None = None) -> int:
                     from .work_pause import describe as describe_pause
 
                     print(describe_pause(pause) + "\n")
+                try:  # SYRD-1036: recent complexity pattern & anti-anchoring warning
+                    from . import ticket_complexity as tc
+
+                    cx_lines = tc.format_anchoring_lines(client._get_json(client.root_url + tc.PATH))
+                    if cx_lines:
+                        print("\n".join(cx_lines) + "\n")
+                except (OSError, TicketBoardReadError, ValueError):
+                    pass
             print_json(payload) if command_wants_json(args) else print(format_director(payload))
         elif command == "pause":
             from .work_pause import describe as describe_pause
@@ -624,6 +643,11 @@ def main(argv: list[str] | None = None) -> int:
 
             payload = client._get_json(f"{client.root_url}{ue.NOTICES_PATH}?limit={args.limit}")
             print_json(payload) if command_wants_json(args) else print(ue.describe_notices(payload))
+        elif command == "complexity":
+            from . import ticket_complexity as tc
+
+            payload = client._get_json(client.root_url + tc.PATH)
+            print_json(payload) if command_wants_json(args) else print(tc.format_complexity_report(payload))
         else:
             raise TicketBoardReadError(f"unknown command: {command}")
         return 0

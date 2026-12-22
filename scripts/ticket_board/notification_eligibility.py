@@ -487,7 +487,8 @@ WHERE id = %s
                     "background_child", "blocked_pane", "uat_question", "execution_lease",
                     "provider_quota_hold", "invalid_user_wait", "audit_return_missing",
                     "report_follow_up", "report_closed",  # SYRD-827 report ended
-                    "pull_pinned_rework", "tool_denials", "draft_splice", "fresh_start"}:  # SYRD-539, 540, 565, 557, 570, 583, 633, 629, 616, 644, 662, 673, 677, 736, 891, 944
+                    "pull_pinned_rework", "tool_denials", "draft_splice", "fresh_start",
+                    "provider_fallback_failure", "cross_model_fallback", "cross_model_complexity"}:  # SYRD-539..1036
             return target_role == "director"
         # SYRD-799: a release ready notice is the Director's; SYRD-918: while its release is newer than what runs, and
         # no later one was announced since.

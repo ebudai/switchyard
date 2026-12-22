@@ -598,6 +598,7 @@ SCRIPT_DETAIL = """    function selectedTicket() {
         workflowActions,
         controls,
         toggles,
+        ...(typeof renderComplexityDetail === 'function' ? [renderComplexityDetail(ticket)] : []),
         linkedTickets,
         blockedReason,
         body,

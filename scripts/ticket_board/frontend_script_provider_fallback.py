@@ -45,12 +45,16 @@ SCRIPT_PROVIDER_FALLBACK = """    function formatProviderTarget(runtime, model) 
       const parts = record.cross_model_flags.map((flag) => {
         const rev = formatProviderTarget(flag.review_runtime, flag.review_model);
         const fb = formatProviderTarget(flag.fallback_runtime, flag.fallback_model);
-        return `${flag.role} ran on fallback ${flag.fallback_index} (${fb}, family ${flag.model_family}) ` +
+        const via = flag.source === 'complexity'
+          ? `complexity-selected model (${fb}, family ${flag.model_family})`
+          : `fallback ${flag.fallback_index} (${fb}, family ${flag.model_family})`;
+        return `${flag.role} ran on ${via} ` +
           `matching review role ${flag.review_role} (${rev}, stage ${flag.review_stage})`;
       });
+      const hasFallback = record.cross_model_flags.some((f) => f.source !== 'complexity');
       return [{
         kind: 'blocked',
-        title: 'Same-family fallback',
+        title: hasFallback ? 'Same-family fallback' : 'Same-family complexity model',
         text: `${parts.join('; ')}. Reassign the review if cross-model independence is needed.`,
       }];
     }

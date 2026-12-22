@@ -183,6 +183,17 @@ DECLARED: dict[str, OlderCode] = {
         "and listeners never call the new fallback functions and call clear_provider_hold identically"),
     "pgu1085_syrd1027_provider_fallback_failure_notice.sql": OlderCode(
         True, "adds note_provider_fallback_failure for the listener; older boards and listeners never call it"),
+    "pgu1086_syrd1036_ticket_complexity_schema.sql": OlderCode(
+        True, "adds per-ticket complexity, verdict, application, rework, token-usage, and project config tables, "
+        "adds nullable columns to router_decisions, ticket_role_sessions, and ticket_cross_model_flags (making "
+        "fallback_index nullable), keeps check_ticket_cross_model_fallback and ticket_provider_record with the same "
+        "signatures, and adds an AFTER UPDATE trigger that only counts review-to-implementation returns; older boards "
+        "and listeners call existing functions identically"),
+    "pgu1087_syrd1036_ticket_complexity_ops.sql": OlderCode(
+        True, "adds 5-arg router_assign, record_audit_complexity, set_project_complexity_config, "
+        "note_ticket_complexity_applied, record_ticket_token_usage, and complexity_report while keeping 3-arg "
+        "router_assign and ticket_routing with the same signatures; older boards and listeners call existing functions "
+        "identically"),
 }
 
 

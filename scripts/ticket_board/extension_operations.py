@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import (audit_return, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, pull_queue, reminder_snooze,
+from . import (audit_return, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, complexity_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, pull_queue, reminder_snooze,
                plan_candidate, plan_view, project_completion, recovery_packet, reopen_restore, report_intake, research_finding, router_role, size_review, uat_instructions, ui_delegation,
                user_events, user_wait, work_pause_ops)
 
@@ -18,7 +18,7 @@ OPERATIONS = (reminder_snooze.OPERATIONS | size_review.OPERATIONS | report_intak
               | provider_hold_ops.OPERATIONS | user_wait.OPERATIONS | audit_return.OPERATIONS | director_notice.OPERATIONS
               | blocker_explanation.OPERATIONS | blocker_review.OPERATIONS | reopen_restore.OPERATIONS
               | work_pause_ops.OPERATIONS | research_finding.OPERATIONS | plan_candidate.OPERATIONS
-              | project_completion.OPERATIONS)
+              | project_completion.OPERATIONS | complexity_ops.OPERATIONS)
 
 
 def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: str,
@@ -68,16 +68,41 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
         return project_completion.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     if operation in research_finding.OPERATIONS:  # SYRD-842: the Director's research brief
         return research_finding.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
+    if operation in complexity_ops.OPERATIONS:  # SYRD-1036: per-ticket complexity and project mappings
+        return complexity_ops.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     return size_review.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
 
 
-def before_transition(app: Any, ticket_id: str, action: str, payload: dict[str, Any], *, caller_role: str) -> None:
+def before_create(payload: dict[str, Any], *, caller_role: str | None) -> None:
+    complexity_ops.before_create(payload, caller_role=caller_role)
+
+
+def after_create(app: Any, payload: dict[str, Any], created: dict[str, Any], *, caller_role: str | None) -> dict[str, Any]:
+    return complexity_ops.after_create(app, payload, created, caller_role=caller_role)
+
+
+def before_transition(app: Any, ticket_id: str, action: str, payload: dict[str, Any], *, caller_role: str) -> dict[str, Any] | None:
     """What the board measures, and a documentation decision (SYRD-624) and a research move (SYRD-842) and the plan gate
     (SYRD-843) check, before a declared transition."""
+    audit_cx = complexity_ops.pop_audit_complexity(action, payload)
+    complexity_ops.check_audit_complexity(app, ticket_id, action, audit_cx, caller_role=caller_role)
     documentation_candidate.before_transition(app, ticket_id, action, payload, caller_role=caller_role)
     research_finding.before_transition(app, ticket_id, action, payload, caller_role=caller_role)
     plan_candidate.before_transition(app, ticket_id, action, payload, caller_role=caller_role)  # SYRD-843
     size_review.scan_for_transition(app, ticket_id, action, payload, caller_role=caller_role)
+    return audit_cx
+
+
+def run_transition(
+    app: Any, ticket_id: str, action: str, payload: dict[str, Any], audit_cx: dict[str, Any] | None, *, caller_role: str
+) -> dict[str, Any]:
+    return complexity_ops.run_workflow_transition(app, ticket_id, action, payload, audit_cx, caller_role=caller_role)
+
+
+def after_transition(
+    app: Any, ticket_id: str, action: str, audit_cx: dict[str, Any] | None, ticket: dict[str, Any], *, caller_role: str
+) -> dict[str, Any]:
+    return complexity_ops.after_audit_transition(app, ticket_id, action, audit_cx, ticket, caller_role=caller_role)
 
 
 def ticket_fields(row: Any) -> dict[str, Any]:
@@ -105,7 +130,8 @@ def ticket_fields(row: Any) -> dict[str, Any]:
             "serial_queue": row.get("serial_queue"), "privileged_jobs": row.get("privileged_jobs") or [],
             "routing": row.get("routing"), "context_continuation": row.get("context_continuation"),
             "uat": row.get("uat"), "user_wait": row.get("user_wait"), "audit_return": row.get("audit_return"),
-            "plan_scope": row.get("plan_scope"), "provider_record": row.get("provider_record")}
+            "plan_scope": row.get("plan_scope"), "provider_record": row.get("provider_record"),
+            "complexity": row.get("complexity")}
 
 
 def reservation_fields(app: Any) -> dict[str, Any]:
@@ -177,6 +203,7 @@ READ_ROUTES = {
     plan_view.PATH: plan_view.status,  # SYRD-850: the plan gate's plan, read-only; none without the gate
     board_diagnostics.PATH: board_diagnostics.serve,  # SYRD-904: roles, listener, pending deliveries; nothing secret
     project_completion.PATH: project_completion.status,  # SYRD-924: the completed flag and the empty spell, read-only
+    complexity_ops.PATH: complexity_ops.report,  # SYRD-1036: per-level complexity & token usage report, read-only
 }
 
 

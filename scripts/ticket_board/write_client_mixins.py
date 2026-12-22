@@ -69,3 +69,39 @@ class TicketRepairWrites:
     def request_scope_change(self, ticket_id: str, *, reason: str, caller_role: str | None = None) -> dict[str, Any]:
         """A plan ticket for the plan owner, which the ticket then waits on: the Director never edits the plan (SYRD-843)."""
         return self._ticket_action(ticket_id, "request_scope_change", {"reason": reason}, caller_role=caller_role)
+
+    def set_complexity(
+        self,
+        ticket_id: str,
+        *,
+        complexity: int | None = None,
+        reason: str = "",
+        clear: bool = False,
+        allow_fable: bool | None = None,
+        caller_role: str | None = None,
+    ) -> dict[str, Any]:
+        """Director or User: set (1-3 with reason) or clear per-ticket complexity; User alone may enable Fable (SYRD-1036)."""
+        payload: dict[str, Any] = {"reason": reason}
+        if clear:
+            payload["clear"] = True
+        elif complexity is not None:
+            payload["complexity"] = complexity
+        if allow_fable is not None:
+            payload["allow_fable"] = bool(allow_fable)
+        return self._ticket_action(ticket_id, "set_complexity", payload, caller_role=caller_role)
+
+    def set_complexity_config(
+        self,
+        *,
+        mappings: dict[str, Any] | None = None,
+        fable_enabled: bool | None = None,
+        reason: str = "",
+        caller_role: str | None = None,
+    ) -> dict[str, Any]:
+        """Director or User: update project complexity mappings; User alone may enable Fable (SYRD-1036)."""
+        payload: dict[str, Any] = {"reason": reason}
+        if mappings is not None:
+            payload["mappings"] = mappings
+        if fable_enabled is not None:
+            payload["fable_enabled"] = bool(fable_enabled)
+        return self._post("/actions/set_complexity_config", payload, caller_role=caller_role)

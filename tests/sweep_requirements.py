@@ -116,16 +116,31 @@ LOAD_SENSITIVE: tuple[str, ...] = (
     "uat_panel_browser_test",
 )
 
+#: Suites that only make sense when named explicitly, excluded from `tests/sweep.py --all`, with the reason. Naming
+#: one on the command line still runs it.
+EXPLICIT_ONLY: dict[str, str] = {
+    "vm_kit_test": "boots a real KVM VM and runs ./install (run explicitly, or via tests/vm_kit/vm_kit.py check)",
+}
+
+
+def _stem(suite: str) -> str:
+    return suite.rsplit("/", 1)[-1].removesuffix(".py").removesuffix(".sh")
+
 
 def host_reason(suite: str) -> str:
     """Why `suite` runs on the host in a sweep, or '' when the sandbox can run it."""
-    stem = suite.rsplit("/", 1)[-1].removesuffix(".py").removesuffix(".sh")
+    stem = _stem(suite)
     return next((reason for reason, suites in HOST_ONLY.items() if stem in suites), "")
 
 
 def load_sensitive(suite: str) -> bool:
-    return suite.rsplit("/", 1)[-1].removesuffix(".py").removesuffix(".sh") in LOAD_SENSITIVE
+    return _stem(suite) in LOAD_SENSITIVE
 
 
 def isolates_in_main(suite: str) -> bool:
-    return suite.rsplit("/", 1)[-1].removesuffix(".py").removesuffix(".sh") in ISOLATES_IN_MAIN
+    return _stem(suite) in ISOLATES_IN_MAIN
+
+
+def explicit_only_reason(suite: str) -> str:
+    """Why `suite` is excluded from `--all` (runs only when named explicitly), or ''."""
+    return EXPLICIT_ONLY.get(_stem(suite), "")

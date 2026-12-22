@@ -11,9 +11,12 @@ import io
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -34,11 +37,17 @@ def check(condition: object, detail: str) -> None:
 def test_every_declared_suite_exists() -> None:
     host = [s for suites in sweep_requirements.HOST_ONLY.values() for s in suites]
     load = list(sweep_requirements.LOAD_SENSITIVE)
-    declared = [*host, *load]
+    explicit = list(sweep_requirements.EXPLICIT_ONLY)
+    declared = [*host, *load, *explicit]
     missing = [s for s in declared if not (HERE / f"{s}.py").exists() and not (HERE / f"{s}.sh").exists()]
-    # Once in each list: a suite may need the host and be load-sensitive there too (uat_panel_browser_test, SYRD-976).
-    check(not missing and len(host) == len(set(host)) and len(load) == len(set(load)),
-          f"every declared suite is a suite of this tree, declared once: missing {missing}")
+    empty_reasons = [s for s, reason in sweep_requirements.EXPLICIT_ONLY.items() if not reason.strip()]
+    # Once in each list: a suite may need the host and be load-sensitive there too (uat_panel_browser_test, SYRD-976),
+    # or need the host when named explicitly while excluded from --all (vm_kit_test, SYRD-1041).
+    check(not missing and not empty_reasons and len(host) == len(set(host)) and len(load) == len(set(load)),
+          f"every declared suite is a suite of this tree, declared once, with non-empty exclusion reasons: "
+          f"missing {missing}, empty {empty_reasons}")
+    check("vm_kit_test" in sweep_requirements.EXPLICIT_ONLY,
+          "vm_kit_test is excluded from --all with a declared reason")
 
 
 def test_a_suite_isolating_in_main_imports_only_the_standard_library_first() -> None:
@@ -163,6 +172,717 @@ def test_it_never_runs_as_root() -> None:
         except SystemExit as exc:
             outcome = str(exc)
     check("refusing to run as root" in outcome, f"the sweep refuses root: {outcome}")
+
+
+def _git(repo: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    return done.stdout.strip()
+
+
+def _init_git_repo(files: dict[str, str]) -> tuple[Path, str]:
+    repo = Path(tempfile.mkdtemp(prefix="sweep-git."))
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.name", "Sweep Test")
+    _git(repo, "config", "user.email", "sweep-test@example.invalid")
+    for rel, body in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    return repo, _git(repo, "rev-parse", "HEAD")
+
+
+def _commit_files(repo: Path, files: dict[str, str], message: str) -> tuple[str, str]:
+    for rel, body in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD"), _git(repo, "rev-parse", "HEAD^{tree}")
+
+
+def test_all_discovers_py_and_sh_and_reports_exclusions() -> None:
+    root = Path(tempfile.mkdtemp(prefix="sweep-all."))
+    out = Path(tempfile.mkdtemp(prefix="sweep-all-logs."))
+    try:
+        (root / "tests").mkdir()
+        (root / "tests" / "alpha_test.py").write_text("print('alpha ok')\n", encoding="utf-8")
+        (root / "tests" / "beta_test.sh").write_text("#!/usr/bin/env bash\necho beta ok\n", encoding="utf-8")
+        (root / "tests" / "helper.py").write_text("raise SystemExit(9)\n", encoding="utf-8")
+        (root / "tests" / "explicit_only_test.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+        printed = io.StringIO()
+        with mock.patch.object(sweep_requirements, "EXPLICIT_ONLY",
+                               {"explicit_only_test": "only makes sense when named explicitly"}), \
+                contextlib.redirect_stdout(printed):
+            code = sweep.main(["--root", str(root), "--out", str(out), "--jobs", "2", "--all"])
+        text = printed.getvalue()
+        suite_lines = {line.split()[0]: line.split()[1] for line in text.splitlines()
+                       if not line.startswith("sweep:")}
+        check(code == 0 and suite_lines == {"alpha_test": "PASS", "beta_test": "PASS"},
+              f"--all runs every *_test.py and *_test.sh except declared exclusions and ignores helpers: {text} rc={code}")
+        check("sweep: excluded (1):" in text
+              and "sweep:   explicit_only_test: only makes sense when named explicitly" in text,
+              f"the summary prints each excluded suite and its reason: {text}")
+        # Naming an excluded suite explicitly still runs it.
+        explicit_out = io.StringIO()
+        with mock.patch.object(sweep_requirements, "EXPLICIT_ONLY",
+                               {"explicit_only_test": "only makes sense when named explicitly"}), \
+                contextlib.redirect_stdout(explicit_out):
+            explicit_code = sweep.main(["--root", str(root), "--out", str(out), "--jobs", "1", "explicit_only_test"])
+        check(explicit_code == 1 and "explicit_only_test FAIL" in explicit_out.getvalue(),
+              f"naming an explicit-only suite directly still runs it: {explicit_out.getvalue()} rc={explicit_code}")
+        # Argument validation: --all and named suites are mutually exclusive, and one is required.
+        for bad in ([], ["--all", "alpha_test"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                try:
+                    sweep.main(bad)
+                    exited = None
+                except SystemExit as exc:
+                    exited = exc.code
+            check(exited == 2, f"bad args {bad!r} exit 2: {exited} {err.getvalue()}")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def test_against_classifies_all_four_results_and_exit_status() -> None:
+    repo, base_sha = _init_git_repo({
+        "tests/green_test.py": "print('ok')\n",
+        "tests/shell_green_test.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "tests/broken_test.py": "raise SystemExit(0)\n",
+        "tests/also_red_test.py": "raise SystemExit(1)\n",
+        "tests/flaky_test.py": "raise SystemExit(0)\n",
+        "tests/explicit_only_test.py": "raise SystemExit(1)\n",
+    })
+    cand_sha, cand_tree = _commit_files(repo, {
+        "tests/broken_test.py": "raise SystemExit(1)\n",
+        "tests/flaky_test.py": (
+            "import pathlib\n"
+            "mark = pathlib.Path(__file__).with_suffix('.seen')\n"
+            "first = not mark.exists()\n"
+            "mark.touch()\n"
+            "raise SystemExit(1 if first else 0)\n"
+        ),
+        "tests/new_red_test.py": "raise SystemExit(1)\n",
+        "tests/new_green_test.py": "raise SystemExit(0)\n",
+    }, "candidate")
+    logs = Path(tempfile.mkdtemp(prefix="sweep-against-logs."))
+    try:
+        # 1. Full --all --against: covers all four verdicts, exclusion, commit/tree/base summary, and exit 1.
+        out1 = logs / "run1"
+        printed = io.StringIO()
+        with mock.patch.object(sweep_requirements, "EXPLICIT_ONLY",
+                               {"explicit_only_test": "explicit test exclusion"}), \
+                contextlib.redirect_stdout(printed):
+            code = sweep.main(["--root", str(repo), "--out", str(out1), "--jobs", "2", "--all",
+                               "--against", base_sha])
+        text = printed.getvalue()
+        check(code == 1, f"broken here + new here exits 1: rc={code}\n{text}")
+        check(f"sweep: commit {cand_sha} tree {cand_tree} base {base_sha}" in text,
+              f"summary names commit, tree and base: {text}")
+        check("sweep: excluded (1):" in text and "explicit_only_test: explicit test exclusion" in text,
+              f"summary names exclusion: {text}")
+        check(f"sweep: against {base_sha[:12]} (4 red): 1 broken here, 1 new here, 1 also red there, 1 passed on rerun"
+              in text, f"summary counts all four categories: {text}")
+        check("sweep:   broken here (1): broken_test" in text
+              and "sweep:   new here (1): new_red_test" in text
+              and "sweep:   also red there (1): also_red_test" in text
+              and "sweep:   passed on rerun (1): flaky_test" in text,
+              f"each red suite is classified into its exact category: {text}")
+        check((out1 / "broken_test.log").is_file() and (out1 / "against" / "broken_test.log").is_file()
+              and (out1 / "rerun" / "broken_test.log").is_file(),
+              "broken_test ran on candidate, on base, and was rerun on candidate (fails here twice)")
+        worktrees = _git(repo, "worktree", "list", "--porcelain")
+        check(worktrees.count("worktree ") == 1, f"temporary base checkout was removed: {worktrees}")
+
+        # 2. Only also-red-there and passed-on-rerun: exit 0!
+        (repo / "tests" / "flaky_test.seen").unlink(missing_ok=True)
+        out2 = logs / "run2"
+        printed2 = io.StringIO()
+        with contextlib.redirect_stdout(printed2):
+            code2 = sweep.main(["--root", str(repo), "--out", str(out2), "--jobs", "2", "--against", base_sha,
+                                "green_test", "also_red_test", "flaky_test"])
+        text2 = printed2.getvalue()
+        check(code2 == 0 and "0 broken here, 0 new here, 1 also red there, 1 passed on rerun" in text2,
+              f"only also-red-there and passed-on-rerun exits 0: rc={code2}\n{text2}")
+
+        # 3. Only new-here red: exit 1!
+        out3 = logs / "run3"
+        printed3 = io.StringIO()
+        with contextlib.redirect_stdout(printed3):
+            code3 = sweep.main(["--root", str(repo), "--out", str(out3), "--jobs", "1", "--against", base_sha,
+                                "new_red_test"])
+        check(code3 == 1 and "0 broken here, 1 new here, 0 also red there, 0 passed on rerun" in printed3.getvalue(),
+              f"new red suite alone exits 1: rc={code3}\n{printed3.getvalue()}")
+
+        # 4. Zero red suites: exit 0 and no worktree left.
+        out4 = logs / "run4"
+        printed4 = io.StringIO()
+        with contextlib.redirect_stdout(printed4):
+            code4 = sweep.main(["--root", str(repo), "--out", str(out4), "--jobs", "1", "--against", base_sha,
+                                "green_test"])
+        check(code4 == 0 and f"sweep: against {base_sha[:12]} (0 red):" in printed4.getvalue(),
+              f"zero red suites exits 0: rc={code4}\n{printed4.getvalue()}")
+
+        # 5. Naming a .sh suite without its extension resolves to tests/<name>.sh.
+        out5 = logs / "run5"
+        printed5 = io.StringIO()
+        with contextlib.redirect_stdout(printed5):
+            code5 = sweep.main(["--root", str(repo), "--out", str(out5), "--jobs", "1", "--against", base_sha,
+                                "shell_green_test"])
+        check(code5 == 0 and "shell_green_test PASS" in printed5.getvalue(),
+              f"naming a .sh suite without extension resolves to .sh: rc={code5}\n{printed5.getvalue()}")
+
+        # 6. Invalid --against ref fails before running any suite.
+        out6 = logs / "run6"
+        try:
+            sweep.main(["--root", str(repo), "--out", str(out6), "--against", "no-such-commit-ref", "green_test"])
+            bad_ref = "ran"
+        except SystemExit as exc:
+            bad_ref = str(exc)
+        check("cannot resolve --against" in bad_ref and not out6.exists(),
+              f"invalid --against fails fast before starting suites: {bad_ref}")
+
+        # 7. Dirty tree is marked (dirty) in summary, and a post-checkout hook is bypassed by --against.
+        hook_ran = logs / "hook-ran.txt"
+        hook = repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text(f"#!/usr/bin/env bash\necho ran > {str(hook_ran)!r}\n", encoding="utf-8")
+        hook.chmod(0o755)
+        (repo / "tests" / "untracked_dirty.txt").write_text("dirty\n", encoding="utf-8")
+        out7 = logs / "run7"
+        printed7 = io.StringIO()
+        with contextlib.redirect_stdout(printed7):
+            code7 = sweep.main(["--root", str(repo), "--out", str(out7), "--jobs", "1", "--against", base_sha,
+                                "also_red_test"])
+        check(code7 == 0 and f"tree {cand_tree} (dirty) base {base_sha}" in printed7.getvalue()
+              and not hook_ran.exists(),
+              f"dirty repo is marked (dirty) and post-checkout hook is disabled: rc={code7} hook={hook_ran.exists()}\n{printed7.getvalue()}")
+
+        # 8. New suite that fails once and passes on rerun -> passed on rerun, exit 0.
+        (repo / "tests" / "new_flaky_test.py").write_text(
+            "import pathlib\n"
+            "mark = pathlib.Path(__file__).with_suffix('.seen')\n"
+            "first = not mark.exists()\n"
+            "mark.touch()\n"
+            "raise SystemExit(1 if first else 0)\n",
+            encoding="utf-8",
+        )
+        out8 = logs / "run8"
+        printed8 = io.StringIO()
+        with contextlib.redirect_stdout(printed8):
+            code8 = sweep.main(["--root", str(repo), "--out", str(out8), "--jobs", "1", "--against", base_sha,
+                                "new_flaky_test"])
+        check(code8 == 0 and "sweep:   passed on rerun (1): new_flaky_test" in printed8.getvalue(),
+              f"new suite that passes on rerun exits 0 as passed on rerun: rc={code8}\n{printed8.getvalue()}")
+        check(sweep.budget(3, 2, 20, against=True) > sweep.budget(3, 2, 20, against=False),
+              "budget with --against allows for the base comparison round")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(logs, ignore_errors=True)
+
+
+def test_against_git_suite_works_for_tmp_repo_in_sandbox() -> None:
+    repo, base_sha = _init_git_repo({
+        "tests/git_probe_test.py": (
+            "import subprocess\n"
+            "head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+            "print(f'base_head={head}')\n"
+            "assert len(head) == 40, head\n"
+        ),
+    })
+    _commit_files(repo, {
+        "tests/git_probe_test.py": "raise SystemExit('candidate broke git_probe_test')\n",
+    }, "break git probe")
+    out = Path(tempfile.mkdtemp(prefix="sweep-git-sandbox."))
+    try:
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            code = sweep.main(["--root", str(repo), "--out", str(out), "--jobs", "1", "--against", base_sha,
+                               "git_probe_test"])
+        text = printed.getvalue()
+        base_log = (out / "against" / "git_probe_test.log").read_text(encoding="utf-8")
+        check(code == 1 and "sweep:   broken here (1): git_probe_test" in text
+              and "different failure on base" not in text and f"base_head={base_sha}" in base_log,
+              f"git-using suite passes on base checkout of /tmp repo inside bwrap: rc={code}\n{text}\nlog={base_log}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def test_against_compares_failure_reasons_and_uses_base_requirements() -> None:
+    repo, base_sha = _init_git_repo({
+        "tests/sweep_requirements.py": (
+            "HOST_ONLY = {'base_host_test': ('custom base reason',)}\n"
+            "ISOLATES_IN_MAIN = {}\n"
+            "LOAD_SENSITIVE = ()\n"
+            "def host_reason(s):\n"
+            "    stem = s.rsplit('/', 1)[-1].removesuffix('.py').removesuffix('.sh')\n"
+            "    return 'custom base reason' if stem == 'base_host_test' else ''\n"
+            "def load_sensitive(s): return False\n"
+            "def isolates_in_main(s): return False\n"
+        ),
+        "tests/diff_fail_test.py": (
+            "import sys\n"
+            "print('AssertionError: base failure at /tmp/x/a.py:10 abcdef12', file=sys.stderr)\n"
+            "raise SystemExit(1)\n"
+        ),
+        "tests/same_fail_test.py": (
+            "import sys\n"
+            "print('FAILED CHECK: mismatch 123 at /tmp/a/b.py deadbeef', file=sys.stderr)\n"
+            "raise SystemExit(1)\n"
+        ),
+        "tests/base_host_test.py": "raise SystemExit(0)\n",
+    })
+    _commit_files(repo, {
+        "tests/sweep_requirements.py": (
+            "HOST_ONLY = {}\n"
+            "ISOLATES_IN_MAIN = {}\n"
+            "LOAD_SENSITIVE = ()\n"
+            "def host_reason(s): return ''\n"
+            "def load_sensitive(s): return False\n"
+            "def isolates_in_main(s): return False\n"
+        ),
+        "tests/diff_fail_test.py": (
+            "import sys\n"
+            "print(\"AttributeError: 'Stub' object has no attribute 'selected_plan'\", file=sys.stderr)\n"
+            "raise SystemExit(1)\n"
+        ),
+        "tests/same_fail_test.py": (
+            "import sys\n"
+            "print('FAILED CHECK: mismatch 456 at /home/u/c.py cafebabe', file=sys.stderr)\n"
+            "raise SystemExit(1)\n"
+        ),
+        "tests/base_host_test.py": "raise SystemExit(1)\n",
+    }, "candidate")
+    out = Path(tempfile.mkdtemp(prefix="sweep-reasons."))
+    try:
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            code = sweep.main(["--root", str(repo), "--out", str(out), "--jobs", "2", "--against", base_sha,
+                               "diff_fail_test", "same_fail_test", "base_host_test"])
+        text = printed.getvalue()
+        check(code == 1, f"different failure reason exits 1: rc={code}\n{text}")
+        check("sweep:   broken here (2): base_host_test, diff_fail_test" in text,
+              f"different failure on base is broken here, not hidden as also red there: {text}")
+        check("sweep:     diff_fail_test (different failure on base):" in text
+              and "selected_plan" in text and "base failure at" in text,
+              f"both failure lines are printed in the summary: {text}")
+        check("sweep:   also red there (1): same_fail_test" in text,
+              f"same failure modulo paths/hashes/numbers is also red there: {text}")
+        check((out / "against-rerun" / "diff_fail_test.log").is_file(),
+              "mismatched failure triggers an alone rerun on the base")
+        check("needs custom base reason" in (out / "against" / "base_host_test.log").read_text(encoding="utf-8"),
+              "base checkout uses its own tests/sweep_requirements.py")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def test_against_does_not_prune_unrelated_worktrees() -> None:
+    repo, base_sha = _init_git_repo({"tests/also_red_test.py": "raise SystemExit(1)\n"})
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-other-wt."))
+    other_wt = tmp / "other"
+    moved_wt = tmp / "other-moved"
+    out = tmp / "logs"
+    try:
+        _git(repo, "worktree", "add", "-q", "-b", "other-branch", str(other_wt), base_sha)
+        (other_wt / "unpushed.txt").write_text("keep me\n", encoding="utf-8")
+        _git(other_wt, "add", "unpushed.txt")
+        _git(other_wt, "commit", "-q", "-m", "unpushed commit")
+        # Move the sibling worktree away while the sweep runs, then move it back.
+        other_wt.rename(moved_wt)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            code = sweep.main(["--root", str(repo), "--out", str(out), "--jobs", "1", "--against", base_sha,
+                               "also_red_test"])
+        moved_wt.rename(other_wt)
+        worktrees = _git(repo, "worktree", "list", "--porcelain")
+        check(code == 0 and str(other_wt.resolve()) in worktrees and worktrees.count("worktree ") == 2,
+              f"unrelated missing worktree is not pruned, while sweep's own worktree is removed: {worktrees}")
+        check(_git(other_wt, "rev-parse", "--abbrev-ref", "HEAD") == "other-branch",
+              "moved-back worktree is still recognized by git")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_load_sensitive_suite_reruns_truly_alone_after_base_pass() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-ls-alone."))
+    busy = tmp / "busy.flag"
+    repo, base_sha = _init_git_repo({
+        "tests/busy_test.py": "raise SystemExit(0)\n",
+        "tests/sensitive_test.py": "raise SystemExit(0)\n",
+    })
+    _commit_files(repo, {
+        "tests/busy_test.py": (
+            "import pathlib, time\n"
+            f"flag = pathlib.Path({str(busy)!r})\n"
+            "flag.write_text('busy')\n"
+            "try:\n"
+            "    time.sleep(1.5)\n"
+            "finally:\n"
+            "    flag.unlink(missing_ok=True)\n"
+        ),
+        "tests/sensitive_test.py": (
+            "import pathlib, time\n"
+            f"flag = pathlib.Path({str(busy)!r})\n"
+            "time.sleep(0.2)\n"
+            "raise SystemExit(1 if flag.exists() else 0)\n"
+        ),
+    }, "candidate")
+    out = tmp / "logs"
+    try:
+        printed = io.StringIO()
+        with mock.patch.object(sweep_requirements, "LOAD_SENSITIVE", ("sensitive_test",)), \
+                contextlib.redirect_stdout(printed):
+            code = sweep.main(["--root", str(repo), "--out", str(out), "--jobs", "2", "--no-sandbox",
+                               "--against", base_sha, "busy_test", "sensitive_test"])
+        text = printed.getvalue()
+        check(code == 0 and "sweep:   passed on rerun (1): sensitive_test" in text
+              and (out / "sensitive_test.retry.log").is_file() and (out / "rerun" / "sensitive_test.log").is_file(),
+              f"load-sensitive suite that fails while pool runs is rerun truly alone and passes: rc={code}\n{text}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_against_handles_candidate_and_base_timeouts() -> None:
+    repo, base_sha = _init_git_repo({
+        "tests/hang_cand_test.py": "raise SystemExit(0)\n",
+        "tests/hang_both_test.py": "import time; time.sleep(10)\n",
+        "tests/fail_vs_timeout_test.py": "import time; time.sleep(10)\n",
+    })
+    _commit_files(repo, {
+        "tests/hang_cand_test.py": "import time; time.sleep(10)\n",
+        "tests/fail_vs_timeout_test.py": "import sys; print('AssertionError: broke', file=sys.stderr); raise SystemExit(1)\n",
+    }, "candidate")
+    logs = Path(tempfile.mkdtemp(prefix="sweep-timeout."))
+    try:
+        # Without --against: candidate TIMEOUT exits 1.
+        p1 = io.StringIO()
+        with contextlib.redirect_stdout(p1):
+            c1 = sweep.main(["--root", str(repo), "--out", str(logs / "t1"), "--jobs", "1", "--timeout", "0.4",
+                             "--no-sandbox", "hang_cand_test"])
+        check(c1 == 1 and "hang_cand_test TIMEOUT" in p1.getvalue(),
+              f"candidate timeout exits 1 without --against: rc={c1}\n{p1.getvalue()}")
+
+        # With --against: hang_cand_test -> broken here, hang_both_test -> also red there, fail_vs_timeout_test -> broken here (diff reason).
+        p2 = io.StringIO()
+        with contextlib.redirect_stdout(p2):
+            c2 = sweep.main(["--root", str(repo), "--out", str(logs / "t2"), "--jobs", "3", "--timeout", "0.4",
+                             "--no-sandbox", "--against", base_sha,
+                             "hang_cand_test", "hang_both_test", "fail_vs_timeout_test"])
+        t2 = p2.getvalue()
+        check(c2 == 1 and "sweep:   broken here (2): fail_vs_timeout_test, hang_cand_test" in t2
+              and "sweep:   also red there (1): hang_both_test" in t2
+              and "there: TIMEOUT" in t2 and "here:  AssertionError: broke" in t2,
+              f"candidate and base timeouts are classified accurately: rc={c2}\n{t2}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(logs, ignore_errors=True)
+
+
+def test_signal_while_holding_procs_lock_does_not_deadlock() -> None:
+    script = (
+        "import os, signal, sys\n"
+        f"sys.path.insert(0, {str(HERE)!r})\n"
+        "import sweep\n"
+        "with sweep._procs_lock:\n"
+        "    with sweep._procs_lock:\n"
+        "        pass\n"
+        "orig = sweep._clean_checkout\n"
+        "def hold_and_signal(root, commit):\n"
+        "    with sweep._procs_lock:\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    return orig(root, commit)\n"
+        "sweep._clean_checkout = hold_and_signal\n"
+        "raise SystemExit(sweep.main(sys.argv[1:]))\n"
+    )
+    repo, base_sha = _init_git_repo({"tests/red_test.py": "raise SystemExit(0)\n"})
+    _commit_files(repo, {"tests/red_test.py": "raise SystemExit(1)\n"}, "candidate")
+    out = Path(tempfile.mkdtemp(prefix="sweep-rlock."))
+    try:
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", script, "--root", str(repo), "--out", str(out),
+             "--jobs", "1", "--no-sandbox", "--against", base_sha, "red_test"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,
+        )
+        check(done.returncode == 128 + signal.SIGTERM,
+              f"SIGTERM while main thread holds _procs_lock exits cleanly without deadlock: rc={done.returncode} {done.stderr}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def test_against_removes_checkout_after_interrupted_run() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-interrupt."))
+    marker = tmp / "checkout-path.txt"
+    pid_file = tmp / "child-pid.txt"
+    repo, base_sha = _init_git_repo({
+        "tests/slow_test.py": (
+            "import os, pathlib, time\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+            f"pathlib.Path({str(marker)!r}).write_text(str(pathlib.Path(__file__).resolve().parents[1]))\n"
+            "time.sleep(60)\n"
+        ),
+    })
+    _commit_files(repo, {"tests/slow_test.py": "raise SystemExit(1)\n"}, "candidate fails fast")
+    out = tmp / "logs"
+    try:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            expected_rc = 128 + sig
+            marker.unlink(missing_ok=True)
+            pid_file.unlink(missing_ok=True)
+            proc = subprocess.Popen(
+                [sys.executable, "-B", str(HERE / "sweep.py"), "--root", str(repo), "--out", str(out),
+                 "--jobs", "1", "--no-sandbox", "--against", base_sha, "slow_test"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                deadline = time.monotonic() + 20.0
+                while not marker.is_file() and time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                check(marker.is_file(),
+                      f"slow_test started inside base checkout before {sig.name}: rc={proc.poll()} "
+                      f"stderr={proc.stderr.read() if proc.poll() is not None else ''}")
+                checkout = Path(marker.read_text(encoding="utf-8").strip())
+                child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                check(checkout.is_dir() and checkout.parent.name.startswith(".sweep-against."),
+                      f"temporary base checkout exists while running: {checkout}")
+                proc.send_signal(sig)
+                rc = proc.wait(timeout=15)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            check(rc == expected_rc, f"interrupted sweep exits {expected_rc} on {sig.name}, got {rc}")
+            check(not checkout.exists() and not checkout.parent.exists(),
+                  f"temporary checkout and its parent directory are removed after {sig.name}: {checkout}")
+            worktrees = _git(repo, "worktree", "list", "--porcelain")
+            check(worktrees.count("worktree ") == 1,
+                  f"git worktree metadata cleaned after {sig.name}: {worktrees}")
+            try:
+                os.kill(child_pid, 0)
+                child_alive = True
+            except ProcessLookupError:
+                child_alive = False
+            check(not child_alive, f"running child suite pid {child_pid} was stopped on {sig.name}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_live_drift_does_not_hide_break_or_falsely_call_broken() -> None:
+    drift_block = (
+        "test boundary: LIVE DRIFT while running tests/suite.py\n"
+        "  /run/user/1006/syrd-ticket-board/pane-state/leases/123-456.json: deleted\n"
+        "  namespace command: unshare --user --map-auto --map-root-user --mount python3 suite.py\n"
+    )
+    repo, base_sha = _init_git_repo({
+        "tests/drift_broken_test.py": (
+            "import sys\n"
+            "print('drift_broken_test: 12 checks ok', flush=True)\n"
+            f"sys.stderr.write({drift_block!r})\n"
+            "sys.stderr.flush()\n"
+            "raise SystemExit(97)\n"
+        ),
+        "tests/drift_only_test.py": "print('drift_only_test: 54 checks ok', flush=True)\n",
+    })
+    _commit_files(repo, {
+        "tests/drift_broken_test.py": (
+            "import sys\n"
+            "print('RuntimeError: candidate broke this', file=sys.stderr, flush=True)\n"
+            f"sys.stderr.write({drift_block!r})\n"
+            "sys.stderr.flush()\n"
+            "raise SystemExit(97)\n"
+        ),
+        "tests/drift_only_test.py": (
+            "import sys\n"
+            "print('drift_only_test: 54 checks ok', flush=True)\n"
+            f"sys.stderr.write({drift_block!r})\n"
+            "sys.stderr.flush()\n"
+            "raise SystemExit(97)\n"
+        ),
+    }, "candidate")
+    logs = Path(tempfile.mkdtemp(prefix="sweep-drift."))
+    try:
+        # 1. Candidate broke + drift vs base passed + drift -> broken here, exit 1 (never hidden as also red there).
+        p1 = io.StringIO()
+        with contextlib.redirect_stdout(p1):
+            c1 = sweep.main(["--root", str(repo), "--out", str(logs / "d1"), "--jobs", "1", "--no-sandbox",
+                             "--against", base_sha, "drift_broken_test"])
+        t1 = p1.getvalue()
+        check(c1 == 1 and "sweep:   broken here (1): drift_broken_test" in t1 and "also red there" in t1
+              and "0 also red there" in t1,
+              f"live drift on both trees does not hide a real break as also red there: rc={c1}\n{t1}")
+
+        # 2. Candidate passed its own checks and only hit drift -> drift only (checks passed), exit 0.
+        p2 = io.StringIO()
+        with contextlib.redirect_stdout(p2):
+            c2 = sweep.main(["--root", str(repo), "--out", str(logs / "d2"), "--jobs", "1", "--no-sandbox",
+                             "--against", base_sha, "drift_only_test"])
+        t2 = p2.getvalue()
+        check(c2 == 0 and "0 broken here" in t2
+              and "sweep:   drift only (checks passed) (1): drift_only_test" in t2,
+              f"drift-only failure after checks passed is reported as drift only, not broken: rc={c2}\n{t2}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(logs, ignore_errors=True)
+
+
+def test_clean_checkout_placed_beside_root_and_cleans_own_entry() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-place."))
+    worktrees_dir = tmp / "worktrees"
+    worktrees_dir.mkdir()
+    repo = worktrees_dir / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.name", "Sweep Test")
+    _git(repo, "config", "user.email", "sweep-test@example.invalid")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "ok_test.py").write_text("pass\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+    sibling = worktrees_dir / "sibling"
+    try:
+        with sweep._clean_checkout(repo, base_sha) as checkout:
+            check(checkout.parent.parent.resolve() == worktrees_dir.resolve()
+                  and checkout.parent.name.startswith(".sweep-against."),
+                  f"base checkout is placed beside root ({worktrees_dir}), not in /tmp: {checkout}")
+        # Verify _remove_own_worktree_entry removes only our own orphaned admin entry, keeping sibling worktrees.
+        _git(repo, "worktree", "add", "-q", "-b", "sib", str(sibling), base_sha)
+        orphan_parent = worktrees_dir / ".sweep-against.manual"
+        orphan_parent.mkdir()
+        orphan_tree = orphan_parent / "tree"
+        _git(repo, "worktree", "add", "--detach", "-q", str(orphan_tree), base_sha)
+        shutil.rmtree(orphan_tree)
+        sweep._remove_own_worktree_entry(repo, orphan_parent, orphan_tree)
+        shutil.rmtree(orphan_parent, ignore_errors=True)
+        wt_list = _git(repo, "worktree", "list", "--porcelain")
+        check(str(sibling.resolve()) in wt_list and str(orphan_tree.resolve()) not in wt_list
+              and wt_list.count("worktree ") == 2,
+              f"_remove_own_worktree_entry removes only its own orphaned entry: {wt_list}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_base_alone_rerun_recovers_base_flake_on_mismatch() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-base-flake."))
+    seen = tmp / "base-seen"
+    repo, base_sha = _init_git_repo({
+        "tests/base_flake_test.py": (
+            "import pathlib, sys\n"
+            f"m = pathlib.Path({str(seen)!r})\n"
+            "if not m.exists():\n"
+            "    m.write_text('1')\n"
+            "    print('RuntimeError: base transient flake', file=sys.stderr)\n"
+            "    raise SystemExit(1)\n"
+            "print('base_flake_test: ok')\n"
+        ),
+    })
+    _commit_files(repo, {
+        "tests/base_flake_test.py": (
+            "import sys\n"
+            "print('RuntimeError: candidate real break', file=sys.stderr)\n"
+            "raise SystemExit(1)\n"
+        ),
+    }, "candidate")
+    out = tmp / "logs"
+    try:
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            code = sweep.main(["--root", str(repo), "--out", str(out), "--jobs", "1", "--no-sandbox",
+                               "--against", base_sha, "base_flake_test"])
+        text = printed.getvalue()
+        check(code == 1 and "sweep:   broken here (1): base_flake_test" in text
+              and "different failure on base" not in text
+              and (out / "against-rerun" / "base_flake_test.log").is_file(),
+              f"base-alone rerun on mismatch recovers base flake into clean broken here: rc={code}\n{text}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_interrupt_during_worktree_add_leaves_no_checkout_dir() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-wt-int."))
+    worktrees_dir = tmp / "worktrees"
+    worktrees_dir.mkdir()
+    repo = worktrees_dir / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.name", "Sweep Test")
+    _git(repo, "config", "user.email", "sweep-test@example.invalid")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "red_test.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+    _commit_files(repo, {"tests/red_test.py": "raise SystemExit(1)\n"}, "candidate")
+    real_git = shutil.which("git")
+    assert real_git is not None
+    fake_bin = tmp / "bin"
+    fake_bin.mkdir()
+    marker = tmp / "worktree-add-started"
+    wrapper = fake_bin / "git"
+    # Simulate `git worktree add` spawning a child (`git reset --hard`) that keeps writing files into the checkout
+    # directory if only the parent git process is terminated.
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ " $* " == *" worktree add "* ]]; then\n'
+        '  args=("$@")\n'
+        '  checkout="${args[${#args[@]}-2]}"\n'
+        f'  {sys.executable!r} -c "import os, pathlib, sys, time; p = pathlib.Path(sys.argv[1]); '
+        'end = time.monotonic() + 1.5\n'
+        'while time.monotonic() < end:\n'
+        '    p.mkdir(parents=True, exist_ok=True)\n'
+        '    (p / f\'file_{int(time.monotonic()*1000)}.txt\').write_text(\'x\')\n'
+        '    time.sleep(0.02)" "$checkout" &\n'
+        f'  echo started > {str(marker)!r}\n'
+        '  sleep 30\n'
+        '  exit 0\n'
+        'fi\n'
+        f'exec {real_git!r} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    out = tmp / "logs"
+    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-B", str(HERE / "sweep.py"), "--root", str(repo), "--out", str(out),
+             "--jobs", "1", "--no-sandbox", "--against", base_sha, "red_test"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        )
+        try:
+            deadline = time.monotonic() + 15.0
+            while not marker.is_file() and time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+            check(marker.is_file(), f"git worktree add started before SIGTERM: rc={proc.poll()}")
+            time.sleep(0.1)
+            proc.send_signal(signal.SIGTERM)
+            rc = proc.wait(timeout=15)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+        time.sleep(0.25)  # give any surviving child a chance to recreate files in the checkout dir
+        leftover_dirs = list(worktrees_dir.glob(".sweep-against.*"))
+        check(rc == 128 + signal.SIGTERM and not leftover_dirs,
+              f"SIGTERM during git worktree add stops git's whole process group and leaves no .sweep-against.* dir: "
+              f"rc={rc} dirs={leftover_dirs}")
+        worktrees = _git(repo, "worktree", "list", "--porcelain")
+        check(worktrees.count("worktree ") == 1, f"no leftover worktree metadata: {worktrees}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main() -> int:

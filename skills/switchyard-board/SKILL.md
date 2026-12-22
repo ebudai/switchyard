@@ -377,7 +377,9 @@ and are never driven by complexity.
 The implementer runs the complete validation and records it on the ticket: the
 candidate commit and tree, the base, the commands or suite manifest, the
 environment and tool versions the result depends on, the outcomes, and where
-each red suite fails on the base and on the candidate.
+each red suite fails on the base and on the candidate. Run the project's whole
+suite rather than a chosen list, and report each red suite with its result on
+the base.
 
 If the Director set the ticket's test tier (`partial` or `full`, under Flags;
 `test_tier` in `--json`; also said in your hand-off), the implementer runs at

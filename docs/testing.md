@@ -22,13 +22,50 @@ across the repository.
 
 ## A cold sweep
 
+Implementer's full sweep against `origin/main`:
+
 ```
-python3 tests/sweep.py [--out DIR] [--jobs N] <suite>...
+python3 tests/sweep.py --all --against origin/main --jobs 16
 ```
 
-To compare a candidate with its base, run the suites a change could reach from
-nothing of your pane: each in a bwrap sandbox, with no network, a private `/tmp`
-and `/run`, a disposable HOME and `env -i`. Some suites need what only the host
+General invocation:
+
+```
+python3 tests/sweep.py [--root TREE] [--out DIR] [--jobs N] [--against COMMIT] (--all | <suite>...)
+```
+
+`--all` runs every `tests/*_test.py` and `tests/*_test.sh` in one pool, keeping
+load-sensitive retries. Suites that only make sense when named explicitly (such
+as `vm_kit_test`, which boots a real KVM VM) are excluded by a declared reason
+in `tests/sweep_requirements.py` (`EXPLICIT_ONLY`), and the summary prints each
+exclusion; naming one on the command line still runs it.
+
+`--against <commit>` compares only the red suites against a clean temporary git
+worktree of `<commit>`, then removes that checkout (including after an
+interrupted run). Each red suite is reported as one of:
+
+- **broken here**: passes on `<commit>`, fails here twice (a suite is rerun
+  alone here to confirm), or fails here twice with a different final output line
+  than on `<commit>` (after stripping paths, hashes and numbers, and ignoring
+  trailing `test boundary: LIVE DRIFT` blocks, with both lines printed in the
+  summary);
+- **also red there**: fails on `<commit>` with the same normalized final output
+  line (note: two distinct failures that both end in a bare generic line such as
+  `AssertionError` still compare equal);
+- **new here**: the suite does not exist on `<commit>` and fails here twice;
+- **passed on rerun**: fails in the initial pool and passes when rerun alone
+  here. If a suite's own checks pass and only a `LIVE DRIFT` block makes it red
+  even on rerun, the summary lists it as **drift only (checks passed)** instead
+  of calling it broken; check the suite's log to confirm the drift came from
+  another pane rather than the suite itself.
+
+With `--against`, the command exits non-zero only when at least one suite is
+**broken here** or **new here**. The summary at the end is compact enough to
+paste into a ticket handover and names the commit, tree, base, suite counts,
+exclusions and classified red suites.
+
+Each suite runs cold, from nothing of your pane: in a bwrap sandbox, with no
+network, a private `/tmp` and `/run`, a disposable HOME and `env -i`. Some suites need what only the host
 gives: user namespaces of their own, ids outside a sandbox's map, root-owned
 host files, the system bus, a browser, or KVM and the network (`vm_kit_test`,
 which boots a real VM). `tests/sweep_requirements.py` declares

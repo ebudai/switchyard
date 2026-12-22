@@ -31,9 +31,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
+from datetime import datetime, timezone
 from typing import Any
 
-from . import provider_prompt, provider_quota, provider_refusal
+from . import agy_menu_recovery, agy_usage, provider_prompt, provider_quota, provider_refusal
 from .tmux_target import exact_tmux_target
 
 GRACE_ENV = "TICKET_BOARD_QUOTA_HOLD_GRACE_SECONDS"
@@ -79,8 +81,8 @@ def _codex_screen(gate: Any, target: str) -> dict[str, Any] | None:
     return provider_quota.codex_quota(capture.stdout.splitlines(), cursor_y, zone=provider_quota.local_zone())
 
 
-def _agy_screen(gate: Any, target: str, *, observed: float, model: str = "") -> tuple[dict[str, Any] | None, bool]:
-    """Read an agy pane for a quota notice; returns (found, screen_readable) (SYRD-1022)."""
+def _capture_agy_pane(gate: Any, target: str) -> tuple[list[str] | None, int | None]:
+    """Capture an agy pane's lines and cursor_y; returns (None, None) on failure."""
     try:
         cursor = gate.cursor_position_runner(
             ["tmux", "display-message", "-p", "-t", exact_tmux_target(target), "#{cursor_x} #{cursor_y} #{pane_height}"],
@@ -89,8 +91,115 @@ def _agy_screen(gate: Any, target: str, *, observed: float, model: str = "") -> 
                                            check=True, text=True, capture_output=True, timeout=2.0)
         cursor_y = int(cursor.stdout.split()[1])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None, None
+    return capture.stdout.splitlines(), cursor_y
+
+
+def _agy_screen(gate: Any, target: str, *, observed: float, model: str = "",
+                captured: tuple[list[str] | None, int | None] | None = None) -> tuple[dict[str, Any] | None, bool]:
+    """Read an agy pane for a quota notice; returns (found, screen_readable) (SYRD-1022/1061)."""
+    lines, cursor_y = captured if captured is not None else _capture_agy_pane(gate, target)
+    if lines is None or cursor_y is None:
         return None, False
-    return provider_quota.agy_quota(capture.stdout.splitlines(), cursor_y, observed=observed, model=model), True
+    return provider_quota.agy_quota(lines, cursor_y, observed=observed, model=model), True
+
+
+def _wall_clock(gate: Any) -> float:
+    fn = getattr(gate, "wall_clock", None)
+    return float(fn()) if callable(fn) else time.time()
+
+
+def _fmt_utc(epoch: float | None) -> str:
+    if epoch is None:
+        return "unknown"
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _role_declared_model(listener: Any, role: str) -> str:
+    workflow = getattr(listener, "workflow", None)
+    if not isinstance(workflow, dict):
+        return ""
+    for entry in workflow.get("roles") or []:
+        if isinstance(entry, dict) and entry.get("name") == role:
+            return str(entry.get("model") or "")
+    return ""
+
+
+def _agy_role_allowance(listener: Any, role: str, lines: list[str] | None, live_model: str) -> str:
+    model = live_model or _role_declared_model(listener, role)
+    if lines is not None:
+        found = provider_quota.agy_allowance(lines, model=model)
+        if found:
+            return found
+    found = provider_quota._allowance_from_text(model)
+    return found or "gemini"
+
+
+def _agy_usage_message(listener: Any, role: str, allowance: str, reading: agy_usage.UsageReading) -> str:
+    primary = reading.allowance(allowance)
+    base = f"agy usage: {allowance} quota out (resets {_fmt_utc(primary.reset_at if primary else None)})"
+    workflow = getattr(listener, "workflow", None)
+    if not isinstance(workflow, dict):
+        return base
+    role_def = next(
+        (r for r in (workflow.get("roles") or []) if isinstance(r, dict) and r.get("name") == role),
+        None,
+    )
+    fallbacks = (role_def or {}).get("fallbacks") if isinstance(role_def, dict) else None
+    if not isinstance(fallbacks, list) or not fallbacks:
+        return base
+    blocked_fb_notes: list[str] = []
+    any_usable = False
+    for fb in fallbacks:
+        if not isinstance(fb, dict):
+            continue
+        fb_rt = str(fb.get("runtime") or "")
+        fb_model = str(fb.get("model") or "")
+        if fb_rt != "agy":
+            any_usable = True
+            break
+        fb_allow = provider_quota._allowance_from_text(fb_model) or "gemini"
+        if fb_allow == allowance:
+            continue
+        fb_st = reading.allowance(fb_allow)
+        if fb_st is not None and fb_st.out is True:
+            blocked_fb_notes.append(f"fallback {fb_allow} on agy also out (resets {_fmt_utc(fb_st.reset_at)})")
+        else:
+            any_usable = True
+            break
+    if not any_usable and blocked_fb_notes:
+        return plain(f"{base}; {'; '.join(blocked_fb_notes)}")[:provider_quota.MESSAGE_CHARS]
+    return plain(base)[:provider_quota.MESSAGE_CHARS]
+
+
+def _agy_usage_evidence(
+    listener: Any,
+    role: str,
+    target: str,
+    state: Any,
+    registration: dict[str, Any],
+    *,
+    allowance: str,
+    reading: agy_usage.UsageReading,
+) -> dict[str, Any]:
+    st = reading.allowance(allowance)
+    session = state.last_session_start.get("session_id") if state is not None and isinstance(state.last_session_start, dict) else ""
+    return {
+        "runtime": "agy",
+        "generation": registration["generation"],
+        "pid": registration["pid"],
+        "start_time": registration["start_time"],
+        "session": str(session or ""),
+        "target": target,
+        "source": "agy.usage",
+        "observed_at": provider_quota.iso(reading.read_at),
+        "turn": f"agy_usage:{int(reading.read_at)}",
+        "message": _agy_usage_message(listener, role, allowance, reading),
+        "limit": allowance,
+        "reset_at": provider_quota.iso(st.reset_at if st else None),
+        "grace_seconds": _seconds(GRACE_ENV, DEFAULT_GRACE_SECONDS),
+        "recheck_seconds": _seconds(RECHECK_ENV, DEFAULT_RECHECK_SECONDS),
+    }
 
 
 def _registered_process(record: Any, registration: dict[str, Any]) -> bool:
@@ -103,7 +212,8 @@ def _registered_process(record: Any, registration: dict[str, Any]) -> bool:
 
 
 def evidence_for(gate: Any, role: str, target: str, state: Any, registration: dict[str, Any],
-                 *, model: str = "", status: dict[str, bool] | None = None) -> dict[str, Any] | None:
+                 *, model: str = "", status: dict[str, bool] | None = None,
+                 captured: tuple[list[str] | None, int | None] | None = None) -> dict[str, Any] | None:
     """The quota evidence this pane offers now, as the board takes it; None when there is none."""
     runtime = registration["runtime"]
     found: dict[str, Any] | None = None
@@ -127,7 +237,7 @@ def evidence_for(gate: Any, role: str, target: str, state: Any, registration: di
         observed, turn, source = state.turn_started_at, f"turn:{state.turn_started_at}", "codex.screen"
     elif (runtime == "agy" and (state.state, state.source) in AGY_ENDED and state.turn_started_at is not None
           and _registered_process(getattr(state, "turn_process", None), registration)):
-        found, readable = _agy_screen(gate, target, observed=state.updated_at, model=model)
+        found, readable = _agy_screen(gate, target, observed=state.updated_at, model=model, captured=captured)
         if status is not None:
             status["unreadable"] = not readable
         observed, turn, source = state.turn_started_at, f"turn:{state.turn_started_at}", "agy.screen"
@@ -200,12 +310,42 @@ def _present(listener: Any, conn: Any) -> bool:
     return present
 
 
+def _agy_warning_fingerprint(lines: list[str] | None, cursor_y: int | None, state: Any) -> str:
+    """Stable fingerprint of the current `⚠` warning or quota menu on an agy pane (SYRD-1061)."""
+    if lines is None:
+        return ""
+    parts: list[str] = []
+    if cursor_y is not None and provider_quota.agy_has_warning(lines, cursor_y):
+        end = provider_quota._agy_transcript_end(lines, cursor_y)
+        block = provider_quota._agy_last_block_above_composer(lines, end) if end else []
+        parts.append("warn:" + " ".join(line.strip() for line in block[:3]))
+    open_pr = provider_prompt.open_prompt(lines)
+    if open_pr is not None and open_pr.kind == "agy_quota_limit":
+        parts.append("menu:agy_quota_limit")
+    if not parts:
+        return ""
+    turn_id = getattr(state, "turn_started_at", None) or getattr(state, "updated_at", None) or 0.0
+    return f"{turn_id:.3f}|" + "|".join(parts)
+
+
+def _has_pgu1089(listener: Any, conn: Any) -> bool:
+    present = getattr(listener, "_pgu1089_present", None)
+    if present is None:
+        row = conn.execute(
+            "SELECT to_regprocedure('ticket_board.end_provider_hold_recovered(bigint, text, boolean)') IS NOT NULL"
+        ).fetchone()
+        val = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else False
+        present = listener._pgu1089_present = val is True or val in ("t", b"t", 1)
+    return present
+
+
 def run(listener: Any, conn: Any) -> dict[str, Any]:
     """One pass. Never stops the listener: a failure is logged, and the pass's deliveries still go."""
     gate = getattr(listener.activity_gate, "__self__", None)
     if gate is None or not hasattr(gate, "state_store") or not _present(listener, conn):
         return {}
     try:
+        now = _wall_clock(gate)
         registrations = {
             _text(row["role"] if isinstance(row, dict) else row[0]): {
                 "runtime": _text(row["runtime"] if isinstance(row, dict) else row[1]),
@@ -222,6 +362,12 @@ def run(listener: Any, conn: Any) -> dict[str, Any]:
         facts: dict[str, Any] = {}
         noted: dict[str, Any] = {}
         states: dict[str, Any] = {}
+        agy_captures: dict[str, tuple[list[str] | None, int | None]] = {}
+        agy_allowances: dict[str, str] = {}
+        agy_models: dict[str, str] = {}
+        agy_warn_fps: dict[str, str] = {}
+
+        # Pre-read states and agy panes once per pass.
         for role, target in sorted(gate.role_targets.items()):
             registration = registrations.get(role)
             if registration is None:
@@ -233,27 +379,203 @@ def run(listener: Any, conn: Any) -> dict[str, Any]:
             if state is None:
                 continue
             states[role] = state
-            screen_status: dict[str, bool] = {}
-            live_model = ""
             if registration["runtime"] == "agy":
                 from . import listener_health
 
                 live_model = listener_health.model_of(registration["pid"]) or ""
-            evidence = evidence_for(gate, role, target, state, registration, model=live_model, status=screen_status)
-            facts[role] = facts_for(
-                state,
-                runtime=registration["runtime"],
-                suppress_normal_end=evidence is not None or bool(screen_status.get("unreadable")),
-            )
+                agy_models[role] = live_model
+                lines, cursor_y = _capture_agy_pane(gate, target)
+                agy_captures[role] = (lines, cursor_y)
+                agy_allowances[role] = _agy_role_allowance(listener, role, lines, live_model)
+                agy_warn_fps[role] = _agy_warning_fingerprint(lines, cursor_y, state)
+
+        # SYRD-1061: bounded non-blocking `agy usage` reading (primary source for all agy roles).
+        usage_enabled = bool(agy_captures) and agy_usage.is_enabled(listener, gate)
+        tracker = agy_usage.tracker_for(gate) if usage_enabled else None
+        active_agy_holds = {
+            h["role"]: h
+            for h in _held(conn, "h.runtime = 'agy' AND h.state IN ('held', 'released')")
+        }
+        for h_role in active_agy_holds:
+            agy_menu_recovery.note_outage(gate, h_role, now)
+
+        warn_seen_at_map: dict[str, float] = {}
+        if tracker is not None:
+            tracker.reap(now, logger=listener.logger)
+            urgent_probe = False
+            need_probe = False
+            unprobed_warnings: list[tuple[str, str]] = []
+            for h_role, hold in active_agy_holds.items():
+                reset_ep = hold.get("reset_epoch")
+                if reset_ep is not None and now >= float(reset_ep):
+                    if tracker.reading is None or tracker.reading.read_at < float(reset_ep):
+                        urgent_probe = True
+                elif tracker.reading is None or (now - tracker.reading.read_at) >= agy_usage.recheck_seconds():
+                    need_probe = True
+            for role, fp in agy_warn_fps.items():
+                is_new, seen_at = tracker.note_warning(role, fp, now)
+                if fp:
+                    warn_seen_at_map[role] = seen_at
+                if is_new:
+                    urgent_probe = True
+                    unprobed_warnings.append((role, fp))
+            if urgent_probe and not tracker.in_failure_backoff(now):
+                tracker.trigger(listener, gate, now, logger=listener.logger)
+                for role, fp in unprobed_warnings:
+                    tracker.mark_warning_probed(role, fp)
+            elif need_probe and not tracker.is_fresh(now) and not tracker.in_failure_backoff(now):
+                tracker.trigger(listener, gate, now, logger=listener.logger)
+
+        reading = tracker.reading if (tracker is not None and tracker.reading is not None and tracker.reading.ok) else None
+        reading_fresh = bool(reading is not None and tracker is not None and tracker.is_fresh(now))
+
+        # Reconcile active agy holds against `agy usage` before generic reconcile_provider_quota_holds.
+        if reading is not None and active_agy_holds:
+            has_1089 = _has_pgu1089(listener, conn)
+            for h_role, hold in list(active_agy_holds.items()):
+                allow_name = hold.get("limit") or agy_allowances.get(h_role) or "gemini"
+                st_allow = reading.allowance(allow_name)
+                if st_allow is None:
+                    continue
+                st_role = states.get(h_role)
+                fresh_warn_after_reading = bool(
+                    agy_warn_fps.get(h_role)
+                    and warn_seen_at_map.get(h_role, 0.0) > reading.read_at
+                )
+                if st_allow.out is False and reading_fresh:
+                    if reading.read_at > float(hold["observed_epoch"]) and not fresh_warn_after_reading:
+                        is_idle = st_role is not None and st_role.state == "idle"
+                        if has_1089:
+                            conn.execute(
+                                "SELECT ticket_board.end_provider_hold_recovered(%s, %s, %s)",
+                                (hold["id"], "agy_usage_recovered", is_idle),
+                            )
+                        else:
+                            conn.execute(
+                                "SELECT ticket_board.end_provider_hold(%s, %s, 'listener')",
+                                (hold["id"], "agy_usage_recovered"),
+                            )
+                        active_agy_holds.pop(h_role, None)
+                elif st_allow.out is True:
+                    agy_menu_recovery.note_outage(gate, h_role, now)
+                    reset_ep = hold.get("reset_epoch")
+                    at_reset = reset_ep is not None and now >= float(reset_ep)
+                    new_reset = st_allow.reset_at
+                    reset_changed = (
+                        new_reset is not None
+                        and (reset_ep is None or abs(new_reset - float(reset_ep)) >= 5.0)
+                        and new_reset > now
+                    )
+                    if (at_reset or reset_changed) and has_1089:
+                        grace = _seconds(GRACE_ENV, DEFAULT_GRACE_SECONDS)
+                        recheck = _seconds(RECHECK_ENV, DEFAULT_RECHECK_SECONDS)
+                        new_deadline = (
+                            new_reset + grace
+                            if new_reset is not None and (new_reset + grace) > now
+                            else now + recheck
+                        )
+                        msg = _agy_usage_message(listener, h_role, allow_name, reading)
+                        conn.execute(
+                            "SELECT ticket_board.extend_provider_hold(%s, %s::timestamptz, %s::timestamptz, %s::timestamptz, %s)",
+                            (
+                                hold["id"],
+                                provider_quota.iso(reading.read_at),
+                                provider_quota.iso(new_reset),
+                                provider_quota.iso(new_deadline),
+                                msg,
+                            ),
+                        )
+
+        for role, target in sorted(gate.role_targets.items()):
+            registration = registrations.get(role)
+            state = states.get(role)
+            if registration is None or state is None:
+                continue
+            screen_status: dict[str, bool] = {}
+            evidence: dict[str, Any] | None = None
+            suppress_normal_end = False
+            if registration["runtime"] == "agy":
+                allow_name = agy_allowances.get(role, "gemini")
+                # A reading that is stale or older than the pane's current error must not overrule the screen backup.
+                warn_after_reading = bool(
+                    agy_warn_fps.get(role)
+                    and reading is not None
+                    and warn_seen_at_map.get(role, 0.0) > reading.read_at
+                )
+                reading_valid = reading_fresh and not warn_after_reading
+                st_allow = reading.allowance(allow_name) if (reading_valid and reading is not None) else None
+                if st_allow is not None and st_allow.out is True:
+                    agy_menu_recovery.note_outage(gate, role, now)
+                    cur_hold = active_agy_holds.get(role)
+                    same_standing_hold = (
+                        cur_hold is not None
+                        and (cur_hold.get("limit") or allow_name) == allow_name
+                        and (
+                            (st_allow.reset_at is None and cur_hold.get("reset_epoch") is None)
+                            or (
+                                st_allow.reset_at is not None
+                                and cur_hold.get("reset_epoch") is not None
+                                and abs(st_allow.reset_at - float(cur_hold["reset_epoch"])) < 5.0
+                            )
+                        )
+                    )
+                    if not same_standing_hold:
+                        evidence = _agy_usage_evidence(
+                            listener, role, target, state, registration, allowance=allow_name, reading=reading
+                        )
+                    suppress_normal_end = True
+                elif st_allow is None or st_allow.out is None:
+                    # Screen backup when `agy usage` is unavailable, failed, stale, or older than the error.
+                    if tracker is not None and tracker.in_flight():
+                        suppress_normal_end = True
+                    else:
+                        evidence = evidence_for(
+                            gate, role, target, state, registration,
+                            model=agy_models.get(role, ""), status=screen_status, captured=agy_captures.get(role),
+                        )
+                        if evidence is not None:
+                            agy_menu_recovery.note_outage(gate, role, now)
+                        suppress_normal_end = evidence is not None or bool(screen_status.get("unreadable"))
+                else:
+                    suppress_normal_end = False
+            else:
+                evidence = evidence_for(gate, role, target, state, registration, status=screen_status)
+                suppress_normal_end = evidence is not None or bool(screen_status.get("unreadable"))
+
+            facts[role] = facts_for(state, runtime=registration["runtime"], suppress_normal_end=suppress_normal_end)
             if evidence is not None:
                 row = conn.execute("SELECT ticket_board.note_provider_quota(%s, %s::jsonb)",
                                    (role, json.dumps(evidence, sort_keys=True, ensure_ascii=False))).fetchone()
                 noted[role] = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
+
         row = conn.execute("SELECT ticket_board.reconcile_provider_quota_holds(%s::jsonb, clock_timestamp())",
                            (json.dumps(facts, sort_keys=True, ensure_ascii=False),)).fetchone()
         reconciled = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
         noted.update(_share(conn, gate, registrations, states))  # after reconcile: only holds still standing share
         _dismiss_usage_menus(listener, conn, gate, registrations)
+
+        # SYRD-1061: close agy quota menus with Esc (and restart with resume if Esc fails once quota is back).
+        still_held_agy = {
+            h["role"]
+            for h in _held(conn, "h.runtime = 'agy' AND h.state = 'held' AND h.deadline > clock_timestamp()")
+        }
+        # Include any agy role with an open menu recovery episode even if its pane is currently missing (lines is None).
+        agy_menu_roles = set(agy_captures) | set(agy_menu_recovery.state_for(gate).episodes)
+        for role in sorted(agy_menu_roles):
+            registration = registrations.get(role) or {"runtime": "agy", "pid": None}
+            if registration.get("runtime") != "agy":
+                continue
+            target = gate.role_targets.get(role)
+            if target is None:
+                continue
+            lines = agy_captures.get(role, (None, None))[0]
+            allow_name = agy_allowances.get(role, "gemini")
+            st_allow = reading.allowance(allow_name) if (reading_fresh and reading is not None) else None
+            quota_available = None if (st_allow is None or st_allow.out is None) else (not st_allow.out)
+            agy_menu_recovery.run_role(
+                listener, conn, gate, role, target, registration, lines,
+                now=now, quota_available=quota_available, held=(role in still_held_agy),
+            )
     except Exception as exc:  # logged; never fatal to the pass
         listener.logger.warning("Provider quota hold pass failed: %s", exc)
         return {}
@@ -267,10 +589,11 @@ def _held(conn: Any, where: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT h.id, h.role, h.evidence_turn, h.evidence->>'message', h.evidence->>'limit', "
         "to_char(h.evidence_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"'), "
-        "to_char(h.reset_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'), extract(epoch FROM h.evidence_at) "
+        "to_char(h.reset_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'), "
+        "extract(epoch FROM h.evidence_at), extract(epoch FROM h.reset_at) "
         f"FROM ticket_board.provider_quota_holds h WHERE {where} ORDER BY h.id").fetchall()
-    keys = ("id", "role", "turn", "message", "limit", "observed_at", "reset_at", "observed_epoch")
-    return [{key: (value if key in {"id", "observed_epoch"} or value is None else _text(value))
+    keys = ("id", "role", "turn", "message", "limit", "observed_at", "reset_at", "observed_epoch", "reset_epoch")
+    return [{key: (value if key in {"id", "observed_epoch", "reset_epoch"} or value is None else _text(value))
              for key, value in zip(keys, row.values() if isinstance(row, dict) else row)} for row in rows]
 
 
@@ -377,14 +700,122 @@ def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int,
     parsed = parsed if isinstance(parsed, dict) else {}
     try:
         if target_role != "director":
-            until, now = _until(conn, target_role)
-            if until is None:
-                return False
-            listener.logger.info("Holding %s notification %s for %s at %s: its provider is out of quota until %s",
-                                 kind, notification_id, target_role, phase, until)
-            listener.ledger.requeue(conn, notification_id, attempts, f"{HOLD_ERROR} until {until.isoformat()}",
-                                    delay_seconds=max((until - now).total_seconds(), 1.0))
-            return True
+            until, now_ts = _until(conn, target_role)
+            if until is not None:
+                listener.logger.info("Holding %s notification %s for %s at %s: its provider is out of quota until %s",
+                                     kind, notification_id, target_role, phase, until)
+                listener.ledger.requeue(conn, notification_id, attempts, f"{HOLD_ERROR} until {until.isoformat()}",
+                                        delay_seconds=max((until - now_ts).total_seconds(), 1.0))
+                return True
+            # SYRD-1061: before typing anything into an agy pane, ensure a fresh (< 5 min) `agy usage` reading
+            # and close any open agy quota menu with Esc.
+            gate = getattr(listener.activity_gate, "__self__", None)
+            if gate is not None and hasattr(gate, "role_targets") and target_role in gate.role_targets:
+                reg_row = conn.execute(
+                    "SELECT runtime, generation, process_pid, process_start_time "
+                    "FROM ticket_board.role_runtime_assignments WHERE role = %s AND process_pid IS NOT NULL",
+                    (target_role,),
+                ).fetchone()
+                if reg_row:
+                    rt = _text(reg_row["runtime"] if isinstance(reg_row, dict) else reg_row[0])
+                    if rt == "agy":
+                        reg = {
+                            "runtime": rt,
+                            "generation": int(reg_row["generation"] if isinstance(reg_row, dict) else reg_row[1]),
+                            "pid": int(reg_row["process_pid"] if isinstance(reg_row, dict) else reg_row[2]),
+                            "start_time": int(reg_row["process_start_time"] if isinstance(reg_row, dict) else reg_row[3]),
+                        }
+                        target = gate.role_targets[target_role]
+                        now_wall = _wall_clock(gate)
+                        try:
+                            st_pane = gate.state_store.read(target)
+                        except OSError:
+                            st_pane = None
+                        lines, cursor_y = _capture_agy_pane(gate, target)
+                        warn_fp = _agy_warning_fingerprint(lines, cursor_y, st_pane)
+                        if agy_usage.is_enabled(listener, gate):
+                            tracker = agy_usage.tracker_for(gate)
+                            tracker.reap(now_wall, logger=listener.logger)
+                            is_new_warn, warn_seen_at = tracker.note_warning(target_role, warn_fp, now_wall)
+                            reading_older_than_warn = bool(
+                                warn_fp and (tracker.reading is None or tracker.reading.read_at < warn_seen_at)
+                            )
+                            need_probe = (
+                                not tracker.is_fresh(now_wall)
+                                or is_new_warn
+                                or reading_older_than_warn
+                            )
+                            if need_probe and not tracker.in_failure_backoff(now_wall):
+                                tracker.trigger(listener, gate, now_wall, logger=listener.logger)
+                                if warn_fp:
+                                    tracker.mark_warning_probed(target_role, warn_fp)
+                            if tracker.in_flight() and (not tracker.is_fresh(now_wall) or reading_older_than_warn):
+                                listener.ledger.requeue(
+                                    conn, notification_id, attempts, "agy_usage_check_pending", delay_seconds=1.0
+                                )
+                                return True
+                            reading_usable = bool(
+                                tracker.reading is not None
+                                and tracker.reading.ok
+                                and tracker.is_fresh(now_wall)
+                                and (not warn_fp or tracker.reading.read_at >= warn_seen_at)
+                            )
+                            if reading_usable:
+                                from . import listener_health
+
+                                live_model = listener_health.model_of(reg["pid"]) or ""
+                                allow_name = _agy_role_allowance(listener, target_role, lines, live_model)
+                                st_allow = tracker.reading.allowance(allow_name)
+                                if st_allow is not None and st_allow.out is True:
+                                    agy_menu_recovery.note_outage(gate, target_role, now_wall)
+                                    ev = _agy_usage_evidence(
+                                        listener, target_role, target, st_pane, reg,
+                                        allowance=allow_name, reading=tracker.reading,
+                                    )
+                                    conn.execute(
+                                        "SELECT ticket_board.note_provider_quota(%s, %s::jsonb)",
+                                        (target_role, json.dumps(ev, sort_keys=True, ensure_ascii=False)),
+                                    )
+                                    until2, now_ts2 = _until(conn, target_role)
+                                    delay = max((until2 - now_ts2).total_seconds(), 1.0) if (until2 and now_ts2) else 60.0
+                                    listener.ledger.requeue(
+                                        conn, notification_id, attempts,
+                                        f"{HOLD_ERROR} until {until2.isoformat() if until2 else 'reset'}",
+                                        delay_seconds=delay,
+                                    )
+                                    return True
+                            elif warn_fp and st_pane is not None:
+                                # Probe unavailable/failed while pane shows a warning: fall back to screen backup now.
+                                from . import listener_health
+
+                                live_model = listener_health.model_of(reg["pid"]) or ""
+                                ev = evidence_for(
+                                    gate, target_role, target, st_pane, reg,
+                                    model=live_model, captured=(lines, cursor_y),
+                                )
+                                if ev is not None:
+                                    agy_menu_recovery.note_outage(gate, target_role, now_wall)
+                                    conn.execute(
+                                        "SELECT ticket_board.note_provider_quota(%s, %s::jsonb)",
+                                        (target_role, json.dumps(ev, sort_keys=True, ensure_ascii=False)),
+                                    )
+                                    until2, now_ts2 = _until(conn, target_role)
+                                    delay = max((until2 - now_ts2).total_seconds(), 1.0) if (until2 and now_ts2) else 60.0
+                                    listener.ledger.requeue(
+                                        conn, notification_id, attempts,
+                                        f"{HOLD_ERROR} until {until2.isoformat() if until2 else 'reset'}",
+                                        delay_seconds=delay,
+                                    )
+                                    return True
+                        menu_still_open = agy_menu_recovery.dismiss_before_delivery(
+                            listener, conn, gate, target_role, target, now=now_wall
+                        )
+                        if menu_still_open:
+                            listener.ledger.requeue(
+                                conn, notification_id, attempts, "provider_prompt:agy_quota_limit", delay_seconds=5.0
+                            )
+                            return True
+            return False
         if kind not in DIRECTOR_KINDS_ABOUT_ROLE or parsed.get("reason") in {HOLD_ERROR, "permission_prompt"}:
             return False
         role = _held_subject(conn, ticket_id, parsed)

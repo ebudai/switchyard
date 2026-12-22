@@ -917,4 +917,14 @@ GRANT EXECUTE ON FUNCTION ticket_board.actor_is_director(text),
     ticket_board.set_autonomous_mode(boolean, text),
     ticket_board.auto_disable_autonomous_mode_if_director() TO ticket_board_service;
 
+-- SYRD-1061 (pgu1089): automatic agy quota hold recovery, extension, and menu recovery notice.
+REVOKE ALL ON FUNCTION
+    ticket_board.end_provider_hold_recovered(bigint, text, boolean),
+    ticket_board.extend_provider_hold(bigint, timestamptz, timestamptz, timestamptz, text),
+    ticket_board.note_agy_menu_recovery(text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.end_provider_hold_recovered(bigint, text, boolean),
+    ticket_board.extend_provider_hold(bigint, timestamptz, timestamptz, timestamptz, text),
+    ticket_board.note_agy_menu_recovery(text, text, text) TO ticket_board_listener;
+
 COMMIT;

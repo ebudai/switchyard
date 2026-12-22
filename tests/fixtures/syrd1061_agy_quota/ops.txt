@@ -1,0 +1,43 @@
+Upgrade your plan:
+https://antigravity.google/g1-upgrade?utm_campaign=argon_cli_limit
+Error ID: b71dd77d-5746-45ba-b4db-77182af5ecef-85
+
+> /effort
+  ⎿  Effort set to medium
+
+────────────────────────────────────────────────────────────
+> please read /tmp/directorctl_payload.ssHXTM.txt (SYRD-1041 is still yours and this turn ended without
+  resolving it. Do one of: transition it if the work is done; or `req)
+
+⚠ You've reached your Google AI Ultra quota limit. Resets 1:34 PM.
+Upgrade your plan:
+https://antigravity.google/g1-upgrade?utm_campaign=argon_cli_limit
+Error ID: b71dd77d-5746-45ba-b4db-77182af5ecef-87
+
+────────────────────────────────────────────────────────────
+> please read /tmp/directorctl_payload.WFx5TY.txt (SYRD-1041 is still yours and this turn ended without
+  resolving it. Do one of: transition it if the work is done; or `req)
+
+⚠ You've reached your Google AI Ultra quota limit. Resets 1:34 PM.
+Upgrade your plan:
+https://antigravity.google/g1-upgrade?utm_campaign=argon_cli_limit
+Error ID: b71dd77d-5746-45ba-b4db-77182af5ecef-89
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+──────────────────────────────────────────────────────────────────────────────────────────────────────────
+Antigravity CLI  quota limit reached
+Quota limit reached  (Google AI Ultra)
+
+> Upgrade your plan
+  Higher rate limits and faster quota refreshes
+  Add AI credits
+  Purchase top-up credits in your browser
+  Switch model
+  Continue with another available model (/model)
+  Not now
+  Wait until quota resets 1:34 PM
+
+Keyboard: ↑/↓ Navigate  enter Select  esc Close
+
+                                                                               auto · Gemini Neon · medium

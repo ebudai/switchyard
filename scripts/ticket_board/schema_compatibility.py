@@ -199,6 +199,9 @@ DECLARED: dict[str, OlderCode] = {
         "autonomous-mode functions, and replaces ticket_current_reserved_ticket, notify_ticket_state_transition, "
         "ticket_turn_is_resolved, end_provider_hold, note_provider_quota, and resume_work with the same signatures; "
         "with autonomous mode off by default older boards and listeners behave identically"),
+    "pgu1089_syrd1061_agy_usage_quota.sql": OlderCode(
+        True, "adds end_provider_hold_recovered, extend_provider_hold, and note_agy_menu_recovery for the listener; "
+        "older boards and listeners never call them"),
 }
 
 

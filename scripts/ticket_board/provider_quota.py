@@ -62,6 +62,7 @@ _AGY_QUOTA_MARKERS = (
     "allocation quota reached",
     "limit for this account is used up",
 )
+_AGY_PLAN_QUOTA = re.compile(r"you['’]ve\s+reached\s+your\s+.+?\s+quota\s+limit\b", re.IGNORECASE)
 _AGY_QUOTA_FALLBACK = re.compile(r"\bquota\s+exhausted\b", re.IGNORECASE)
 _AGY_QUOTA_QUALIFIER = re.compile(r"\b(?:resets?\s+in|upgrade|limits?|allowance)\b", re.IGNORECASE)
 _AGY_NON_QUOTA = re.compile(
@@ -72,6 +73,20 @@ _RELATIVE_RESET = re.compile(
     r"\b(?:resets?\s+in|try\s+again\s+in)\s+(?P<dur>(?:\d+\s*[dhms]\s*)+)",
     re.IGNORECASE,
 )
+_AGY_CLOCK_RESET = re.compile(
+    r"\bresets?\s+"
+    r"(?:(?P<mon>[A-Za-z]{3})\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?(?:,\s*(?P<year>\d{4}))?(?:,|\s+at)?\s+)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>am|pm)\b",
+    re.IGNORECASE,
+)
+_AGY_CLOCK_24 = re.compile(
+    r"\bresets?\s+"
+    r"(?:(?P<mon>[A-Za-z]{3})\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?(?:,\s*(?P<year>\d{4}))?(?:,|\s+at)?\s+)?"
+    r"(?P<hour>[01]?\d|2[0-3]):(?P<minute>[0-5]\d)\b",
+    re.IGNORECASE,
+)
+_AGY_SLASH_CMD = re.compile(r"^>\s*/\S")
+_AGY_SLASH_OUTPUT = re.compile(r"^\s+⎿\s")
 _DURATION_PART = re.compile(r"(\d+)\s*([dhms])", re.IGNORECASE)
 _DURATION_UNITS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 _RULE_CHAR = "─"
@@ -166,6 +181,49 @@ def parse_relative_reset(text: str, observed: float) -> float | None:
     return observed + total if total > 0 else None
 
 
+def parse_agy_clock_reset(text: str, observed: float, *, zone: str | None = None) -> float | None:
+    """When "Resets 1:34 PM." or "Resets Dec 27, 4:50 AM." means in local time, after `observed` (SYRD-1061)."""
+    match = _AGY_CLOCK_RESET.search(text or "")
+    is_ampm = match is not None
+    if match is None:
+        match = _AGY_CLOCK_24.search(text or "")
+    if match is None:
+        return None
+    try:
+        tz = ZoneInfo(zone) if zone else datetime.fromtimestamp(observed).astimezone().tzinfo
+    except (KeyError, ValueError):
+        return None
+    seen = datetime.fromtimestamp(observed, tz)
+    hour = _clock(int(match["hour"]), match["ampm"]) if is_ampm else int(match["hour"])
+    minute = int(match["minute"] or 0)
+    if hour > 23 or minute > 59:
+        return None
+    try:
+        if match["mon"]:
+            month = _MONTHS.get(match["mon"].title())
+            if month is None:
+                return None
+            year = int(match["year"]) if match["year"] else seen.year
+            when = datetime(year, month, int(match["day"]), hour, minute, tzinfo=tz)
+            if not match["year"] and when < seen - timedelta(days=1):
+                when = when.replace(year=year + 1)
+        else:
+            when = seen.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if when <= seen:
+                when += timedelta(days=1)
+    except ValueError:
+        return None
+    return when.timestamp()
+
+
+def parse_agy_reset(text: str, observed: float, *, zone: str | None = None) -> float | None:
+    """Parse an agy reset duration or local clock time/date (SYRD-1022/1061)."""
+    rel = parse_relative_reset(text, observed)
+    if rel is not None:
+        return rel
+    return parse_agy_clock_reset(text, observed, zone=zone)
+
+
 def _is_plain_rule(line: str) -> bool:
     stripped = line.strip()
     return line.count(_RULE_CHAR) >= _RULE_MIN and not (stripped and (stripped[0] in _BOX_CORNERS or stripped[-1] in _BOX_CORNERS))
@@ -194,27 +252,30 @@ def agy_allowance(lines: list[str], model: str = "") -> str:
 
 
 def _agy_transcript_end(lines: list[str], cursor_y: int) -> int | None:
-    """Row index immediately below the last transcript line above agy's `>` composer, or None if not an agy prompt."""
+    """Row index immediately below the last transcript line above agy's `>` composer, or None if not an agy prompt.
+
+    Supports both an ordinary screen (cursor on `>` or `? for shortcuts` footer) and a screen with agy's quota menu
+    open below the ruled `>` composer (SYRD-1061), where cursor_y sits at the bottom status bar up to ~25 rows below.
+    """
     if not 0 <= cursor_y < len(lines):
         return None
-    # Locate the `>` prompt row at cursor_y or within 3 rows above (e.g. cursor parked on `? for shortcuts` footer).
-    prompt_y = None
+    # Prefer a ruled `>` composer at or above cursor_y (distinguishes the composer from a menu's `> Upgrade your plan`).
+    for row in range(cursor_y, max(-1, cursor_y - 26), -1):
+        if lines[row].lstrip().startswith(AGY_PROMPT) and row > 0 and _is_plain_rule(lines[row - 1]):
+            return row - 1
+    # Fallback for an unruled composer at cursor_y or within 3 rows above.
     for row in range(cursor_y, max(-1, cursor_y - 4), -1):
         if lines[row].lstrip().startswith(AGY_PROMPT):
-            prompt_y = row
-            break
-    if prompt_y is None:
-        return None
-    # If the composer is ruled above the prompt row, transcript ends right above that top rule.
-    if prompt_y > 0 and _is_plain_rule(lines[prompt_y - 1]):
-        return prompt_y - 1
-    return prompt_y
+            return row
+    return None
 
 
 def _is_agy_quota_text(text: str) -> bool:
     low = text.lower()
     if _AGY_NON_QUOTA.search(low):
         return False
+    if _AGY_PLAN_QUOTA.search(text):
+        return True
     if any(marker in low for marker in _AGY_QUOTA_MARKERS):
         return True
     return bool(_AGY_QUOTA_FALLBACK.search(low) and _AGY_QUOTA_QUALIFIER.search(low))
@@ -250,18 +311,26 @@ def _count_agy_quota_blocks(lines: list[str], end: int) -> int:
     return count
 
 
-def agy_quota(lines: list[str], cursor_y: int, *, observed: float, model: str = "") -> dict[str, Any] | None:
-    """The quota-exhaustion notice ending an agy screen above its `>` composer, joined across wrapped lines (SYRD-1022).
-
-    Measured on agy 1.5.30 (SYRD-1026): real CLI error blocks draw `⚠ `, wrapped continuations, and `Error ID:` at
-    column 0, whereas model replies indent paragraphs (2 spaces) and code blocks (4 spaces). Accepting only column-0
-    `⚠ ` prevents a reply quoting the notice from setting a false hold.
-    """
-    end = _agy_transcript_end(lines, cursor_y)
-    if end is None or end <= 0:
-        return None
+def _agy_last_block_above_composer(lines: list[str], end: int) -> list[str]:
+    """Return the last transcript block above `end`, skipping trailing local slash-command echoes (`> /cmd` + `⎿`)."""
+    idx = end - 1
+    while idx >= 0:
+        while idx >= 0 and not lines[idx].strip():
+            idx -= 1
+        if idx < 0 or _is_plain_rule(lines[idx]):
+            return []
+        # Skip a trailing local slash-command echo (`> /effort` + `  ⎿  Effort set to medium`, SYRD-1061).
+        probe = idx
+        while probe >= 0 and _AGY_SLASH_OUTPUT.match(lines[probe]):
+            probe -= 1
+        if probe >= 0 and _AGY_SLASH_CMD.match(lines[probe]):
+            idx = probe - 1
+            continue
+        break
+    if idx < 0:
+        return []
     block: list[str] = []
-    for line in reversed(lines[:end]):
+    for line in reversed(lines[:idx + 1]):
         stripped = line.strip()
         if not stripped:
             if block:
@@ -272,6 +341,31 @@ def agy_quota(lines: list[str], cursor_y: int, *, observed: float, model: str = 
         block.insert(0, line.rstrip())
         if line.startswith((_AGY_EVENT_MARK, AGY_PROMPT, "● ", "○ ", "▸ ")):
             break
+    return block
+
+
+def agy_has_warning(lines: list[str], cursor_y: int) -> bool:
+    """True when the last transcript block above agy's composer is a column-0 `⚠ ` error (SYRD-1061)."""
+    end = _agy_transcript_end(lines, cursor_y)
+    if end is None or end <= 0:
+        return False
+    block = _agy_last_block_above_composer(lines, end)
+    return bool(block and block[0].startswith(_AGY_EVENT_MARK))
+
+
+def agy_quota(
+    lines: list[str], cursor_y: int, *, observed: float, model: str = "", zone: str | None = None,
+) -> dict[str, Any] | None:
+    """The quota-exhaustion notice ending an agy screen above its `>` composer, joined across wrapped lines (SYRD-1022/1061).
+
+    Measured on agy 1.5.30 (SYRD-1026): real CLI error blocks draw `⚠ `, wrapped continuations, and `Error ID:` at
+    column 0, whereas model replies indent paragraphs (2 spaces) and code blocks (4 spaces). Accepting only column-0
+    `⚠ ` prevents a reply quoting the notice from setting a false hold.
+    """
+    end = _agy_transcript_end(lines, cursor_y)
+    if end is None or end <= 0:
+        return None
+    block = _agy_last_block_above_composer(lines, end)
     if not block or not block[0].startswith(_AGY_EVENT_MARK):
         return None
     # Strip leading `⚠ ` and any trailing `Error ID: ...` lines when joining wrapped prose.
@@ -282,9 +376,10 @@ def agy_quota(lines: list[str], cursor_y: int, *, observed: float, model: str = 
     message = " ".join(" ".join(body_lines).split())[:MESSAGE_CHARS]
     if not _is_agy_quota_text(message):
         return None
+    resolved_zone = local_zone() if zone is None else zone
     return {
         "kind": "quota",
-        "reset_at": parse_relative_reset(message, observed),
+        "reset_at": parse_agy_reset(message, observed, zone=resolved_zone),
         "limit": agy_allowance(lines, model=model),
         "message": message,
         "count": _count_agy_quota_blocks(lines, end),

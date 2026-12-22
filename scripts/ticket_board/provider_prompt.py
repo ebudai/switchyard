@@ -102,6 +102,13 @@ KINDS: dict[str, tuple[str, str]] = {
         "press Esc in the pane, which chooses nothing -- the board does that itself while the role's provider is "
         "held -- and never \"Switch to usage credits\"; the hold delivers its work once the limit resets",
     ),
+    # SYRD-1061: Antigravity CLI (agy 1.6.1+) opens a "Quota limit reached" menu below the composer with
+    # "Upgrade your plan" highlighted first and footer "enter Select  esc Close".
+    "agy_quota_limit": (
+        "Antigravity CLI's quota-limit menu: its account is out of quota",
+        "press Esc in the pane, which chooses nothing -- the board closes it with Esc automatically -- and never "
+        "Enter (the first option is \"Upgrade your plan\")",
+    ),
     # SYRD-1021: Gemini CLI / agy shows an inline experience survey above the input box.
     "feedback_survey": (
         "a CLI feedback survey (\"How's the CLI experience so far?\")",
@@ -133,6 +140,9 @@ def open_prompt(lines: list[str]) -> ProviderPrompt | None:
         options = _options_above(rows, footer)
         if len(options) >= 2:
             text = " ".join(rows[max(0, footer - _OPTION_ROWS):footer + 1]).lower()
+            footer_low = rows[footer].lower()
+            if "quota limit reached" in text and "esc close" in footer_low:
+                return ProviderPrompt("agy_quota_limit", tuple(options))
             kind = next((name for name, markers in _MARKERS if any(marker in text for marker in markers)), "menu")
             return ProviderPrompt(kind, tuple(options))
     return _inline_feedback_survey(rows, filled)

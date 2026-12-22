@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import demand_start, provider_quota, quota_hold
+from . import agy_usage, demand_start, provider_quota, quota_hold
 
 PATH = "/api/provider-fallbacks"
 MAX_FALLBACKS = 8
@@ -826,6 +826,12 @@ def run(
                 primary_runtime = active_fb["primary_runtime"] if active_fb else str(role_def.get("runtime") or cur_runtime)
                 primary_model = active_fb["primary_model"] if active_fb else cur_model
                 chosen: tuple[int, Mapping[str, Any]] | None = None
+                usage_waiting = False
+                usage_enabled = agy_usage.is_enabled(listener, gate, environ)
+                tracker = agy_usage.tracker_for(gate) if usage_enabled else None
+                now_wall = quota_hold._wall_clock(gate)
+                if tracker is not None:
+                    tracker.reap(now_wall, environ=environ, logger=listener.logger)
                 for idx, entry in enumerate(fallbacks, 1):
                     fb_rt = str(entry["runtime"])
                     fb_model = str(entry["model"])
@@ -834,10 +840,21 @@ def run(
                     # Also never jump onto the exact allowance that just got held on this same runtime.
                     if fb_rt == cur_runtime and hold.get("limit") and provider_allowance(fb_rt, fb_model) == hold["limit"]:
                         continue
+                    if fb_rt == "agy" and tracker is not None:
+                        if not tracker.is_fresh(now_wall, environ=environ) and not tracker.in_failure_backoff(now_wall, environ=environ):
+                            tracker.trigger(listener, gate, now_wall, environ=environ, logger=listener.logger)
+                            if tracker.in_flight():
+                                usage_waiting = True
+                                break
+                        if tracker.reading is not None and tracker.reading.ok and tracker.is_fresh(now_wall, environ=environ):
+                            fb_allow = provider_allowance("agy", fb_model) or "gemini"
+                            fb_st = tracker.reading.allowance(fb_allow)
+                            if fb_st is not None and fb_st.out is True:
+                                continue
                     if not _target_hold(conn, fb_rt, fb_model).get("held"):
                         chosen = (idx, entry)
                         break
-                if chosen is None:
+                if usage_waiting or chosen is None:
                     continue
                 idx, entry = chosen
                 meta = {

@@ -28,11 +28,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import agy_usage, demand_start, provider_quota, quota_hold
+from . import agy_usage, api_credits, demand_start, provider_quota, quota_hold
 
 PATH = "/api/provider-fallbacks"
 MAX_FALLBACKS = 8
@@ -72,7 +72,7 @@ def model_family(runtime: str, model: str = "") -> str:
             if fam in low_m:
                 return fam
     low_r = (runtime or "").strip().lower()
-    if low_r == "claude":
+    if low_r in ("claude", "claude-sdk"):
         return "claude"
     if low_r == "codex":
         return "openai"
@@ -81,9 +81,14 @@ def model_family(runtime: str, model: str = "") -> str:
     return ""
 
 
-def provider_allowance(runtime: str, model: str = "") -> str:
-    """Quota allowance bucket for `(runtime, model)`, matching SQL `ticket_board.provider_allowance`."""
-    if (runtime or "").strip().lower() == "agy":
+def provider_allowance(runtime: str, model: str = "", billing: str = "") -> str:
+    """Quota allowance bucket for `(runtime, model, billing)`, matching SQL `ticket_board.provider_allowance`."""
+    low_r = (runtime or "").strip().lower()
+    if low_r == "claude":
+        return ""
+    if (billing or "").strip().lower() == api_credits.API_CREDITS_BILLING or low_r in api_credits.API_CREDITS_RUNTIMES:
+        return api_credits.API_CREDITS_ALLOWANCE
+    if low_r == "agy":
         return provider_quota._allowance_from_text(model or "")
     return ""
 
@@ -110,9 +115,30 @@ def validate_role_fallbacks(cfg: Mapping[str, Any], need: Callable[[bool, str], 
     submitted documents are checked by `refuse_retired_role_fallbacks` (SYRD-1034).
     """
     for role in cfg.get("roles") or []:
-        if not isinstance(role, Mapping) or "fallbacks" not in role:
+        if not isinstance(role, Mapping):
             continue
         name = str(role.get("name") or "")
+        need(
+            "api_key" not in role and "anthropic_api_key" not in role,
+            f"invalid role billing: API keys must never be stored in the workflow document: {name}",
+        )
+        if "billing" in role:
+            role_billing = role["billing"]
+            need(
+                isinstance(role_billing, str) and role_billing in api_credits.BILLING_MODES,
+                f"invalid role billing: must be plan or api_credits: {name}",
+            )
+            if role_billing == api_credits.API_CREDITS_BILLING:
+                need(
+                    role.get("runtime") is not None and role.get("ephemeral") is True,
+                    f"invalid role billing: api_credits requires an ephemeral role with a declared runtime: {name}",
+                )
+                need(
+                    str(role.get("runtime") or "").strip().lower() != "claude",
+                    f"invalid role billing: claude CLI cannot use api_credits (monthly API credits do not cover Claude Code): {name}",
+                )
+        if "fallbacks" not in role:
+            continue
         fallbacks = role["fallbacks"]
         need(
             isinstance(fallbacks, list),
@@ -126,15 +152,19 @@ def validate_role_fallbacks(cfg: Mapping[str, Any], need: Callable[[bool, str], 
             len(fallbacks) <= MAX_FALLBACKS,
             f"invalid fallbacks: at most {MAX_FALLBACKS} fallback entries are allowed: {name}",
         )
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str, str]] = set()
         for entry in fallbacks:
             need(
                 isinstance(entry, dict),
                 f"invalid fallbacks: each entry must be an object with runtime and model: {name}",
             )
+            need(
+                "api_key" not in entry and "anthropic_api_key" not in entry,
+                f"invalid fallbacks: API keys must never be stored in the workflow document: {name}",
+            )
             keys = set(entry)
             need(
-                {"runtime", "model"} <= keys and keys <= {"runtime", "model", "effort"},
+                {"runtime", "model"} <= keys and keys <= {"runtime", "model", "effort", "billing"},
                 f"invalid fallbacks: each entry must name a valid runtime and model: {name}",
             )
             rt, model = entry.get("runtime"), entry.get("model")
@@ -148,7 +178,19 @@ def validate_role_fallbacks(cfg: Mapping[str, Any], need: Callable[[bool, str], 
                     isinstance(effort, str) and bool(EFFORT_RE.fullmatch(effort)),
                     f"invalid fallbacks: effort must be a non-empty identifier: {name}",
                 )
-            pair = (rt, model)
+            fb_billing = api_credits.PLAN_BILLING
+            if "billing" in entry:
+                fb_billing = entry["billing"]
+                need(
+                    isinstance(fb_billing, str) and fb_billing in api_credits.BILLING_MODES,
+                    f"invalid fallbacks: billing must be plan or api_credits: {name}",
+                )
+                if fb_billing == api_credits.API_CREDITS_BILLING:
+                    need(
+                        rt.strip().lower() != "claude",
+                        f"invalid fallbacks: claude CLI cannot use api_credits (monthly API credits do not cover Claude Code): {name}",
+                    )
+            pair = (rt, model, fb_billing)
             need(
                 pair not in seen,
                 f"invalid fallbacks: duplicate runtime/model entry {rt} / {model}: {name}",
@@ -349,14 +391,111 @@ def _backoff_seconds(environ: Mapping[str, str]) -> float:
     return max(0.0, val)
 
 
-def _target_hold(conn: Any, runtime: str, model: str) -> dict[str, Any]:
-    allowance = provider_allowance(runtime, model)
+def _target_hold(conn: Any, runtime: str, model: str, *, billing: str = "", allowance: str = "") -> dict[str, Any]:
+    resolved = allowance or provider_allowance(runtime, model, billing)
     row = conn.execute(
         "SELECT ticket_board.provider_target_hold_until(%s, %s, clock_timestamp()) AS h",
-        (runtime, allowance),
+        (runtime, resolved),
     ).fetchone()
     raw = row["h"] if isinstance(row, dict) else (row[0] if row else None)
     return _json(raw) or {"held": False}
+
+
+def _api_credits_ops_present(listener: Any, conn: Any) -> bool:
+    present = getattr(listener, "_api_credits_ops_present", None)
+    if present is None:
+        present = _has_fn(conn, "ticket_board.resolve_api_credits_hold(text)") and _has_fn(
+            conn, "ticket_board.defer_api_credits_hold(timestamptz,text)"
+        )
+        listener._api_credits_ops_present = present
+    return present
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value.strip():
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def _maybe_probe_api_credits(
+    listener: Any,
+    conn: Any,
+    *,
+    environ: Mapping[str, str],
+    clock: Callable[[], float],
+) -> bool:
+    """Bounded refill probe while an `anthropic_api_credits` hold is active (SYRD-1032).
+
+    Driven by the hold's stored Postgres deadline with a lead margin (`probe_lead_seconds`),
+    so the probe ALWAYS runs before the hold can lapse and survives listener restarts
+    without losing its schedule:
+
+    * **Not yet due** (`deadline - now > lead`): does nothing (zero polling).
+    * **Available (200 OK)**: calls `resolve_api_credits_hold('credits_refilled')` so
+      primary restores at the next fresh-session boundary.
+    * **Exhausted (400 credit balance too low)**: calls `defer_api_credits_hold(now + interval + lead)`
+      so the hold stays active for another full interval plus lead margin with zero flapping.
+    * **Unanswered / inconclusive (`auth_error`, `error`, network down, missing key)**:
+      fails closed (never clears the hold) and defers the deadline by a bounded retry window
+      (`interval + lead` for `auth_error`; `min(interval, 1800s) + lead` for transient errors)
+      so the role does not flap back to broken credits and the probe does not tight-loop.
+    """
+    del clock  # Schedule is anchored to Postgres's stored deadline so restarts never reset it.
+    if not _api_credits_ops_present(listener, conn):
+        return False
+    row = conn.execute(
+        "SELECT ticket_board.provider_target_hold_until('', %s, clock_timestamp()) AS h, clock_timestamp() AS now",
+        (api_credits.API_CREDITS_ALLOWANCE,),
+    ).fetchone()
+    if not row:
+        return False
+    raw_h = row["h"] if isinstance(row, dict) else row[0]
+    db_now = _parse_ts(row["now"] if isinstance(row, dict) else row[1]) or datetime.now(timezone.utc)
+    hold = _json(raw_h) or {"held": False}
+    if not hold.get("held"):
+        return False
+    deadline_dt = _parse_ts(hold.get("until"))
+    if deadline_dt is None:
+        return False
+    prober = getattr(listener, "api_credits_prober", None)
+    interval = api_credits.probe_interval_seconds(environ, enforce_floor=not callable(prober))
+    lead = api_credits.probe_lead_seconds(interval)
+    remaining = (deadline_dt - db_now).total_seconds()
+    if remaining > lead:
+        return False
+    result = prober() if callable(prober) else api_credits.probe_api_credits(environ=environ)
+    status_val = str((result or {}).get("status") or "")
+    if status_val == "available":
+        conn.execute("SELECT ticket_board.resolve_api_credits_hold(%s)", ("credits_refilled",))
+        listener.logger.info("Anthropic API credits refill probe succeeded; cleared credits hold for primary restore")
+        return True
+    detail = api_credits.redact_secrets(str((result or {}).get("message") or ""))
+    if status_val == "exhausted":
+        next_check = db_now + timedelta(seconds=interval + lead)
+        conn.execute("SELECT ticket_board.defer_api_credits_hold(%s, %s)", (next_check, detail or "credit balance too low"))
+        listener.logger.info("Anthropic API credits refill probe confirmed credits still exhausted; next check in %.0fs", interval)
+        return False
+    # Unanswered/inconclusive probe (auth_error, network down, missing key, 5xx):
+    # fail closed (keep hold standing) and defer deadline by a bounded retry window.
+    retry_wait = interval if status_val == "auth_error" else min(interval, api_credits.PROBE_ERROR_RETRY_SECONDS)
+    next_check = db_now + timedelta(seconds=retry_wait + lead)
+    conn.execute(
+        "SELECT ticket_board.defer_api_credits_hold(%s, %s)",
+        (next_check, f"probe {status_val or 'error'}: {detail}"[:240]),
+    )
+    listener.logger.warning(
+        "Anthropic API credits refill probe inconclusive (status=%s); keeping hold and retrying in %.0fs: %s",
+        status_val or "unknown",
+        retry_wait,
+        detail[:200],
+    )
+    return False
 
 
 def _active_fallback_map(conn: Any) -> dict[str, dict[str, Any]]:
@@ -725,6 +864,8 @@ def _start_switch(
         cmd.extend(["--runtime", meta["fallback_runtime"], "--model", meta["fallback_model"]])
         if meta.get("fallback_effort"):
             cmd.extend(["--effort", meta["fallback_effort"]])
+        if meta.get("fallback_billing"):
+            cmd.extend(["--billing", meta["fallback_billing"]])
     out, err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
     try:
         proc = spawn(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, text=True, start_new_session=True)
@@ -771,6 +912,9 @@ def run(
             if _reap_child(listener, conn, child):
                 actions += 1
             listener._provider_fallback_child = None
+
+        if _maybe_probe_api_credits(listener, conn, environ=environ, clock=clock):
+            actions += 1
 
         registrations = {
             _text(row["role"] if isinstance(row, dict) else row[0]): {
@@ -835,10 +979,15 @@ def run(
                 for idx, entry in enumerate(fallbacks, 1):
                     fb_rt = str(entry["runtime"])
                     fb_model = str(entry["model"])
-                    if (fb_rt, fb_model) == (cur_runtime, cur_model):
+                    fb_billing = str(entry.get("billing") or "")
+                    fb_al = provider_allowance(fb_rt, fb_model, fb_billing)
+                    cur_billing = str(role_def.get("billing") or "") if active_fb is None else ""
+                    if (fb_rt, fb_model) == (cur_runtime, cur_model) and fb_al == provider_allowance(cur_runtime, cur_model, cur_billing):
                         continue
-                    # Also never jump onto the exact allowance that just got held on this same runtime.
-                    if fb_rt == cur_runtime and hold.get("limit") and provider_allowance(fb_rt, fb_model) == hold["limit"]:
+                    # Never jump onto the exact allowance that just got held (including anthropic_api_credits).
+                    if hold.get("limit") and fb_al == hold["limit"] and (
+                        fb_rt == cur_runtime or fb_al == api_credits.API_CREDITS_ALLOWANCE
+                    ):
                         continue
                     if fb_rt == "agy" and tracker is not None:
                         if not tracker.is_fresh(now_wall, environ=environ) and not tracker.in_failure_backoff(now_wall, environ=environ):
@@ -851,7 +1000,7 @@ def run(
                             fb_st = tracker.reading.allowance(fb_allow)
                             if fb_st is not None and fb_st.out is True:
                                 continue
-                    if not _target_hold(conn, fb_rt, fb_model).get("held"):
+                    if not _target_hold(conn, fb_rt, fb_model, billing=fb_billing).get("held"):
                         chosen = (idx, entry)
                         break
                 if usage_waiting or chosen is None:
@@ -868,9 +1017,10 @@ def run(
                     "fallback_runtime": str(entry["runtime"]),
                     "fallback_model": str(entry["model"]),
                     "fallback_effort": str(entry.get("effort") or ""),
+                    "fallback_billing": str(entry.get("billing") or ""),
                     "hold_id": hold["id"],
                     "until": hold["deadline"],
-                    "reason": "provider_quota_hold",
+                    "reason": "api_credits_exhausted" if hold.get("limit") == api_credits.API_CREDITS_ALLOWANCE else "provider_quota_hold",
                 }
                 last_attempt[role] = clock()
                 if _start_switch(listener, conn, meta, environ=environ, spawn=spawn, clock=clock):
@@ -880,7 +1030,13 @@ def run(
 
             # 2) Switch back when primary hold clears, at a fresh-session boundary (Ask 4)
             if active_fb is not None:
-                primary_hold = _target_hold(conn, active_fb["primary_runtime"], active_fb["primary_model"])
+                primary_hold = _target_hold(
+                    conn,
+                    active_fb["primary_runtime"],
+                    active_fb["primary_model"],
+                    billing=str(role_def.get("billing") or ""),
+                    allowance=str(active_fb.get("primary_allowance") or ""),
+                )
                 if primary_hold.get("held"):
                     continue
                 if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold=False):

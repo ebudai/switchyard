@@ -202,6 +202,11 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1089_syrd1061_agy_usage_quota.sql": OlderCode(
         True, "adds end_provider_hold_recovered, extend_provider_hold, and note_agy_menu_recovery for the listener; "
         "older boards and listeners never call them"),
+    "pgu1090_syrd1032_api_credits_allowance.sql": OlderCode(
+        True, "adds 3-arg provider_allowance, resolve_api_credits_hold, and defer_api_credits_hold and updates "
+        "model_family, 2-arg provider_allowance, validate_role_fallbacks, provider_target_hold_until, "
+        "record_role_fallback_switch, and provider_fallback_status with the same signatures; roles without "
+        "api_credits billing behave identically under older boards and listeners"),
 }
 
 

@@ -839,6 +839,15 @@ GRANT EXECUTE ON FUNCTION ticket_board.check_ticket_cross_model_fallback(text, t
 REVOKE ALL ON FUNCTION ticket_board.note_provider_fallback_failure(text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.note_provider_fallback_failure(text, text, text) TO ticket_board_listener;
 
+-- SYRD-1032: Anthropic monthly API credits allowance and refill probe hold resolution/deferral.
+REVOKE ALL ON FUNCTION ticket_board.provider_allowance(text, text, text),
+    ticket_board.resolve_api_credits_hold(text),
+    ticket_board.defer_api_credits_hold(timestamptz, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.provider_allowance(text, text, text)
+    TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.resolve_api_credits_hold(text),
+    ticket_board.defer_api_credits_hold(timestamptz, text) TO ticket_board_listener;
+
 -- SYRD-1036: per-ticket complexity, Audit calibration verdicts/raises, review independence, and token usage.
 REVOKE ALL ON ticket_board.ticket_complexity, ticket_board.ticket_complexity_history,
     ticket_board.ticket_complexity_applications, ticket_board.ticket_complexity_verdicts,

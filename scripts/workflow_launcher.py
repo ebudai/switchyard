@@ -80,6 +80,11 @@ def project_roles(raw: dict[str, Any], document: dict[str, Any]) -> dict[str, An
         # bridge, so nothing reads the marker; it is only popped, so a projection written
         # before the removal sheds it.
         env.pop("TICKET_BOARD_ROLE_ONBOARDING_MIGRATED", None)
+        # SYRD-1032: popped unconditionally so turning api_credits billing off removes it
+        # from the projected launch environment; set only when declared api_credits.
+        env.pop("SWITCHYARD_ROLE_BILLING", None)
+        if spec.get("billing") == "api_credits":
+            env["SWITCHYARD_ROLE_BILLING"] = "api_credits"
         projected.append(role)
         retired.pop(name, None)
     active = {r["role"] for r in projected}

@@ -53,10 +53,18 @@ def _strip_model_effort_args(extra_args: list[str], *, strip_resume: bool = Fals
     return out
 
 
-def override_role_config(role: Any, *, runtime: str, model: str, effort: str = "", resume_session_id: str = "") -> Any:
-    """Return an ephemeral in-memory RoleConfig for `(runtime, model, effort)` with optional session resume."""
+def override_role_config(
+    role: Any,
+    *,
+    runtime: str,
+    model: str,
+    effort: str = "",
+    resume_session_id: str = "",
+    billing: str = "",
+) -> Any:
+    """Return an ephemeral in-memory RoleConfig for `(runtime, model, effort, billing)` with optional session resume."""
     from scripts import role_command, team_launcher as launcher
-    from scripts.ticket_board import runtime_catalog
+    from scripts.ticket_board import api_credits, runtime_catalog
 
     primary_runtime = launcher._command_name(role.cli[0])
     same_runtime = primary_runtime == runtime
@@ -69,6 +77,17 @@ def override_role_config(role: Any, *, runtime: str, model: str, effort: str = "
     sid = str(resume_session_id or "").strip()
     if sid and resume_mode == "flag" and resume_flag and runtime in {"claude", "copilot"}:
         extra = [resume_flag, sid, *extra]
+    clean_env = dict(role.env)
+    unset = tuple(role.unset_env)
+    if runtime == "claude":
+        for forbidden in api_credits.CLAUDE_FORBIDDEN_API_ENV_KEYS:
+            clean_env.pop(forbidden, None)
+        clean_env.pop(api_credits.ROLE_BILLING_ENV, None)
+        unset = tuple(dict.fromkeys((*unset, *api_credits.CLAUDE_FORBIDDEN_API_ENV_KEYS, api_credits.ROLE_BILLING_ENV)))
+    elif billing:
+        clean_env[api_credits.ROLE_BILLING_ENV] = str(billing)
+    else:
+        clean_env.pop(api_credits.ROLE_BILLING_ENV, None)
     return dataclasses.replace(
         role,
         cli=[runtime],
@@ -76,6 +95,8 @@ def override_role_config(role: Any, *, runtime: str, model: str, effort: str = "
         model_arg=model_arg,
         effort=resolved_effort,
         extra_args=extra,
+        env=clean_env,
+        unset_env=unset,
         resume_mode=resume_mode,
         resume_flag=resume_flag,
         resume_subcommand=resume_subcommand,
@@ -84,9 +105,25 @@ def override_role_config(role: Any, *, runtime: str, model: str, effort: str = "
     )
 
 
-def _fresh_primary_config(role: Any) -> Any:
-    """Return the role's primary RoleConfig with fresh-session semantics so switch-back starts clean."""
-    return dataclasses.replace(role, fresh_session_per_ticket=True)
+def _fresh_primary_config(role: Any, *, declared: dict[str, Any] | None = None) -> Any:
+    """Return the role's primary RoleConfig with fresh-session semantics and declared billing so restore starts clean."""
+    from scripts import team_launcher as launcher
+    from scripts.ticket_board import api_credits
+
+    env = dict(role.env)
+    unset = tuple(role.unset_env)
+    cli_name = launcher._command_name(role.cli[0]) if role.cli else ""
+    declared_billing = str((declared or {}).get("billing") or "").strip().lower()
+    if cli_name == "claude":
+        for forbidden in api_credits.CLAUDE_FORBIDDEN_API_ENV_KEYS:
+            env.pop(forbidden, None)
+        env.pop(api_credits.ROLE_BILLING_ENV, None)
+        unset = tuple(dict.fromkeys((*unset, *api_credits.CLAUDE_FORBIDDEN_API_ENV_KEYS, api_credits.ROLE_BILLING_ENV)))
+    elif declared_billing == api_credits.API_CREDITS_BILLING:
+        env[api_credits.ROLE_BILLING_ENV] = api_credits.API_CREDITS_BILLING
+    elif declared is not None and "billing" in declared:
+        env.pop(api_credits.ROLE_BILLING_ENV, None)
+    return dataclasses.replace(role, env=env, unset_env=unset, fresh_session_per_ticket=True)
 
 
 def switch_role(
@@ -98,6 +135,7 @@ def switch_role(
     runtime: str = "",
     model: str = "",
     effort: str = "",
+    billing: str = "",
     resume_session_id: str = "",
     runner: Callable[..., Any] = subprocess.run,
     opener: Callable[..., Any] = urllib_request.urlopen,
@@ -143,8 +181,18 @@ def switch_role(
 
         if action == "switch":
             declared_fbs = declared.get("fallbacks") or []
+            want_billing = (billing or "").strip().lower()
             matched = next(
-                (fb for fb in declared_fbs if isinstance(fb, dict) and fb.get("runtime") == runtime and fb.get("model") == model),
+                (
+                    fb for fb in declared_fbs
+                    if isinstance(fb, dict)
+                    and fb.get("runtime") == runtime
+                    and fb.get("model") == model
+                    and (
+                        not want_billing
+                        or str(fb.get("billing") or "plan").strip().lower() == want_billing
+                    )
+                ),
                 None,
             )
             if matched is None:
@@ -152,6 +200,7 @@ def switch_role(
                         "detail": f"{runtime}/{model} is not declared in {role.role}'s fallbacks"}
             target_role = override_role_config(
                 role, runtime=runtime, model=model, effort=effort or str(matched.get("effort") or ""),
+                billing=str(matched.get("billing") or ""),
             )
         elif action == "apply-model":
             from scripts.ticket_board import role_kinds
@@ -174,7 +223,7 @@ def switch_role(
                     return {"status": "refused", "role": role.role, "transient": True, "detail": "primary provider hold has not cleared"}
             except (OSError, ValueError):
                 pass
-            target_role = _fresh_primary_config(role)
+            target_role = _fresh_primary_config(role, declared=declared)
         else:
             return {"status": "refused", "role": role.role, "transient": False, "detail": f"unknown action {action!r}"}
 
@@ -261,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runtime", default="")
     parser.add_argument("--model", default="")
     parser.add_argument("--effort", default="")
+    parser.add_argument("--billing", default="")
     parser.add_argument("--resume-session", default="")
     args = parser.parse_args(argv)
     from scripts import team_launcher as launcher
@@ -274,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         runtime=args.runtime,
         model=args.model,
         effort=args.effort,
+        billing=args.billing,
         resume_session_id=args.resume_session,
     )
     print(json.dumps(answer, sort_keys=True))

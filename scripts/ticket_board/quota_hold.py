@@ -35,7 +35,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from . import agy_menu_recovery, agy_usage, provider_prompt, provider_quota, provider_refusal
+from . import agy_menu_recovery, agy_usage, api_credits, provider_prompt, provider_quota, provider_refusal
 from .tmux_target import exact_tmux_target
 
 GRACE_ENV = "TICKET_BOARD_QUOTA_HOLD_GRACE_SECONDS"
@@ -213,15 +213,30 @@ def _registered_process(record: Any, registration: dict[str, Any]) -> bool:
 
 def evidence_for(gate: Any, role: str, target: str, state: Any, registration: dict[str, Any],
                  *, model: str = "", status: dict[str, bool] | None = None,
-                 captured: tuple[list[str] | None, int | None] | None = None) -> dict[str, Any] | None:
+                 captured: tuple[list[str] | None, int | None] | None = None,
+                 role_billing: str = "") -> dict[str, Any] | None:
     """The quota evidence this pane offers now, as the board takes it; None when there is none."""
     runtime = registration["runtime"]
     found: dict[str, Any] | None = None
     observed: float | None = None
     turn = ""
     source = ""
+    recheck_default = DEFAULT_RECHECK_SECONDS
     error = state.provider_error if isinstance(state.provider_error, dict) else None
-    if runtime == "claude" and error and error.get("source") == "claude.StopFailure":
+    if api_credits.is_api_credits_role(runtime, role_billing) and error:
+        if _registered_process(error, registration):
+            try:
+                obs = float(error["observed_at"])
+            except (KeyError, TypeError, ValueError):
+                obs = None
+            if obs is not None:
+                found = provider_quota.classify_anthropic_api_credits(str(error.get("message") or ""))
+                if found is not None:
+                    observed = obs
+                    turn = f"api_credits:{obs}"
+                    source = "anthropic.api_credits"
+                    recheck_default = api_credits.hold_recheck_seconds()
+    if found is None and runtime == "claude" and error and error.get("source") == "claude.StopFailure":
         if not _registered_process(error, registration):
             return None  # another process's record, or one that names none
         try:
@@ -231,11 +246,11 @@ def evidence_for(gate: Any, role: str, target: str, state: Any, registration: di
         found = provider_quota.classify_claude(str(error.get("error") or ""), error.get("quota"),
                                                str(error.get("message") or ""), observed=observed)
         turn, source = f"stopfailure:{observed}", "claude.StopFailure"
-    elif (runtime == "codex" and (state.state, state.source) in CODEX_UNENDED and state.turn_started_at is not None
+    elif (found is None and runtime == "codex" and (state.state, state.source) in CODEX_UNENDED and state.turn_started_at is not None
           and _registered_process(getattr(state, "turn_process", None), registration)):
         found = _codex_screen(gate, target)
         observed, turn, source = state.turn_started_at, f"turn:{state.turn_started_at}", "codex.screen"
-    elif (runtime == "agy" and (state.state, state.source) in AGY_ENDED and state.turn_started_at is not None
+    elif (found is None and runtime == "agy" and (state.state, state.source) in AGY_ENDED and state.turn_started_at is not None
           and _registered_process(getattr(state, "turn_process", None), registration)):
         found, readable = _agy_screen(gate, target, observed=state.updated_at, model=model, captured=captured)
         if status is not None:
@@ -248,11 +263,12 @@ def evidence_for(gate: Any, role: str, target: str, state: Any, registration: di
         "runtime": runtime, "generation": registration["generation"], "pid": registration["pid"],
         "start_time": registration["start_time"],
         "session": str((error or {}).get("session_id") or session or ""), "target": target, "source": source,
-        "observed_at": provider_quota.iso(observed), "turn": turn, "message": plain(found.get("message", "")),
+        "observed_at": provider_quota.iso(observed), "turn": turn,
+        "message": plain(api_credits.redact_secrets(found.get("message", ""))),
         "limit": found.get("limit", ""), "reset_at": provider_quota.iso(found.get("reset_at")),
         **({"count": found["count"]} if "count" in found else {}),
         "grace_seconds": _seconds(GRACE_ENV, DEFAULT_GRACE_SECONDS),
-        "recheck_seconds": _seconds(RECHECK_ENV, DEFAULT_RECHECK_SECONDS),
+        "recheck_seconds": _seconds(RECHECK_ENV, recheck_default) if source != "anthropic.api_credits" else recheck_default,
     }
 
 
@@ -366,6 +382,33 @@ def run(listener: Any, conn: Any) -> dict[str, Any]:
         agy_allowances: dict[str, str] = {}
         agy_models: dict[str, str] = {}
         agy_warn_fps: dict[str, str] = {}
+        workflow = getattr(listener, "workflow", None)
+        primary_billings = {
+            str(r.get("name") or ""): str(r.get("billing") or "")
+            for r in ((workflow or {}).get("roles") or [])
+            if isinstance(r, dict) and r.get("name")
+        } if isinstance(workflow, dict) else {}
+        active_fb_billing: dict[str, tuple[str, str]] = {}
+        try:
+            for fb_row in conn.execute(
+                "SELECT role, fallback_runtime, fallback_allowance "
+                "FROM ticket_board.role_provider_fallbacks WHERE ended_at IS NULL"
+            ).fetchall():
+                fb_role = _text(fb_row["role"] if isinstance(fb_row, dict) else fb_row[0])
+                fb_rt = _text(fb_row["fallback_runtime"] if isinstance(fb_row, dict) else fb_row[1])
+                fb_al = _text((fb_row["fallback_allowance"] if isinstance(fb_row, dict) else fb_row[2]) or "")
+                active_fb_billing[fb_role] = (
+                    fb_rt,
+                    api_credits.API_CREDITS_BILLING if fb_al == api_credits.API_CREDITS_ALLOWANCE else api_credits.PLAN_BILLING,
+                )
+        except Exception:
+            pass
+
+        def _active_billing(role_name: str, active_rt: str) -> str:
+            fb_entry = active_fb_billing.get(role_name)
+            if fb_entry is not None and fb_entry[0] == active_rt:
+                return fb_entry[1]
+            return primary_billings.get(role_name, "")
 
         # Pre-read states and agy panes once per pass.
         for role, target in sorted(gate.role_targets.items()):
@@ -532,6 +575,7 @@ def run(listener: Any, conn: Any) -> dict[str, Any]:
                         evidence = evidence_for(
                             gate, role, target, state, registration,
                             model=agy_models.get(role, ""), status=screen_status, captured=agy_captures.get(role),
+                            role_billing=_active_billing(role, registration["runtime"]),
                         )
                         if evidence is not None:
                             agy_menu_recovery.note_outage(gate, role, now)
@@ -539,7 +583,10 @@ def run(listener: Any, conn: Any) -> dict[str, Any]:
                 else:
                     suppress_normal_end = False
             else:
-                evidence = evidence_for(gate, role, target, state, registration, status=screen_status)
+                evidence = evidence_for(
+                    gate, role, target, state, registration, status=screen_status,
+                    role_billing=_active_billing(role, registration["runtime"]),
+                )
                 suppress_normal_end = evidence is not None or bool(screen_status.get("unreadable"))
 
             facts[role] = facts_for(state, runtime=registration["runtime"], suppress_normal_end=suppress_normal_end)

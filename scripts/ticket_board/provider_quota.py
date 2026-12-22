@@ -92,6 +92,15 @@ _DURATION_UNITS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 _RULE_CHAR = "─"
 _RULE_MIN = 40
 _BOX_CORNERS = frozenset("╭┌╮┐╰└╯┘")
+#: SYRD-1032: Anthropic API monthly credits exhaustion refusal text (does not apply to Claude Code CLI).
+_ANTHROPIC_API_CREDITS_EXHAUSTED = re.compile(
+    r"credit\s+balance\s+is\s+too\s+low(?:\s+to\s+access\s+the\s+anthropic\s+api)?",
+    re.IGNORECASE,
+)
+_ANTHROPIC_API_CREDITS_QUALIFIER = re.compile(
+    r"(?:anthropic\s+api|plans\s*&\s*billing|upgrade\s+or\s+purchase\s+credits|credit\s+balance\s+is\s+too\s+low)",
+    re.IGNORECASE,
+)
 
 
 def _clock(hour: int, ampm: str) -> int:
@@ -383,6 +392,29 @@ def agy_quota(
         "limit": agy_allowance(lines, model=model),
         "message": message,
         "count": _count_agy_quota_blocks(lines, end),
+    }
+
+
+def is_anthropic_credit_exhaustion(text: str) -> bool:
+    """True when `text` is Anthropic's exhausted monthly API credits refusal (SYRD-1032)."""
+    body = str(text or "")
+    if not body.strip():
+        return False
+    return bool(_ANTHROPIC_API_CREDITS_EXHAUSTED.search(body) and _ANTHROPIC_API_CREDITS_QUALIFIER.search(body))
+
+
+def classify_anthropic_api_credits(text: str) -> dict[str, Any] | None:
+    """Classify Anthropic's exhausted-credit API refusal as a quota hold on `anthropic_api_credits` (SYRD-1032)."""
+    from . import api_credits
+
+    if not is_anthropic_credit_exhaustion(text):
+        return None
+    message = api_credits.redact_secrets(" ".join(str(text or "").split()))[:MESSAGE_CHARS]
+    return {
+        "kind": "quota",
+        "reset_at": None,
+        "limit": api_credits.API_CREDITS_ALLOWANCE,
+        "message": message,
     }
 
 

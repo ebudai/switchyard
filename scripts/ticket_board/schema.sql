@@ -30611,7 +30611,7 @@ END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.note_backgrounded_role_session(text, text, text, text) FROM PUBLIC;
 
--- SYRD-1025: ephemeral role provider fallback validation (identical to migrations/pgu1083_syrd1025_provider_fallback_validation.sql).
+-- SYRD-1025/1032: ephemeral role provider fallback validation (identical to migrations/pgu1083 & pgu1090).
 CREATE OR REPLACE FUNCTION ticket_board.model_family(p_runtime text, p_model text)
 RETURNS text LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE
@@ -30622,7 +30622,7 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
         WHEN lower(coalesce(p_model, '')) LIKE '%llama%' THEN 'llama'
         WHEN lower(coalesce(p_model, '')) LIKE '%deepseek%' THEN 'deepseek'
         WHEN lower(coalesce(p_model, '')) LIKE '%mistral%' THEN 'mistral'
-        WHEN lower(coalesce(p_runtime, '')) = 'claude' THEN 'claude'
+        WHEN lower(coalesce(p_runtime, '')) IN ('claude', 'claude-sdk') THEN 'claude'
         WHEN lower(coalesce(p_runtime, '')) = 'codex' THEN 'openai'
         WHEN lower(coalesce(p_runtime, '')) = 'agy' THEN 'gemini'
         ELSE ''
@@ -30630,10 +30630,13 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
 $$;
 REVOKE ALL ON FUNCTION ticket_board.model_family(text, text) FROM PUBLIC;
 
-CREATE OR REPLACE FUNCTION ticket_board.provider_allowance(p_runtime text, p_model text)
+CREATE OR REPLACE FUNCTION ticket_board.provider_allowance(p_runtime text, p_model text, p_billing text)
 RETURNS text LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE
-        WHEN lower(coalesce(p_runtime, '')) = 'agy' THEN
+        WHEN lower(btrim(coalesce(p_runtime, ''))) = 'claude' THEN ''
+        WHEN lower(btrim(coalesce(p_billing, ''))) = 'api_credits'
+             OR lower(btrim(coalesce(p_runtime, ''))) = 'claude-sdk' THEN 'anthropic_api_credits'
+        WHEN lower(btrim(coalesce(p_runtime, ''))) = 'agy' THEN
             CASE
                 WHEN lower(coalesce(p_model, '')) LIKE '%claude%' THEN 'claude'
                 WHEN lower(coalesce(p_model, '')) LIKE '%gemini%'
@@ -30642,6 +30645,12 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
             END
         ELSE ''
     END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.provider_allowance(text, text, text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ticket_board.provider_allowance(p_runtime text, p_model text)
+RETURNS text LANGUAGE sql IMMUTABLE AS $$
+    SELECT ticket_board.provider_allowance(p_runtime, p_model, '');
 $$;
 REVOKE ALL ON FUNCTION ticket_board.provider_allowance(text, text) FROM PUBLIC;
 
@@ -30671,8 +30680,28 @@ DECLARE
     bad_keys text[];
     seen text[];
     pair text;
+    role_billing text;
+    fb_billing text;
 BEGIN
     FOR r IN SELECT value FROM jsonb_array_elements(coalesce(cfg->'roles', '[]'::jsonb)) LOOP
+        IF r ? 'api_key' OR r ? 'anthropic_api_key' THEN
+            RAISE EXCEPTION 'invalid role billing: API keys must never be stored in the workflow document: %', r->>'name';
+        END IF;
+        IF r ? 'billing' THEN
+            IF jsonb_typeof(r->'billing') <> 'string'
+               OR r->>'billing' NOT IN ('plan', 'api_credits') THEN
+                RAISE EXCEPTION 'invalid role billing: must be plan or api_credits: %', r->>'name';
+            END IF;
+            role_billing := r->>'billing';
+            IF role_billing = 'api_credits' THEN
+                IF r->>'runtime' IS NULL OR NOT coalesce((r->>'ephemeral')::boolean, false) THEN
+                    RAISE EXCEPTION 'invalid role billing: api_credits requires an ephemeral role with a declared runtime: %', r->>'name';
+                END IF;
+                IF lower(btrim(coalesce(r->>'runtime', ''))) = 'claude' THEN
+                    RAISE EXCEPTION 'invalid role billing: claude CLI cannot use api_credits (monthly API credits do not cover Claude Code): %', r->>'name';
+                END IF;
+            END IF;
+        END IF;
         IF NOT (r ? 'fallbacks') THEN
             CONTINUE;
         END IF;
@@ -30690,9 +30719,12 @@ BEGIN
             IF jsonb_typeof(fb) <> 'object' THEN
                 RAISE EXCEPTION 'invalid fallbacks: each entry must be an object with runtime and model: %', r->>'name';
             END IF;
+            IF fb ? 'api_key' OR fb ? 'anthropic_api_key' THEN
+                RAISE EXCEPTION 'invalid fallbacks: API keys must never be stored in the workflow document: %', r->>'name';
+            END IF;
             SELECT array_agg(k) INTO bad_keys
               FROM jsonb_object_keys(fb) k
-             WHERE k NOT IN ('runtime', 'model', 'effort');
+             WHERE k NOT IN ('runtime', 'model', 'effort', 'billing');
             IF NOT (fb ? 'runtime') OR NOT (fb ? 'model')
                OR coalesce(cardinality(bad_keys), 0) > 0
                OR jsonb_typeof(fb->'runtime') <> 'string'
@@ -30705,7 +30737,18 @@ BEGIN
                                   OR fb->>'effort' !~ '^[A-Za-z0-9._-]{1,32}$') THEN
                 RAISE EXCEPTION 'invalid fallbacks: effort must be a non-empty identifier: %', r->>'name';
             END IF;
-            pair := (fb->>'runtime') || E'\t' || (fb->>'model');
+            fb_billing := 'plan';
+            IF fb ? 'billing' THEN
+                IF jsonb_typeof(fb->'billing') <> 'string'
+                   OR fb->>'billing' NOT IN ('plan', 'api_credits') THEN
+                    RAISE EXCEPTION 'invalid fallbacks: billing must be plan or api_credits: %', r->>'name';
+                END IF;
+                fb_billing := fb->>'billing';
+                IF fb_billing = 'api_credits' AND lower(btrim(coalesce(fb->>'runtime', ''))) = 'claude' THEN
+                    RAISE EXCEPTION 'invalid fallbacks: claude CLI cannot use api_credits (monthly API credits do not cover Claude Code): %', r->>'name';
+                END IF;
+            END IF;
+            pair := (fb->>'runtime') || E'\t' || (fb->>'model') || E'\t' || fb_billing;
             IF pair = ANY(seen) THEN
                 RAISE EXCEPTION 'invalid fallbacks: duplicate runtime/model entry % / %: %',
                     fb->>'runtime', fb->>'model', r->>'name';
@@ -31038,32 +31081,49 @@ DECLARE
     v_rt text := lower(btrim(coalesce(p_runtime, '')));
     v_al text := lower(btrim(coalesce(p_allowance, '')));
 BEGIN
-    SELECT h.id INTO v_acct
-      FROM ticket_board.provider_account_holds h
-     WHERE h.cleared_at IS NULL AND h.runtime = v_rt
-     ORDER BY h.id DESC LIMIT 1;
-    IF v_acct IS NOT NULL THEN
-        RETURN jsonb_build_object('held', true, 'kind', 'account', 'hold_id', v_acct, 'until', NULL);
+    IF v_rt <> '' THEN
+        SELECT h.id INTO v_acct
+          FROM ticket_board.provider_account_holds h
+         WHERE h.cleared_at IS NULL AND h.runtime = v_rt
+         ORDER BY h.id DESC LIMIT 1;
+        IF v_acct IS NOT NULL THEN
+            RETURN jsonb_build_object('held', true, 'kind', 'account', 'hold_id', v_acct, 'until', NULL);
+        END IF;
     END IF;
-    SELECT h.id, h.deadline, h.reset_at INTO v_quota
-      FROM ticket_board.provider_quota_holds h
-     WHERE h.runtime = v_rt
-       AND h.deadline > p_now
-       AND (
-           h.state = 'held'
-           OR (h.state = 'ended' AND h.end_reason = 'fallback_switched')
-       )
-       AND (
-           v_rt <> 'agy'
-           OR v_al = ''
-           OR lower(coalesce(h.evidence->>'limit', '')) = ''
-           OR lower(coalesce(h.evidence->>'limit', '')) = v_al
-       )
-     ORDER BY h.deadline DESC, h.id DESC
-     LIMIT 1;
+    IF v_al = 'anthropic_api_credits' THEN
+        SELECT h.id, h.deadline, h.reset_at, coalesce(h.evidence->>'message', '') AS message INTO v_quota
+          FROM ticket_board.provider_quota_holds h
+         WHERE h.deadline > p_now
+           AND (
+               h.state = 'held'
+               OR (h.state = 'ended' AND h.end_reason = 'fallback_switched')
+           )
+           AND lower(coalesce(h.evidence->>'limit', '')) = 'anthropic_api_credits'
+         ORDER BY h.deadline DESC, h.id DESC
+         LIMIT 1;
+    ELSE
+        SELECT h.id, h.deadline, h.reset_at, coalesce(h.evidence->>'message', '') AS message INTO v_quota
+          FROM ticket_board.provider_quota_holds h
+         WHERE h.runtime = v_rt
+           AND h.deadline > p_now
+           AND (
+               h.state = 'held'
+               OR (h.state = 'ended' AND h.end_reason = 'fallback_switched')
+           )
+           AND lower(coalesce(h.evidence->>'limit', '')) <> 'anthropic_api_credits'
+           AND (
+               v_rt <> 'agy'
+               OR v_al = ''
+               OR lower(coalesce(h.evidence->>'limit', '')) = ''
+               OR lower(coalesce(h.evidence->>'limit', '')) = v_al
+           )
+         ORDER BY h.deadline DESC, h.id DESC
+         LIMIT 1;
+    END IF;
     IF v_quota.id IS NOT NULL THEN
         RETURN jsonb_build_object('held', true, 'kind', 'quota', 'hold_id', v_quota.id,
-                                  'until', v_quota.deadline, 'reset_at', v_quota.reset_at);
+                                  'until', v_quota.deadline, 'reset_at', v_quota.reset_at,
+                                  'reason', nullif(v_quota.message, ''));
     END IF;
     RETURN jsonb_build_object('held', false);
 END;
@@ -31361,6 +31421,7 @@ CREATE OR REPLACE FUNCTION ticket_board.record_role_fallback_switch(
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE
     v_role_def jsonb;
+    v_fb_def jsonb;
     v_prev ticket_board.role_provider_fallbacks%ROWTYPE;
     v_id bigint;
     v_until timestamptz := p_until;
@@ -31370,14 +31431,19 @@ DECLARE
     v_in_flight record;
     v_handoff_tickets text[] := ARRAY[]::text[];
     v_reg ticket_board.role_runtime_assignments%ROWTYPE;
-    v_primary_al text := ticket_board.provider_allowance(p_primary_runtime, p_primary_model);
-    v_fallback_al text := ticket_board.provider_allowance(p_fallback_runtime, p_fallback_model);
+    v_primary_al text;
+    v_fallback_al text;
 BEGIN
     PERFORM ticket_board.require_ticket_board_listener('record_role_fallback_switch');
     SELECT definition INTO v_role_def FROM ticket_board.workflow_roles WHERE name = p_role;
     IF v_role_def IS NULL OR NOT coalesce((v_role_def->>'ephemeral')::boolean, false) THEN
         RAISE EXCEPTION 'role % is not an ephemeral role', p_role;
     END IF;
+    v_fb_def := CASE WHEN jsonb_typeof(v_role_def->'fallbacks') = 'array' AND p_fallback_index >= 1
+                     THEN (v_role_def->'fallbacks')->(p_fallback_index - 1)
+                     ELSE NULL END;
+    v_primary_al := ticket_board.provider_allowance(p_primary_runtime, p_primary_model, coalesce(v_role_def->>'billing', ''));
+    v_fallback_al := ticket_board.provider_allowance(p_fallback_runtime, p_fallback_model, coalesce(v_fb_def->>'billing', ''));
     IF p_hold_id IS NOT NULL THEN
         SELECT * INTO v_hold FROM ticket_board.provider_quota_holds h WHERE h.id = p_hold_id FOR UPDATE;
         IF FOUND THEN
@@ -31585,13 +31651,79 @@ BEGIN
 END;
 $$;
 
--- Read-only status of every active runtime role's actual provider/model and active fallbacks (SYRD-1025 Ask 5).
+-- SYRD-1032: Listener clears or defers API credits holds based on bounded refill probe results.
+CREATE OR REPLACE FUNCTION ticket_board.resolve_api_credits_hold(p_reason text)
+RETURNS integer LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    v_reason text := coalesce(nullif(btrim(p_reason), ''), 'credits_refilled');
+    v_now timestamptz := clock_timestamp();
+    v_count integer := 0;
+    v_row ticket_board.provider_quota_holds%ROWTYPE;
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('resolve_api_credits_hold');
+    FOR v_row IN
+        SELECT * FROM ticket_board.provider_quota_holds h
+         WHERE lower(coalesce(h.evidence->>'limit', '')) = 'anthropic_api_credits'
+           AND (
+               h.state IN ('held', 'released')
+               OR (h.state = 'ended' AND h.end_reason = 'fallback_switched' AND h.deadline > v_now)
+           )
+         ORDER BY h.id
+         FOR UPDATE
+    LOOP
+        IF v_row.state IN ('held', 'released') THEN
+            PERFORM ticket_board.end_provider_hold(v_row.id, v_reason, 'listener');
+        END IF;
+        UPDATE ticket_board.provider_quota_holds h
+           SET deadline = least(h.deadline, v_now),
+               end_reason = CASE WHEN h.end_reason = 'fallback_switched' THEN v_reason ELSE h.end_reason END,
+               history = h.history || jsonb_build_array(jsonb_build_object(
+                   'at', v_now, 'event', 'credits_refilled', 'reason', v_reason))
+         WHERE h.id = v_row.id;
+        v_count := v_count + 1;
+    END LOOP;
+    RETURN v_count;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.resolve_api_credits_hold(text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ticket_board.defer_api_credits_hold(p_next_check timestamptz, p_detail text)
+RETURNS integer LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    v_now timestamptz := clock_timestamp();
+    v_next timestamptz := greatest(coalesce(p_next_check, v_now + interval '4 hours'), v_now + interval '1 minute');
+    v_detail text := left(btrim(coalesce(p_detail, '')), 240);
+    v_count integer := 0;
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('defer_api_credits_hold');
+    UPDATE ticket_board.provider_quota_holds h
+       SET deadline = greatest(h.deadline, v_next),
+           history = h.history || jsonb_build_array(jsonb_build_object(
+               'at', v_now, 'event', 'credits_probe_exhausted', 'next_check', v_next, 'detail', v_detail))
+     WHERE lower(coalesce(h.evidence->>'limit', '')) = 'anthropic_api_credits'
+       AND (
+           h.state IN ('held', 'released')
+           OR (h.state = 'ended' AND h.end_reason = 'fallback_switched' AND h.deadline > v_now - interval '1 day')
+       );
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    UPDATE ticket_board.role_provider_fallbacks fb
+       SET primary_hold_until = greatest(coalesce(fb.primary_hold_until, v_next), v_next)
+     WHERE fb.ended_at IS NULL
+       AND fb.primary_allowance = 'anthropic_api_credits';
+    RETURN v_count;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.defer_api_credits_hold(timestamptz, text) FROM PUBLIC;
+
+-- Read-only status of every active runtime role's actual provider/model, active fallbacks, and credits allowance (SYRD-1025/1032).
 CREATE OR REPLACE FUNCTION ticket_board.provider_fallback_status(p_now timestamptz)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE
     v_health jsonb;
+    v_credits_hold jsonb;
 BEGIN
     SELECT h.panes INTO v_health FROM ticket_board.listener_health h WHERE h.singleton;
+    v_credits_hold := ticket_board.provider_target_hold_until('', 'anthropic_api_credits', p_now);
     RETURN jsonb_build_object(
         'roles', coalesce((
             SELECT jsonb_agg(jsonb_build_object(
@@ -31599,8 +31731,69 @@ BEGIN
                 'ephemeral', coalesce((r.definition->>'ephemeral')::boolean, false),
                 'primary_runtime', coalesce(fb.primary_runtime, r.definition->>'runtime'),
                 'primary_model', coalesce(nullif(fb.primary_model, ''), CASE WHEN fb.id IS NULL THEN coalesce(v_health -> r.name ->> 'model', '') ELSE '' END),
+                'primary_billing', coalesce(nullif(r.definition->>'billing', ''),
+                    CASE WHEN lower(coalesce(r.definition->>'runtime', '')) = 'claude-sdk' THEN 'api_credits' ELSE 'plan' END),
+                'primary_allowance', coalesce(
+                    nullif(fb.primary_allowance, ''),
+                    ticket_board.provider_allowance(
+                        coalesce(fb.primary_runtime, r.definition->>'runtime'),
+                        coalesce(nullif(fb.primary_model, ''), CASE WHEN fb.id IS NULL THEN coalesce(v_health -> r.name ->> 'model', '') ELSE '' END),
+                        coalesce(r.definition->>'billing', ''))),
                 'active_runtime', coalesce(fb.fallback_runtime, a.runtime, r.definition->>'runtime'),
                 'active_model', coalesce(fb.fallback_model, nullif(v_health -> r.name ->> 'model', ''), ''),
+                'active_billing', CASE
+                    WHEN fb.id IS NOT NULL THEN coalesce(
+                        nullif((r.definition->'fallbacks'->(fb.fallback_index - 1))->>'billing', ''),
+                        CASE WHEN lower(coalesce(fb.fallback_runtime, '')) = 'claude-sdk' THEN 'api_credits' ELSE 'plan' END)
+                    ELSE coalesce(nullif(r.definition->>'billing', ''),
+                        CASE WHEN lower(coalesce(r.definition->>'runtime', '')) = 'claude-sdk' THEN 'api_credits' ELSE 'plan' END)
+                END,
+                'active_allowance', CASE
+                    WHEN fb.id IS NOT NULL THEN coalesce(
+                        nullif(fb.fallback_allowance, ''),
+                        ticket_board.provider_allowance(
+                            fb.fallback_runtime, fb.fallback_model,
+                            coalesce((r.definition->'fallbacks'->(fb.fallback_index - 1))->>'billing', '')))
+                    ELSE ticket_board.provider_allowance(
+                        coalesce(a.runtime, r.definition->>'runtime'),
+                        coalesce(nullif(v_health -> r.name ->> 'model', ''), ''),
+                        coalesce(r.definition->>'billing', ''))
+                END,
+                'credits_allowance', CASE
+                    WHEN ticket_board.provider_allowance(
+                             coalesce(fb.primary_runtime, r.definition->>'runtime'),
+                             coalesce(nullif(fb.primary_model, ''), ''),
+                             coalesce(r.definition->>'billing', '')) = 'anthropic_api_credits'
+                         OR coalesce(fb.primary_allowance, '') = 'anthropic_api_credits' THEN
+                        jsonb_build_object(
+                            'allowance', 'anthropic_api_credits',
+                            'position', 'primary',
+                            'held', coalesce((v_credits_hold->>'held')::boolean, false),
+                            'reason', CASE WHEN coalesce((v_credits_hold->>'held')::boolean, false)
+                                           THEN coalesce(v_credits_hold->>'reason', 'api_credits_exhausted')
+                                           ELSE NULL END,
+                            'until', CASE WHEN coalesce((v_credits_hold->>'held')::boolean, false)
+                                          THEN v_credits_hold->'until'
+                                          ELSE 'null'::jsonb END
+                        )
+                    WHEN jsonb_typeof(r.definition->'fallbacks') = 'array' AND EXISTS (
+                             SELECT 1 FROM jsonb_array_elements(r.definition->'fallbacks') fbe
+                              WHERE ticket_board.provider_allowance(
+                                        fbe->>'runtime', fbe->>'model', coalesce(fbe->>'billing', '')) = 'anthropic_api_credits'
+                         ) THEN
+                        jsonb_build_object(
+                            'allowance', 'anthropic_api_credits',
+                            'position', 'fallback',
+                            'held', coalesce((v_credits_hold->>'held')::boolean, false),
+                            'reason', CASE WHEN coalesce((v_credits_hold->>'held')::boolean, false)
+                                           THEN coalesce(v_credits_hold->>'reason', 'api_credits_exhausted')
+                                           ELSE NULL END,
+                            'until', CASE WHEN coalesce((v_credits_hold->>'held')::boolean, false)
+                                          THEN v_credits_hold->'until'
+                                          ELSE 'null'::jsonb END
+                        )
+                    ELSE NULL
+                END,
                 'mode', CASE WHEN fb.id IS NOT NULL THEN 'fallback' ELSE 'primary' END,
                 'fallback_index', fb.fallback_index,
                 'reason', fb.reason,
@@ -31623,8 +31816,10 @@ BEGIN
             SELECT jsonb_agg(jsonb_build_object(
                 'id', fb.id, 'role', fb.role, 'fallback_index', fb.fallback_index,
                 'primary_runtime', fb.primary_runtime, 'primary_model', fb.primary_model,
+                'primary_allowance', fb.primary_allowance,
                 'from_runtime', fb.from_runtime, 'from_model', fb.from_model,
                 'fallback_runtime', fb.fallback_runtime, 'fallback_model', fb.fallback_model,
+                'fallback_allowance', fb.fallback_allowance,
                 'reason', fb.reason, 'switched_at', fb.switched_at, 'until', fb.primary_hold_until,
                 'primary_hold_cleared', NOT coalesce(
                     (ticket_board.provider_target_hold_until(fb.primary_runtime, fb.primary_allowance, p_now)->>'held')::boolean, false)
@@ -31718,6 +31913,7 @@ DO $$ BEGIN
             ticket_board.ticket_cross_model_flags TO ticket_board_service;
         GRANT EXECUTE ON FUNCTION ticket_board.model_family(text, text),
             ticket_board.provider_allowance(text, text),
+            ticket_board.provider_allowance(text, text, text),
             ticket_board.role_allows_runtime(jsonb, text),
             ticket_board.provider_target_hold_until(text, text, timestamptz),
             ticket_board.provider_fallback_status(timestamptz),
@@ -31728,12 +31924,15 @@ DO $$ BEGIN
             ticket_board.ticket_cross_model_flags TO ticket_board_listener;
         GRANT EXECUTE ON FUNCTION ticket_board.model_family(text, text),
             ticket_board.provider_allowance(text, text),
+            ticket_board.provider_allowance(text, text, text),
             ticket_board.role_allows_runtime(jsonb, text),
             ticket_board.provider_target_hold_until(text, text, timestamptz),
             ticket_board.check_ticket_cross_model_fallback(text, text, integer, text, text),
             ticket_board.note_ticket_role_session(text, text, text, text, text, bigint, text),
             ticket_board.record_role_fallback_switch(text, integer, text, text, text, text, text, text, text, bigint, timestamptz, text),
             ticket_board.end_role_fallback(text, text, boolean),
+            ticket_board.resolve_api_credits_hold(text),
+            ticket_board.defer_api_credits_hold(timestamptz, text),
             ticket_board.provider_fallback_status(timestamptz),
             ticket_board.ticket_provider_record(text) TO ticket_board_listener;
     END IF;

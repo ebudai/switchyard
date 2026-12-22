@@ -56,9 +56,15 @@ def is_runtime_nesting(name: str) -> bool:
 
 
 def launch_environment(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """`environ` (default: this process's) as a launch for another pane starts from."""
+    """`environ` (default: this process's) as a launch for another pane starts from.
+
+    Also strips `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` (SYRD-1032) so an API-billed
+    caller can never leak its key into a `claude` CLI pane (which must bill the User's plan).
+    """
+    from scripts.ticket_board import api_credits
+
     source = os.environ if environ is None else environ
-    drop = set(caller_identity_keys())
+    drop = set(caller_identity_keys()) | set(api_credits.CLAUDE_FORBIDDEN_API_ENV_KEYS)
     return {key: value for key, value in source.items() if key not in drop and not is_runtime_nesting(key)}
 
 

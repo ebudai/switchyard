@@ -272,7 +272,24 @@ def cli_command_for_role(
         "TICKET_BOARD_PANE_SESSION_DIR": str(session_dir.expanduser()),
     }
     env.update(hermes_env_for_role(role, session_dir=session_dir))
-    if launcher._command_name(role.cli[0]) == "claude":
+    cli_name = launcher._command_name(role.cli[0])
+    from scripts.ticket_board import api_credits
+
+    role_billing = str(role.env.get(api_credits.ROLE_BILLING_ENV) or "").strip().lower()
+    if cli_name == "claude":
+        if role_billing == api_credits.API_CREDITS_BILLING:
+            raise ValueError(
+                f"role {role.role}: claude CLI cannot use api_credits billing "
+                "(monthly API credits do not cover Claude Code)"
+            )
+        for forbidden in api_credits.CLAUDE_FORBIDDEN_API_ENV_KEYS:
+            if forbidden in role.env and str(role.env.get(forbidden) or "").strip():
+                raise ValueError(
+                    f"role {role.role}: refusing to pass {forbidden} to a claude CLI pane "
+                    "(Claude Code must bill the User's plan, never the API organization)"
+                )
+            env.pop(forbidden, None)
+        env.pop(api_credits.ROLE_BILLING_ENV, None)
         # SYRD-672: Claude Code re-sends a refused request to another model on the same account unless told not to;
         # a safety refusal is a circuit breaker, so nothing is ever sent again from the refusing pane by itself.
         env[CLAUDE_REFUSAL_FALLBACK_ENV] = "1"
@@ -313,10 +330,16 @@ def cli_command_for_role(
         from scripts import hermes_local_profile
 
         command = hermes_local_profile.pane_command(role.role, local, command)
+    elif api_credits.is_api_credits_role(cli_name, role_billing):
+        # SYRD-1032: Load ANTHROPIC_API_KEY from the tenant-uid-only key file at process start so it
+        # reaches only this API-billed role's process and never appears in argv, tmux commands, or logs.
+        command = api_credits.api_credits_exec_command(command)
+    claude_unset = api_credits.CLAUDE_FORBIDDEN_API_ENV_KEYS if cli_name == "claude" else ()
     env_prefix = [
         "env",
         *launcher._env_unset_prefix(
             (*launcher.PANE_TARGET_ENV_KEYS, *launcher.PRESENTATION_HANDOFF_ENV_KEYS, *role.unset_env,
+             *claude_unset,
              *(hermes_local_profile.unset_keys() if local is not None else ()))
         ),
         *launcher._env_prefix(env),

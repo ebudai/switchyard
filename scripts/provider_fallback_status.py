@@ -32,8 +32,18 @@ def _fmt_provider(runtime: str, model: str) -> str:
     return f"{runtime} / {model}" if model else runtime
 
 
+def _fmt_credits_allowance(credits: Any) -> str:
+    if not isinstance(credits, dict):
+        return ""
+    pos = str(credits.get("position") or "primary")
+    if credits.get("held"):
+        reason = str(credits.get("reason") or "api_credits_exhausted")
+        return f"credits ({pos}): held - {reason}"
+    return f"credits ({pos}): available"
+
+
 def format_project_lines(project: str, payload: dict[str, Any] | None) -> list[str]:
-    """One formatted line per active runtime role showing primary vs fallback N and why."""
+    """One formatted line per active runtime role showing primary vs fallback N, credits allowance, and why."""
     if not isinstance(payload, dict):
         return []
     roles = payload.get("roles") or []
@@ -57,6 +67,9 @@ def format_project_lines(project: str, payload: dict[str, Any] | None) -> list[s
             state = f"fallback {idx} ({'; '.join(detail_parts)})"
         else:
             state = "primary"
+        credits_note = _fmt_credits_allowance(entry.get("credits_allowance"))
+        if credits_note:
+            state = f"{state} [{credits_note}]"
         rows.append((project, role, active, state))
     if not rows:
         return []

@@ -20,6 +20,51 @@ restarts, reboots, upgrades and a tenant made again with `switchyard new
 --from`, and nothing is edited by hand. `--dry-run` names each of those files
 and fields before anything changes (SYRD-899).
 
+## Where an agy role compacts its conversation
+
+agy sends the whole conversation on every call, and by itself compacts only at
+about 510K tokens, which drains the Gemini quota on cached re-reads. An agy role
+is therefore started with `AGY_CLI_AUTO_COMPACT_OVERRIDE=200K`, and its own
+limit is set with:
+
+```bash
+switchyard set-role-runtime syrd main --compact-at 150K   # a token count, K, M, or a percentage
+switchyard set-role-runtime syrd main --compact-at ''     # back to the default, 200K
+```
+
+A percentage is of the model's whole window, about 1M for Gemini Neon, so `15%`
+is about 157K and `80%` about 839K, later than agy's own 510K.
+
+`--cli` is not needed: the role keeps its runtime. The value is the launcher
+entry's `compact_at`, so it lasts across restarts and upgrades, and it stays on
+the entry while the role runs another runtime. It is taken for a role that runs
+agy, or reaches it through a fallback the board declares (listed or ranked), and
+refused for any other.
+
+On a role that runs agy, a change restarts it as an effort change does: its
+recorded conversation is not resumed, and a working role is refused without
+`--force --reason`. On a role that does not, the value is only recorded, its
+pane is left as it is, and agy reads it when the role next starts on it.
+
+The pane command sets the variable itself, so it wins over one the project
+account's tmux server or shell files still carry. A role that was already
+running when its release changed takes the limit at its next start
+(`switchyard restart-role`). `/context` in the pane shows the threshold in force.
+
+## What each role's agy has used
+
+`switchyard status <project>` lists, per role, the model calls, new input,
+cached input and output agy recorded in the current weekly quota period
+(`--json`: `agy_token_use`). agy draws Gemini models and Claude and GPT models
+from separate quotas with their own resets, so each has its own table and start.
+It reads agy's own conversation databases under the project account, read-only,
+and attributes each conversation to the role whose worktree it was opened in;
+roles sharing a worktree are shown together, and conversations opened anywhere
+else as `(other directories)`. The periods come from `agy usage`; where it does
+not answer, the last seven days are shown and said so. Run by another account,
+for a project with a role on agy or falling back to it, it says to ask as the
+owner.
+
 ## Why it is one command
 
 Changing a role by hand means editing generated JSON, applying a workflow

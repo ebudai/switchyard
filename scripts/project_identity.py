@@ -74,6 +74,8 @@ class RoleConfig:
     # SYRD-692: the local model service profile a Hermes role runs on, when it was opted in (a
     # `scripts.hermes_local_profile.LocalProfile`); None for every other role.
     hermes_local: Any = None
+    # SYRD-1067: where this role's agy compacts its conversation (`scripts/agy_compaction.py`); "" takes the default.
+    compact_at: str = ""
 
 
 @dataclass(frozen=True)

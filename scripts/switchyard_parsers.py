@@ -602,6 +602,17 @@ def _build_switchyard_set_role_runtime_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--compact-at",
+        default=None,
+        help=(
+            "context size at which a role's agy compacts its conversation: a token count, a K or M figure "
+            "(200K) or a percentage of the model's window (15%% of 1M is about 157K). For a role that runs "
+            "agy, or falls back to it; with none, agy starts at 200K. Pass an empty value to go back to that "
+            "default; omit it to keep the role's limit. Without --cli the role keeps its runtime, and a role "
+            "not on agy is not restarted"
+        ),
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="switch even though the role is mid-turn; requires --reason",

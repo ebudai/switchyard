@@ -318,6 +318,11 @@ def cli_command_for_role(
     }
     env.update(hermes_env_for_role(role, session_dir=session_dir))
     cli_name = launcher._command_name(role.cli[0])
+    if cli_name == "agy":
+        # SYRD-1067: set on the command itself, so it wins over a value the tmux server or a shell file carries.
+        from scripts import agy_compaction
+
+        env[agy_compaction.ENV] = agy_compaction.launch_value(role)
     from scripts.ticket_board import api_credits
 
     role_billing = str(role.env.get(api_credits.ROLE_BILLING_ENV) or "").strip().lower()

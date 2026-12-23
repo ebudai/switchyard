@@ -86,6 +86,12 @@ def _role_from_json(project: str, raw: dict[str, Any], *, base: Path, default_wo
             f"role {role} cli {cli_name!r} is not supported; "
             f"supported clis: {', '.join(launcher.SUPPORTED_CONFIG_CLI_NAMES)}"
         )
+    from scripts import agy_compaction
+
+    try:
+        compact_at = agy_compaction.parse(str(raw.get("compact_at") or ""))
+    except ValueError as exc:
+        raise SystemExit(f"role {role} compact_at: {exc}") from exc
     resume_mode = str(raw.get("resume_mode") or launcher.DEFAULT_RESUME_MODE_BY_CLI.get(cli_name, "flag")).strip()
     resume_flag = str(raw.get("resume_flag") or launcher.DEFAULT_RESUME_FLAG_BY_CLI.get(cli_name, "--resume")).strip()
     resume_subcommand = str(raw.get("resume_subcommand") or launcher.DEFAULT_RESUME_SUBCOMMAND_BY_CLI.get(cli_name, "resume")).strip()
@@ -102,6 +108,7 @@ def _role_from_json(project: str, raw: dict[str, Any], *, base: Path, default_wo
         model=str(raw.get("model") or "").strip(),
         model_arg=str(raw.get("model_arg") or launcher.DEFAULT_MODEL_ARG_BY_CLI.get(cli_name, "--model")).strip(),
         effort=str(raw.get("effort") or "").strip(),
+        compact_at=compact_at,
         yolo=launcher._bool_value(raw.get("yolo"), field="yolo", role=role),
         extra_args=launcher._string_list(raw.get("extra_args"), field="extra_args", role=role),
         resume_mode=resume_mode,

@@ -1745,6 +1745,10 @@ Each role entry contains:
 - `effort`: optional effort selector. Claude receives it as `--effort <value>`;
   Codex receives it as `-c reasoning_effort=<value>`; Agy omits a separate
   effort flag.
+- `compact_at`: optional compaction limit for the role's agy, whether agy is its
+  runtime or a fallback, set with `switchyard set-role-runtime --compact-at`;
+  `200K` when unset
+  ([role runtime](role-runtime.md#where-an-agy-role-compacts-its-conversation)).
 - The launcher adds no presentation or output-mode override to any runtime, and
   a Codex pane in particular is launched exactly as the role configures it. An
   earlier repair sent `-c tui.raw_output_mode=true` to Codex roles and was

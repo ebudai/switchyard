@@ -636,6 +636,7 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             reason=args.reason,
             dry_run=args.dry_run,
             **({} if args.local is None else {"local": args.local}),  # SYRD-692: every other switch is called as before
+            **({} if args.compact_at is None else {"compact_at": args.compact_at}),  # SYRD-1067: likewise
         )
     if argv[0].casefold() == "present":
         args = launcher._build_switchyard_present_parser().parse_args(argv[1:])

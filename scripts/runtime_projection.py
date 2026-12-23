@@ -38,6 +38,7 @@ def runtime_projection_files(
     model: str | None = None,
     effort: str | None = None,
     owner_user: str = "",
+    compact_at: str | None = None,
 ) -> dict[Path, str]:
     """Every tenant file the switch writes, as it will read: computed whole before any is written.
 
@@ -62,7 +63,7 @@ def runtime_projection_files(
     for entry in roles:
         if not isinstance(entry, dict) or entry.get("role") != role_name:
             continue
-        rr.project_role_runtime(entry, runtime=runtime, model=model, **rr._effort_kwargs(effort))
+        rr.project_role_runtime(entry, runtime=runtime, model=model, **rr._effort_kwargs(effort, compact_at))
         break
     else:
         raise rr.RoleRuntimeRefusal(f"switchyard: {config_path} has no role {role_name!r}")
@@ -233,6 +234,7 @@ def write_runtime_projection(
     runner: Callable[..., subprocess.CompletedProcess[Any]],
     model: str | None = None,
     effort: str | None = None,
+    compact_at: str | None = None,
     document: Mapping[str, Any] | None = None,
     journal: Any = None,
     journal_path: Path | None = None,
@@ -246,7 +248,7 @@ def write_runtime_projection(
     owner = config.run_as_user or team_launcher.current_user_name()
     files = runtime_projection_files(
         config_path, role_name=role_name, runtime=runtime, document=document, model=model, effort=effort,
-        owner_user=owner,
+        owner_user=owner, compact_at=compact_at,
     )
     # Before anything is written: the role as root will hold it, from the file as re-read above, whose identity must
     # still be the one root's checked load held (SYRD-762).

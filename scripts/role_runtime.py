@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from scripts import presentation_controller, team_launcher
-from scripts import owner_writes, runtime_arguments, stopped_project_model_repair
+from scripts import agy_compaction, owner_writes, runtime_arguments, stopped_project_model_repair
 from scripts.role_command import role_registers_runtime
 from scripts.runtime_projection import (  # SYRD-558: every tenant copy of the declaration
     noop_repair as _noop_repair,
@@ -358,15 +358,14 @@ def _is_busy(
     return PaneActivityGate(state_store=PaneHookStateStore(pane_state_dir)).is_busy(role.target)
 
 
-def _effort_kwargs(effort: str | None) -> dict[str, str]:
-    """`effort` for the projection only when one was chosen, so a caller's own
+def _effort_kwargs(effort: str | None = None, compact_at: str | None = None) -> dict[str, str]:
+    """`effort` and `compact_at` for the projection only when one was chosen, so a caller's own
     projection that predates the choice is still called as it always was."""
-    return {} if effort is None else {"effort": effort}
+    return {name: value for name, value in (("effort", effort), ("compact_at", compact_at)) if value is not None}
 
 
 def _verifiable_projection_blockers(
-    config_path: Path, role_name: str, runtime: str, *, model: str | None, effort: str | None = None,
-    owner_user: str = "",
+    config_path: Path, role_name: str, runtime: str, *, model: str | None, owner_user: str = "", **chosen: str | None,
 ) -> list[str]:
     """Refuse, before anything stops, a switch its own start check could not confirm.
 
@@ -388,7 +387,7 @@ def _verifiable_projection_blockers(
         return [f"{config_path} has no role {role_name!r}"]
     projected = copy.deepcopy(entry)
     try:
-        project_role_runtime(projected, runtime=runtime, model=model, **_effort_kwargs(effort))
+        project_role_runtime(projected, runtime=runtime, model=model, **_effort_kwargs(**chosen))
     except RoleRuntimeRefusal as exc:
         return [str(exc).removeprefix("switchyard: ")]
     accepted = projected_live_commands(projected)
@@ -402,7 +401,7 @@ def _verifiable_projection_blockers(
 
 
 def _argument_changes(
-    config_path: Path, role_name: str, runtime: str, *, model: str | None, effort: str | None = None, owner_user: str = ""
+    config_path: Path, role_name: str, runtime: str, *, model: str | None, owner_user: str = "", **chosen: str | None
 ) -> tuple[list[str], str]:
     """What the switch would do to the role's stored arguments, on a copy: (changes, refusal)."""
     try:  # as root for the owner, by descriptor (SYRD-612)
@@ -416,7 +415,7 @@ def _argument_changes(
     if entry is None:
         return [], ""
     try:
-        return list(project_role_runtime(copy.deepcopy(entry), runtime=runtime, model=model, **_effort_kwargs(effort)) or []), ""
+        return list(project_role_runtime(copy.deepcopy(entry), runtime=runtime, model=model, **_effort_kwargs(**chosen)) or []), ""
     except RoleRuntimeRefusal as exc:
         return [], str(exc)
 
@@ -433,6 +432,7 @@ def preflight(
     #: The effort level the role should run at. `None` keeps whatever it has;
     #: an explicit level is a change even on the same runtime and model (SYRD-534).
     effort: str | None = None,
+    compact_at: str | None = None,
     pane_state_dir: Path | None = None,
     board_url: str = "",
     force: bool = False,
@@ -465,7 +465,8 @@ def preflight(
 
     current_model = str(getattr(role, "model", "") or "")
     board_runtime = _declared_runtime(document, role_name)
-    argument_changes, argument_refusal = _argument_changes(config_path, role_name, runtime, model=model, effort=effort, owner_user=owner)
+    chosen = _effort_kwargs(effort, compact_at)
+    argument_changes, argument_refusal = _argument_changes(config_path, role_name, runtime, model=model, owner_user=owner, **chosen)
     # A model-only change restarts the role as a runtime change does, earning readiness and busy checks (SYRD-525).
     changing = (
         current != runtime or (board_runtime is not None and board_runtime != runtime)
@@ -475,15 +476,14 @@ def preflight(
     blockers: list[str] = [retired_refusal] if retired_refusal else []
     if changing:
         blockers.extend(_readiness_blockers(config, role, runtime, runner=runner))
-        blockers.extend(_verifiable_projection_blockers(config_path, role_name, runtime, model=model, effort=effort,
-                                                        owner_user=owner))
+        blockers.extend(_verifiable_projection_blockers(config_path, role_name, runtime, model=model, owner_user=owner, **chosen))
         # The whole tenant projection, computed before anything stops: one that
         # cannot be produced must not be discovered after the board moved (SYRD-558).
         try:
             if board_runtime is not None:
                 runtime_projection_files(config_path, role_name=role_name, runtime=runtime,
                                          document=document_with_runtime(document, role=role_name, runtime=runtime),
-                                         model=model, effort=effort, owner_user=owner)
+                                         model=model, owner_user=owner, **chosen)
         except SystemExit as exc:  # a refusal, or a descriptor read's (SYRD-612)
             blockers.append(str(exc).removeprefix("switchyard: "))
         if busy and not force:
@@ -522,7 +522,8 @@ def _declared_runtime(document: Mapping[str, Any] | None, role_name: str) -> str
 
 
 def project_role_runtime(
-    entry: dict[str, Any], *, runtime: str, model: str | None = None, effort: str | None = None
+    entry: dict[str, Any], *, runtime: str, model: str | None = None, effort: str | None = None,
+    compact_at: str | None = None,
 ) -> list[str]:
     """Rewrite one role's launcher entry, in place, for a new runtime.
 
@@ -541,6 +542,7 @@ def project_role_runtime(
         notes = runtime_arguments.reconcile(entry, runtime=runtime, previous_runtime=previous_runtime, effort=effort)
     except runtime_arguments.ArgumentRefusal as exc:
         raise RoleRuntimeRefusal(f"switchyard: {exc}") from exc
+    notes += agy_compaction.record(entry, compact_at)
     # `cli` is a list so a role can carry flags; only the program changes.
     existing = entry.get("cli")
     if isinstance(existing, list) and existing:
@@ -1017,6 +1019,7 @@ def switch_role_runtime(
     model: str | None = None,
     #: The effort level to run at; None keeps the role's own (SYRD-534).
     effort: str | None = None,
+    compact_at: str | None = None,
     force: bool = False,
     reason: str = "",
     dry_run: bool = False,
@@ -1049,6 +1052,7 @@ def switch_role_runtime(
         runtime=runtime,
         model=model,
         effort=effort,
+        compact_at=compact_at,
         pane_state_dir=pane_state_dir,
         force=force,
         environ=environ,
@@ -1159,7 +1163,7 @@ def switch_role_runtime(
 
         updated = _write_runtime_projection(
             config, config_path=config_path, role_name=role_name, runtime=runtime,
-            runner=runner, model=model, effort=effort, document=proposed,
+            runner=runner, model=model, effort=effort, compact_at=compact_at, document=proposed,
             journal=journal, journal_path=journal_path,
         )
         journal.record("projection")

@@ -656,6 +656,9 @@ def switchyard_status_command(
         payload["work_pauses"] = {config.project: answer for config in configs
                                   if (answer := work_pause_reader(config)) is not None}
         payload["role_providers"] = provider_fallback_status.status_json(configs); payload["complexity_report"] = complexity_status.status_json(configs)  # SYRD-1025/1036
+        from scripts import agy_token_use
+
+        payload["agy_token_use"] = agy_token_use.status(configs, runner=runner)  # SYRD-1067
         if postgres_warning:
             payload["postgres_warning"] = postgres_warning
         if desktop_warnings:
@@ -727,10 +730,11 @@ def switchyard_status_command(
         print_func("")
         for line in pause_lines:
             print_func(line)
-    from scripts import complexity_status, hermes_local_profile, provider_fallback_status
+    from scripts import agy_token_use, complexity_status, hermes_local_profile, provider_fallback_status
 
     # SYRD-1025/1036: actual runtime, model, fallback state, and per-level complexity & usage from each running board.
-    for block in (provider_fallback_status.status_lines(configs), complexity_status.status_lines(configs), hermes_local_profile.status_lines(configs)):
+    for block in (provider_fallback_status.status_lines(configs), complexity_status.status_lines(configs), hermes_local_profile.status_lines(configs),
+                  agy_token_use.status_lines(configs, runner=runner)):  # SYRD-1067: agy's own counters, per role
         if block:
             print_func("")
             for line in block:

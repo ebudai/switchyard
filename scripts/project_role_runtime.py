@@ -63,6 +63,8 @@ def set_project_role_runtime_command(
     #: SYRD-692: True puts the role on the host's local model service, as Hermes, exactly as the service's record
     #: pins it (again, to re-pin); False takes it off; None leaves a local role local.
     local: bool | None = None,
+    #: SYRD-1067: `None` keeps the role's compaction limit; `""` goes back to the agy default.
+    compact_at: str | None = None,
 ) -> int:
     from scripts import team_launcher as launcher
 
@@ -89,6 +91,33 @@ def set_project_role_runtime_command(
             raise SystemExit(f"switchyard: name the model {role_name} runs instead with --model (or --model '' for its "
                              f"runtime's default), so it does not run {current_profile.model} on a hosted provider. "
                              "Nothing was changed.")
+    chosen_compact_at = limit_to_record = None
+    if compact_at is not None:
+        from scripts import agy_compaction
+
+        try:
+            chosen_compact_at = agy_compaction.parse(compact_at)
+        except ValueError as exc:
+            raise SystemExit(f"switchyard: --compact-at {exc}. Nothing was changed.") from exc
+        runtime = runtime or current_runtime  # a limit alone moves nothing, so nobody is asked for a runtime
+        role_runtime._role_or_refuse(config, role_name)
+        if runtime != "agy":
+            # Only agy reads it, so the switch below is not asked to restart anything over it: it is recorded for
+            # the role's agy fallback.
+            limit_to_record, chosen_compact_at = chosen_compact_at, None
+            if limit_to_record:
+                document = agy_compaction.declared_workflow(config)
+                if not agy_compaction.can_run_agy(document, role_name, runtime):
+                    why = ("the board's workflow could not be read, so whether it falls back to agy is unknown"
+                           if document is None else "it is not on agy and declares no fallback that reaches it")
+                    print_func(f"switchyard: --compact-at {limit_to_record} would do nothing for {role_name}: {why}. "
+                               "Nothing was changed.")
+                    return 1
+            if runtime == current_runtime and model is None and effort is None and local is None:
+                return agy_compaction.record_only(config, config_path=config_path, role_name=role_name,
+                                                  compact_at=limit_to_record, dry_run=dry_run, runner=runner,
+                                                  print_func=print_func)
+            agy_compaction.require_director(config)  # before the switch, not after it has happened
     can_ask = (sys.stdin.isatty() if interactive is None else interactive)
     # Whose catalog decides. This used to be nobody's: the model selector below
     # ran with no owner prefix, so a director repairing a tenant was offered
@@ -260,6 +289,7 @@ def set_project_role_runtime_command(
             model=chosen_model,
             # Only when chosen, so a switch without one is called exactly as before.
             **({} if chosen_effort is None else {"effort": chosen_effort}),
+            **({} if chosen_compact_at is None else {"compact_at": chosen_compact_at}),
             force=force,
             reason=reason,
             dry_run=dry_run,
@@ -271,6 +301,9 @@ def set_project_role_runtime_command(
         if written:
             hermes_local_profile.restore_entry(config, config_path, role_name, previous, runner=runner)
         raise
+    if limit_to_record is not None:
+        agy_compaction.record_only(config, config_path=config_path, role_name=role_name, compact_at=limit_to_record,
+                                   dry_run=dry_run, runner=runner, print_func=print_func, after_switch=True)
     if not dry_run and current_profile is not None and runtime != "hermes":
         # Off Hermes, nothing starts it again to replace the profile's config: it goes now, and only it.
         hermes_local_profile.remove_role_material(config, existing)

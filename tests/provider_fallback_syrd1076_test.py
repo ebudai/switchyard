@@ -169,6 +169,7 @@ def test_mid_ticket_return_to_primary_handover(older_notice: str = "") -> None:
     """SYRD-1076: returning to primary mid-ticket ends hold, clears session, records primary, queues 1 handover.
 
     With `older_notice` already queued for the ticket, that one stays the only message: no second is queued.
+    It is parked by the quota hold just after the hold has ended, so only the return itself can release it.
     """
     with tempfile.TemporaryDirectory(prefix="syrd1076-e2e-") as raw_tmp:
         tmp = Path(raw_tmp)
@@ -209,12 +210,6 @@ def test_mid_ticket_return_to_primary_handover(older_notice: str = "") -> None:
                     "VALUES (%s, 1, 'simple', 'director')",
                     (tid,),
                 )
-                # Seed an old conversation context record for main
-                aconn.execute(
-                    "INSERT INTO ticket_board.ticket_role_contexts (ticket_id, role, runtime, session_id, state) "
-                    "VALUES (%s, 'main', 'claude', '11111111-1111-1111-1111-111111111111', 'bound')",
-                    (tid,),
-                )
 
             with psycopg.connect(admin_dsn, autocommit=True) as aconn, psycopg.connect(listener_dsn, autocommit=True) as lconn:
                 # Register main on claude (fallback) and audit on codex (so agy-gemini is not demoted)
@@ -235,6 +230,12 @@ def test_mid_ticket_return_to_primary_handover(older_notice: str = "") -> None:
                 # Clear any notifications from the initial setup switch
                 aconn.execute("DELETE FROM ticket_board.ticket_notification_queue WHERE target_role = 'main'")
                 aconn.execute("DELETE FROM ticket_board.ticket_role_session_clears WHERE ticket_id = %s AND role = 'main'", (tid,))
+                # An old conversation record for main. Added after the setup switch, which deletes any it finds.
+                aconn.execute(
+                    "INSERT INTO ticket_board.ticket_role_contexts (ticket_id, role, runtime, session_id, state) "
+                    "VALUES (%s, 'main', 'claude', '11111111-1111-1111-1111-111111111111', 'bound')",
+                    (tid,),
+                )
                 if older_notice:
                     aconn.execute(
                         "SELECT ticket_board.enqueue_notification(%s, 'transition', 'main', %s, %s::jsonb, %s)",
@@ -258,6 +259,18 @@ def test_mid_ticket_return_to_primary_handover(older_notice: str = "") -> None:
 
                 def fake_start(listener_arg: Any, conn_arg: Any, meta: dict[str, Any], **_kw: Any) -> bool:
                     switches.append(dict(meta))
+                    if older_notice:
+                        # The new process ends the hold ('replaced'); the listener, which asked about the hold
+                        # before that, parks the notice it had in hand until the old deadline.
+                        aconn.execute(
+                            "SELECT ticket_board.end_provider_hold(id, 'replaced') "
+                            "FROM ticket_board.provider_quota_holds WHERE role = 'main'"
+                        )
+                        lconn.execute(
+                            "SELECT ticket_board.requeue_notification(id, interval '30 minutes', %s) "
+                            "FROM ticket_board.ticket_notification_queue WHERE dedupe_key = %s",
+                            (f"{quota_hold.HOLD_ERROR} until {deadline.isoformat()}", f"syrd1076-older:{tid}"),
+                        )
                     # Simulate switch_role succeeding and registering main back on primary agy
                     aconn.execute(
                         "UPDATE ticket_board.role_runtime_assignments SET runtime = 'agy', generation = generation + 1 WHERE role = 'main'"
@@ -324,6 +337,12 @@ def test_mid_ticket_return_to_primary_handover(older_notice: str = "") -> None:
                 msg = queued[0][0].decode("utf-8") if isinstance(queued[0][0], (bytes, bytearray)) else queued[0][0]
                 if older_notice:
                     check(msg == older_notice, f"the notice already queued must stay the only one, got {msg!r}")
+                    due = aconn.execute(
+                        "SELECT next_attempt_at <= clock_timestamp() FROM ticket_board.ticket_notification_queue "
+                        "WHERE dedupe_key = %s",
+                        (f"syrd1076-older:{tid}",),
+                    ).fetchone()[0]
+                    check(due, "the return must release the notice the quota hold parked")
                 else:
                     check("continues here on its primary (agy / gemini-4-neon-low)" in msg,
                           f"unexpected handover message: {msg!r}")

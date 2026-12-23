@@ -446,7 +446,7 @@ def validate(document: Any, *, project: str | None = None) -> dict[str, Any]:
             "reassign", "queue", "project", "remove_stages", "migrations", "reservation", "scheduling",
             "user_waits",  # SYRD-662
             "board_stall",  # SYRD-724
-            "research", "plan",  # SYRD-842, SYRD-843
+            "research", "plan", "provider_ranking",  # SYRD-842, SYRD-843, SYRD-1039
         },
         "unknown workflow configuration field",
     )
@@ -528,7 +528,7 @@ def validate(document: Any, *, project: str | None = None) -> dict[str, Any]:
                 "presentation_label",
                 "serial",
                 "additional_kinds",  # SYRD-678
-                "routing_scope", "review_scope", "fallbacks", "billing",  # SYRD-678, SYRD-1020, SYRD-1025, SYRD-1032
+                "routing_scope", "review_scope", "fallbacks", "fallback_level", "billing",  # SYRD-678, SYRD-1020, SYRD-1025, SYRD-1032, SYRD-1039
             },
             "unknown role field",
         )

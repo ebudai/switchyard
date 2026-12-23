@@ -105,6 +105,7 @@ def board_facts(config: Any, role: str, *, opener: Callable[..., Any] = urllib_r
     return {
         "control": control,
         "assignments": every,
+        "workflow": document,
         "declared": declared.get(role) if document else {"name": role, "active": True},
         "registration": every.get(role),
         "reservation": ((reservations.get("reservations") or {}).get(role) if isinstance(reservations, dict) else None),

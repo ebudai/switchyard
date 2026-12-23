@@ -959,4 +959,16 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.router_similar_cases(text, integer, boolean),
     ticket_board.complexity_catalog(text, text, integer) TO ticket_board_listener;
 
+-- SYRD-1039 (pgu1093): ranked provider fallbacks (14-arg record_role_fallback_switch + review_independence_context).
+REVOKE ALL ON FUNCTION
+    ticket_board.review_independence_context(text, text[]),
+    ticket_board.record_role_fallback_switch(
+        text, integer, text, text, text, text, text, text, text, bigint, timestamptz, text, integer, text)
+    FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.review_independence_context(text, text[]),
+    ticket_board.record_role_fallback_switch(
+        text, integer, text, text, text, text, text, text, text, bigint, timestamptz, text, integer, text)
+    TO ticket_board_listener;
+
 COMMIT;

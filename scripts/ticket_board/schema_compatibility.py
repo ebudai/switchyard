@@ -216,6 +216,11 @@ DECLARED: dict[str, OlderCode] = {
         "with the same signatures, and adds 6-arg record_audit_complexity and 4-arg set_project_complexity_config "
         "while keeping existing 5-arg and 3-arg wrappers intact; older boards and listeners call existing functions "
         "identically"),
+    "pgu1093_syrd1039_ranked_provider_fallbacks.sql": OlderCode(
+        True, "adds nullable fallback_level and defaulted fallback_level_source to role_provider_fallbacks, adds "
+        "14-arg record_role_fallback_switch while keeping 12-arg record_role_fallback_switch, role_allows_runtime, "
+        "validate_role_fallbacks, check_ticket_review_independence, and provider_fallback_status with the same "
+        "signatures; roles with model-form fallbacks behave identically under older boards and listeners"),
 }
 
 

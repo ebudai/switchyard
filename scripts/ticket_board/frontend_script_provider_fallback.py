@@ -106,8 +106,12 @@ SCRIPT_PROVIDER_FALLBACK = """    function formatProviderTarget(runtime, model) 
           const target = formatProviderTarget(fb.fallback_runtime, fb.fallback_model);
           const primary = formatProviderTarget(fb.primary_runtime, fb.primary_model);
           const until = fb.until ? ` until ${fb.until}` : '';
+          const lvlSrc = fb.fallback_level_source === 'ticket_complexity'
+            ? ' from ticket complexity'
+            : (fb.fallback_level_source === 'role_level' ? ' from role level' : '');
+          const lvl = fb.fallback_level != null ? `, level ${fb.fallback_level}${lvlSrc}` : '';
           const note = fb.primary_hold_cleared ? ' (primary hold cleared; returns on next fresh session)' : '';
-          return `${fb.role}: fallback ${fb.fallback_index} (${target}; primary ${primary}, ` +
+          return `${fb.role}: fallback ${fb.fallback_index} (${target}${lvl}; primary ${primary}, ` +
             `${fb.reason || 'provider_quota_hold'}${until})${note}`;
         }).join(' | ');
         banner.replaceChildren(title, body);

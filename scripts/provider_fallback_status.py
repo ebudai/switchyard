@@ -42,6 +42,17 @@ def _fmt_credits_allowance(credits: Any) -> str:
     return f"credits ({pos}): available"
 
 
+def _fmt_level(level: Any, source: Any) -> str:
+    if level is None:
+        return ""
+    src = str(source or "").strip()
+    if src == "ticket_complexity":
+        return f"level {level} from ticket complexity"
+    if src == "role_level":
+        return f"level {level} from role level"
+    return f"level {level}"
+
+
 def format_project_lines(project: str, payload: dict[str, Any] | None) -> list[str]:
     """One formatted line per active runtime role showing primary vs fallback N, credits allowance, and why."""
     if not isinstance(payload, dict):
@@ -59,7 +70,11 @@ def format_project_lines(project: str, payload: dict[str, Any] | None) -> list[s
             idx = entry.get("fallback_index")
             reason = str(entry.get("reason") or "provider_quota_hold")
             primary = _fmt_provider(str(entry.get("primary_runtime") or ""), str(entry.get("primary_model") or ""))
-            detail_parts = [reason, f"primary {primary}"]
+            detail_parts = [reason]
+            level_note = _fmt_level(entry.get("fallback_level"), entry.get("fallback_level_source"))
+            if level_note:
+                detail_parts.append(level_note)
+            detail_parts.append(f"primary {primary}")
             if entry.get("until"):
                 detail_parts.append(f"until {entry['until']}")
             if entry.get("primary_hold_cleared"):

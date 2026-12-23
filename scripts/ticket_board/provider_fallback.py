@@ -32,7 +32,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import agy_usage, api_credits, demand_start, provider_quota, quota_hold
+from . import agy_usage, api_credits, demand_start, provider_fallback_ranked as ranked, provider_quota, quota_hold
+from .provider_fallback_ranked import (
+    DEFAULT_PROVIDER_RANKING,
+    RANKED_PROVIDERS,
+    RANKED_PROVIDER_SPEC,
+    parse_role_fallbacks,
+    provider_id_for,
+    resolve_ranked_candidates,
+)
 
 PATH = "/api/provider-fallbacks"
 MAX_FALLBACKS = 8
@@ -101,19 +109,80 @@ def role_allows_runtime(role_def: Mapping[str, Any] | None, runtime: str) -> boo
         return True
     if role_def.get("ephemeral") is not True:
         return False
-    fallbacks = role_def.get("fallbacks")
-    return isinstance(fallbacks, list) and any(
-        isinstance(fb, Mapping) and fb.get("runtime") == runtime for fb in fallbacks
+    is_ranked, exclude, entries = parse_role_fallbacks(role_def)
+    if any(fb.get("runtime") == runtime for fb in entries):
+        return True
+    if is_ranked:
+        if runtime == "claude" and "claude" not in exclude:
+            return True
+        if runtime == "codex" and "codex" not in exclude:
+            return True
+        if runtime == "agy" and ("agy-gemini" not in exclude or "agy-claude" not in exclude):
+            return True
+    return False
+
+
+def _validate_fallback_entries(entries: list[Any], name: str, need: Callable[[bool, str], None]) -> None:
+    need(
+        len(entries) <= MAX_FALLBACKS,
+        f"invalid fallbacks: at most {MAX_FALLBACKS} fallback entries are allowed: {name}",
     )
+    seen: set[tuple[str, str, str]] = set()
+    for entry in entries:
+        need(
+            isinstance(entry, dict),
+            f"invalid fallbacks: each entry must be an object with runtime and model: {name}",
+        )
+        need(
+            "api_key" not in entry and "anthropic_api_key" not in entry,
+            f"invalid fallbacks: API keys must never be stored in the workflow document: {name}",
+        )
+        keys = set(entry)
+        need(
+            {"runtime", "model"} <= keys and keys <= {"runtime", "model", "effort", "billing"},
+            f"invalid fallbacks: each entry must name a valid runtime and model: {name}",
+        )
+        rt, model = entry.get("runtime"), entry.get("model")
+        need(
+            isinstance(rt, str) and rt in RUNTIMES and isinstance(model, str) and bool(MODEL_RE.fullmatch(model)),
+            f"invalid fallbacks: each entry must name a valid runtime and model: {name}",
+        )
+        if "effort" in entry:
+            effort = entry["effort"]
+            need(
+                isinstance(effort, str) and bool(EFFORT_RE.fullmatch(effort)),
+                f"invalid fallbacks: effort must be a non-empty identifier: {name}",
+            )
+        fb_billing = api_credits.PLAN_BILLING
+        if "billing" in entry:
+            fb_billing = entry["billing"]
+            need(
+                isinstance(fb_billing, str) and fb_billing in api_credits.BILLING_MODES,
+                f"invalid fallbacks: billing must be plan or api_credits: {name}",
+            )
+            if fb_billing == api_credits.API_CREDITS_BILLING:
+                need(
+                    rt.strip().lower() != "claude",
+                    f"invalid fallbacks: claude CLI cannot use api_credits (monthly API credits do not cover Claude Code): {name}",
+                )
+        pair = (rt, model, fb_billing)
+        need(
+            pair not in seen,
+            f"invalid fallbacks: duplicate runtime/model entry {rt} / {model}: {name}",
+        )
+        seen.add(pair)
 
 
 def validate_role_fallbacks(cfg: Mapping[str, Any], need: Callable[[bool, str], None]) -> None:
-    """Validate optional `fallbacks` on workflow roles, identically to SQL `validate_role_fallbacks`.
+    """Validate `provider_ranking`, role `fallbacks` (array, `"ranked"`, or `{mode: "ranked", ...}`),
+    and `fallback_level`, identically to SQL `validate_role_fallbacks`.
 
     Deliberately does not refuse retired models: `workflow_config.validate` also runs when reading or projecting an
     already-stored document (e.g. `notify_listener.refresh_workflow`, `workflow_launcher.project_roles`). Newly
     submitted documents are checked by `refuse_retired_role_fallbacks` (SYRD-1034).
     """
+    ranked.validate_provider_ranking(cfg, need)
+
     for role in cfg.get("roles") or []:
         if not isinstance(role, Mapping):
             continue
@@ -137,65 +206,40 @@ def validate_role_fallbacks(cfg: Mapping[str, Any], need: Callable[[bool, str], 
                     str(role.get("runtime") or "").strip().lower() != "claude",
                     f"invalid role billing: claude CLI cannot use api_credits (monthly API credits do not cover Claude Code): {name}",
                 )
-        if "fallbacks" not in role:
-            continue
-        fallbacks = role["fallbacks"]
-        need(
-            isinstance(fallbacks, list),
-            f"invalid fallbacks: must be an array of {{runtime, model}} entries: {name}",
-        )
-        need(
-            role.get("runtime") is not None and role.get("ephemeral") is True,
-            f"invalid fallbacks: only ephemeral roles with a declared runtime may declare provider fallbacks: {name}",
-        )
-        need(
-            len(fallbacks) <= MAX_FALLBACKS,
-            f"invalid fallbacks: at most {MAX_FALLBACKS} fallback entries are allowed: {name}",
-        )
-        seen: set[tuple[str, str, str]] = set()
-        for entry in fallbacks:
+
+        is_ranked = False
+        if "fallbacks" in role:
             need(
-                isinstance(entry, dict),
-                f"invalid fallbacks: each entry must be an object with runtime and model: {name}",
+                role.get("runtime") is not None and role.get("ephemeral") is True,
+                f"invalid fallbacks: only ephemeral roles with a declared runtime may declare provider fallbacks: {name}",
             )
-            need(
-                "api_key" not in entry and "anthropic_api_key" not in entry,
-                f"invalid fallbacks: API keys must never be stored in the workflow document: {name}",
-            )
-            keys = set(entry)
-            need(
-                {"runtime", "model"} <= keys and keys <= {"runtime", "model", "effort", "billing"},
-                f"invalid fallbacks: each entry must name a valid runtime and model: {name}",
-            )
-            rt, model = entry.get("runtime"), entry.get("model")
-            need(
-                isinstance(rt, str) and rt in RUNTIMES and isinstance(model, str) and bool(MODEL_RE.fullmatch(model)),
-                f"invalid fallbacks: each entry must name a valid runtime and model: {name}",
-            )
-            if "effort" in entry:
-                effort = entry["effort"]
+            fallbacks = role["fallbacks"]
+            entries_to_check: list[Any] | None = None
+            if isinstance(fallbacks, list):
+                entries_to_check = fallbacks
+            elif fallbacks == "ranked":
+                is_ranked = True
+            elif isinstance(fallbacks, dict):
+                is_ranked = True
+                entries_to_check = ranked.validate_ranked_object(fallbacks, name, need)
+            else:
                 need(
-                    isinstance(effort, str) and bool(EFFORT_RE.fullmatch(effort)),
-                    f"invalid fallbacks: effort must be a non-empty identifier: {name}",
+                    False,
+                    f'invalid fallbacks: must be an array of {{runtime, model}} entries, "ranked", or {{mode: "ranked"}}: {name}',
                 )
-            fb_billing = api_credits.PLAN_BILLING
-            if "billing" in entry:
-                fb_billing = entry["billing"]
-                need(
-                    isinstance(fb_billing, str) and fb_billing in api_credits.BILLING_MODES,
-                    f"invalid fallbacks: billing must be plan or api_credits: {name}",
-                )
-                if fb_billing == api_credits.API_CREDITS_BILLING:
-                    need(
-                        rt.strip().lower() != "claude",
-                        f"invalid fallbacks: claude CLI cannot use api_credits (monthly API credits do not cover Claude Code): {name}",
-                    )
-            pair = (rt, model, fb_billing)
-            need(
-                pair not in seen,
-                f"invalid fallbacks: duplicate runtime/model entry {rt} / {model}: {name}",
-            )
-            seen.add(pair)
+            if entries_to_check is not None:
+                _validate_fallback_entries(entries_to_check, name, need)
+
+        ranked.validate_fallback_level(role, name, is_ranked=is_ranked, need=need)
+
+
+def _role_model_entries(role: Mapping[str, Any]) -> list[Any]:
+    fallbacks = role.get("fallbacks")
+    if isinstance(fallbacks, list):
+        return fallbacks
+    if isinstance(fallbacks, Mapping) and isinstance(fallbacks.get("entries"), list):
+        return fallbacks["entries"]
+    return []
 
 
 def retired_fallback_moves(cfg: Mapping[str, Any] | None) -> list[tuple[str, str, str, str]]:
@@ -206,11 +250,11 @@ def retired_fallback_moves(cfg: Mapping[str, Any] | None) -> list[tuple[str, str
     for role in (cfg or {}).get("roles") or []:
         if not isinstance(role, Mapping):
             continue
-        fallbacks = role.get("fallbacks")
-        if not isinstance(fallbacks, list):
+        entries = _role_model_entries(role)
+        if not entries:
             continue
         name = str(role.get("name") or "")
-        for entry in fallbacks:
+        for entry in entries:
             if not isinstance(entry, Mapping):
                 continue
             rt, model = str(entry.get("runtime") or ""), str(entry.get("model") or "").strip()
@@ -231,12 +275,16 @@ def migrate_retired_fallbacks(cfg: Mapping[str, Any]) -> tuple[dict[str, Any], l
         if not isinstance(role, dict):
             continue
         fallbacks = role.get("fallbacks")
-        if not isinstance(fallbacks, list):
+        if isinstance(fallbacks, list):
+            entries = fallbacks
+        elif isinstance(fallbacks, dict) and isinstance(fallbacks.get("entries"), list):
+            entries = fallbacks["entries"]
+        else:
             continue
         name = str(role.get("name") or "")
         rewritten: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
-        for entry in fallbacks:
+        for entry in entries:
             if not isinstance(entry, dict):
                 rewritten.append(entry)
                 continue
@@ -250,7 +298,10 @@ def migrate_retired_fallbacks(cfg: Mapping[str, Any]) -> tuple[dict[str, Any], l
             if pair not in seen:
                 seen.add(pair)
                 rewritten.append(entry)
-        role["fallbacks"] = rewritten
+        if isinstance(fallbacks, list):
+            role["fallbacks"] = rewritten
+        else:
+            fallbacks["entries"] = rewritten
     return updated, moves
 
 
@@ -267,11 +318,11 @@ def refuse_retired_role_fallbacks(cfg: Mapping[str, Any], *, existing: Mapping[s
     for role in cfg.get("roles") or []:
         if not isinstance(role, Mapping):
             continue
-        fallbacks = role.get("fallbacks")
-        if not isinstance(fallbacks, list):
+        entries = _role_model_entries(role)
+        if not entries:
             continue
         name = str(role.get("name") or "")
-        for entry in fallbacks:
+        for entry in entries:
             if not isinstance(entry, Mapping):
                 continue
             rt, model = str(entry.get("runtime") or ""), str(entry.get("model") or "").strip()
@@ -754,29 +805,63 @@ def _format_failure_message(
     )
 
 
+def _record_switch_14_present(listener: Any, conn: Any) -> bool:
+    present = getattr(listener, "_provider_fallback_14_present", None)
+    if present is None:
+        present = _has_fn(
+            conn,
+            "ticket_board.record_role_fallback_switch("
+            "text,integer,text,text,text,text,text,text,text,bigint,timestamptz,text,integer,text)",
+        )
+        listener._provider_fallback_14_present = present
+    return present
+
+
 def _apply_switch_result(listener: Any, conn: Any, meta: dict[str, Any], answer: dict[str, Any]) -> bool:
     action = meta["action"]
     role = meta["role"]
     status_val = str(answer.get("status") or "")
     if action == "switch" and status_val == "switched":
-        conn.execute(
-            "SELECT ticket_board.record_role_fallback_switch("
-            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (
-                role,
-                int(meta["fallback_index"]),
-                meta["primary_runtime"],
-                meta["primary_model"],
-                meta["from_runtime"],
-                meta["from_model"],
-                meta["fallback_runtime"],
-                meta["fallback_model"],
-                meta.get("fallback_effort") or "",
-                meta.get("hold_id"),
-                meta.get("until"),
-                meta.get("reason") or "provider_quota_hold",
-            ),
-        )
+        if _record_switch_14_present(listener, conn):
+            conn.execute(
+                "SELECT ticket_board.record_role_fallback_switch("
+                "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    role,
+                    int(meta["fallback_index"]),
+                    meta["primary_runtime"],
+                    meta["primary_model"],
+                    meta["from_runtime"],
+                    meta["from_model"],
+                    meta["fallback_runtime"],
+                    meta["fallback_model"],
+                    meta.get("fallback_effort") or "",
+                    meta.get("hold_id"),
+                    meta.get("until"),
+                    meta.get("reason") or "provider_quota_hold",
+                    meta.get("fallback_level"),
+                    meta.get("fallback_level_source") or "",
+                ),
+            )
+        else:
+            conn.execute(
+                "SELECT ticket_board.record_role_fallback_switch("
+                "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    role,
+                    int(meta["fallback_index"]),
+                    meta["primary_runtime"],
+                    meta["primary_model"],
+                    meta["from_runtime"],
+                    meta["from_model"],
+                    meta["fallback_runtime"],
+                    meta["fallback_model"],
+                    meta.get("fallback_effort") or "",
+                    meta.get("hold_id"),
+                    meta.get("until"),
+                    meta.get("reason") or "provider_quota_hold",
+                ),
+            )
         listener.refresh_workflow(conn)
         listener.logger.info(
             "Provider fallback: switched %s from %s (%s) to fallback %s (%s / %s)",
@@ -915,6 +1000,9 @@ def run(
 
         if _maybe_probe_api_credits(listener, conn, environ=environ, clock=clock):
             actions += 1
+        models_cache = getattr(listener, "_agy_models_cache", None)
+        if isinstance(models_cache, ranked.AgyModelsCache):
+            models_cache.reap(clock())
 
         registrations = {
             _text(row["role"] if isinstance(row, dict) else row[0]): {
@@ -941,8 +1029,8 @@ def run(
             role = str(role_def.get("name") or "")
             if role_def.get("ephemeral") is not True:
                 continue
-            fallbacks = role_def.get("fallbacks") or []
-            if not isinstance(fallbacks, list) or not fallbacks:
+            is_ranked, exclude_providers, model_entries = parse_role_fallbacks(role_def)
+            if not is_ranked and not model_entries:
                 continue
             reg = registrations.get(role)
             target = gate.role_targets.get(role)
@@ -960,7 +1048,7 @@ def run(
             if clock() - last_attempt.get(role, float("-inf")) < backoff:
                 continue
 
-            # 1) Switch on quota hold (Ask 3)
+            # 1) Switch on quota hold (Ask 3 / SYRD-1039 lazy non-blocking ranked walk)
             hold = holds.get(role)
             if hold is not None:
                 if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold=True):
@@ -969,6 +1057,8 @@ def run(
                 cur_model = _live_model(reg, active_fb, role=role, health_models=health_models)
                 primary_runtime = active_fb["primary_runtime"] if active_fb else str(role_def.get("runtime") or cur_runtime)
                 primary_model = active_fb["primary_model"] if active_fb else cur_model
+                fallback_level: int | None = None
+                fallback_level_source = ""
                 chosen: tuple[int, Mapping[str, Any]] | None = None
                 usage_waiting = False
                 usage_enabled = agy_usage.is_enabled(listener, gate, environ)
@@ -976,33 +1066,101 @@ def run(
                 now_wall = quota_hold._wall_clock(gate)
                 if tracker is not None:
                     tracker.reap(now_wall, environ=environ, logger=listener.logger)
-                for idx, entry in enumerate(fallbacks, 1):
-                    fb_rt = str(entry["runtime"])
-                    fb_model = str(entry["model"])
-                    fb_billing = str(entry.get("billing") or "")
-                    fb_al = provider_allowance(fb_rt, fb_model, fb_billing)
-                    cur_billing = str(role_def.get("billing") or "") if active_fb is None else ""
-                    if (fb_rt, fb_model) == (cur_runtime, cur_model) and fb_al == provider_allowance(cur_runtime, cur_model, cur_billing):
-                        continue
-                    # Never jump onto the exact allowance that just got held (including anthropic_api_credits).
-                    if hold.get("limit") and fb_al == hold["limit"] and (
-                        fb_rt == cur_runtime or fb_al == api_credits.API_CREDITS_ALLOWANCE
-                    ):
-                        continue
-                    if fb_rt == "agy" and tracker is not None:
-                        if not tracker.is_fresh(now_wall, environ=environ) and not tracker.in_failure_backoff(now_wall, environ=environ):
-                            tracker.trigger(listener, gate, now_wall, environ=environ, logger=listener.logger)
-                            if tracker.in_flight():
-                                usage_waiting = True
-                                break
-                        if tracker.reading is not None and tracker.reading.ok and tracker.is_fresh(now_wall, environ=environ):
-                            fb_allow = provider_allowance("agy", fb_model) or "gemini"
-                            fb_st = tracker.reading.allowance(fb_allow)
-                            if fb_st is not None and fb_st.out is True:
+
+                if is_ranked:
+                    in_flight = _in_flight_tickets_for_role(conn, role)
+                    fallback_level, fallback_level_source, allow_fable = ranked.resolve_fallback_level(
+                        conn, role_def, role, in_flight, reserved_ticket_fn=_reserved_ticket
+                    )
+                    if fallback_level is not None:
+                        demoted = ranked.review_independence_demoted_families(
+                            conn, workflow, role_def, role, registrations, active_fbs, health_models, in_flight,
+                            model_family_fn=model_family, live_model_fn=_live_model, logger=listener.logger,
+                        )
+                        proj_mappings, proj_fable = ranked.project_complexity_config(conn)
+                        ranking = workflow.get("provider_ranking") or list(DEFAULT_PROVIDER_RANKING)
+                        cur_provider = provider_id_for(cur_runtime, cur_model, limit=str(hold.get("limit") or ""))
+                        ordered_provs = ranked.order_ranked_providers(
+                            ranking, cur_provider=cur_provider, exclude=exclude_providers, demoted_families=demoted,
+                        )
+                        avail_by_prov = getattr(listener, "ranked_available_models", None)
+                        explicit_agy_reader = getattr(listener, "agy_models_reader", None)
+
+                        def _nonblocking_agy_reader() -> list[str]:
+                            if callable(explicit_agy_reader):
+                                return list(explicit_agy_reader())
+                            return ranked.agy_models_cache_for(listener).get_models(clock(), logger=listener.logger)
+
+                        valid_idx = 0
+                        for prov in ordered_provs:
+                            spec = RANKED_PROVIDER_SPEC[prov]
+                            fb_rt = spec["runtime"]
+                            fb_al = spec["allowance"]
+                            if hold.get("limit") and fb_al == hold["limit"] and fb_rt == cur_runtime:
                                 continue
-                    if not _target_hold(conn, fb_rt, fb_model, billing=fb_billing).get("held"):
-                        chosen = (idx, entry)
-                        break
+                            if fb_rt == "agy" and tracker is not None:
+                                if not tracker.is_fresh(now_wall, environ=environ) and not tracker.in_failure_backoff(now_wall, environ=environ):
+                                    tracker.trigger(listener, gate, now_wall, environ=environ, logger=listener.logger)
+                                    if tracker.in_flight():
+                                        usage_waiting = True
+                                        break
+                                if tracker.reading is not None and tracker.reading.ok and tracker.is_fresh(now_wall, environ=environ):
+                                    fb_st = tracker.reading.allowance(fb_al or "gemini")
+                                    if fb_st is not None and fb_st.out is True:
+                                        continue
+                            if _target_hold(conn, fb_rt, spec["probe_model"], allowance=fb_al).get("held"):
+                                continue
+                            entry = ranked.resolve_provider_candidate(
+                                prov,
+                                level=fallback_level,
+                                demoted_families=demoted,
+                                project_mappings=proj_mappings,
+                                allow_fable=allow_fable,
+                                project_fable_enabled=proj_fable,
+                                available_models_by_provider=avail_by_prov,
+                                agy_models_reader=_nonblocking_agy_reader,
+                                model_family_fn=model_family,
+                            )
+                            if entry is None:
+                                continue
+                            valid_idx += 1
+                            chosen = (valid_idx, entry)
+                            break
+                        candidates: list[Mapping[str, Any]] = []
+                    else:
+                        candidates = list(model_entries)
+                        fallback_level_source = ""
+                else:
+                    candidates = list(model_entries)
+
+                if chosen is None and not usage_waiting and candidates:
+                    for idx, entry in enumerate(candidates, 1):
+                        fb_rt = str(entry["runtime"])
+                        fb_model = str(entry["model"])
+                        fb_billing = str(entry.get("billing") or "")
+                        fb_al = provider_allowance(fb_rt, fb_model, fb_billing)
+                        cur_billing = str(role_def.get("billing") or "") if active_fb is None else ""
+                        if (fb_rt, fb_model) == (cur_runtime, cur_model) and fb_al == provider_allowance(cur_runtime, cur_model, cur_billing):
+                            continue
+                        # Never jump onto the exact allowance that just got held (including anthropic_api_credits).
+                        if hold.get("limit") and fb_al == hold["limit"] and (
+                            fb_rt == cur_runtime or fb_al == api_credits.API_CREDITS_ALLOWANCE
+                        ):
+                            continue
+                        if fb_rt == "agy" and tracker is not None:
+                            if not tracker.is_fresh(now_wall, environ=environ) and not tracker.in_failure_backoff(now_wall, environ=environ):
+                                tracker.trigger(listener, gate, now_wall, environ=environ, logger=listener.logger)
+                                if tracker.in_flight():
+                                    usage_waiting = True
+                                    break
+                            if tracker.reading is not None and tracker.reading.ok and tracker.is_fresh(now_wall, environ=environ):
+                                fb_allow = provider_allowance("agy", fb_model) or "gemini"
+                                fb_st = tracker.reading.allowance(fb_allow)
+                                if fb_st is not None and fb_st.out is True:
+                                    continue
+                        if not _target_hold(conn, fb_rt, fb_model, billing=fb_billing).get("held"):
+                            chosen = (idx, entry)
+                            break
                 if usage_waiting or chosen is None:
                     continue
                 idx, entry = chosen
@@ -1010,6 +1168,8 @@ def run(
                     "action": "switch",
                     "role": role,
                     "fallback_index": idx,
+                    "fallback_level": fallback_level,
+                    "fallback_level_source": fallback_level_source,
                     "primary_runtime": primary_runtime,
                     "primary_model": primary_model,
                     "from_runtime": cur_runtime,

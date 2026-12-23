@@ -180,11 +180,13 @@ def switch_role(
             return {"status": "refused", "role": role.role, "transient": True, "detail": f"open execution lease(s): {ids}"}
 
         if action == "switch":
-            declared_fbs = declared.get("fallbacks") or []
+            from scripts.ticket_board import provider_fallback
+
+            is_ranked, exclude_providers, model_entries = provider_fallback.parse_role_fallbacks(declared)
             want_billing = (billing or "").strip().lower()
             matched = next(
                 (
-                    fb for fb in declared_fbs
+                    fb for fb in model_entries
                     if isinstance(fb, dict)
                     and fb.get("runtime") == runtime
                     and fb.get("model") == model
@@ -195,13 +197,31 @@ def switch_role(
                 ),
                 None,
             )
-            if matched is None:
+            if matched is not None:
+                target_role = override_role_config(
+                    role, runtime=runtime, model=model, effort=effort or str(matched.get("effort") or ""),
+                    billing=str(matched.get("billing") or ""),
+                )
+            elif is_ranked:
+                wf_doc = facts.get("workflow") if isinstance(facts.get("workflow"), dict) else {}
+                ranking = wf_doc.get("provider_ranking") or list(provider_fallback.DEFAULT_PROVIDER_RANKING)
+                prov = provider_fallback.provider_id_for(runtime, model)
+                if (
+                    runtime not in provider_fallback.RUNTIMES
+                    or not isinstance(model, str)
+                    or not provider_fallback.MODEL_RE.fullmatch(model)
+                    or not prov
+                    or prov not in ranking
+                    or prov in exclude_providers
+                ):
+                    return {"status": "refused", "role": role.role, "transient": False,
+                            "detail": f"{runtime}/{model} is not allowed by {role.role}'s ranked fallbacks"}
+                target_role = override_role_config(
+                    role, runtime=runtime, model=model, effort=effort, billing=want_billing,
+                )
+            else:
                 return {"status": "refused", "role": role.role, "transient": False,
                         "detail": f"{runtime}/{model} is not declared in {role.role}'s fallbacks"}
-            target_role = override_role_config(
-                role, runtime=runtime, model=model, effort=effort or str(matched.get("effort") or ""),
-                billing=str(matched.get("billing") or ""),
-            )
         elif action == "apply-model":
             from scripts.ticket_board import role_kinds
 

@@ -356,6 +356,11 @@ def enable(document: Mapping[str, Any], *, project: str, concurrency: int = DEFA
                                  stages=stages, transitions=transitions)
         added += new
         changes += said
+    # The order of the owners of every stage a deactivated role owns: the first owner is the template for roles
+    # enabled later, and a restored role is otherwise appended behind one that stayed, a Planner (SYRD-1077).
+    replaced = set(current.persistent_implementers) | set(current.persistent_auditors)
+    snapshot["owners"] = {str(stage["name"]): list(stage["owners"]) for stage in _stages(document)
+                          if replaced & set(stage.get("owners") or [])}
     snapshot["added_ready_stage"] = _pull_policy(result, impl_stage=impl_stage, review_stage=review_stage,
                                                  claimants=members(result, IMPLEMENTER_BENCH), changes=changes)
     for name in current.persistent_implementers + current.persistent_auditors:
@@ -436,6 +441,12 @@ def disable(document: Mapping[str, Any], snapshot: Mapping[str, Any]) -> Composi
                 transition["actors"] = list(transition.get("actors") or []) + [name]
         changes.append(DocumentChange("roles", f"{name} is restored: active again, owning "
                                                f"{', '.join(record.get('stages', [])) or 'nothing'}"))
+    for stage in _stages(result):
+        recorded = (snapshot.get("owners") or {}).get(stage.get("name"))
+        if recorded:  # a record from before SYRD-1077 has none, and leaves the order as restored
+            now = stage.get("owners") or []
+            stage["owners"] = ([owner for owner in recorded if owner in now]
+                               + [owner for owner in now if owner not in recorded])
     for name in snapshot.get("serialised") or []:
         role = _role(result, name)
         if role is not None and role.get("serial") is True:

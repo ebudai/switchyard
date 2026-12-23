@@ -251,34 +251,36 @@ def _prompt_switchyard_role_plan(
     # The research stage, likewise optional and off by default (SYRD-842).
     from scripts import research_onboarding
 
-    research = research_onboarding.prompt_research(
-        implementers, runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
-        input_func=input_func, print_func=print_func,
-    )
-    if research is not None:
-        plan.append(research)
+    def ask_research() -> Any:
+        return research_onboarding.prompt_research(
+            implementers, runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
+            input_func=input_func, print_func=print_func,
+        )
+
+    research = ask_research()
     # The plan gate, likewise optional and off by default: owned by the designer, an implementer, or a Planner (SYRD-843, SYRD-1030).
     from scripts import plan_onboarding
 
-    gate = plan_onboarding.prompt_plan(
-        [entry.role for entry in plan if entry.role == "designer"] + list(implementers),
-        runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
-        input_func=input_func, print_func=print_func,
-    )
-    if gate is not None:
-        plan.append(gate)
-    from scripts import benches_onboarding
-
-    # SYRD-915: not asked when `--ephemeral [--concurrency N]` already chose.
-    benches = (
-        benches_onboarding.prompt_selection(
-            implementers=implementers, research=research, plan_gate=gate,
+    def ask_plan() -> Any:
+        return plan_onboarding.prompt_plan(
+            [entry.role for entry in plan if entry.role == "designer"] + list(implementers),
+            runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
             input_func=input_func, print_func=print_func,
         )
-        if ask_benches else None
-    )
-    if benches is not None:
-        plan.append(benches)
+
+    gate = ask_plan()
+    from scripts import benches_onboarding
+
+    # SYRD-915: not asked when `--ephemeral [--concurrency N]` already chose. Benches the research or plan answer
+    # cannot compose with are asked about again, and that answer may change with them (SYRD-1077).
+    benches = None
+    if ask_benches:
+        research, gate, benches = benches_onboarding.prompt_selection(
+            implementers=implementers, research=research, plan_gate=gate,
+            ask_research=ask_research, ask_plan=ask_plan,
+            input_func=input_func, print_func=print_func,
+        )
+    plan.extend(entry for entry in (research, gate, benches) if entry is not None)
     return tuple(plan)
 
 

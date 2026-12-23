@@ -1134,8 +1134,11 @@ time, so with N busy, the next ticket waits in `ready` until one is free.
   is left exactly as it is. The deactivated roles' names stay, so their tickets
   and history keep resolving to them.
 - What each of them owned, and its slot, is kept in the launcher config's
-  `ephemeral` record. `disable` uses it to restore them exactly. It also retires
-  every bench member and removes the `ready` stage and the policy.
+  `ephemeral` record. `disable` uses it to restore them exactly, in the order
+  each stage listed its owners: the first owner is the template for roles enabled
+  later. It also retires every bench member and removes the `ready` stage and the
+  policy. A record written before the order was kept restores the same roles
+  after any owner that stayed, such as a Planner.
 - `set-concurrency` grows both benches by copying a live member, and shrinks
   from the highest number down. A retired number is never given out again, so
   `impl-4` follows a retired `impl-3`.

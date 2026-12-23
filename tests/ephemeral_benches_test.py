@@ -338,7 +338,6 @@ def test_implementer_owned_plan_and_research_refused_with_benches() -> None:
     check("research stage" in why_res_single and "main" in why_res_single and "Researcher" in why_res_single,
           f"enable refuses single-implementer research pointing to Researcher: {why_res_single!r}")
 
-    # Question-time refusals in benches_onboarding.require_compatible_owners and prompt_selection.
     def sys_refusal(fn) -> str:
         try:
             fn()
@@ -346,89 +345,39 @@ def test_implementer_owned_plan_and_research_refused_with_benches() -> None:
             return str(exc)
         return ""
 
-    q_plan = sys_refusal(lambda: benches_onboarding.require_compatible_owners(
-        (("concurrency", "1"),), implementer_roles=("main", "ops"), plan=(("owner", "main"),)))
-    check("Planner" in q_plan and "main" in q_plan, f"require_compatible_owners refuses impl plan: {q_plan!r}")
-    q_res = sys_refusal(lambda: benches_onboarding.require_compatible_owners(
-        (("concurrency", "1"),), implementer_roles=("main",), research=(("stage", "role"), ("role", "main"))))
-    check("Researcher" in q_res and "main" in q_res,
-          f"require_compatible_owners refuses single-impl research: {q_res!r}")
-    # Compatible choices pass without raising:
-    # - Planner + Researcher; designer-owned plan; multi-impl research (with or without same-owner plan); benches off.
-    benches_onboarding.require_compatible_owners(
-        (("concurrency", "1"),), implementer_roles=("main", "ops"),
-        plan=(("owner", "planner"), ("runtime", "claude")),
-        research=(("stage", "researcher"), ("runtime", "agy")),
-    )
-    benches_onboarding.require_compatible_owners(
-        (("concurrency", "1"),), implementer_roles=("main", "ops"), plan=(("owner", "designer"),),
-    )
-    benches_onboarding.require_compatible_owners(
-        (("concurrency", "1"),), implementer_roles=("main", "ops"),
-        research=(("stage", "role"), ("role", "main")),
-    )
-    benches_onboarding.require_compatible_owners(
-        (("concurrency", "1"),), implementer_roles=("main", "ops"),
-        research=(("stage", "role"), ("role", "main")), plan=(("owner", "main"),),
-    )
-    benches_onboarding.require_compatible_owners(
+    # What the question refuses, and which answer is in the way.
+    def conflict(**kwargs):
+        return benches_onboarding.owner_conflict((("concurrency", "1"),), **kwargs)
+
+    answer, why = conflict(implementer_roles=("main", "ops"), plan=(("owner", "main"),)) or ("", "")
+    check(answer == "plan" and "Planner" in why and "main" in why, f"an implementer's plan is in the way: {why!r}")
+    answer, why = conflict(implementer_roles=("main",), research=(("stage", "role"), ("role", "main"))) or ("", "")
+    check(answer == "research" and "Researcher" in why and "main" in why,
+          f"the only implementer's research is in the way: {why!r}")
+    # Compatible: Planner + Researcher; designer-owned plan; multi-impl research (with or without same-owner plan);
+    # benches off.
+    check(conflict(implementer_roles=("main", "ops"), plan=(("owner", "planner"), ("runtime", "claude")),
+                   research=(("stage", "researcher"), ("runtime", "agy"))) is None, "Planner and Researcher")
+    check(conflict(implementer_roles=("main", "ops"), plan=(("owner", "designer"),)) is None, "designer's plan")
+    check(conflict(implementer_roles=("main", "ops"), research=(("stage", "role"), ("role", "main"))) is None,
+          "research by one of two implementers")
+    check(conflict(implementer_roles=("main", "ops"), research=(("stage", "role"), ("role", "main")),
+                   plan=(("owner", "main"),)) is None, "research and plan by one of two implementers")
+    check(benches_onboarding.owner_conflict(
         (), implementer_roles=("main",), plan=(("owner", "main"),),
-        research=(("stage", "role"), ("role", "main")),
-    )
+        research=(("stage", "role"), ("role", "main"))) is None, "benches off")
 
-    # prompt_selection refuses right at the benches question when the user picks ephemeral concurrency 1.
-    def ask_benches_one(**kwargs) -> str:
-        answers = iter(["2"])  # choice 2 is "ephemeral, concurrency 1"
-        return sys_refusal(lambda: benches_onboarding.prompt_selection(
-            input_func=lambda _p: next(answers), print_func=lambda _s: None, **kwargs))
-
-    at_q_plan = ask_benches_one(
-        implementers=("main", "ops"),
-        plan_gate=team_launcher.RoleSelection(plan_onboarding.GATE_MARKER, "main"),
-    )
-    check("Planner" in at_q_plan and "main" in at_q_plan,
-          f"prompt_selection refuses implementer-owned plan at the question: {at_q_plan!r}")
-    at_q_res = ask_benches_one(
-        implementers=("main",),
-        research=team_launcher.RoleSelection(research_onboarding.STAGE_MARKER, "main"),
-    )
-    check("Researcher" in at_q_res and "main" in at_q_res,
-          f"prompt_selection refuses single-implementer research at the question: {at_q_res!r}")
     # Selecting "off" (default, Enter) does not refuse even with implementer-owned plan/research.
     off_answers = iter([""])
+    held_plan = team_launcher.RoleSelection(plan_onboarding.GATE_MARKER, "main")
+    held_research = team_launcher.RoleSelection(research_onboarding.STAGE_MARKER, "main")
     check(benches_onboarding.prompt_selection(
-        implementers=("main",),
-        plan_gate=team_launcher.RoleSelection(plan_onboarding.GATE_MARKER, "main"),
-        research=team_launcher.RoleSelection(research_onboarding.STAGE_MARKER, "main"),
+        implementers=("main",), plan_gate=held_plan, research=held_research,
+        ask_research=lambda: None, ask_plan=lambda: None,
         input_func=lambda _p: next(off_answers), print_func=lambda _s: None,
-    ) is None, "choosing off at the benches question accepts implementer-owned plan and research")
+    ) == (held_research, held_plan, None), "choosing off at the benches question accepts implementer-owned plan and research")
 
-    # End-to-end through the real wizard (_prompt_switchyard_role_plan): refusal happens right at the benches question.
-    def run_wizard(*, impl_answer: str, research_answer: str, plan_answer: str, benches_answer: str):
-        # Answers: designer=n, audit=y, implementers, then defaults for role runtimes/models/efforts,
-        # router=off (skipped with 1 implementer), documentation=off, research, plan, benches.
-        single = impl_answer == "ops"
-        n_roles = 3 if single else 4  # director, audit, + (ops) or (main, ops)
-        scripted = iter([
-            "n", "y", impl_answer,
-            *(["", "", ""] * n_roles),  # runtime, model, effort defaults for each role
-            *([] if single else [""]), "",  # router=off (only asked with 2+ impls), documentation=off
-            research_answer, plan_answer, benches_answer,
-        ])
-        return role_plan_prompt._prompt_switchyard_role_plan(
-            input_func=lambda _p: next(scripted), print_func=lambda _s: None,
-        )
-
-    wiz_plan = sys_refusal(lambda: run_wizard(
-        impl_answer="", research_answer="", plan_answer="2", benches_answer="2"))  # plan=owner:main, benches=n:1
-    check("Planner" in wiz_plan and "main" in wiz_plan,
-          f"wizard refuses implementer-owned plan at the benches question: {wiz_plan!r}")
-    wiz_res = sys_refusal(lambda: run_wizard(
-        impl_answer="ops", research_answer="2", plan_answer="", benches_answer="2"))  # single impl ops, research=ops
-    check("Researcher" in wiz_res and "ops" in wiz_res,
-          f"wizard refuses single-implementer research at the benches question: {wiz_res!r}")
-    wiz_ok = run_wizard(
-        impl_answer="", research_answer="2", plan_answer="2", benches_answer="2")  # main owns both, ops feeds bench
+    wiz_ok, _said = run_wizard(implementers="", tail=["2", "2", "2"])  # main owns both, ops feeds the bench
     check(any(s.role == benches_onboarding.MARKER and s.cli == "1" for s in wiz_ok),
           f"wizard accepts research+plan by main when ops feeds the bench: {wiz_ok}")
 
@@ -454,6 +403,152 @@ def test_implementer_owned_plan_and_research_refused_with_benches() -> None:
               and role(pf_res_multi.workflow, "ops")["active"] is False
               and benches.members(pf_res_multi.workflow, "impl") == ["impl-1"],
               "preflight composes two-implementer research by main with benches")
+
+
+def run_wizard(*, implementers: str, tail: list[str]) -> tuple[tuple, list[str]]:
+    """The real wizard: designer=n, audit=y, `implementers` ("" for main and ops, "ops" for ops alone), defaults for
+    every role's runtime, model and effort, router and documentation off, then `tail` from the research question on.
+    Returns the plan and what was printed. Every answer must be asked for: the wizard ending is a failed check."""
+    from scripts import role_plan_prompt
+
+    single = implementers == "ops"
+    scripted = iter([
+        "n", "y", implementers,
+        *(["", "", ""] * (3 if single else 4)),  # director, audit, then ops, or main and ops
+        *([] if single else [""]), "",  # router (only asked with two implementers), documentation
+        *tail,
+    ])
+    said: list[str] = []
+
+    def answer(prompt: str) -> str:
+        try:
+            return next(scripted)
+        except StopIteration:
+            raise AssertionError(f"FAILED CHECK: the wizard asked more than was answered: {prompt!r}") from None
+
+    try:
+        plan = role_plan_prompt._prompt_switchyard_role_plan(input_func=answer, print_func=said.append)
+    except SystemExit as exc:
+        raise AssertionError(f"FAILED CHECK: the wizard ended instead of asking again: {exc}") from None
+    left = list(scripted)
+    check(not left, f"the wizard asked every scripted question; unused answers: {left}")
+    return plan, said
+
+
+def test_a_refused_benches_choice_is_asked_again() -> None:
+    """SYRD-1077 (1): a refusal is printed and asked about again; the conflicting plan or research answer can be
+    changed without starting over, and the wizard ends with a complete plan."""
+    from scripts import benches_onboarding, new_project_workflow, plan_onboarding, research_onboarding
+
+    def records(plan):
+        roles, plan_record = plan_onboarding.split_role_plan(plan)
+        roles, research_record = research_onboarding.split_role_plan(roles)
+        roles, bench_record = benches_onboarding.split_role_plan(roles)
+        return [entry.role for entry in roles], plan_record, research_record, bench_record
+
+    def refusals(said, needle):
+        return sum(1 for line in said if "ephemeral benches cannot run" in line and needle in line)
+
+    def composes(plan, implementers):
+        roles, plan_record, research_record, bench_record = records(plan)
+        with tempfile.TemporaryDirectory(prefix="syrd1077-again.") as tmp:
+            composed = new_project_workflow.preflight(
+                project=PROJECT, project_name="V2 Gap", owner_user=f"{PROJECT}-agent", repository=Path(tmp),
+                implementer_roles=implementers, include_designer=False, include_audit=True, audit_roles=("audit",),
+                role_clis=tuple((entry.role, entry.cli) for entry in plan if entry.role in roles),
+                plan_gate=plan_record, research=research_record, benches=bench_record)
+        check(composed.workflow is None or valid(composed.workflow, "the re-asked choices"), "it composes")
+
+    # The plan gate owned by main: refused; the benches are asked again and turned off, keeping the plan.
+    plan, said = run_wizard(implementers="", tail=["", "2", "2", "", "off"])
+    roles, plan_record, research_record, bench_record = records(plan)
+    check(refusals(said, "'main'") == 1 and plan_record == (("owner", "main"),) and research_record == ()
+          and bench_record == () and roles == ["director", "audit", "main", "ops"],
+          f"benches asked again and left off keep the plan as chosen: {plan_record} {research_record} {bench_record}")
+
+    # The same refusal, answered by changing the plan: every earlier answer is kept.
+    plan, said = run_wizard(implementers="", tail=["", "2", "2", "2", "off", "2"])
+    roles, plan_record, research_record, bench_record = records(plan)
+    check(refusals(said, "'main'") == 1 and plan_record == () and bench_record == (("concurrency", "1"),)
+          and roles == ["director", "audit", "main", "ops"],
+          f"the plan answer changed, then benches accepted: {plan_record} {bench_record} {roles}")
+    composes(plan, ("main", "ops"))
+
+    # Refused twice: changing the plan to another implementer's is refused again, then a Planner is allowed.
+    plan, said = run_wizard(implementers="", tail=["", "2", "2", "2", "owner:ops", "2",
+                                                  "2", "planner", "", "", "", "3"])
+    _roles, plan_record, _research, bench_record = records(plan)
+    check(refusals(said, "'main'") == 1 and refusals(said, "'ops'") == 1
+          and dict(plan_record).get("owner") == "planner" and bench_record == (("concurrency", "2"),),
+          f"each refused plan is asked again until one composes: {plan_record} {bench_record}")
+    composes(plan, ("main", "ops"))
+
+    # Research owned by the only implementer: refused, changed to a dedicated Researcher, then benches accepted.
+    plan, said = run_wizard(implementers="ops", tail=["2", "", "2", "2", "researcher", "", "", "2"])
+    roles, plan_record, research_record, bench_record = records(plan)
+    check(refusals(said, "research is owned by 'ops'") == 1 and dict(research_record).get("stage") == "researcher"
+          and bench_record == (("concurrency", "1"),) and plan_record == ()
+          and roles == ["director", "audit", "ops"],
+          f"research changed to a Researcher, then benches accepted: {research_record} {bench_record} {roles}")
+    check([e.role for e in plan if e.role in (research_onboarding.STAGE_MARKER, research_onboarding.RESEARCHER_ROLE)]
+          == [research_onboarding.RESEARCHER_ROLE], f"the replaced research answer is gone: {plan}")
+    composes(plan, ("ops",))
+
+
+def test_disable_keeps_the_owner_order() -> None:
+    """SYRD-1077 (2): with a Planner, benches on and off leave every stage's owners in their original order, so the
+    first Implementation owner (the template for roles enabled later) is not the Planner."""
+    from scripts import new_project_workflow
+    from scripts.ticket_board.plan_gate import with_plan_gate
+
+    before = valid(with_plan_gate(document(), planner={"runtime": "claude", "template_role": "main", "slot": None}),
+                   "Planner-owned plan")
+
+    def owners(doc):
+        return {s["name"]: s["owners"] for s in doc["stages"]}
+
+    check(owners(before)["in_progress"][-1] == "planner", f"the Planner starts last: {owners(before)}")
+    doc = before
+    for turn in (1, 2):
+        on = benches.enable(doc, project=PROJECT, concurrency=2)
+        recorded = json.loads(json.dumps(on.snapshot, sort_keys=True))  # as the launcher config holds it
+        doc = valid(benches.disable(valid(on.document, "benches on"), recorded).document, "benches off")
+        check(owners(doc) == owners(before), f"turn {turn}: {owners(doc)} != {owners(before)}")
+
+    # The same from `switchyard new`: its composition, and the record its launcher config keeps.
+    from scripts.ticket_board.project_provision import build_plan
+
+    with tempfile.TemporaryDirectory(prefix="syrd1077-order.") as tmp:
+        plan = build_plan(project=PROJECT, project_name="V2 Gap", workflow=None, owner_user=f"{PROJECT}-agent",
+                          project_repository=Path(tmp), implementer_roles=("main", "ops"), include_designer=False,
+                          include_audit=True, audit_roles=("audit",))
+        choices = dict(
+            plan_gate=(("owner", "planner"), ("runtime", "claude")), repository=Path(tmp),
+            role_clis=(("director", "claude"), ("audit", "claude"), ("main", "codex"), ("ops", "codex")),
+            print_func=lambda _line: None)
+        persistent = new_project_workflow.compose(plan, **choices)[0].workflow
+        composed, record = new_project_workflow.compose(plan, **choices, benches=(("concurrency", "1"),))
+        back = benches.disable(composed.workflow, record["ephemeral"]["restore"]).document
+    check(owners(back)["in_progress"] == owners(persistent)["in_progress"] == ["main", "ops", "planner"],
+          f"new on benches, then off: {owners(back)['in_progress']}")
+
+    # A role that joined while the benches were on keeps its place after the recorded ones.
+    on = benches.enable(before, project=PROJECT, concurrency=1)
+    joined = copy.deepcopy(on.document)
+    stage(joined, "in_progress")["owners"].insert(0, "inspector")
+    order = owners(benches.disable(joined, on.snapshot).document)["in_progress"]
+    check(order == [*owners(before)["in_progress"], "inspector"], f"a later owner stays, last: {order}")
+
+    # One removed while they were on stays removed.
+    left = copy.deepcopy(on.document)
+    stage(left, "in_progress")["owners"].remove("planner")
+    order = owners(benches.disable(left, on.snapshot).document)["in_progress"]
+    check(order == ["main", "app", "ops"], f"a removed owner is not put back: {order}")
+
+    # A record from before the order was kept still restores every role.
+    old = {key: value for key, value in on.snapshot.items() if key != "owners"}
+    restored = owners(benches.disable(on.document, old).document)["in_progress"]
+    check(sorted(restored) == sorted(owners(before)["in_progress"]), f"an older record restores: {restored}")
 
 
 def test_preflight_composes_all_options_together() -> None:

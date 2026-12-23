@@ -14,6 +14,9 @@ account for this verb, and the VM's own record says whose panes these are.
 - **present:** in the guest, through the admin account, the guest's own `switchyard-tenant-control <slug> start` --
   the launch a host tenant's window goes through -- brings the roles and display sessions up there and publishes the
   window's facts for its caller. Those facts, and nothing else, come back on stdout, for the host to check and open.
+  From a terminal (SYRD-1080) the launch runs over `ssh -tt`, so a CLI that must be signed in gets what the User types,
+  and the facts are read by a second ssh. The same for `start` and `restart`. A tab reattaching never passes its
+  terminal: the guest then asks nothing and says the command that signs the CLI in.
 - **attach:** `ssh -tt -e none -o ObscureKeystrokeTiming=no` into the guest, running the guest's own
   `switchyard-display-attach <slug> <slot>`, which locks the client as it does on a host. OpenSSH 9.5+ sends
   keystrokes on a 20 ms cadence by default to hide typing rhythm; to a VM on the same machine there is no traffic to
@@ -247,24 +250,53 @@ def _as_authorized(slug: str) -> str:
             'if [ "$au" = "$(id -un)" ]; then run() { sudo -n "$@"; }; else run() { sudo -n -u "$au" sudo -n "$@"; }; fi\n')
 
 
+def has_terminal() -> bool:
+    """Whether a person can be asked here: their terminal to type on, and to read what is asked (SYRD-1080)."""
+    return os.isatty(0) and os.isatty(2)
+
+
+def _launch(slug: str, *, terminal: bool) -> str:
+    """Shell: the tenant's own launch. With a terminal it keeps it, so a CLI signing in gets what the User types."""
+    helper = shlex.quote(f"{HELPERS}/{slug}/switchyard-tenant-control")
+    return f"run {helper} {shlex.quote(slug)} start" + ("" if terminal else " </dev/null >&2")
+
+
+def _handoff(slug: str) -> tuple[str, str]:
+    """(Shell naming where the launch publishes the window's facts, shell printing them and removing the file)."""
+    return (f'out=$(getent passwd "$au" | cut -d: -f6)/.local/state/switchyard/projects/{slug}/'
+            f'{slug}-presentation-handoff.json\n', 'sudo -n cat "$out" && sudo -n rm -f "$out"\n')
+
+
 def present_script(slug: str) -> str:
     """In the guest: the tenant's own launch, then the window's facts it published for its caller, on stdout alone."""
-    helper = shlex.quote(f"{HELPERS}/{slug}/switchyard-tenant-control")
-    return ("set -uo pipefail\n" + _as_authorized(slug)
-            + f'out=$(getent passwd "$au" | cut -d: -f6)/.local/state/switchyard/projects/{slug}/'
-              f'{slug}-presentation-handoff.json\n'
-            + 'sudo -n rm -f "$out"\n'
-            + f"run {helper} {shlex.quote(slug)} start </dev/null >&2 || exit $?\n"
-            + 'sudo -n cat "$out" && sudo -n rm -f "$out"\n')
+    where, read = _handoff(slug)
+    return ("set -uo pipefail\n" + _as_authorized(slug) + where + 'sudo -n rm -f "$out"\n'
+            + f"{_launch(slug, terminal=False)} || exit $?\n" + read)
 
 
-def lifecycle_script(slug: str, verb: str) -> str:
-    """In the guest: the tenant's own control helper for `verb` (restart: stop, then start), its output passed on."""
+def signing_in_script(slug: str) -> str:
+    """In the guest, on a terminal: the launch alone. A terminal carries its errors and its facts on one stream, so
+    the facts are read afterwards (`handoff_script`)."""
+    where, _read = _handoff(slug)
+    return ("set -uo pipefail\n" + _as_authorized(slug) + where + 'sudo -n rm -f "$out"\n'
+            + f"{_launch(slug, terminal=True)}\n")
+
+
+def handoff_script(slug: str) -> str:
+    """In the guest: the window's facts the launch before this one published, on stdout alone."""
+    where, read = _handoff(slug)
+    return "set -uo pipefail\n" + _as_authorized(slug) + where + read
+
+
+def lifecycle_script(slug: str, verb: str, *, terminal: bool = False) -> str:
+    """In the guest: the tenant's own control helper for `verb` (restart: stop, then start), its output passed on.
+    A start keeps the User's terminal when there is one, for what it asks."""
     helper = shlex.quote(f"{HELPERS}/{slug}/switchyard-tenant-control")
     steps = ["stop", "start"] if verb == "restart" else [verb]
     script = "set -uo pipefail\n" + _as_authorized(slug)
     for step in steps:
-        script += f"run {helper} {shlex.quote(slug)} {step} </dev/null || exit $?\n"
+        answered = "" if terminal and step == "start" else " </dev/null"
+        script += f"run {helper} {shlex.quote(slug)} {step}{answered} || exit $?\n"
     if "start" in steps:
         script += (f'sudo -n rm -f "$(getent passwd "$au" | cut -d: -f6)/.local/state/switchyard/projects/{slug}/'
                    f'{slug}-presentation-handoff.json"\n')
@@ -389,6 +421,15 @@ def ensure_vm_up(
         sleep(BOOT_POLL)
 
 
+def _run_lifecycle(directory: Path, info: dict, verb: str, *, terminal: bool, run: Callable) -> int:
+    """`verb`'s script in the guest; one that starts the tenant gets the User's terminal when there is one."""
+    terminal = terminal and verb in ("start", "restart")
+    script = lifecycle_script(info["slug"], verb, terminal=terminal)
+    if terminal:
+        return run(ssh_argv(directory, info, script, tty=True)).returncode
+    return run(ssh_argv(directory, info, script, tty=False), stdin=subprocess.DEVNULL).returncode
+
+
 def lifecycle(
     directory: Path,
     info: dict,
@@ -404,6 +445,7 @@ def lifecycle(
     disable_vm: Callable[[], object] | None = None,
     unit_active: Callable[[], bool] | None = None,
     status: Callable[[], dict] | None = None,
+    terminal: bool = False,
 ) -> int:
     """`verb` for the tenant (and VM power for `start`/`stop`, SYRD-1028), under the tabs' lock."""
     slug = info["slug"]
@@ -418,8 +460,7 @@ def lifecycle(
                 if ended:
                     print(f"switchyard-project-vm: detached {ended} tab{'s' if ended != 1 else ''} of {slug}'s window, "
                           "so none starts it again", file=sys.stderr)
-            code = run(ssh_argv(directory, info, lifecycle_script(slug, guest_verb), tty=False),
-                       stdin=subprocess.DEVNULL).returncode
+            code = _run_lifecycle(directory, info, guest_verb, terminal=terminal, run=run)
             if code == 0 and guest_verb == "restart":  # a launch of the whole tenant, as a tab's own is
                 (directory / "pane-present.at").write_text(str(now()))
         return code
@@ -457,8 +498,7 @@ def lifecycle(
                           unit_active=unit_active, status=status, run=run, now=now, sleep=sleep)
         if up != 0:
             return up
-        code = run(ssh_argv(directory, info, lifecycle_script(slug, "start"), tty=False),
-                   stdin=subprocess.DEVNULL).returncode
+        code = _run_lifecycle(directory, info, "start", terminal=terminal, run=run)
         if code == 0:
             (directory / "pane-present.at").write_text(str(now()))
     return code
@@ -570,9 +610,17 @@ def ssh_argv(directory: Path, info: dict, script: str, *, tty: bool) -> list[str
             f"{supervisor.GUEST_USER}@127.0.0.1", f"bash -c {shlex.quote(script)}"]
 
 
-def present(directory: Path, info: dict, *, run: Callable = subprocess.run) -> tuple[int, str]:
-    """(exit, the hand-off text) from the guest's launch; its progress goes to this process's stderr."""
-    done = run(ssh_argv(directory, info, present_script(info["slug"]), tty=False), stdin=subprocess.DEVNULL,
+def present(directory: Path, info: dict, *, run: Callable = subprocess.run,
+            terminal: bool = False) -> tuple[int, str]:
+    """(exit, the hand-off text) from the guest's launch; its progress goes to this process's stderr. With `terminal`,
+    the launch gets it (a CLI may ask to be signed in there), and the facts are read after it."""
+    slug, script = info["slug"], None
+    if terminal:
+        code = run(ssh_argv(directory, info, signing_in_script(slug), tty=True), stdout=sys.stderr).returncode
+        if code != 0:
+            return code, ""
+        script = handoff_script(slug)
+    done = run(ssh_argv(directory, info, script or present_script(slug), tty=False), stdin=subprocess.DEVNULL,
                stdout=subprocess.PIPE, text=True)
     text = (done.stdout or "")[:HANDOFF_LIMIT + 1]
     if done.returncode == 0 and len(text) > HANDOFF_LIMIT:
@@ -763,13 +811,13 @@ def main(directory: Path, info: dict, words: list[str], environ: dict | None = N
         return 2
     if action in LIFECYCLE:
         return lifecycle(directory, info, action, start_vm=start_vm, stop_vm=stop_vm, enable_vm=enable_vm,
-                         disable_vm=disable_vm, unit_active=unit_active, status=status)
+                         disable_vm=disable_vm, unit_active=unit_active, status=status, terminal=has_terminal())
     if action == "attach":
         return attach(directory, info, slot)
     if start_vm is None:
         if vm_down(directory, info):
             return VM_DOWN
-        code, text = present(directory, info)
+        code, text = present(directory, info, terminal=has_terminal())
     else:
         with open(directory / "pane-present.lock", "a+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -777,7 +825,7 @@ def main(directory: Path, info: dict, words: list[str], environ: dict | None = N
                               unit_active=unit_active, status=status)
             if up != 0:
                 return up
-            code, text = present(directory, info)
+            code, text = present(directory, info, terminal=has_terminal())
             if code == 0:
                 (directory / "pane-present.at").write_text(str(time.time()))
     if code != 0:

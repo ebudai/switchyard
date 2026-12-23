@@ -642,6 +642,22 @@ own VM (its root-owned declaration, `vm_placement`) each CLI uses a flow that ne
 
 A role whose CLI is not signed in names the same command. On a host nothing changes.
 
+A login that ends later (a VM left off for days) is completed by the next start (SYRD-1080):
+
+- **From your terminal,** `switchyard <slug>`, `switchyard start <slug>` and `switchyard restart <slug>` on the host
+  ask there, for the sign-in, a CLI's own first run and folder trust. What you type or paste reaches the CLI in the VM,
+  shown or masked as that CLI does it, and the start then goes on to open the window.
+- **With no terminal** (a tab reattaching after the VM restarted, a script), nothing is asked and no CLI is started.
+  A signed-out CLI, or one whose first run is unfinished, stops the start, which names it and prints the command that
+  signs it in. That command is for the host, and runs the CLI as the owner without the owner's login shell:
+
+  ```
+  switchyard vm <slug> -- sudo -u <slug>-agent env -C <home> HOME=<home> PATH=<path> claude auth login
+  ```
+
+  Copy the printed line; it has the real values. A folder not yet trusted does not stop the start: it is reported, and
+  the role's own pane asks.
+
 ## Status, for any account
 
 ```

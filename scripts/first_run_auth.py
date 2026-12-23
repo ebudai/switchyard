@@ -34,6 +34,7 @@ This module never imports `team_launcher` at its top.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -100,6 +101,10 @@ class FirstRunAuthReport:
     #: reason they printed (SYRD-634). Their roles are in unauthenticated_roles
     #: too: they block a launch the same way, and are told in their own terms.
     access_denied: dict[str, str] = field(default_factory=dict)
+    #: In a project's own VM, the command that signs each CLI still not ready in, typed on the host (SYRD-1080).
+    sign_in_commands: dict[str, str] = field(default_factory=dict)
+    #: The VM's project, when this start had no terminal there, so nothing was asked (SYRD-1080); "" otherwise.
+    unasked_in_vm: str = ""
 
     @property
     def roles_awaiting_restart(self) -> tuple[str, ...]:
@@ -259,6 +264,19 @@ def _provider_sign_in_instruction(cli: str, owner_user: str) -> str:
     )
 
 
+def _vm_sign_in_command(project: str, owner_user: str, owner_home: Path, command: Sequence[str]) -> str:
+    """`command` as the owner in the project's VM, typed on the host (SYRD-1080).
+
+    Through `switchyard vm`, whose command runs in the guest as its admin with the User's terminal. `sudo -u` and `env`
+    rather than a login as the owner: the owner's login shell may not be installed in the VM, as sapi's was not.
+    """
+    from scripts import team_launcher as launcher
+
+    path = launcher._prepend_paths(launcher.DEFAULT_PANE_BASE_PATH, launcher._owner_home_bin_dirs(owner_home))
+    return shlex.join(["switchyard", "vm", project, "--", "sudo", "-u", owner_user, "env", "-C", str(owner_home),
+                       f"HOME={owner_home}", f"PATH={path}", *command])
+
+
 def _folder_trust_instruction(cli: str, workdir: Path, roles: Sequence[str]) -> str:
     covered = ", ".join(roles)
     return (
@@ -369,6 +387,12 @@ def run_first_run_auth_phase(
     if not effective_owner:
         return FirstRunAuthReport({}, [])
     effective_home = owner_home or launcher._owner_home_for_auth(effective_owner)
+    # A step a person answers needs their terminal. A project VM's start has one only when the User's own reaches it
+    # through the host; a tab reattaching or a script has none, and a CLI started there waits for good (SYRD-1080).
+    from scripts import vm_placement
+
+    project_vm = vm_placement.declared_project()
+    can_ask = injected_runner is not None or not project_vm or bool(sys.stdin and sys.stdin.isatty())
     unauthenticated: dict[str, list[str]] = {}
     missing_cli_roles: dict[str, list[str]] = {}
 
@@ -378,7 +402,8 @@ def run_first_run_auth_phase(
         owner_home=effective_home,
         runner=runner,
     )
-    launcher.print_first_run_setup_manifest(manifest, print_func=print_func)
+    if can_ask or not (manifest.login_steps or manifest.provider_setup_steps or manifest.folder_trust_steps):
+        launcher.print_first_run_setup_manifest(manifest, print_func=print_func)
     missing_cli_roles.update(manifest.missing_cli_roles)
 
     authenticated_now: dict[str, list[str]] = {}
@@ -399,13 +424,22 @@ def run_first_run_auth_phase(
         # by hand or by an earlier run, is not asked twice (SYRD-211 live UAT).
         # The sign-in now comes before the provider's own first run, so that run
         # finds the account signed in and does not ask again (SYRD-782).
-        if launcher._cli_auth_status(
+        current = launcher._cli_auth_status(
             step.cli,
             owner_user=effective_owner,
             owner_home=effective_home,
             runner=runner,
-        ) == "authenticated":
+        )
+        if current == "authenticated":
             authenticated_now.setdefault(step.cli, list(step.roles))
+            continue
+        if not can_ask:
+            if current == "not_installed":
+                missing_cli_roles[step.cli] = list(step.roles)
+            else:
+                unauthenticated[step.cli] = list(step.roles)
+                if current in ("access_denied", "access_unconfirmed"):
+                    access_denied[step.cli] = launcher.auth_blocker_text(step.cli, current, effective_owner)
             continue
         login_command = list(step.command)
         print_func(_provider_sign_in_instruction(step.cli, effective_owner))
@@ -468,6 +502,9 @@ def run_first_run_auth_phase(
     # welcome flow asks only its theme and folder questions.
     incomplete_setup: list[tuple[str, list[str]]] = []
     for step in manifest.provider_setup_steps:
+        if not can_ask:
+            incomplete_setup.append((step.cli, list(step.roles)))
+            continue
         print_func(_provider_setup_instruction(step.cli, effective_owner, signed_in=step.cli not in unauthenticated))
         completed = launcher._run_provider_first_run(
             cli=step.cli,
@@ -515,6 +552,9 @@ def run_first_run_auth_phase(
                 f"switchyard: {step.cli} already trusts {step.workdir} for this account, "
                 "so that step is done; nothing to answer."
             )
+            continue
+        if not can_ask:  # reported, never asked: its role's own pane asks, where a person can answer
+            untrusted += [(step.cli, role, str(step.workdir)) for role in step.roles or (step.role,)]
             continue
         print_func(_folder_trust_instruction(step.cli, step.workdir, step.roles or (step.role,)))
         trusted = launcher._run_owner_cli_until(
@@ -593,6 +633,13 @@ def run_first_run_auth_phase(
 
         model_validation_failures += hermes_local_profile.validation_failures(config.roles, print_func=print_func)
 
+    sign_in_commands: dict[str, str] = {}
+    if project_vm:
+        setup_commands = {step.cli: list(step.command) for step in manifest.provider_setup_steps}
+        for cli in (*unauthenticated, *(cli for cli, _roles in incomplete_setup if cli not in unauthenticated)):
+            command = launcher.login_command(cli) if cli in unauthenticated else setup_commands[cli]
+            sign_in_commands[cli] = _vm_sign_in_command(project_vm, effective_owner, effective_home, command)
+
     return FirstRunAuthReport(
         unauthenticated,
         untrusted,
@@ -629,6 +676,8 @@ def run_first_run_auth_phase(
         authenticated_now=authenticated_now,
         incomplete_provider_setup=incomplete_setup,
         access_denied=access_denied,
+        sign_in_commands=sign_in_commands,
+        unasked_in_vm="" if can_ask else project_vm,
     )
 
 
@@ -673,9 +722,11 @@ def report_first_run_auth_warnings(
             f"{issue.shell}; repair with `{issue.remedy}`"
         )
     for cli, roles in report.unauthenticated_roles.items():
+        command = report.sign_in_commands.get(cli)
         print_func(
             f"warning: switchyard: {report.access_denied.get(cli) or f'{cli} is still unauthenticated'}; "
             f"affected roles: {', '.join(roles)}"
+            + (f"; sign it in from the host: {command}" if command else "")
         )
     for cli, roles in report.incomplete_provider_setup:
         print_func(
@@ -734,11 +785,30 @@ def stop_before_launch_for_unauthenticated_providers(
         "switchyard: not starting any role yet -- a provider's setup did not "
         "finish, so those roles would come up unable to do anything:"
     ]
+
+    def command_line(cli: str) -> list[str]:
+        command = report.sign_in_commands.get(cli)
+        return [f"    {command}"] if command else []
+
+    unfinished = "signed out" if report.unasked_in_vm else "sign-in not finished"
     for cli, roles in sorted(report.unauthenticated_roles.items()):
-        lines.append(f"  {cli}: {', '.join(roles)} ({report.access_denied.get(cli) or 'sign-in not finished'})")
+        lines.append(f"  {cli}: {', '.join(roles)} ({report.access_denied.get(cli) or unfinished})")
+        lines += command_line(cli)
     for entry in report.incomplete_provider_setup:
         cli, roles = entry[0], entry[1]
         lines.append(f"  {cli}: {', '.join(roles)} (first-run setup did not complete)")
+        if cli not in report.unauthenticated_roles:
+            lines += command_line(cli)
+    if report.sign_in_commands:  # a project VM (SYRD-1080)
+        from scripts import vm_placement
+
+        lines.append(
+            ("This start has no terminal to answer on, so nothing was asked. " if report.unasked_in_vm else "")
+            + "On the host, from a terminal, run each command above and then the same switchyard command again -- "
+            f"or run `switchyard {vm_placement.declared_project()}` there, which asks and goes on."
+        )
+        print_func("\n".join(lines))
+        return True
     owner = report.owner_user or "the owner account"
     lines.append(
         f"Finish it by running the provider's own sign-in as {owner}, then run the "

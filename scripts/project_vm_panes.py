@@ -11,7 +11,8 @@ meet across the VM boundary, and nothing of the tenant is on the host:
 - **The owner's half, in the VM:** `sudo -n -u <VM account> switchyard-project-vm pane <slug> present`, through the
   rule the host setup's `--desktop-user` installs. In the guest, the tenant's own `switchyard-tenant-control <slug>
   start` -- the launch a host window goes through -- brings everything up and publishes the window's facts, which come
-  back here.
+  back here. When this command has a terminal it is passed through, so a sign-in in the VM can be answered; `start`
+  and `restart` pass it the same way (SYRD-1080).
 - **The User's half, here:** those facts are checked again (project, layout, slot count, every title as
   `desktop_presentation` checks them; the guest's pane program is not this host's and is never used), and the window
   is this host's own: its root-pinned `switchyard-pane-window` in every tab, running
@@ -83,6 +84,12 @@ def vm_project(slug: str) -> str:
         return pwd.getpwuid(holder).pw_name
     except KeyError:
         return ""
+
+
+def _users_terminal():
+    """What a start in the VM reads: the User's terminal when this has one, so a sign-in there can be answered
+    (SYRD-1080); else nothing."""
+    return None if os.isatty(0) and os.isatty(2) else subprocess.DEVNULL
 
 
 def validated_handoff(text: str, slug: str) -> tuple[dict[str, Any], str]:
@@ -194,7 +201,7 @@ def _in_vm(slug: str, account: str, verb: str, *, run: Callable, print_func: Cal
     else:
         print_func(f"switchyard: {slug} runs in its own VM; {verb} there")
     done = run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug, verb],
-               stdin=subprocess.DEVNULL)
+               stdin=_users_terminal() if verb in ("start", "restart") else subprocess.DEVNULL)
     if done.returncode == VM_START_FAILED:
         return 1
     if done.returncode not in (0, VM_DOWN) and os.geteuid() != 0:
@@ -419,7 +426,7 @@ def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher:
         return 0
     print_func(f"switchyard: {slug} runs in its own VM; starting it there and opening its window here")
     done = run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug,
-                "present"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+                "present"], stdin=_users_terminal(), stdout=subprocess.PIPE, text=True)
     if done.returncode == VM_START_FAILED:  # SYRD-1028: the runner already said why the VM did not start
         return 1
     if done.returncode == VM_DOWN:  # SYRD-999: the VM said why, and named its start

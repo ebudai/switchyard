@@ -865,8 +865,8 @@ def test_the_real_cli_answers_instead_of_hanging() -> None:
     report = buffer.getvalue()
     check(code == 1, f"it reports a problem rather than claiming success: {code}")
     check("org.switchyard.privileged.deploy-release" in report, report)
-    check("would run: /opt/switchyard/current/switchyard upgrade mefp" in report, report)
-    check(f"--deploy-ref {COMMIT}" in report, f"pinned to the exact commit: {report}")
+    check(f"would run: /opt/switchyard/current/switchyard deploy-release mefp --commit {COMMIT}\n" in report,
+          f"the release deploy itself (SYRD-531), pinned to the exact commit: {report}")
     check("ready:     no" in report, report)
     check("switchyard upgrade mefp" in report, f"and names the repair: {report}")
 

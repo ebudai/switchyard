@@ -363,7 +363,8 @@ grep -q 'psql -X -v ON_ERROR_STOP=1 "$BOARD_ADMIN_DATABASE_URL" -f "$RBAC_SQL"' 
     echo "FAIL: service installer does not apply RBAC SQL with psql" >&2
     exit 1
 }
-grep -q 'must connect as a PostgreSQL role with CREATEROLE' "$REPO_ROOT/scripts/ticket-board-service.sh" || {
+# The refusal's wording since SYRD-706; ticket_board_service_roles_install_test.sh reads it from a real failure.
+grep -Fq 'failed to ensure ticket-board database roles using TICKET_BOARD_ADMIN_DATABASE_URL. It needs the cluster superuser' "$REPO_ROOT/scripts/ticket-board-service.sh" || {
     echo "FAIL: service installer lacks a clear RBAC privilege error" >&2
     exit 1
 }
@@ -376,7 +377,7 @@ grep -qxF 'source "$(dirname "${BASH_SOURCE[0]}")/ticket-board-service-health.sh
     echo "FAIL: service script does not source its board-health checks" >&2
     exit 1
 }
-grep -q 'urllib.request.urlopen(url, timeout=1.0)' "$REPO_ROOT/scripts/ticket-board-service-health.sh" || {
+grep -Fq 'urllib.request.urlopen(target, timeout=max(deadline - time.monotonic(), 0.1))' "$REPO_ROOT/scripts/ticket-board-service-health.sh" || {
     echo "FAIL: service smoke check does not perform an HTTP request" >&2
     exit 1
 }
@@ -483,6 +484,9 @@ set -euo pipefail
 if [[ "${1:-}" == "--user" ]]; then
     shift
     printf 'user:%s\n' "$*" >>"$TICKET_BOARD_SERVICE_TEST_LOG"
+    if [[ "$*" == "list-unit-files pgu-ticket-board-notify-listener.service" ]]; then
+        exit 1  # this host has no notify listener: its deploys are about the board unit (SYRD-95 checks a listener's)
+    fi
     exit 0
 fi
 printf 'system:%s\n' "$*" >>"$TICKET_BOARD_SERVICE_TEST_LOG"

@@ -49,11 +49,13 @@ EOF
 printf 'source-checkout installer placeholder\n'
 EOF
     chmod 0755 "$source_repo/scripts/install-switchyard"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$source_repo/scripts/switchyard-pane-window"
+    chmod 0755 "$source_repo/scripts/switchyard-pane-window"
 }
 
 commit_source() {
     local message="$1"
-    git -C "$source_repo" add switchyard scripts/team-launcher scripts/install-switchyard
+    git -C "$source_repo" add switchyard scripts/team-launcher scripts/install-switchyard scripts/switchyard-pane-window
     git -C "$source_repo" commit -m "$message" >/dev/null
     git -C "$source_repo" rev-parse HEAD
 }
@@ -159,12 +161,15 @@ if [[ "$(id -u)" != "0" ]]; then
         SWITCHYARD_TARGET="$override" \
             "$install_path" new
     )"
-    [[ "$elevated_output" == "sudo:$shared_root/current/switchyard new" ]] || {
+    # `new` is told where to leave its result, so the wrapper can open the project's window afterwards. That one
+    # variable is all it may add: the program is still the shared default and the arguments are the caller's.
+    result_file='SWITCHYARD_NEW_RESULT_FILE=/[^[:space:]]+/switchyard-new\.[[:alnum:]]+'
+    [[ "$elevated_output" =~ ^sudo:${result_file}\ "$shared_root/current/switchyard new"$ ]] || {
         echo "FAIL: privileged invocation did not ignore SWITCHYARD_TARGET override" >&2
         echo "$elevated_output" >&2
         exit 1
     }
-    grep -q "^$shared_root/current/switchyard new$" "$fake_sudo_log" || {
+    grep -Eq "^${result_file} $shared_root/current/switchyard new$" "$fake_sudo_log" || {
         echo "FAIL: privileged invocation did not use the shared default target" >&2
         cat "$fake_sudo_log" >&2
         exit 1

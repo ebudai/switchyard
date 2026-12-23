@@ -42,8 +42,15 @@ if TICKET_BOARD_ADMIN_DATABASE_URL="$AGENT_CONN" RBAC_SQL="$REPO_ROOT/scripts/ti
     echo "FAIL: unprivileged ensure-roles unexpectedly succeeded" >&2
     exit 1
 fi
-grep -q 'must connect as a PostgreSQL role with CREATEROLE' "$TMPDIR_T/unprivileged.err" || {
+# Since SYRD-706 no tenant account is the cluster superuser, so the refusal names the superuser and the one supported
+# way there: root's `deploy-release`, which applies the roles as the postgres account itself.
+grep -Fq 'failed to ensure ticket-board database roles using TICKET_BOARD_ADMIN_DATABASE_URL. It needs the cluster superuser' "$TMPDIR_T/unprivileged.err" || {
     echo "FAIL: unprivileged ensure-roles did not explain the required privilege" >&2
+    cat "$TMPDIR_T/unprivileged.err" >&2
+    exit 1
+}
+grep -Fq 'run `switchyard deploy-release <project> --commit <sha>` as root' "$TMPDIR_T/unprivileged.err" || {
+    echo "FAIL: unprivileged ensure-roles did not name the supported way to apply the roles" >&2
     cat "$TMPDIR_T/unprivileged.err" >&2
     exit 1
 }

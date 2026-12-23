@@ -147,8 +147,12 @@ def main() -> int:
               and packets["invoked"][0].endswith(f"sudo {INTEGRATOR} --project otto\n")
               and f"NOPASSWD: {PUBLISHER}" in packets["granted"][0],
               f"{side}: each planted fault is in the packet its check read")
-    check(before["shipped"]["packets"] == after["shipped"]["packets"],
-          "both trees generate the same shipped packet: the change is the check, not the generator")
+    # Every line about either publisher, not the whole packet: the rest of it moves with every change to provisioning.
+    about = {side: [line for line in runs["shipped"]["packets"][0].splitlines()
+                    if "switchyard-publish-ref" in line or "switchyard-integrate-main" in line]
+             for side, runs in (("before", before), ("after", after))}
+    check(about["before"] and about["before"] == about["after"],
+          f"both trees say the same about the publishers: the change is the check, not the generator: {about}")
 
     # Main: the shipped packet fails on its own cleanup, and a dropped retirement passes.
     check(not before["shipped"]["passed"]

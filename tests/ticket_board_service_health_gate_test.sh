@@ -54,6 +54,9 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'systemctl:%s\n' "$*" >>"$TICKET_BOARD_HEALTH_GATE_LOG"
+if [[ "$*" == "--user list-unit-files pgu-ticket-board-notify-listener.service" ]]; then
+    exit 1  # this host has no notify listener: its deploys are about the board's health (SYRD-95 checks a listener's)
+fi
 if [[ "${1:-}" == "show" && "${2:-}" == "pgu-ticket-board.service" && "${3:-}" == "-p" && "${4:-}" == "FragmentPath" && "${5:-}" == "--value" ]]; then
     printf '%s\n' "$TICKET_BOARD_HEALTH_GATE_UNIT"
 fi
@@ -99,6 +102,15 @@ if [[ "${1:-}" == "-" ]]; then
     url="${2:-}"
     expected_build_id="${4:-}"
     cat >/dev/null
+    # Three checks share this shape. The smoke's last argument is the second address it reads (SYRD-896), the commit
+    # cache's reads client-config (SYRD-251), and the build check's is the release it expects.
+    if [[ "$url" == */api/client-config ]]; then
+        printf 'commit-cache:%s\n' "$url" >>"$TICKET_BOARD_HEALTH_GATE_LOG"
+        exit 0
+    fi
+    if [[ "$expected_build_id" == http://* ]]; then
+        expected_build_id=""
+    fi
     if [[ -n "$expected_build_id" ]]; then
         printf 'build-id:%s:%s\n' "$url" "$expected_build_id" >>"$TICKET_BOARD_HEALTH_GATE_LOG"
         actual_build_id="${TICKET_BOARD_HEALTH_GATE_LIVE_BUILD_ID:-$expected_build_id}"
@@ -121,6 +133,17 @@ fi
 exec /usr/bin/python3 "$@"
 EOF
     chmod +x "$mockdir/python3"
+}
+
+# Install a production unit and commit the same one to the source, so the release being deployed ships the unit that is
+# installed. Since SYRD-173 a release with no unit of its own is refused before the canary, and nothing below was reached.
+ship_installed_unit() {
+    BOARD_ROOT="$DEPLOY_ROOT" SOURCE_REPO="$SOURCE_REPO" DEPLOY_REF=HEAD TICKET_BOARD_SKIP_MIGRATIONS=1 \
+        "$REPO_ROOT/scripts/ticket-board-service.sh" render-unit >"$SYSTEM_UNIT_PATH"
+    mkdir -p "$SOURCE_REPO/deploy/systemd"
+    cp "$SYSTEM_UNIT_PATH" "$SOURCE_REPO/deploy/systemd/pgu-ticket-board.service.boardsvc"
+    git -C "$SOURCE_REPO" add deploy/systemd/pgu-ticket-board.service.boardsvc
+    git -C "$SOURCE_REPO" commit -m "production unit" >/dev/null
 }
 
 run_service() {
@@ -160,9 +183,8 @@ touch "$SYSTEM_UNIT_PATH"
 install_mocks "$MOCKDIR"
 make_source_repo "$SOURCE_REPO"
 
+ship_installed_unit
 run_service "$SOURCE_REPO" "$DEPLOY_ROOT" deploy >/dev/null
-BOARD_ROOT="$DEPLOY_ROOT" SOURCE_REPO="$SOURCE_REPO" DEPLOY_REF=HEAD TICKET_BOARD_SKIP_MIGRATIONS=1 \
-    "$REPO_ROOT/scripts/ticket-board-service.sh" render-unit >"$SYSTEM_UNIT_PATH"
 old_current="$(readlink -f "$DEPLOY_ROOT/current")"
 commit_new_release "$SOURCE_REPO"
 
@@ -221,7 +243,7 @@ grep -q 'systemctl:restart pgu-ticket-board.service' "$LOGFILE" || {
     cat "$LOGFILE" >&2
     exit 1
 }
-grep -q "build-id:http://127.0.0.1:8770/api/board:$(basename "$new_current")" "$LOGFILE" || {
+grep -q "build-id:http://127.0.0.1:8770/api/build:$(basename "$new_current")" "$LOGFILE" || {
     echo "FAIL: healthy deploy did not verify the live board build id" >&2
     cat "$LOGFILE" >&2
     exit 1
@@ -281,14 +303,16 @@ git -C "$SOURCE_REPO" add scripts/ticket-board.py
 git -C "$SOURCE_REPO" commit -m "socketless release" >/dev/null
 : >"$LOGFILE"
 export TICKET_BOARD_SKIP_POST_DEPLOY_SOCKET_VERIFY=0
-BOARD_UNIX_SOCKET="$TMPDIR_T/missing-runtime/ticket-board.sock" \
-BOARD_ROOT="$DEPLOY_ROOT" SOURCE_REPO="$SOURCE_REPO" DEPLOY_REF=HEAD TICKET_BOARD_SKIP_MIGRATIONS=1 \
-    "$REPO_ROOT/scripts/ticket-board-service.sh" render-unit >"$SYSTEM_UNIT_PATH"
+BOARD_UNIX_SOCKET="$TMPDIR_T/missing-runtime/ticket-board.sock" ship_installed_unit
+# A deploy whose unit changed is root's, which hands over a readable copy of the unit it installed: the restart is
+# judged by that copy, going forward and rolling back (SYRD-126), not by what the previous release ships.
+cp "$SYSTEM_UNIT_PATH" "$TMPDIR_T/reviewed.service"
+export TICKET_BOARD_PROVISIONED_SYSTEM_UNIT="$TMPDIR_T/reviewed.service"
 if BOARD_UNIX_SOCKET="$TMPDIR_T/missing-runtime/ticket-board.sock" run_service "$SOURCE_REPO" "$DEPLOY_ROOT" deploy-restart >"$TMPDIR_T/socket-verify.out" 2>"$TMPDIR_T/socket-verify.err"; then
     echo "FAIL: deploy-restart should exit nonzero after rolling back failed socket verification" >&2
     exit 1
 fi
-unset TICKET_BOARD_SKIP_POST_DEPLOY_SOCKET_VERIFY
+unset TICKET_BOARD_SKIP_POST_DEPLOY_SOCKET_VERIFY TICKET_BOARD_PROVISIONED_SYSTEM_UNIT
 grep -q 'post-deploy socket verification failed: missing runtime directory' "$TMPDIR_T/socket-verify.err" || {
     echo "FAIL: socket verification failure was not reported" >&2
     cat "$TMPDIR_T/socket-verify.err" >&2

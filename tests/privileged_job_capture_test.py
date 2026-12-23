@@ -213,8 +213,8 @@ def board_scenario(root: Path, prefix: str) -> dict:
             seen["board_down"] = outcome(lambda: ph.require_ticket_on_board(
                 "mefp", "MEFP-113", board_get=ph._board_get, board_url="http://127.0.0.1:9/"))
             # The installed entry point, with only the host's own facts stood in: the installation, the
-            # pane identity, the control-role check and the launcher. The ticket check, the record and the
-            # streaming runner are the real ones.
+            # pane identity, the control-role check, which board root's unit names (SYRD-694) and the launcher. The
+            # ticket check, the record and the streaming runner are the real ones.
             import privileged_helper_boundary_test as boundary
             from scripts.ticket_board import privileged_operations as po
 
@@ -226,7 +226,7 @@ def board_scenario(root: Path, prefix: str) -> dict:
                 stand_ins = dict(
                     privileged_install=boundary._StubInstall([]),
                     caller_identity=lambda *a, **k: ph.CallerIdentity(4242, 99, os.getuid()),
-                    board_url_for=lambda project, **k: board.base,
+                    authorizing_board=lambda action, project: (ph._board_get, board.base),
                     require_registered_control_caller=lambda project, **k: "director",
                 )
                 with boundary.swapped(po, command_for=lambda name, values: [sys.executable, str(child), "ok"]):

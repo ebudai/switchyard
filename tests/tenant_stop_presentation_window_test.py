@@ -173,6 +173,7 @@ def test_the_stop_verb_takes_the_closing_half_not_the_opening_one() -> None:
     closed: list[str] = []
     original_open = team_launcher.complete_desktop_presentation  # noqa: F405
     original_close = team_launcher.close_desktop_presentation  # noqa: F405
+    original_bundle = team_launcher.ensure_staged_role_bundle_before_crossing  # noqa: F405
     # A normally provisioned tenant, which is this test's precondition: since
     # SYRD-211 the bridge verifies the staged helper before asking root to run
     # it, so a fixture with no helper at all is refused before either desktop
@@ -196,6 +197,8 @@ def test_the_stop_verb_takes_the_closing_half_not_the_opening_one() -> None:
         *a, **k, root=helper_root, owner_uid=os.getuid()
     )
     try:
+        # The rest of the bundle, checked just after the helper (SYRD-249), is single_owner_staged_tooling_test's.
+        team_launcher.ensure_staged_role_bundle_before_crossing = lambda *a, **k: ""  # noqa: F405
         team_launcher.complete_desktop_presentation = (  # noqa: F405
             lambda project, **kw: opened.append(project) or 0
         )
@@ -222,6 +225,7 @@ def test_the_stop_verb_takes_the_closing_half_not_the_opening_one() -> None:
     finally:
         team_launcher.complete_desktop_presentation = original_open  # noqa: F405
         team_launcher.close_desktop_presentation = original_close  # noqa: F405
+        team_launcher.ensure_staged_role_bundle_before_crossing = original_bundle  # noqa: F405
         staged.cleanup()
 
 

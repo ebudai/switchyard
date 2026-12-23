@@ -49,6 +49,11 @@ from scripts.ticket_board.project_provision import (  # noqa: E402
 )
 from scripts.ticket_board.publication_boundary import publish_remote_registration_path  # noqa: E402
 
+# An upgrade run as root looks in the host's polkit rules for the tenant-upgrade rule (SYRD-825). This account may not
+# read them, and the refusal it printed there was taken for an identity problem by the cases below; root could, and would
+# have installed a rule. The machine these upgrades run on has no polkit rules directory.
+team_launcher.POLKIT_RULES_DIR = Path(tempfile.gettempdir()) / f"local-identity-{os.getpid()}" / "no-polkit" / "rules.d"
+
 LOCAL_REMOTE = "/data/git/fixpatch"
 GITHUB_REMOTE = "git@github.com:example/porter.git"
 UNRELATED = "Host bastion.invalid\n    User someone\n"

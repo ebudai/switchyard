@@ -45,6 +45,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -258,15 +259,25 @@ def test_accepting_the_offer_uses_the_privileged_crossing_not_an_in_process_chow
                 return str(local) if crossings else None
             return str(local) if binary == "claude" else None
 
-        promoted = launcher.offer_host_wide_promotion_before_launch(
-            "test", interactive=True, which=which,
-            input_func=lambda _p: "p", print_func=said.append,
-            # No promoter. The default must reach a privileged crossing, and
-            # this runner is where that crossing would land.
-            runner=lambda args, **_k: (
-                crossings.append(list(args)) or subprocess.CompletedProcess(args, 0)
-            ),
-        )
+        # A host with an installed recorder, which root owns: a sandbox can make the file but not give it to root, so
+        # the shipped check answers for everything except that one file. Without it the crossing stopped at the
+        # recorder, whichever host ran this, and never reached the promoter this case is about (SYRD-1074).
+        recorder = Path(tmp).resolve() / "opt" / "current" / "scripts" / "switchyard-record-rollout"
+        recorder.parent.mkdir(parents=True)
+        recorder.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        shipped = launcher.untrusted_root_executable_reasons
+        with mock.patch.dict(os.environ, {"SWITCHYARD_SHARED_INSTALL_ROOT": str(recorder.parents[2])}), \
+                mock.patch.object(launcher, "untrusted_root_executable_reasons",
+                                  lambda path, **kw: [] if Path(path) == recorder else shipped(path, **kw)):
+            promoted = launcher.offer_host_wide_promotion_before_launch(
+                "test", interactive=True, which=which,
+                input_func=lambda _p: "p", print_func=said.append,
+                # No promoter. The default must reach a privileged crossing, and
+                # this runner is where that crossing would land.
+                runner=lambda args, **_k: (
+                    crossings.append(list(args)) or subprocess.CompletedProcess(args, 0)
+                ),
+            )
     text = "\n".join(said)
     # The two promoters are told apart by their own diagnostics. On a checkout
     # the privileged half is not yet root-owned, so the crossing refuses before

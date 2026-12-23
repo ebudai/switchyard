@@ -41,6 +41,7 @@ for entry in (ROOT, ROOT / "tests"):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
 
+import exact_release_fixture as fixture  # noqa: E402
 from scripts import team_launcher as launcher  # noqa: E402
 
 OLD, NEW, OTHER = "a" * 40, "e" * 40, "f" * 40
@@ -82,6 +83,9 @@ class Host:
     def __call__(self, argv, **_kwargs):
         text = " ".join(str(part) for part in argv)
         done = lambda code, out="": SimpleNamespace(returncode=code, stdout=out, stderr="" if code == 0 else "simulated")
+        rooted = fixture.root_step(argv)
+        if rooted is not None:
+            return rooted
         if "systemctl --user is-active" in text:
             return done(0 if self.listener == "active" else 3, self.listener)
         if "systemctl --user stop" in text:
@@ -96,6 +100,13 @@ class Host:
             return done(1)
         if text.startswith("systemctl is-active ") and text.endswith("-ticket-board.service"):
             return done(0 if self.board_unit == "active" else 3, self.board_unit)
+        if "systemctl --user show" in text:
+            return done(0, fixture.listener_status(self.listener == "active"))
+        if text.startswith("systemctl restart ") and text.endswith("-ticket-board.service"):
+            # Root putting its previous units back restarts the board under them, and starts one that was stopped.
+            self.steps.append("board restart")
+            self.board_unit = "active"
+            return done(0)
         if text.startswith("systemctl stop ") and text.endswith("-ticket-board.service"):
             self.steps.append("board stop")
             if self.outcome["board_stop"] == "ok":
@@ -138,10 +149,10 @@ def deploy(*, board_unit: str, listener: str, deployed: str = OLD, **outcome) ->
             (release / "scripts").mkdir(parents=True, exist_ok=True)
             (release / launcher.SWITCHYARD_RELEASE_MARKER_NAME).write_text(json.dumps({"commit": commit}), encoding="utf-8")
             (release / "scripts" / "ticket-board-service.sh").write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
+            fixture.carry_exact_release(release)
         units = launcher.privileged_provision_dir("porter", root=launcher.switchyard_privileged_provision_root())
-        units.mkdir(parents=True, exist_ok=True)
-        for unit in ("ticket-board", "ticket-board-canary", "ticket-board-notify-listener"):
-            (units / f"porter-{unit}.service").write_text("[Unit]\n", encoding="utf-8")
+        fixture.stage_board_units(units, board_root=tenant.board_root, work=tmp)
+        (units / "porter-ticket-board-notify-listener.service").write_text("[Unit]\n", encoding="utf-8")
         pin = launcher.privileged_upgrade_source_path(tenant.config)
         pin.parent.mkdir(parents=True, exist_ok=True)
         pin.write_text(json.dumps({"schema": launcher.UPGRADE_SOURCE_SCHEMA, "project": "porter",
@@ -165,8 +176,10 @@ def deploy(*, board_unit: str, listener: str, deployed: str = OLD, **outcome) ->
             for name in saved_lifecycle:
                 setattr(launcher, name, lambda *a, _n=name, **k: reached.append(_n) or 0)
             said: list[str] = []
-            code = launcher.switchyard_deploy_release_command(
-                "porter", commit=NEW, runner=host, opener=host.opener, print_func=said.append)
+            with fixture.root_deploy_host(releases=releases, units=units, work=tmp, commit=NEW,
+                                          serving=lambda: str(board.build_id), exact_installed=deployed == NEW):
+                code = launcher.switchyard_deploy_release_command(
+                    "porter", commit=NEW, runner=host, opener=host.opener, print_func=said.append)
             release = launcher.upgrade_phase_state(tenant.trusted(), "release")
             serving = launcher._current_tenant_release(tenant.board_root)[1]
         finally:

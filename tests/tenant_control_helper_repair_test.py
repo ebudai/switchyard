@@ -25,16 +25,19 @@ What must hold now:
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import team_launcher as launcher  # noqa: E402
+from scripts.ticket_board import privileged_install  # noqa: E402
 
 #: A sandbox cannot create root-owned files, so tests that need a CORRECTLY
 #: provisioned tenant in a temporary directory say so explicitly: this uid
@@ -217,10 +220,11 @@ def test_the_repair_touches_no_other_tenant() -> None:
     command = launcher.tenant_control_repair_command("test")
     check("/usr/local/lib/switchyard/test" in command,
           "the staging directory is this tenant's")
-    others = [token for token in command.split()
-              if "/usr/local/lib/switchyard/" in token
-              and "/usr/local/lib/switchyard/test" not in token]
-    check(others == [], f"and no other tenant's path appears anywhere in it: {others}")
+    # The privileged action boundary is the host's, not a tenant's, and staging a tenant puts it right too (SYRD-112):
+    # its helper and its package, by name. Every other first directory under this root is a tenant's.
+    boundary = {privileged_install.HELPER_NAME, privileged_install.PACKAGE_NAME}
+    named = set(re.findall(r"/usr/local/lib/switchyard/([^/\s'\"<>;]+)", command))
+    check(named - boundary == {"test"}, f"and no other tenant's path appears anywhere in it: {sorted(named)}")
 
 
 def test_a_slug_that_could_aim_elsewhere_is_refused_before_any_filesystem_call() -> None:
@@ -477,14 +481,16 @@ def test_the_reported_failure_no_longer_reaches_sudo() -> None:
         original = launcher.TENANT_CONTROL_ROOT
         launcher.TENANT_CONTROL_ROOT = root
         try:
-            launcher._switchyard_exec_through_tenant_control(
-                "test", "status", grant=_grant(), runner=runner, print_func=lambda _l: None,
-                ensure_helper=lambda *a, **k: launcher.ensure_tenant_control_helper(
-                    *a, **k, root=root, owner_uid=SANDBOX_ROOT_UID
-                ),
-            )
+            # The rest of the bundle, checked just after the helper (SYRD-249), is single_owner_staged_tooling_test's.
+            with mock.patch.object(launcher, "ensure_staged_role_bundle_before_crossing", lambda *a, **k: ""):
+                launcher._switchyard_exec_through_tenant_control(
+                    "test", "status", grant=_grant(), runner=runner, print_func=lambda _l: None,
+                    ensure_helper=lambda *a, **k: launcher.ensure_tenant_control_helper(
+                        *a, **k, root=root, owner_uid=SANDBOX_ROOT_UID
+                    ),
+                )
         except SystemExit as exc:
-            check(int(exc.code or 0) == 0, f"the launch continued rather than failing: {exc.code}")
+            check(exc.code in (0, None), f"the launch continued rather than failing: {exc.code}")
         finally:
             launcher.TENANT_CONTROL_ROOT = original
         helper_calls = [args for args in invoked

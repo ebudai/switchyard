@@ -74,6 +74,11 @@ def scenarios(tree: Path) -> dict:
     from scripts import team_launcher as launcher
     from scripts.ticket_board import privileged_operations as operations
 
+    try:
+        import exact_release_fixture as fixture
+    except ImportError:  # the tree from before SYRD-578 has neither this fixture nor the root steps it answers
+        fixture = None
+
     def tenant(tmp: Path, shape: str):
         config_path, current, cache, sha, board_root = pinned._pinned_tenant(tmp)
         install_root = current.parent
@@ -140,9 +145,24 @@ def scenarios(tree: Path) -> dict:
         try:
             with pinned._RunningTenant(config_path, account_uid=os.getuid()) as running:
                 running.live = False
-                runner = pinned._pinned_runner(running.runner(), board_root=board_root, sha=sha, seen=[], deploys=deploys)
-                code = launcher.switchyard_deploy_release_command(pinned.PROJECT, commit=sha, runner=runner,
-                                                                  print_func=said.append)
+                tenants = pinned._pinned_runner(running.runner(), board_root=board_root, sha=sha, seen=[], deploys=deploys)
+                if fixture is None:
+                    code = launcher.switchyard_deploy_release_command(pinned.PROJECT, commit=sha, runner=tenants,
+                                                                      print_func=said.append)
+                else:
+                    releases = Path(os.environ["SWITCHYARD_SHARED_INSTALL_ROOT"]) / "releases"
+                    units = launcher.privileged_provision_dir(pinned.PROJECT,
+                                                              root=launcher.switchyard_privileged_provision_root())
+                    with fixture.root_deploy_host(releases=releases, units=units, work=config_path.parent,
+                                                  commit=sha, serving=lambda: str(board.build_id)):
+                        def host(argv, **kw):
+                            if "systemctl --user show" in " ".join(str(part) for part in argv):
+                                return subprocess.CompletedProcess(
+                                    argv, 0, fixture.listener_status(running.listener_active), "")
+                            return fixture.root_step(argv) or tenants(argv, **kw)
+
+                        code = launcher.switchyard_deploy_release_command(
+                            pinned.PROJECT, commit=sha, print_func=said.append, runner=host)
         finally:
             launcher._resolve_switchyard_project, launcher.os.geteuid, launcher._open_board_url = saved
         config = launcher.load_project_config(pinned.PROJECT, config_path)

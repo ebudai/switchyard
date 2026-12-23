@@ -25,11 +25,20 @@ git -C "$SOURCE_REPO" commit -m "seed" >/dev/null
 
 BOARD_ROOT="$DEPLOY_ROOT" SOURCE_REPO="$SOURCE_REPO" DEPLOY_REF=HEAD TICKET_BOARD_SKIP_MIGRATIONS=1 \
     "$REPO_ROOT/scripts/ticket-board-service.sh" render-unit >"$SYSTEM_UNIT_PATH"
+# The release ships the unit that is installed: since SYRD-173 a release with no unit of its own is refused before the
+# comparison, so without this every deploy below stopped there and none of them reached the polkit path.
+mkdir -p "$SOURCE_REPO/deploy/systemd"
+cp "$SYSTEM_UNIT_PATH" "$SOURCE_REPO/deploy/systemd/pgu-ticket-board.service.boardsvc"
+git -C "$SOURCE_REPO" add deploy/systemd/pgu-ticket-board.service.boardsvc
+git -C "$SOURCE_REPO" commit -m "production unit" >/dev/null
 
 cat >"$MOCKDIR/systemctl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >>"$TICKET_BOARD_SERVICE_TEST_LOG"
+if [[ "$*" == "--user list-unit-files pgu-ticket-board-notify-listener.service" ]]; then
+    exit 1  # this host has no notify listener: its deploys are about the board unit (SYRD-95 checks a listener's)
+fi
 exit 0
 EOF
 chmod +x "$MOCKDIR/systemctl"
@@ -89,6 +98,7 @@ if PATH="$MOCKDIR:/usr/bin:/bin" \
     TICKET_BOARD_SKIP_MIGRATIONS=1 \
     TICKET_BOARD_SKIP_CANARY=1 \
     TICKET_BOARD_SYSTEM_UNIT_PATH="$SYSTEM_UNIT_PATH" \
+    TICKET_BOARD_SKIP_POST_DEPLOY_SOCKET_VERIFY=1 \
     "$REPO_ROOT/scripts/ticket-board-service.sh" deploy-restart >"$TMPDIR_T/out" 2>"$TMPDIR_T/err"; then
     :
 else
@@ -138,6 +148,7 @@ if ! PATH="$MOCKDIR:/usr/bin:/bin" \
     TICKET_BOARD_SKIP_MIGRATIONS=1 \
     TICKET_BOARD_SKIP_CANARY=1 \
     TICKET_BOARD_SYSTEM_UNIT_PATH="$SYSTEM_UNIT_PATH" \
+    TICKET_BOARD_SKIP_POST_DEPLOY_SOCKET_VERIFY=1 \
     "$REPO_ROOT/scripts/ticket-board-service.sh" deploy-restart >"$TMPDIR_T/out-headless" 2>"$TMPDIR_T/err-headless"; then
     echo "FAIL: code-only deploy-restart should use the board-unit polkit whitelist without an active graphical session" >&2
     cat "$TMPDIR_T/err-headless" >&2 || true
@@ -167,6 +178,7 @@ if ! PATH="$MOCKDIR:/usr/bin:/bin" \
     DEPLOY_REF=HEAD \
     TICKET_BOARD_SKIP_MIGRATIONS=1 \
     TICKET_BOARD_SYSTEM_UNIT_PATH="$SYSTEM_UNIT_PATH" \
+    TICKET_BOARD_SKIP_POST_DEPLOY_SOCKET_VERIFY=1 \
     "$REPO_ROOT/scripts/ticket-board-service.sh" deploy-restart >"$TMPDIR_T/out-canary" 2>"$TMPDIR_T/err-canary"; then
     echo "FAIL: headless deploy-restart should run the canary through the board-deploy polkit rule" >&2
     cat "$TMPDIR_T/err-canary" >&2 || true
@@ -315,6 +327,9 @@ cat >"$MOCKDIR/systemctl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >>"$TICKET_BOARD_SERVICE_TEST_LOG"
+if [[ "$*" == "--user list-unit-files pgu-ticket-board-notify-listener.service" ]]; then
+    exit 1  # this host has no notify listener: its deploys are about the board unit (SYRD-95 checks a listener's)
+fi
 if [[ "${1:-}" == "restart" && "${2:-}" == "pgu-ticket-board.service" ]]; then
     echo "Interactive authentication required." >&2
     exit 1
@@ -344,6 +359,7 @@ if PATH="$MOCKDIR:/usr/bin:/bin" \
     TICKET_BOARD_SKIP_MIGRATIONS=1 \
     TICKET_BOARD_SKIP_CANARY=1 \
     TICKET_BOARD_SYSTEM_UNIT_PATH="$SYSTEM_UNIT_PATH" \
+    TICKET_BOARD_SKIP_POST_DEPLOY_SOCKET_VERIFY=1 \
     TICKET_BOARD_POLKIT_TIMEOUT_SECONDS=1 \
     "$REPO_ROOT/scripts/ticket-board-service.sh" deploy-restart >"$TMPDIR_T/out-auth" 2>"$TMPDIR_T/err-auth"; then
     echo "FAIL: deploy-restart should fail when the board-unit polkit whitelist is absent" >&2

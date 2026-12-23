@@ -21,7 +21,7 @@ used to write the mismatched pin first.
 Every case runs as uid 0 in a user namespace (as SYRD-284's does) against real
 releases staged the way root stages them -- 49abeb4 as the tenant's old pin, the
 tree under test as the host's release -- and drives the argv the catalogue
-builds. The reproduction runs main's code in a child from a git worktree.
+builds. The reproduction runs main's code in a child from a clone.
 """
 
 from __future__ import annotations
@@ -172,13 +172,13 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="syrd529-before.") as raw:
         before_tree = Path(raw) / "tree"
-        subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--detach", "-q", str(before_tree), BEFORE], check=True)
-        try:
-            # The fixtures stage the running tree's own HEAD as the host's release.
-            shutil.copy2(Path(__file__), before_tree / "tests" / Path(__file__).name)
-            before = child(before_tree)
-        finally:
-            subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(before_tree)], check=False)
+        # A repository of its own, sharing this one's objects: a sweep's repository is read-only, so no worktree can be
+        # added to it, and the fixtures stage the running tree's own commits as the host's releases.
+        subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(ROOT), str(before_tree)], check=True)
+        subprocess.run(["git", "-C", str(before_tree), "checkout", "-q", "--detach", BEFORE], check=True)
+        subprocess.run(["git", "-C", str(before_tree), "update-ref", "refs/remotes/origin/main", BEFORE], check=True)
+        shutil.copy2(Path(__file__), before_tree / "tests" / Path(__file__).name)
+        before = child(before_tree)
     mismatch = f"is the installed release for {OLD_PIN}, but this upgrade is pinned at {before['new']}"
     check(before["preview"]["code"] == 1 and mismatch in before["preview"]["said"],
           f"reproduced: the catalogued preview of the host's release refuses on the recorded source: {before['preview']['said'][-600:]}")

@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 from team_launcher_test_helpers import *
+from exact_release_fixture import exact_release_host
 from team_launcher_upgrade_cutover_test import (
     _RunningTenant,
     _board_with_marker,
@@ -493,22 +494,27 @@ def test_a_pin_that_cannot_be_recorded_refuses_before_advertising_a_handoff() ->
         blocked.write_text("not a directory\n", encoding="utf-8")
         os.environ["SWITCHYARD_PRIVILEGED_PROVISION_ROOT"] = str(blocked)
 
+        deploys: list = []
+        # Root's directory refuses on its own account since SYRD-176, before a pin is written into it, and that
+        # refusal ends the command: which path is in the way, and that nothing was written.
         with _RunningTenant(config_path, account_uid=os.getuid()) as tenant:
-            result, output = _run_upgrade(
-                config_path,
-                exists=set(),
-                repo_root=release,
-                runner=_pinned_runner(
-                    tenant.runner(), board_root=board_root, sha=sha, seen=[], deploys=[]
-                ),
-                source_repo=release,
-                commit_git_dir=str(cache),
-                deploy_ref=sha,
-            )
-        assert result == 1, output
-        assert "could not record the pinned release" in output, output
-        assert "refusing to upgrade" in output, output
-        assert "Nothing was changed" in output, output
+            try:
+                result, output = _run_upgrade(
+                    config_path,
+                    exists=set(),
+                    repo_root=release,
+                    runner=_pinned_runner(
+                        tenant.runner(), board_root=board_root, sha=sha, seen=[], deploys=deploys
+                    ),
+                    source_repo=release,
+                    commit_git_dir=str(cache),
+                    deploy_ref=sha,
+                )
+            except SystemExit as refused:
+                result, output = refused.code, ""
+        assert isinstance(result, str) and str(blocked) in result, (result, output)
+        assert "is not a directory" in result and "Nothing was written" in result, result
+        assert deploys == [] and blocked.read_text(encoding="utf-8") == "not a directory\n", deploys
         _no_handoff_was_advertised(config_path)
 
 
@@ -695,15 +701,18 @@ def _rolls_back(config_path: Path, *, runner, launcher=None):
     original_euid = team_launcher.os.geteuid
     try:
         team_launcher.os.geteuid = lambda: 0
-        result = team_launcher.cutover_role_identities_command(
-            team_launcher.load_project_config(PROJECT, config_path),
-            config_path=config_path,
-            source_repo=trusted_release_root(),
-            tooling_dir=config_path.parent / "tooling" / PROJECT,
-            runner=runner,
-            launcher=launcher,
-            print_func=printed.append,
-        )
+        # Root holds the release the board's units are rendered from (SYRD-700), so the transaction gets as far as
+        # the step each case makes fail.
+        with exact_release_host():
+            result = team_launcher.cutover_role_identities_command(
+                team_launcher.load_project_config(PROJECT, config_path),
+                config_path=config_path,
+                source_repo=trusted_release_root(),
+                tooling_dir=config_path.parent / "tooling" / PROJECT,
+                runner=runner,
+                launcher=launcher,
+                print_func=printed.append,
+            )
     finally:
         team_launcher.os.geteuid = original_euid
     return result, "\n".join(printed)
@@ -738,7 +747,7 @@ def test_the_rollback_brings_the_listener_back_after_the_roles() -> None:
                 config_path, runner=tenant.runner(), launcher=launcher
             )
         assert result == 1, output
-        assert len(starts) == 2, starts
+        assert len(starts) == 2, (starts, output)
         # Restored, lost, and brought back: the tenant ends with a listener.
         assert tenant.listener_active is True, tenant.listener_calls
         assert "role session(s) are live" in output, output

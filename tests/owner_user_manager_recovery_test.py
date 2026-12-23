@@ -73,6 +73,14 @@ class _Host:
             self.wedged = not self.recovers
             return subprocess.CompletedProcess(argv, 0, "", "")
         self.other.append(argv)
+        if argv[:2] == ["git", "-C"] and argv[3:5] == ["rev-parse", "--verify"]:
+            # Which release the upgrade installs is a question about a real repository: privileged tooling is staged
+            # only from a verified one (SYRD-97), and an empty answer stops the upgrade there.
+            return subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if "has-session" in argv:
+            # Its roles are at a checkpoint: a live legacy pane refuses the account migration (SYRD-69), which is not
+            # what a wedged manager is about.
+            return subprocess.CompletedProcess(argv, 1, "", "")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
 

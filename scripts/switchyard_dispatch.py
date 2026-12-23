@@ -446,8 +446,9 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             parser.add_argument("action", choices=("enable", "disable"))
             parser.add_argument("--runtime", help="enable: the agent CLI a Librarian runs on; without it the "
                                                   "Director decides and no role is created")
-            parser.add_argument("--template-role", help="enable --runtime: the role whose model the Librarian "
-                                                        "starts from")
+            parser.add_argument("--template-role", help="enable --runtime: the role whose launcher entry the "
+                                                        "Librarian starts from (its model and effort only when it "
+                                                        "runs the same CLI)")
         if publisher:
             parser.add_argument("action", choices=("enable", "disable"))
         if plan:
@@ -456,7 +457,9 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             parser.add_argument("--runtime", help="enable: the agent CLI a new Designer (alone) or Planner (with --owner planner) runs on")
             parser.add_argument("--model", help="enable --owner planner --runtime: the Planner's model")
             parser.add_argument("--effort", help="enable --owner planner --runtime: the Planner's effort")
-            parser.add_argument("--template-role", help="enable --runtime: the role whose model a new Designer or Planner starts from")
+            parser.add_argument("--template-role", help="enable --runtime: the role whose launcher entry a new "
+                                                        "Designer or Planner starts from (its model and effort only "
+                                                        "when it runs the same CLI)")
             parser.add_argument("--plan-file", help="enable: the plan file (default docs/implementation-plan.md)")
             parser.add_argument("--decision-log", help="enable: the decision log (default docs/decision-log.md)")
             parser.add_argument("--max-lines", type=int, help="enable: the plan's size limit (default 1500 lines)")
@@ -465,10 +468,11 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             parser.add_argument("--role", help="enable: an existing role that does the research")
             parser.add_argument("--runtime", help="enable: the agent CLI a new Researcher role runs on (default agy)")
             parser.add_argument("--model", help="enable: a new Researcher's model (default gemini-4-neon-low on "
-                                                "agy, the template role's on any other runtime)")
+                                                "agy; on any other runtime, the template role's when it runs the "
+                                                "same CLI, else the runtime's own default)")
             parser.add_argument("--template-role", help="enable --runtime: the role whose launcher entry the "
-                                                        "Researcher starts from, and its model and effort on any "
-                                                        "runtime but agy")
+                                                        "Researcher starts from (its model and effort only when it "
+                                                        "runs the same CLI, on any runtime but agy)")
             parser.add_argument("--research-directory", help="enable: where findings files go in the repository "
                                                              "(default docs/research)")
         if design_stage or router or gate or publisher or research or plan:

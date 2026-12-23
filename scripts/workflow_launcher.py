@@ -9,6 +9,74 @@ from typing import Any
 from scripts.ticket_board.workflow_config import role_presentation_label, validate
 
 
+def _entry_cli(entry: dict[str, Any] | None) -> str:
+    cli = (entry or {}).get("cli") or []
+    return Path(str(cli[0])).name if cli else ""
+
+
+def role_entry_settings(
+    runtime: str,
+    *,
+    model: str = "",
+    effort: str = "",
+    default_model: str = "",
+    retired: dict[str, Any] | None = None,
+    template: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Model and effort to write onto a newly enabled or re-enabled optional role's projected launcher entry.
+
+    Copies `template`'s model and effort ONLY when `template` runs the same CLI as `runtime`; otherwise clears both
+    so `runtime`'s own default applies (never leaving another CLI's model or effort on the role). When a retired role
+    is re-enabled on the same CLI it ran before, its own retired model and effort are kept unless overridden — except
+    when that model is retired outright (`RETIRED_MODELS`), in which case `default_model` applies if given, else its
+    catalog replacement (`retired_model_replacement`). Explicit `model` / `effort` apply on top, `default_model`
+    applies when neither an explicit model nor a same-CLI retired entry supplies one, and effort is always cleared on
+    runtimes that take none.
+    """
+    from scripts.ticket_board.runtime_catalog import (
+        retired_model_refusal, retired_model_replacement, runtime_takes_effort)
+
+    chosen_model = model.strip()
+    chosen_effort = effort.strip()
+    if chosen_model:
+        refusal = retired_model_refusal(runtime, chosen_model)
+        if refusal:
+            raise ValueError(refusal)
+    if chosen_effort and not runtime_takes_effort(runtime):
+        raise ValueError(f"{runtime} takes no effort level")
+    same_retired = retired is not None and _entry_cli(retired) == runtime
+    base: dict[str, str] = {}
+    if not same_retired:
+        if template is not None and _entry_cli(template) == runtime:
+            base = {"model": str(template.get("model") or ""), "effort": str(template.get("effort") or "")}
+        else:
+            base = {"model": "", "effort": ""}
+    overrides: dict[str, str] = {}
+    if chosen_model:
+        overrides["model"] = chosen_model
+    elif same_retired:
+        retired_model = str((retired or {}).get("model") or "").strip()
+        replacement = retired_model_replacement(runtime, retired_model) if retired_model else ""
+        if replacement:
+            if default_model:
+                refusal = retired_model_refusal(runtime, default_model)
+                if refusal:
+                    raise ValueError(refusal)
+                overrides["model"] = default_model
+            else:
+                overrides["model"] = replacement
+    elif default_model:
+        refusal = retired_model_refusal(runtime, default_model)
+        if refusal:
+            raise ValueError(refusal)
+        overrides["model"] = default_model
+    if chosen_effort:
+        overrides["effort"] = chosen_effort
+    elif not runtime_takes_effort(runtime):
+        overrides["effort"] = ""
+    return {**base, **overrides}
+
+
 def project_roles(raw: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
     cfg = validate(document, project=raw["project"])
     result = copy.deepcopy(raw)

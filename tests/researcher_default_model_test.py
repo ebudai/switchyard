@@ -126,16 +126,28 @@ def test_the_launcher_settings() -> None:
           "a model named for Claude is set, its effort left alone")
     agy_entry = {"cli": ["agy"], "model": NEON_LOW}
     main_entry = {"cli": ["codex"], "model": "gpt-5.6-sol", "effort": "high"}
+    claude_entry = {"cli": ["claude"], "model": "claude-opus-5-5", "effort": "high"}
     entry = onboarding.researcher_entry_settings
-    check(entry("claude", retired=agy_entry, template=main_entry) == {"model": "gpt-5.6-sol", "effort": "high"},
-          "turned on again on Claude after agy: the template's model and effort, never Neon Low")
+    check(entry("claude", retired=agy_entry, template=main_entry) == {"model": "", "effort": ""},
+          "turned on again on Claude after agy with codex template: model and effort cleared, never codex's or Neon Low")
+    check(entry("claude", retired=agy_entry, template=claude_entry) == {"model": "claude-opus-5-5", "effort": "high"},
+          "turned on again on Claude after agy with claude template: same-CLI template's model and effort")
     check(entry("claude", model="claude-opus-5-5", retired=agy_entry, template=main_entry)
-          == {"model": "claude-opus-5-5", "effort": "high"}, "a named model over the template's effort")
+          == {"model": "claude-opus-5-5", "effort": ""},
+          "a named model with another-CLI template clears template's effort")
+    check(entry("claude", model="claude-sonnet-5", retired=agy_entry, template=claude_entry)
+          == {"model": "claude-sonnet-5", "effort": "high"},
+          "a named model over a same-CLI template's effort")
     check(entry("agy", retired={"cli": ["claude"], "model": "claude-opus-5-5", "effort": "high"}, template=main_entry)
           == {"model": NEON_LOW, "effort": ""}, "back on agy after Claude: Neon Low and no effort")
-    check(entry("codex", retired={"cli": ["codex"], "model": "kept"}, template=main_entry) == {}
-          and entry("codex", retired=None, template=main_entry) == {},
-          "the same runtime as its retired entry, or a first enable: the projection's own entry stands")
+    check(entry("codex", retired={"cli": ["codex"], "model": "kept"}, template=main_entry) == {},
+          "the same runtime as its retired entry keeps its own settings")
+    check(entry("agy", retired={"cli": ["agy"], "model": "gemini-helium-high"}, template=main_entry) == {"effort": ""},
+          "the same runtime on agy keeps its retired model and clears effort")
+    check(entry("codex", retired=None, template=main_entry) == {"model": "gpt-5.6-sol", "effort": "high"},
+          "first enable on same CLI as template takes template's model and effort")
+    check(entry("claude", retired=None, template=main_entry) == {"model": "", "effort": ""},
+          "first enable on another CLI than template clears model and effort")
 
 
 class Asked:

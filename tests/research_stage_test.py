@@ -777,21 +777,21 @@ def command(cluster) -> None:
             check(code == 0 and not role(stored(), "researcher")["active"]
                   and not any(r["role"] == "researcher" for r in json.loads(config_path.read_text())["roles"]),
                   f"disable turns the Researcher off on the board and in the launcher: {code} {err[-300:]}")
-            # SYRD-889/1034: plain enable is a new Researcher on agy with Gemini Neon (Low), and no effort. A
-            # Researcher turned back on is projected from its own retired launcher entry
-            # (workflow_launcher.project_roles); turned on again on another runtime than that entry ran, its model and
-            # effort are the template's again, never agy's default on a Claude or Codex pane (Audit's finding).
+            # SYRD-889/1034/1062: plain enable is a new Researcher on agy with Gemini Neon (Low), and no effort.
+            # When turned on again on another runtime than its retired entry ran, model and effort come from the
+            # template role (`main`, projected on codex here) ONLY when the template runs the same CLI; on any other
+            # CLI (claude here), both are left unset so that CLI's own default applies.
             template = ("the-template-model", "the-template-effort")
             for args, runtime, model, effort in (
-                    (("--runtime", "claude", "--model", "claude-opus-5-5"), "claude", "claude-opus-5-5", template[1]),
+                    (("--runtime", "claude", "--model", "claude-opus-5-5"), "claude", "claude-opus-5-5", None),
                     ((), "agy", rs.RESEARCHER_DEFAULT_MODEL, None),
                     (("--runtime", "agy"), "agy", rs.RESEARCHER_DEFAULT_MODEL, None),
                     (("--runtime", "agy", "--model", "gemini-helium-high"), "agy", "gemini-helium-high", None),
-                    (("--runtime", "claude"), "claude", *template),
+                    (("--runtime", "claude"), "claude", None, None),
                     ((), "agy", rs.RESEARCHER_DEFAULT_MODEL, None),
                     (("--runtime", "codex"), "codex", *template),
                     ((), "agy", rs.RESEARCHER_DEFAULT_MODEL, None),
-                    (("--runtime", "claude", "--model", "claude-opus-5-5"), "claude", "claude-opus-5-5", template[1])):
+                    (("--runtime", "claude", "--model", "claude-opus-5-5"), "claude", "claude-opus-5-5", None)):
                 code, _, err = run(SLUG, "enable", *args)
                 entry = next((r for r in json.loads(config_path.read_text())["roles"] if r["role"] == "researcher"), {})
                 check(code == 0 and role(stored(), "researcher")["runtime"] == runtime and entry.get("cli") == [runtime]

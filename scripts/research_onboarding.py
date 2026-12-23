@@ -39,10 +39,10 @@ RESEARCHER_DEFAULT_CLI = RESEARCHER_DEFAULT_RUNTIME
 
 
 def researcher_launcher_settings(runtime: str, *, model: str = "") -> dict[str, str]:
-    """What a new Researcher's projected launcher entry is given in place of its template role's (SYRD-889, SYRD-1034):
-    `model` when named, else `research_stage.researcher_default_model(runtime)`, and no effort on a runtime that takes
-    none. {} -- the template's model and effort stay -- when there is neither, which is `--runtime` on anything but agy
-    with no --model, as before. Here rather than in research_stage, which the board serves and so must not import the
+    """Explicit or agy-default model settings for a new Researcher (SYRD-889, SYRD-1034): `model` when named, else
+    `research_stage.researcher_default_model(runtime)`, and no effort on a runtime that takes none. Returns `{}` when
+    neither applies; `researcher_entry_settings` (via `workflow_launcher.role_entry_settings`) handles template and
+    retired-entry CLI matching. Here rather than in research_stage, which the board serves and so must not import the
     runtime catalog."""
     from scripts.ticket_board.runtime_catalog import retired_model_refusal, runtime_takes_effort
 
@@ -59,17 +59,15 @@ def researcher_entry_settings(runtime: str, *, model: str = "", retired: dict[st
                               template: dict[str, Any] | None = None) -> dict[str, str]:
     """What `research-stage enable` writes on a new Researcher's projected launcher entry.
 
-    A Researcher turned back on is projected from its own retired entry (`workflow_launcher.project_roles`), which
-    resets only the CLI when the runtime changes. A model and effort chosen for another runtime -- agy's Gemini Neon
-    (Low) and no effort, the default -- would start a Claude or Codex pane on a model it cannot run
-    (Audit, SYRD-889). So when `retired` ran another runtime, the model and effort start from the `template` role's,
-    as a first enable's do; `researcher_launcher_settings` then applies the named model or agy's default over them.
+    Shares `workflow_launcher.role_entry_settings` with the Planner, Librarian and Designer: copies `template`'s model
+    and effort only when `template` runs the same CLI as `runtime`, otherwise leaves them unset (with `agy` defaulting
+    to `researcher_default_model("agy")`). A retired Researcher re-enabled on the same CLI keeps its own settings
+    unless overridden by an explicit `model`.
     """
-    base: dict[str, str] = {}
-    if retired is not None and (list(retired.get("cli") or [""]) or [""])[0] != runtime:
-        chosen = template or {}
-        base = {"model": str(chosen.get("model") or ""), "effort": str(chosen.get("effort") or "")}
-    return {**base, **researcher_launcher_settings(runtime, model=model)}
+    from scripts.workflow_launcher import role_entry_settings
+
+    return role_entry_settings(runtime, model=model, default_model=researcher_default_model(runtime),
+                               retired=retired, template=template)
 
 
 def research_field(implementers: Sequence[str]) -> Any:

@@ -35,45 +35,16 @@ _RECORD_KEYS = frozenset({"owner", *PLANNER_KEYS})
 PLANNER_DEFAULT_CLI = "claude"
 
 
-def _entry_cli(entry: dict[str, Any] | None) -> str:
-    cli = (entry or {}).get("cli") or []
-    return Path(str(cli[0])).name if cli else ""
-
-
 def planner_entry_settings(runtime: str, *, model: str = "", effort: str = "",
                            retired: dict[str, Any] | None = None,
                            template: dict[str, Any] | None = None) -> dict[str, str]:
     """What `enable-plan-gate --owner planner --runtime <cli>` writes on a Planner's projected launcher entry.
 
-    Copies the `template` role's model and effort ONLY when the template runs the same CLI as `runtime`; otherwise
-    clears them so `runtime`'s own default applies (never leaving another CLI's model on the Planner). When a retired
-    Planner is re-enabled on the same runtime it ran before, its own retired model/effort are kept unless overridden.
-    Explicit `model` / `effort` apply on top, and effort is always cleared on runtimes that take none.
+    Shares `workflow_launcher.role_entry_settings` with the Librarian, Researcher and Designer.
     """
-    from scripts.ticket_board.runtime_catalog import retired_model_refusal, runtime_takes_effort
+    from scripts.workflow_launcher import role_entry_settings
 
-    chosen_model = model.strip()
-    chosen_effort = effort.strip()
-    if chosen_model:
-        refusal = retired_model_refusal(runtime, chosen_model)
-        if refusal:
-            raise ValueError(refusal)
-    if chosen_effort and not runtime_takes_effort(runtime):
-        raise ValueError(f"{runtime} takes no effort level")
-    base: dict[str, str] = {}
-    if retired is None or _entry_cli(retired) != runtime:
-        if template is not None and _entry_cli(template) == runtime:
-            base = {"model": str(template.get("model") or ""), "effort": str(template.get("effort") or "")}
-        else:
-            base = {"model": "", "effort": ""}
-    overrides: dict[str, str] = {}
-    if chosen_model:
-        overrides["model"] = chosen_model
-    if chosen_effort:
-        overrides["effort"] = chosen_effort
-    elif not runtime_takes_effort(runtime):
-        overrides["effort"] = ""
-    return {**base, **overrides}
+    return role_entry_settings(runtime, model=model, effort=effort, retired=retired, template=template)
 
 
 def plan_field(owners: Sequence[str]) -> Any:

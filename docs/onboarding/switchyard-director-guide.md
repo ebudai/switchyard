@@ -870,8 +870,10 @@ switchyard research-stage <project> disable   # refused while a ticket is in Res
 Plain `enable` declares a detached `researcher` role on agy with
 `gemini-4-neon-low` (agy takes no effort level; "low" is part of the
 model id). `--runtime` puts it on another agent CLI. There it copies its
-template's model and effort, as the Librarian and Router are declared;
-`--model` replaces only the model, and the template's effort stays.
+template's model and effort only when the template runs the same CLI (as the
+Librarian, Designer and Planner do; Router never copies them); otherwise both
+are left unset so that CLI's own default applies, and `--model` sets only the
+model (keeping the template's effort only when the template runs the same CLI).
 `--runtime agy` without `--model` takes the same default.
 `--research-directory` changes where findings files go (default
 `docs/research`). `switchyard new` offers the same choice, off by default.

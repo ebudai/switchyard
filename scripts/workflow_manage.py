@@ -200,28 +200,40 @@ def _with_router_settings(files: dict, args: argparse.Namespace, parser: argpars
     return {**files, args.config: json.dumps(payload, indent=2, sort_keys=True) + "\n"}
 
 
-def _with_researcher_settings(files: dict, args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
-    """SYRD-889/1034: a new Researcher's launcher entry with its own model -- the one named, else Gemini Neon (Low) on
-    agy -- and no effort on a runtime that takes none. On any other runtime with no --model, the template role's model
-    and effort, as before: kept from the projection on a first enable, and written back over a retired entry's when
-    the Researcher is turned on again on a runtime other than the one that entry ran (research_onboarding)."""
-    from scripts.research_onboarding import researcher_entry_settings
-    from scripts.ticket_board.research_stage import RESEARCHER_ROLE
-    from scripts.workflow_launcher import _tenant_json
+def _with_optional_role_settings(
+    files: dict,
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    *,
+    role_name: str,
+    resolve_settings=None,
+    error_prefix: str = "",
+) -> dict:
+    """SYRD-1030, SYRD-1062: apply `workflow_launcher.role_entry_settings` to a newly enabled or re-enabled optional
+    role (Librarian, Researcher, Designer, or Planner) so it never inherits a model or effort from a template or
+    retired entry running another CLI."""
+    from scripts.workflow_launcher import _tenant_json, role_entry_settings
 
     before = _tenant_json(Path(args.config), "") or {}
     payload = json.loads(files[args.config])
-    entry = next((role for role in payload.get("roles", []) if role.get("role") == RESEARCHER_ROLE), None)
+    entry = next((role for role in payload.get("roles", []) if role.get("role") == role_name), None)
     if entry is None:
-        parser.error(f"{args.config} has no projected {RESEARCHER_ROLE} role")
-    spec = next((r for r in (payload.get("workflow") or {}).get("roles", []) if r.get("name") == RESEARCHER_ROLE), {})
-    template = next((r for r in before.get("roles", []) if r.get("role") == spec.get("template_role")), None)
+        parser.error(f"{args.config} has no projected {role_name} role")
+    spec = next((r for r in (payload.get("workflow") or {}).get("roles", []) if r.get("name") == role_name), {})
+    retired_roles = before.get("retired_workflow_roles") or {}
+    template_name = spec.get("template_role")
+    template = next((r for r in before.get("roles", []) if r.get("role") == template_name), None)
+    if template is None and template_name:
+        template = retired_roles.get(template_name)
+    retired_entry = retired_roles.get(role_name)
     try:
-        settings = researcher_entry_settings(args.runtime, model=args.model or "",
-                                             retired=(before.get("retired_workflow_roles") or {}).get(RESEARCHER_ROLE),
-                                             template=template)
+        settings = (
+            resolve_settings(retired_entry, template)
+            if resolve_settings is not None
+            else role_entry_settings(args.runtime, retired=retired_entry, template=template)
+        )
     except ValueError as exc:
-        parser.error(f"--model: {exc}")
+        parser.error(f"{error_prefix}{exc}")
     if not settings:
         return files
     for key, value in settings.items():
@@ -229,35 +241,32 @@ def _with_researcher_settings(files: dict, args: argparse.Namespace, parser: arg
         if value:
             entry[key] = value
     return {**files, args.config: json.dumps(payload, indent=2, sort_keys=True) + "\n"}
+
+
+def _with_researcher_settings(files: dict, args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
+    """SYRD-889/1034/1062: a new Researcher's launcher entry with its own model (named, or Gemini Neon Low on agy),
+    or its template's only when the template runs the same CLI."""
+    from scripts.research_onboarding import researcher_entry_settings
+    from scripts.ticket_board.research_stage import RESEARCHER_ROLE
+
+    return _with_optional_role_settings(
+        files, args, parser, role_name=RESEARCHER_ROLE, error_prefix="--model: ",
+        resolve_settings=lambda retired, template: researcher_entry_settings(
+            args.runtime, model=args.model or "", retired=retired, template=template),
+    )
 
 
 def _with_planner_settings(files: dict, args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
-    """SYRD-1030: a dedicated Planner's launcher entry with its own model and effort -- those named, or reset from
-    the template role when re-enabled on another runtime (never carrying an incompatible retired runtime's model)."""
+    """SYRD-1030/1062: a dedicated Planner's launcher entry with its own model and effort, or its template's only when
+    the template runs the same CLI."""
     from scripts.plan_onboarding import planner_entry_settings
     from scripts.ticket_board.plan_gate import PLANNER_ROLE
-    from scripts.workflow_launcher import _tenant_json
 
-    before = _tenant_json(Path(args.config), "") or {}
-    payload = json.loads(files[args.config])
-    entry = next((role for role in payload.get("roles", []) if role.get("role") == PLANNER_ROLE), None)
-    if entry is None:
-        parser.error(f"{args.config} has no projected {PLANNER_ROLE} role")
-    spec = next((r for r in (payload.get("workflow") or {}).get("roles", []) if r.get("name") == PLANNER_ROLE), {})
-    template = next((r for r in before.get("roles", []) if r.get("role") == spec.get("template_role")), None)
-    try:
-        settings = planner_entry_settings(args.runtime, model=args.model or "", effort=args.effort or "",
-                                          retired=(before.get("retired_workflow_roles") or {}).get(PLANNER_ROLE),
-                                          template=template)
-    except ValueError as exc:
-        parser.error(str(exc))
-    if not settings:
-        return files
-    for key, value in settings.items():
-        entry.pop(key, None)
-        if value:
-            entry[key] = value
-    return {**files, args.config: json.dumps(payload, indent=2, sort_keys=True) + "\n"}
+    return _with_optional_role_settings(
+        files, args, parser, role_name=PLANNER_ROLE,
+        resolve_settings=lambda retired, template: planner_entry_settings(
+            args.runtime, model=args.model or "", effort=args.effort or "", retired=retired, template=template),
+    )
 
 
 def _document_with_designer_implementation(current: dict, args: argparse.Namespace,
@@ -691,12 +700,14 @@ def main(argv=None):
     parser.add_argument("--runtime", help="enable-router: the agent CLI Router runs on; enable-documentation-gate: "
                                           "the agent CLI the Librarian runs on (without it the Director decides)")
     parser.add_argument("--template-role", help="enable-router: the role whose launcher entry Router starts from "
-                                                "(never its model or effort); enable-documentation-gate: the role "
-                                                "whose launcher model the Librarian starts from")
+                                                "(never its model or effort); enable-documentation-gate / "
+                                                "enable-research-stage / enable-plan-gate: the role whose launcher "
+                                                "entry the new role starts from (its model and effort only when it "
+                                                "runs the same CLI)")
     parser.add_argument("--model", help="enable-router: Router's model; default claude-haiku-5-5 on claude, the "
                                         "runtime's own default on any other. enable-research-stage: a new "
                                         "Researcher's model; default gemini-4-neon-low on agy, the template "
-                                        "role's on any other")
+                                        "role's when it runs the same CLI, else the runtime's own default")
     parser.add_argument("--effort", help="enable-router: Router's effort; default high on claude, the runtime's "
                                          "own default on any other")
     parser.add_argument("--research-directory", help="enable-research-stage: the repository directory findings files "
@@ -931,10 +942,19 @@ def main(argv=None):
         files = {**files, args.config: json.dumps(payload, indent=2, sort_keys=True) + "\n"}
     if args.operation == "enable-router":
         files = _with_router_settings(files, args, parser)
+    if args.operation == "enable-documentation-gate" and args.runtime:
+        from scripts.ticket_board.documentation_gate import LIBRARIAN_ROLE
+
+        files = _with_optional_role_settings(files, args, parser, role_name=LIBRARIAN_ROLE)
     if args.operation == "enable-research-stage" and not args.role:
         files = _with_researcher_settings(files, args, parser)
-    if args.operation == "enable-plan-gate" and (args.owner or "").strip().lower() == "planner" and args.runtime:
-        files = _with_planner_settings(files, args, parser)
+    if args.operation == "enable-plan-gate" and args.runtime:
+        if (args.owner or "").strip().lower() == "planner":
+            files = _with_planner_settings(files, args, parser)
+        else:
+            from scripts.ticket_board.plan_gate import DESIGNER_ROLE
+
+            files = _with_optional_role_settings(files, args, parser, role_name=DESIGNER_ROLE)
     expected = (
         args.expected_revision
         if args.expected_revision is not None

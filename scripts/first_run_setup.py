@@ -144,10 +144,10 @@ def _provider_setup_reason(cli: str) -> str:
     return f"{cli} has not completed its first run for this account"
 
 
-def _claude_workdir_is_trusted(owner_home: Path, workdir: Path) -> bool:
+def _claude_workdir_is_trusted(owner_home: Path, workdir: Path, state: str = ".claude.json") -> bool:
     from scripts import team_launcher as launcher
 
-    config = launcher._read_json_object(owner_home / ".claude.json")
+    config = launcher._read_json_object(owner_home / state)
     projects = config.get("projects")
     if not isinstance(projects, dict):
         return False
@@ -267,8 +267,10 @@ def _codex_workdir_is_trusted(owner_home: Path, workdir: Path) -> bool:
 
 
 def _workdir_is_trusted(cli: str, *, owner_home: Path, workdir: Path, env: Mapping[str, str] | None = None) -> bool:
-    if cli == "claude":
-        return _claude_workdir_is_trusted(owner_home, workdir)
+    if cli in ("claude", "claude-glm"):
+        # A GLM pane has its own state file and starts with the account's trust copied into it (SYRD-1081).
+        states = (".claude.json",) if cli == "claude" else (".claude.json", ".claude-glm/.claude.json")
+        return any(_claude_workdir_is_trusted(owner_home, workdir, state) for state in states)
     if cli == "agy":
         return _agy_workdir_is_trusted(owner_home, workdir)
     if cli == "codex":

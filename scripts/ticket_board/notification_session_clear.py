@@ -23,6 +23,7 @@ from .notification_ledger import NotificationLedger
 SESSION_CLEAR_COMMANDS = {
     "claude": "/clear",
     "claude-sdk": "/clear",
+    "claude-glm": "/clear",
     "codex": "/clear",
     "agy": "/clear",
     # Hermes 0.15.2 asks before /new or /clear ("destroys conversation state",

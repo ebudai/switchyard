@@ -126,7 +126,8 @@ def test_every_supported_cli_has_a_skill_adapter() -> None:
 
     covered = {runtime for runtime, _root in board_skill.SKILL_ADAPTERS} | set(board_skill.SHARED_SKILL_ADAPTERS)
     assert covered == set(team_launcher.SUPPORTED_CONFIG_CLI_NAMES)
-    assert covered == set(team_launcher.SUPPORTED_NEW_PROJECT_CLIS)
+    # `claude-glm` is a role's runtime by declaration, never one `switchyard new` offers (SYRD-1081).
+    assert covered - {"claude-glm"} == set(team_launcher.SUPPORTED_NEW_PROJECT_CLIS)
 
 
 def test_the_director_overlay_is_a_role_scoped_pointer_not_a_second_body() -> None:

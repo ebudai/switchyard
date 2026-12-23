@@ -673,7 +673,7 @@ def restart_role_command(
         from scripts.ticket_board import claude_background_session as cbs
 
         daemons = ([(pid, start) for pid, start in before.items() if cbs.is_live_daemon_or_helper_pid(pid, proc_root=root)]
-                   if alive and launcher._command_name(role.cli[0]) == "claude" else [])
+                   if alive and launcher._command_name(role.cli[0]) in ("claude", "claude-glm") else [])
         if daemons:
             role_runner(launcher.tmux_kill_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             claude_session_recover._stop_verified_daemons(daemons, proc_root=root, sleep=sleep, clock=clock)

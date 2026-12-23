@@ -126,7 +126,7 @@ def recover_role(
     role = known[role_name]
     if role.role == "director":
         return {"status": "refused", "role": role.role, "detail": "never auto-recovers director"}
-    if launcher._command_name(role.cli[0]) != "claude":
+    if launcher._command_name(role.cli[0]) not in ("claude", "claude-glm"):
         return {"status": "refused", "role": role.role, "detail": "not a claude role"}
     try:
         lock = role_restart._lock(config, role)

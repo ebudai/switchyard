@@ -90,6 +90,8 @@ SKILL_ADAPTERS: tuple[tuple[str, Path], ...] = (
 #: `claude-sdk` loads ~/.claude/skills via setting_sources=["user", "project"].
 SHARED_SKILL_ADAPTERS: dict[str, str] = {
     "claude-sdk": "claude",
+    # `~/.claude-glm/skills` is a link to ~/.claude/skills (SYRD-1081).
+    "claude-glm": "claude",
 }
 
 # "board skill" is the wording the first release shipped. Copies installed by

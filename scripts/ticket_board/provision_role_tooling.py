@@ -71,6 +71,8 @@ ROLE_STAGED_EXECUTABLES: tuple[str, ...] = (
     "switchyard-bounded",
     # SYRD-1033: API-key-only Claude Agent SDK pane runtime for monthly API credits.
     "claude-sdk",
+    # SYRD-1081: Claude Code on a role's declared GLM endpoint, with its own configuration and key.
+    "claude-glm",
     "ticket-board-register-runtime",
     # Root-owned and reached only through this tenant's sudo grant.
     "switchyard-tenant-control",

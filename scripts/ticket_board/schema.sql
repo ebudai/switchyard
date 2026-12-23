@@ -7572,7 +7572,7 @@ CREATE TABLE IF NOT EXISTS ticket_board.workflow_roles (
 );
 CREATE TABLE IF NOT EXISTS ticket_board.role_runtime_assignments (
     role text PRIMARY KEY REFERENCES ticket_board.workflow_roles(name) ON DELETE CASCADE,
-    runtime text NOT NULL CHECK (runtime IN ('claude','claude-sdk','codex','agy','hermes','copilot')),
+    runtime text NOT NULL CHECK (runtime IN ('claude','claude-sdk','claude-glm','codex','agy','hermes','copilot')),
     actual_target text NOT NULL CHECK (actual_target ~ '^[a-zA-Z0-9_-]+:[0-9]+\.[0-9]+$'),
     worktree text NOT NULL CHECK (worktree LIKE '/%'),
     session_dir text NOT NULL CHECK (session_dir LIKE '/%'),
@@ -7849,7 +7849,7 @@ BEGIN
             RAISE EXCEPTION 'invalid role policy: %', r->>'name';
         END IF;
         IF (r->>'runtime' IS NULL) <> (r->>'target' IS NULL)
-           OR (r->>'runtime' IS NOT NULL AND (r->>'runtime' NOT IN ('claude','claude-sdk','codex','agy','hermes','copilot')
+           OR (r->>'runtime' IS NOT NULL AND (r->>'runtime' NOT IN ('claude','claude-sdk','claude-glm','codex','agy','hermes','copilot')
                OR r->>'target' !~ '^[a-zA-Z0-9_-]+:[0-9]+\.[0-9]+$')) THEN
             RAISE EXCEPTION 'invalid runtime/target'; END IF;
         -- SYRD-135: absent is false. Only a real boolean may say otherwise, so
@@ -9493,7 +9493,7 @@ BEGIN
         slot_value := binding.value->'slot';
         IF (runtime_value IS NULL) <> (target_value IS NULL) THEN
             RAISE EXCEPTION 'runtime and target are set together: %', binding.key; END IF;
-        IF runtime_value IS NOT NULL AND runtime_value NOT IN ('claude', 'claude-sdk', 'codex', 'agy', 'hermes', 'copilot') THEN
+        IF runtime_value IS NOT NULL AND runtime_value NOT IN ('claude', 'claude-sdk', 'claude-glm', 'codex', 'agy', 'hermes', 'copilot') THEN
             RAISE EXCEPTION 'unknown runtime % for %', runtime_value, binding.key; END IF;
         IF target_value IS NOT NULL AND (
             target_value !~ '^[a-zA-Z0-9_-]+:[0-9]+\.[0-9]+$'
@@ -13855,7 +13855,7 @@ BEGIN
             RAISE EXCEPTION 'invalid scheduling cohort'; END IF;
         IF EXISTS (SELECT FROM jsonb_array_elements(cohorts) c
                    WHERE jsonb_typeof(c->'runtime') IS DISTINCT FROM 'string'
-                      OR c->>'runtime' NOT IN ('claude','claude-sdk','codex','agy','hermes','copilot'))
+                      OR c->>'runtime' NOT IN ('claude','claude-sdk','claude-glm','codex','agy','hermes','copilot'))
            OR (SELECT count(DISTINCT c->>'runtime') FROM jsonb_array_elements(cohorts) c)<>jsonb_array_length(cohorts) THEN
             RAISE EXCEPTION 'a scheduling cohort names a known runtime, and each runtime once'; END IF;
         IF EXISTS (SELECT FROM jsonb_array_elements(cohorts) c WHERE NOT (c ? 'target' OR c ? 'ceiling')) THEN
@@ -23454,7 +23454,7 @@ REVOKE EXECUTE ON FUNCTION ticket_board.notify_pull_pinned_rework_strands(jsonb,
 -- (provider_safety_hold) for the phone bridge, standing until the hold is cleared. The refused role is never told.
 CREATE TABLE IF NOT EXISTS ticket_board.provider_account_holds (
     id bigserial PRIMARY KEY,
-    runtime text NOT NULL CHECK (runtime IN ('claude', 'claude-sdk', 'codex', 'agy', 'hermes', 'copilot')),
+    runtime text NOT NULL CHECK (runtime IN ('claude', 'claude-sdk', 'claude-glm', 'codex', 'agy', 'hermes', 'copilot')),
     -- 'refusal': identified from the provider's own words; 'suspected': held by hand, for anything less certain.
     kind text NOT NULL CHECK (kind = ANY (ARRAY['refusal', 'suspected'])),
     category text NOT NULL DEFAULT '' CHECK (category ~ '^[a-z0-9_-]{0,32}$'),
@@ -23672,7 +23672,7 @@ DECLARE actor text; cur bigint;
 BEGIN
     actor := ticket_board.provider_account_hold_actor('hold_provider_account');
     IF btrim(coalesce(p_reason, '')) = '' THEN RAISE EXCEPTION 'holding a provider account needs a reason'; END IF;
-    IF p_runtime NOT IN ('claude', 'claude-sdk', 'codex', 'agy', 'hermes', 'copilot') THEN
+    IF p_runtime NOT IN ('claude', 'claude-sdk', 'claude-glm', 'codex', 'agy', 'hermes', 'copilot') THEN
         RAISE EXCEPTION 'unknown runtime %', p_runtime;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtext('ticket_board.provider_account_holds'));
@@ -26066,8 +26066,8 @@ CREATE TABLE IF NOT EXISTS ticket_board.director_rebinds (
     state text NOT NULL CHECK (state IN ('applying', 'applied', 'rolled_back', 'needs_operator', 'unavailable')),
     operator text NOT NULL CHECK (operator ~ '^[a-z_][a-z0-9_.-]{0,31}$'),
     reason text NOT NULL CHECK (btrim(reason) <> '' AND length(reason) <= 2000),
-    from_runtime text NOT NULL CHECK (from_runtime IN ('claude', 'claude-sdk', 'codex', 'agy', 'hermes', 'copilot')),
-    to_runtime text CHECK (to_runtime IN ('claude', 'claude-sdk', 'codex', 'agy', 'hermes', 'copilot')),
+    from_runtime text NOT NULL CHECK (from_runtime IN ('claude', 'claude-sdk', 'claude-glm', 'codex', 'agy', 'hermes', 'copilot')),
+    to_runtime text CHECK (to_runtime IN ('claude', 'claude-sdk', 'claude-glm', 'codex', 'agy', 'hermes', 'copilot')),
     to_model text NOT NULL DEFAULT '' CHECK (to_model ~ '^[A-Za-z0-9._:/@+-]{0,128}$'),
     -- The Director as it was: declared runtime, target and slot; its registration (pid, start, uid, generation); and
     -- the session record kept as held evidence. Identifiers and paths only.
@@ -26388,7 +26388,7 @@ CREATE TABLE IF NOT EXISTS ticket_board.break_glass_grants (
     hold_id bigint NOT NULL REFERENCES ticket_board.provider_account_holds(id),
     operator text NOT NULL CHECK (operator ~ '^[a-z_][a-z0-9_.-]{0,31}$'),
     reason text NOT NULL CHECK (btrim(reason) <> '' AND length(reason) <= 2000),
-    runtime text NOT NULL CHECK (runtime IN ('claude', 'claude-sdk', 'codex', 'agy', 'hermes', 'copilot')),
+    runtime text NOT NULL CHECK (runtime IN ('claude', 'claude-sdk', 'claude-glm', 'codex', 'agy', 'hermes', 'copilot')),
     token_sha256 text NOT NULL UNIQUE CHECK (token_sha256 ~ '^[0-9a-f]{64}$'),
     -- What the one operation may be: a subset of the fixed vocabulary. `abort` needs no grant.
     operations text[] NOT NULL CHECK (operations <> '{}' AND operations <@ ARRAY['record', 'isolate', 'reassign',
@@ -30618,11 +30618,13 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
         WHEN lower(coalesce(p_model, '')) ~ '(claude|opus|sonnet|haiku)' THEN 'claude'
         WHEN lower(coalesce(p_model, '')) ~ '(gemini|orchestrator)' THEN 'gemini'
         WHEN lower(coalesce(p_model, '')) ~ '(^|[^a-z0-9])(gpt|codex|o1|o3|o4)([^a-z0-9]|$)' THEN 'openai'
+        WHEN lower(coalesce(p_model, '')) LIKE '%glm%' THEN 'glm'
         WHEN lower(coalesce(p_model, '')) LIKE '%qwen%' THEN 'qwen'
         WHEN lower(coalesce(p_model, '')) LIKE '%llama%' THEN 'llama'
         WHEN lower(coalesce(p_model, '')) LIKE '%deepseek%' THEN 'deepseek'
         WHEN lower(coalesce(p_model, '')) LIKE '%mistral%' THEN 'mistral'
         WHEN lower(coalesce(p_runtime, '')) IN ('claude', 'claude-sdk') THEN 'claude'
+        WHEN lower(coalesce(p_runtime, '')) = 'claude-glm' THEN 'glm'
         WHEN lower(coalesce(p_runtime, '')) = 'codex' THEN 'openai'
         WHEN lower(coalesce(p_runtime, '')) = 'agy' THEN 'gemini'
         ELSE ''
@@ -35685,6 +35687,19 @@ BEGIN
                     RAISE EXCEPTION 'invalid role billing: claude CLI cannot use api_credits (monthly API credits do not cover Claude Code): %', r->>'name';
                 END IF;
             END IF;
+        END IF;
+
+        -- SYRD-1081: identically to Python `zai_plan.validate_role_endpoint`.
+        IF r ? 'endpoint' THEN
+            IF jsonb_typeof(r->'endpoint') <> 'string'
+               OR r->>'endpoint' !~ '^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]{0,200})?$' THEN
+                RAISE EXCEPTION 'invalid endpoint: must be an https URL with no credentials, query or fragment: %', r->>'name';
+            END IF;
+            IF r->>'endpoint' ~ '^https://([a-z0-9.-]+\.)?anthropic\.com([:/]|$)' THEN
+                RAISE EXCEPTION 'invalid endpoint: a GLM role never sends its key to Anthropic: %', r->>'name';
+            END IF;
+        ELSIF r->>'runtime' = 'claude-glm' THEN
+            RAISE EXCEPTION 'invalid endpoint: the claude-glm runtime needs the endpoint its key is for: %', r->>'name';
         END IF;
 
         is_ranked := false;

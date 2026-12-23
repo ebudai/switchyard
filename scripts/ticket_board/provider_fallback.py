@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import agy_usage, api_credits, demand_start, provider_fallback_ranked as ranked, provider_quota, quota_hold
+from . import agy_usage, api_credits, demand_start, provider_fallback_ranked as ranked, provider_quota, quota_hold, zai_plan
 from .provider_fallback_ranked import (
     DEFAULT_PROVIDER_RANKING,
     RANKED_PROVIDERS,
@@ -44,6 +44,7 @@ from .provider_fallback_ranked import (
 
 PATH = "/api/provider-fallbacks"
 MAX_FALLBACKS = 8
+#: What a role may fall back to. Not `claude-glm`: its endpoint is its own role's declaration (SYRD-1081).
 RUNTIMES = frozenset({"claude", "claude-sdk", "codex", "agy", "hermes", "copilot"})
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,79}$")
 EFFORT_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
@@ -76,12 +77,14 @@ def model_family(runtime: str, model: str = "") -> str:
             return "gemini"
         if _OPENAI_RE.search(low_m):
             return "openai"
-        for fam in ("qwen", "llama", "deepseek", "mistral"):
+        for fam in ("glm", "qwen", "llama", "deepseek", "mistral"):
             if fam in low_m:
                 return fam
     low_r = (runtime or "").strip().lower()
     if low_r in ("claude", "claude-sdk"):
         return "claude"
+    if low_r == "claude-glm":
+        return "glm"
     if low_r == "codex":
         return "openai"
     if low_r == "agy":
@@ -206,6 +209,8 @@ def validate_role_fallbacks(cfg: Mapping[str, Any], need: Callable[[bool, str], 
                     str(role.get("runtime") or "").strip().lower() != "claude",
                     f"invalid role billing: claude CLI cannot use api_credits (monthly API credits do not cover Claude Code): {name}",
                 )
+
+        zai_plan.validate_role_endpoint(role, name, need)
 
         is_ranked = False
         if "fallbacks" in role:

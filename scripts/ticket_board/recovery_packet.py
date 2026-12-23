@@ -50,9 +50,9 @@ MAX_EVENTS = 50
 MAX_ROLES = 64
 MAX_BLOCKERS = 8
 MAX_OTHER_HOLDS = 8
-#: The most the encoded packet can be. The caps above keep the fullest packet (194,307 bytes) within it.
+#: The most the encoded packet can be. The caps above keep the fullest packet (194,744 bytes) within it.
 MAX_BYTES = 196608
-RUNTIMES = ("agy", "claude", "claude-sdk", "codex", "copilot", "hermes")
+RUNTIMES = ("agy", "claude", "claude-sdk", "claude-glm", "codex", "copilot", "hermes")
 PATH = "/api/recovery-packet"
 
 TICKET = r"[A-Z][A-Z0-9]{0,15}-[0-9]{1,9}"

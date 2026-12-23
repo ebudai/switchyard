@@ -37,6 +37,7 @@ YOLO_ARGS_BY_CLI = {
     "agy": ["--dangerously-skip-permissions"],
     "claude": ["--dangerously-skip-permissions"],
     "claude-sdk": ["--dangerously-skip-permissions"],
+    "claude-glm": ["--dangerously-skip-permissions"],
     "codex": ["--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust"],
     "hermes": ["--yolo"],
     # Copilot 1.0.101: "--allow-all  Enable all permissions (equivalent to
@@ -54,6 +55,7 @@ EFFORT_STYLE_BY_CLI = {
     "agy": None,
     "claude": "flag",
     "claude-sdk": "flag",
+    "claude-glm": "flag",
     "codex": "config",
     # Hermes has no effort flag; its effort is `agent.reasoning_effort` in the
     # role's own HERMES_HOME (`scripts/hermes_role_config.py`, SYRD-546).
@@ -73,6 +75,7 @@ DEFAULT_RESUME_MODE_BY_CLI = {
     "agy": "flag",
     "claude": "flag",
     "claude-sdk": "flag",
+    "claude-glm": "flag",
     "codex": "subcommand",
     "hermes": "flag",
     "copilot": "flag",
@@ -83,6 +86,7 @@ DEFAULT_RESUME_FLAG_BY_CLI = {
     "agy": "--conversation",
     "claude": "--resume",
     "claude-sdk": "--resume",
+    "claude-glm": "--resume",
     "hermes": "--resume",
     # `copilot --resume <id>` reopens that session and exits with "Error: No
     # session, task, or name matched" when it has none (measured, 1.0.101).
@@ -257,6 +261,43 @@ CLAUDE_REFUSAL_FALLBACK_ENV = "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"
 CLAUDE_AGENT_VIEW_DISABLE_ENV = "CLAUDE_CODE_DISABLE_AGENT_VIEW"
 
 
+def claude_settings_files(home: Path, workdir: Path) -> tuple[Path, ...]:
+    """Every settings file whose `env` a Claude Code started in `workdir` may apply over its own environment (measured,
+    2.1.354): the account's, the project's, and the `settings.local.json` of the checkout a git worktree belongs to."""
+    local = [workdir]
+    for root in (workdir, *workdir.parents):
+        marker = root / ".git"
+        if not marker.exists():
+            continue
+        local.append(root)
+        try:
+            git_dir = root / marker.read_text(encoding="utf-8").removeprefix("gitdir:").strip()
+            common = (git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()).resolve()
+            local.append(common.parent if common.name == ".git" else common)
+        except (OSError, ValueError):
+            pass  # not a worktree
+        break
+    return tuple(dict.fromkeys((
+        home / ".claude/settings.json", workdir / ".claude/settings.json",
+        *(folder / ".claude/settings.local.json" for folder in local))))
+
+
+def refuse_zai_settings(role: RoleConfig, session_dir: Path) -> None:
+    """A `claude` or `claude-sdk` role never starts on settings that send it to z.ai, which z.ai's own setup script writes
+    into the account's `~/.claude/settings.json` (SYRD-1081): it would spend the other plan under this role's name."""
+    from scripts import provider_resume, team_launcher as launcher
+    from scripts.ticket_board import zai_plan
+
+    home = provider_resume._home_from_session_dir(session_dir)
+    for path in claude_settings_files(home, Path(role.workdir).expanduser()):
+        env = launcher._read_json_object(path).get("env")
+        if isinstance(env, dict) and zai_plan.points_at_zai(env.get("ANTHROPIC_BASE_URL")):
+            raise ValueError(
+                f"role {role.role}: {path} sends Claude Code to z.ai (env.ANTHROPIC_BASE_URL); remove z.ai's settings "
+                "from it. A role on GLM uses the runtime claude-glm, which keeps its own settings"
+            )
+
+
 def cli_command_for_role(
     role: RoleConfig,
     *,
@@ -280,6 +321,8 @@ def cli_command_for_role(
     from scripts.ticket_board import api_credits
 
     role_billing = str(role.env.get(api_credits.ROLE_BILLING_ENV) or "").strip().lower()
+    if cli_name in ("claude", "claude-sdk"):
+        refuse_zai_settings(role, session_dir)
     if cli_name == "claude":
         if role_billing == api_credits.API_CREDITS_BILLING:
             raise ValueError(

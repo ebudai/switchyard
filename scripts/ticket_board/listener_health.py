@@ -53,9 +53,9 @@ def model_of(pid: int, *, proc: Path = Path("/proc")) -> str | None:
     words = [word.decode("utf-8", "replace") for word in argv if word]
     for index, word in enumerate(words):
         if word.startswith("--model="):
-            return word.split("=", 1)[1] or None
+            return word.split("=", 1)[1].removesuffix("[1m]") or None
         if word in ("--model", "-m") and index + 1 < len(words):
-            return words[index + 1]
+            return words[index + 1].removesuffix("[1m]")  # Claude Code's mark for a 1M context, not the model's name
     return None
 
 

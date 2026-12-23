@@ -77,6 +77,8 @@ def document(*, ephemeral: tuple[str, ...] = (), runtimes: dict[str, str] | None
             role["ephemeral"] = True
         if runtimes and role["name"] in runtimes:
             role["runtime"] = runtimes[role["name"]]
+            if role["runtime"] == "claude-glm":
+                role["endpoint"] = "https://api.z.ai/api/anthropic"
     return cfg
 
 

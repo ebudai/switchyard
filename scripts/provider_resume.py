@@ -115,7 +115,7 @@ def _uses_claude_resume(role: RoleConfig) -> bool:
     from scripts import team_launcher as launcher
 
     cli_name = launcher._command_name(role.cli[0]) if role.cli else ""
-    return cli_name == "claude" and role.resume_mode == "flag" and role.resume_flag == "--resume"
+    return cli_name in ("claude", "claude-glm") and role.resume_mode == "flag" and role.resume_flag == "--resume"
 
 
 def _uses_claude_sdk_resume(role: RoleConfig) -> bool:

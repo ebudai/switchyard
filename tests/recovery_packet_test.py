@@ -29,7 +29,7 @@ TOKEN = "sk-ant-api03-SECRETTOKENxyz"
 PANE = "╭─ pane text: $ cat ~/.claude/.credentials.json"
 SENSITIVE = (SECRET, TOKEN, "credentials", "pane text")
 #: The fullest packet's size, measured below; the design doc states it.
-FULLEST = 194_623
+FULLEST = 194_744
 DOC = ROOT / "docs" / "syrd-737-recovery-packet.md"
 
 

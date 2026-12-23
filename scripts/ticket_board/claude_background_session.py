@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from . import background_child, demand_start, execution_lease as lease, pane_composer
+from . import background_child, demand_start, execution_lease as lease, pane_composer, zai_plan
 from .tmux_target import exact_tmux_target
 
 #: Activity-gate defer reason when a Claude role's session is backgrounded (never ticket background work).
@@ -316,9 +316,9 @@ def screen_shows_backgrounded(lines: Sequence[str]) -> bool:
 def _is_claude_target(gate: Any, target: str, state: Any = None) -> bool:
     expected = gate._expected_runtime_for_target(target) if hasattr(gate, "_expected_runtime_for_target") else ""
     if expected:
-        return expected == "claude"
+        return expected in zai_plan.CLAUDE_CODE_RUNTIMES
     source = getattr(state, "source", "") if state is not None else ""
-    return bool(source) and (gate._runtime_for_source(source) if hasattr(gate, "_runtime_for_source") else "") == "claude"
+    return bool(source) and (gate._runtime_for_source(source) if hasattr(gate, "_runtime_for_source") else "") in zai_plan.CLAUDE_CODE_RUNTIMES
 
 
 def gate_trace(gate: Any, target: str, state: Any) -> Any:
@@ -415,7 +415,7 @@ def detect(
     capture_screen: bool = True,
 ) -> BackgroundedSession | None:
     """Detect whether Claude role `role` has moved its session into the background."""
-    if str(runtime or "").strip().lower() != "claude":
+    if str(runtime or "").strip().lower() not in zai_plan.CLAUDE_CODE_RUNTIMES:
         return None
     pane_pid = gate._pane_pid(target)
     if pane_pid is None:
@@ -568,7 +568,7 @@ def run(
             if role == "director":
                 continue
             runtime = _runtime_for_role(listener, gate, role)
-            if runtime != "claude":
+            if runtime not in zai_plan.CLAUDE_CODE_RUNTIMES:
                 continue
             detected = detect(gate, role, target, runtime=runtime, table=table, proc_root=proc_root)
             if detected is None:

@@ -348,7 +348,7 @@ def resolvable_agent_cli_promotions(
     outside: which agent CLIs exist for this operator alone. Anything already
     host-wide is not offered, because there is nothing to fix.
     """
-    from scripts import team_launcher as launcher
+    from scripts import provider_auth_status, team_launcher as launcher
 
     offers: list[AgentCliAvailability] = []
     for cli in sorted(launcher.FIRST_RUN_AUTH_STATUS_COMMANDS):
@@ -358,6 +358,8 @@ def resolvable_agent_cli_promotions(
             # a question whose only useful answer is "no" -- which is what the
             # `test` tenant was asked, every launch (SYRD-220).
             continue
+        if cli in provider_auth_status.SWITCHYARD_PROGRAMS:
+            continue  # shipped with each release, and no use alone (SYRD-1081)
         verdict = classify_agent_cli(cli, which=which)
         if verdict.scope == AGENT_CLI_SCOPE_CALLER_ONLY and verdict.caller_path:
             offers.append(verdict)

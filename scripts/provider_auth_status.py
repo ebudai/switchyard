@@ -42,12 +42,24 @@ FIRST_RUN_AUTH_STATUS_COMMANDS: dict[str, list[str]] = {
     "agy": ["agy", "models"],
     "claude": ["claude", "auth", "status", "--json"],
     "claude-sdk": ["claude-sdk", "--check-auth"],
+    "claude-glm": ["claude-glm", "--check-auth"],
     "codex": ["codex", "login", "status"],
     "hermes": ["hermes", "config", "check"],
     # Copilot has no sign-in check that asks nothing of a model: its screen is
     # read instead (`copilot_runtime.py screen-status`, SYRD-634).
     "copilot": ["copilot", "--no-auto-update"],
 }
+
+
+#: Pane runtimes that are Switchyard's own programs, shipped beside this module. A role's PATH has their directory and
+#: the owner's PATH these probes run with does not, so a probe names them by path (SYRD-1081).
+SWITCHYARD_PROGRAMS = frozenset({"claude-sdk", "claude-glm"})
+
+
+def program_path(name: str) -> str:
+    """`name`, or where this release keeps it when it is one of Switchyard's own programs."""
+    own = Path(__file__).resolve().parent / name
+    return str(own) if name in SWITCHYARD_PROGRAMS and own.is_file() else name
 
 
 #: In a project's own VM (SYRD-911): each CLI's login that never waits on the VM's loopback. The User's browser is on
@@ -121,6 +133,12 @@ def auth_blocker_text(cli: str, status: str, owner_user: str, login: str = "") -
             f"~/.config/switchyard/anthropic-api-credits.key (chmod 600) and ensure "
             f"claude-agent-sdk==0.2.204 is installed in /opt/switchyard/claude-sdk-venv "
             f"(then verify with: {login or 'claude-sdk --check-auth'})"
+        )
+    if cli == "claude-glm":
+        return (
+            f"{cli} is not ready for {owner_user}; it needs Claude Code, set up once by that account, and the "
+            "endpoint's key in ~/.config/switchyard/glm-<the endpoint's host>.key (chmod 600) "
+            f"(see docs/glm-coding-plan.md; this names what is missing: {login or 'claude-glm --check-auth'})"
         )
     return f"{cli} is not logged in for {owner_user}" + (f"; run: {login}" if login else "")
 
@@ -244,7 +262,7 @@ def _owner_cli_is_installed(
     command = launcher.FIRST_RUN_AUTH_STATUS_COMMANDS.get(cli)
     if command is None or not command:
         return True
-    binary = command[0]
+    binary = program_path(command[0])
     proc = _run_owner_cli_probe(
         owner_user=owner_user,
         owner_home=owner_home,
@@ -270,7 +288,8 @@ def _cli_auth_status(
         from scripts import copilot_runtime
 
         command = copilot_runtime.screen_status_command(command)
-    proc = _run_owner_cli_probe(owner_user=owner_user, owner_home=owner_home, command=command, runner=runner)
+    proc = _run_owner_cli_probe(owner_user=owner_user, owner_home=owner_home,
+                                command=[program_path(command[0]), *command[1:]], runner=runner)
     if _cli_auth_probe_passed(cli, proc):
         return "authenticated"
     if cli == "copilot":

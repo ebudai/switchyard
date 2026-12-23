@@ -40,7 +40,7 @@ from scripts.role_command import DEFAULT_MODEL_ARG_BY_CLI, STARTUP_ARGS_BY_CLI, 
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*=")
 _CODEX_EFFORT_KEY = "model_reasoning_effort"
 #: The effort flag of each runtime that takes one as a flag of its own.
-_EFFORT_FLAG = {"claude": "--effort", "claude-sdk": "--effort", "hermes": "--reasoning", "copilot": "--reasoning-effort"}
+_EFFORT_FLAG = {"claude": "--effort", "claude-sdk": "--effort", "claude-glm": "--effort", "hermes": "--reasoning", "copilot": "--reasoning-effort"}
 
 
 class ArgumentRefusal(ValueError):
@@ -127,7 +127,7 @@ def reconcile(
                     notes.append(f"{where}: Codex effort `{' '.join(map(str, args[index:index + width]))}` becomes effort")
                 index += width
                 continue
-            if token in ("-c", "--continue") and runtime != "claude":
+            if token in ("-c", "--continue") and runtime not in ("claude", "claude-glm"):
                 # Not an assignment, so not Codex's: Claude's `--continue`.
                 raise ArgumentRefusal(
                     f"{where} is `{token}` with no assignment after it -- Claude's --continue -- which {runtime} "

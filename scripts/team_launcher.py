@@ -1713,7 +1713,7 @@ LEGACY_USER_BIN_ENV = "PGU_TEAM_LAUNCHER_BIN_DIR"
 #: runtime directory, where no compositor is listening (SYRD-65).
 TENANT_CONTROL_CALLER_ENV = "SWITCHYARD_TENANT_CONTROL_CALLER"
 MAX_VISIBLE_PANES_PER_WINDOW = 6
-SUPPORTED_CONFIG_CLI_NAMES = ("agy", "claude", "claude-sdk", "codex", "hermes", "copilot")
+SUPPORTED_CONFIG_CLI_NAMES = ("agy", "claude", "claude-sdk", "claude-glm", "codex", "hermes", "copilot")
 
 
 def viewer_session_for_project(project: str) -> str:
@@ -2192,7 +2192,7 @@ def github_identity_remedy(status: GithubIdentityStatus, *, project: str = "") -
 FIRST_RUN_AUTH_LOGIN_COMMANDS: dict[str, list[str]] = {
     "agy": ["agy"],
     "claude": ["claude", "auth", "login"],
-    "claude-sdk": ["claude-sdk", "--check-auth"],
+    "claude-sdk": ["claude-sdk", "--check-auth"], "claude-glm": ["claude-glm", "--check-auth"],
     "codex": ["codex", "login"],
     "hermes": ["hermes", "model"],
     "copilot": ["copilot", "login"],

@@ -787,7 +787,7 @@ def test_project_config_rejects_unsupported_cli_names() -> None:
                 message = str(exc)
 
             assert f"role inspector cli {cli_name!r} is not supported" in message
-            assert "supported clis: agy, claude, claude-sdk, codex, hermes, copilot" in message
+            assert "supported clis: agy, claude, claude-sdk, claude-glm, codex, hermes, copilot" in message
 
 def test_project_config_accepts_hermes_runtime_defaults() -> None:
     with tempfile.TemporaryDirectory(prefix="pgu-team-launcher-hermes.") as tmp:

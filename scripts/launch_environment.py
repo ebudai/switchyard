@@ -34,12 +34,23 @@ from collections.abc import Iterator, Mapping
 RUNTIME_NESTING_ENV: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "claude": (("CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"), ("CLAUDE_CODE_",)),
     "claude-sdk": (("CLAUDE_SDK_SESSION_ID",), ("CLAUDE_SDK_",)),
+    "claude-glm": (("SWITCHYARD_CLAUDE_GLM_PANE",), ()),  # beside claude's own; see GLM_PANE_SETTINGS
     "codex": (("CODEX_THREAD_ID", "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"), ()),
     "hermes": (("HERMES_SESSION_ID", "HERMES_SESSION_SOURCE", "HERMES_YOLO_MODE", "HERMES_ACCEPT_HOOKS",
                 "HERMES_KANBAN_BOARD"), ("HERMES_TUI_",)),
     "copilot": (("COPILOT_SEA_EXTRACT_ONLY", "COPILOT_PACKAGE_IDENTITY"), ("COPILOT_CLI_",)),
     "agy": (("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_SIDECAR_WEB_PORT"), ()),
 }
+
+
+#: What `claude-glm` sets for its own Claude Code (SYRD-1081). Every one is also an operator's to set, so they are
+#: dropped only from a launch asked for in such a pane, which would start the other role on this one's configuration.
+GLM_PANE_ENV = "SWITCHYARD_CLAUDE_GLM_PANE"
+GLM_PANE_SETTINGS = (
+    "SWITCHYARD_GLM_ENDPOINT", "CLAUDE_CONFIG_DIR", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "API_TIMEOUT_MS", "DISABLE_AUTOUPDATER",
+    "DISABLE_TELEMETRY", "DISABLE_LOGIN_COMMAND", "DISABLE_LOGOUT_COMMAND",
+)
 
 
 def caller_identity_keys() -> tuple[str, ...]:
@@ -66,6 +77,8 @@ def launch_environment(environ: Mapping[str, str] | None = None) -> dict[str, st
 
     source = os.environ if environ is None else environ
     drop = set(caller_identity_keys()) | set(api_credits.CLAUDE_FORBIDDEN_API_ENV_KEYS)
+    if source.get(GLM_PANE_ENV) == "1":
+        drop |= set(GLM_PANE_SETTINGS)
     return {key: value for key, value in source.items() if key not in drop and not is_runtime_nesting(key)}
 
 

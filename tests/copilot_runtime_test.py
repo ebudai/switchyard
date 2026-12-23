@@ -125,13 +125,13 @@ def build(role_config, *, resume: bool = False, session_dir: Path | None = None)
 
 
 def test_every_allowlist_names_copilot_and_keeps_the_others() -> None:
-    six = {*OTHERS, "claude-sdk", "copilot"}
-    check(launcher.SUPPORTED_CONFIG_CLI_NAMES == ("agy", "claude", "claude-sdk", "codex", "hermes", "copilot"),
+    six = {*OTHERS, "claude-sdk", "claude-glm", "copilot"}
+    check(launcher.SUPPORTED_CONFIG_CLI_NAMES == ("agy", "claude", "claude-sdk", "claude-glm", "codex", "hermes", "copilot"),
           launcher.SUPPORTED_CONFIG_CLI_NAMES)
     check(set(launcher.KNOWN_LIVE_CLI_NAMES) == {*OTHERS, "copilot"} or set(launcher.KNOWN_LIVE_CLI_NAMES) == six,
           launcher.KNOWN_LIVE_CLI_NAMES)
     check(workflow_config.RUNTIMES == six, workflow_config.RUNTIMES)
-    check([c.value for c in runtime_catalog.RUNTIMES] == ["claude", "claude-sdk", "codex", "agy", "hermes", "copilot"],
+    check([c.value for c in runtime_catalog.RUNTIMES] == ["claude", "claude-sdk", "claude-glm", "codex", "agy", "hermes", "copilot"],
           runtime_catalog.RUNTIMES)
     check(launcher.SUPPORTED_NEW_PROJECT_CLIS == ("claude", "claude-sdk", "codex", "agy", "hermes", "copilot"),
           launcher.SUPPORTED_NEW_PROJECT_CLIS)
@@ -140,7 +140,8 @@ def test_every_allowlist_names_copilot_and_keeps_the_others() -> None:
           "the root promoter's own list takes copilot, and only by its version line")
     check(notification_session_clear.SESSION_CLEAR_COMMANDS == {**{r: "/clear" for r in six}, "hermes": "/new now"},
           notification_session_clear.SESSION_CLEAR_COMMANDS)
-    check(session_context.RESUME_COMMANDS == {"claude": "/resume {session_id}", "copilot": "/resume {session_id}"},
+    check(session_context.RESUME_COMMANDS == {"claude": "/resume {session_id}", "claude-glm": "/resume {session_id}",
+                                               "copilot": "/resume {session_id}"},
           session_context.RESUME_COMMANDS)
     check(dict(board_skill.SKILL_ADAPTERS)["copilot"] == Path(".copilot/skills")
           and {r for r, _ in board_skill.SKILL_ADAPTERS} == {*OTHERS, "copilot"}, board_skill.SKILL_ADAPTERS)

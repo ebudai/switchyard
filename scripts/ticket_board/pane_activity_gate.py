@@ -47,7 +47,7 @@ DEFAULT_DIRECTOR_COMPOSING_TIMEOUT_SECONDS = 15 * 60.0
 IDLE_TURN_END_SOURCES = frozenset(
     {
         "claude.Stop",
-        "claude-sdk.Stop",
+        "claude-sdk.Stop", "claude-glm.Stop",
         "codex.Stop",
         "gemini.AfterAgent",
         "gemini.PostInvocation",
@@ -64,7 +64,7 @@ IDLE_TURN_END_SOURCES = frozenset(
 #: claude.StopFailure is written idle only for an exhausted quota, its provider waiting at its prompt (SYRD-644): idle,
 #: but not a turn end any reminder acts on.
 TRUSTED_IDLE_SOURCES = IDLE_TURN_END_SOURCES | frozenset({"claude.Notification.idle_prompt", "listener.stale_codex_busy_recovery",
-                                                          "claude.StopFailure", "claude-sdk.StopFailure"})
+    "claude-glm.Notification.idle_prompt", "claude.StopFailure", "claude-sdk.StopFailure", "claude-glm.StopFailure"})
 DEFAULT_ROLE_RUNTIMES = {
     "director": "claude",
     "main": "codex",
@@ -102,7 +102,7 @@ ROLE_TO_TARGET = {
 
 
 PERMISSION_PROMPT_BLOCK_SOURCES = frozenset({
-    "claude.Notification.permission_prompt",
+    "claude.Notification.permission_prompt", "claude-glm.Notification.permission_prompt",
     "codex.PermissionRequest",
     # Copilot's notification hook, narrowed by the pane hook to its
     # `permission_prompt` kind (SYRD-634).
@@ -1097,7 +1097,7 @@ class PaneActivityGate:
         # SYRD-793: Claude's too. A turn interrupted by Esc runs no Stop, StopFailure or idle_prompt (measured, 2.1.318),
         # so its UserPromptSubmit busy never ends; the screen, checked below, is what says it did. Served, never
         # rewritten: the hook's word stands for the busy-pane watchdog (SYRD-695), and the notice's turn replaces it.
-        if state.state != "busy" or not state.source.startswith(("codex.", "claude.")):
+        if state.state != "busy" or not state.source.startswith(("codex.", "claude.", "claude-glm.")):
             return None
         # A turn that ended on Codex's capacity error is over at any age, and is retried, not idle (SYRD-594).
         if state.source.startswith("codex.") and (capacity_trace := listener.capacity_retry.turn_end_trace(self, target, state)) is not None:
@@ -1123,7 +1123,7 @@ class PaneActivityGate:
             return listener.ActivityTrace(True, "cursor_state_unavailable")
         if cursor_composing:
             return listener.ActivityTrace(True, "human_composing")
-        if state.source.startswith("claude."):
+        if state.source.startswith(("claude.", "claude-glm.")):
             return listener.ActivityTrace(False, "stale_claude_busy")
         try:
             self.state_store.write(target, "idle", source="listener.stale_codex_busy_recovery", now=now)

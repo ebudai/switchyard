@@ -50,13 +50,14 @@ NOTICE_KINDS = frozenset({"work_resumed", "work_pause_background"})
 #: How often a held notice asks again while the pause stands; the resume makes it due at once.
 RECHECK_SECONDS = 300.0
 #: Each runtime's own interrupt for a running turn, as tmux key names (measured, tests/fixtures/syrd756_probe).
-INTERRUPT_KEYS = {"claude": ("Escape",), "claude-sdk": ("C-c",), "codex": ("Escape",), "agy": ("Escape",), "copilot": ("Escape", "Escape")}
+INTERRUPT_KEYS = {"claude": ("Escape",), "claude-sdk": ("C-c",), "claude-glm": ("Escape",), "codex": ("Escape",), "agy": ("Escape",), "copilot": ("Escape", "Escape")}
 #: Runtimes whose interrupt is a message typed while they work, and the busy input row that says so.
 MESSAGE_INTERRUPT = {"hermes": "msg=interrupt"}
 #: What each runtime draws for a turn its interrupt ended (measured): its screen's word that the turn is over.
 INTERRUPTED_WORDS = {
     "claude": "Interrupted · What should Claude do instead?",
     "claude-sdk": "Interrupted · ready for next prompt",
+    "claude-glm": "Interrupted · What should Claude do instead?",
     "codex": "■ Conversation interrupted",
     "copilot": "Operation cancelled by user",
     "agy": "Interrupted · What should Antigravity CLI do instead?",
@@ -341,7 +342,7 @@ def _settle(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, targe
     composing = gate._target_cursor_state(target)
     if gate._open_prompt_trace(target) is not None or composing is None:
         return
-    returned = runtime == "claude" and composing and not said
+    returned = runtime in ("claude", "claude-glm") and composing and not said
     if not (said or returned):
         return
     gate.state_store.write(target, "idle", source=SETTLE_SOURCE)

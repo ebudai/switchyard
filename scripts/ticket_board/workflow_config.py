@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 ROLE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 KINDS = {"system", "draft", "implementer", "reviewer", "support", "user", "router"}  # router: SYRD-599
 PRIMITIVES = {"move", "approve", "return", "reopen"}
-RUNTIMES = {"claude", "claude-sdk", "codex", "agy", "hermes", "copilot"}
+RUNTIMES = {"claude", "claude-sdk", "claude-glm", "codex", "agy", "hermes", "copilot"}
 # The director is a structural role of this model, not a tenant-chosen name: a
 # document without it is rejected below. Anything needing to find the director role
 # derives it from here rather than repeating the literal.
@@ -528,7 +528,7 @@ def validate(document: Any, *, project: str | None = None) -> dict[str, Any]:
                 "presentation_label",
                 "serial",
                 "additional_kinds",  # SYRD-678
-                "routing_scope", "review_scope", "fallbacks", "fallback_level", "billing",  # SYRD-678, SYRD-1020, SYRD-1025, SYRD-1032, SYRD-1039
+                "routing_scope", "review_scope", "fallbacks", "fallback_level", "billing", "endpoint",  # SYRD-678, SYRD-1020, SYRD-1025, SYRD-1032, SYRD-1039
             },
             "unknown role field",
         )

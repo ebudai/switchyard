@@ -351,7 +351,8 @@ class PaneHookStateStore:
         except (TypeError, ValueError):
             turn_started_at = None
         # Only the idle prompt that carried it says when its turn ended (SYRD-987).
-        raw_end = parsed.get("turn_ended_at") if state == "idle" and parsed.get("source") == "claude.Notification.idle_prompt" else None
+        raw_end = parsed.get("turn_ended_at") if state == "idle" and parsed.get("source") in (
+            "claude.Notification.idle_prompt", "claude-glm.Notification.idle_prompt") else None
         turn_ended_at = float(raw_end) if isinstance(raw_end, (int, float)) and not isinstance(raw_end, bool) else None
         return listener.PaneHookState(
             target=str(parsed.get("target") or target),
@@ -396,10 +397,11 @@ class PaneHookStateStore:
             if turn_started_at != written_at and isinstance(previous, dict) and isinstance(previous.get("turn_process"), dict):
                 payload["turn_process"] = previous["turn_process"]
         # Claude's idle prompt keeps the time its turn ended (PaneHookState.turn_ended_at, SYRD-987).
-        if normalized_state == "idle" and source == "claude.Notification.idle_prompt" and isinstance(previous, dict) \
+        if normalized_state == "idle" and source in (
+                "claude.Notification.idle_prompt", "claude-glm.Notification.idle_prompt") and isinstance(previous, dict) \
                 and previous.get("state") == "idle":
             ended = previous.get("turn_ended_at", previous.get("updated_at") if previous.get("source") in (
-                "claude.Stop", "claude.StopFailure") else None)
+                "claude.Stop", "claude.StopFailure", "claude-glm.Stop", "claude-glm.StopFailure") else None)
             if isinstance(ended, (int, float)) and not isinstance(ended, bool) and 0 < ended <= written_at:
                 payload["turn_ended_at"] = ended
                 # And what the turn said was still running, as the hook script carries it (SYRD-988).

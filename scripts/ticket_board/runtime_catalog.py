@@ -99,6 +99,7 @@ class Catalog:
 RUNTIMES: tuple[Choice, ...] = (
     Choice("claude", "Claude Code", "takes an --effort flag"),
     Choice("claude-sdk", "Claude Agent SDK", "API-key-only pane runtime for monthly API credits; takes an --effort flag"),
+    Choice("claude-glm", "Claude Code on GLM", "Claude Code on the GLM endpoint the role declares; takes an --effort flag"),
     Choice("codex", "Codex", "takes model_reasoning_effort as config"),
     Choice("agy", "Antigravity", "can list its own models; takes no effort level"),
     Choice("hermes", "Hermes", "chooses its model in its own picker"),
@@ -160,6 +161,11 @@ RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
         Choice("claude-sonnet-5-6", "Sonnet 5.6"),
         Choice("claude-haiku-5-5", "Haiku 5.5"),
     ),
+    # docs.z.ai's Claude Code page, read 2026-12-23 (SYRD-1081).
+    "claude-glm": (
+        Choice("glm-5.4", "GLM-5.4", "z.ai's id; another seller's may differ"),
+        Choice("glm-5.3-flash", "GLM-5.3-Flash"),
+    ),
     "codex": (
         Choice("gpt-5.6-sol", "GPT-5.6 Sol", "configured for main"),
         Choice("gpt-5.5", "GPT-5.5", "configured for app and ops"),
@@ -201,6 +207,11 @@ RECORDED_EFFORT: dict[str, tuple[Choice, ...]] = {
     "claude-sdk": (
         Choice("high", "high", "rendered as --effort high"),
         Choice("medium", "medium"),
+        Choice("low", "low"),
+    ),
+    "claude-glm": (
+        Choice("high", "high", "rendered as --effort high"),
+        Choice("max", "max"),
         Choice("low", "low"),
     ),
     "codex": (
@@ -300,7 +311,7 @@ def default_model(runtime: str) -> str:
     `add-role` does not query a live account catalog, so writing a vendor slug for `agy` would fail the launch gate
     on an account that does not list it.
     """
-    recorded = RECORDED_MODELS.get(runtime, ()) if runtime == "claude" else ()
+    recorded = RECORDED_MODELS.get(runtime, ()) if runtime in ("claude", "claude-glm") else ()
     return recorded[0].value if recorded else ""
 
 
@@ -311,7 +322,7 @@ def picker_default_model(runtime: str) -> str:
     (`agy models`), the picker promotes this model only when the account actually lists it, falling back to the
     account's first listed model otherwise.
     """
-    recorded = RECORDED_MODELS.get(runtime, ()) if runtime in ("claude", "agy") else ()
+    recorded = RECORDED_MODELS.get(runtime, ()) if runtime in ("claude", "claude-glm", "agy") else ()
     return recorded[0].value if recorded else ""
 
 

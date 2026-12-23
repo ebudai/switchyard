@@ -161,9 +161,9 @@ def verify(name: str, seen: dict) -> None:
         check("unknown runtime" in seen[f"rebind:{runtime}"].get("refused", "")
               or (runtime == "" and "refused" in seen[f"rebind:{runtime}"]),
               f"[{name}] nothing may be rebound to {runtime!r}: {seen[f'rebind:{runtime}']}")
-    check(seen["constraint"] == "CHECK ((runtime = ANY (ARRAY['claude'::text, 'claude-sdk'::text, 'codex'::text, 'agy'::text, "
+    check(seen["constraint"] == "CHECK ((runtime = ANY (ARRAY['claude'::text, 'claude-sdk'::text, 'claude-glm'::text, 'codex'::text, 'agy'::text, "
                                 "'hermes'::text, 'copilot'::text])))" and seen["constraints"] == 1,
-          f"[{name}] one runtime CHECK, naming all six: {seen['constraint']} ({seen['constraints']})")
+          f"[{name}] one runtime CHECK, naming all seven: {seen['constraint']} ({seen['constraints']})")
     check(seen["applied"] is True and seen["applied_runtime"] == "copilot",
           f"[{name}] the Director's workflow with a copilot main is applied: {seen['applied']}")
 

@@ -153,6 +153,9 @@ def project_roles(raw: dict[str, Any], document: dict[str, Any]) -> dict[str, An
         env.pop("SWITCHYARD_ROLE_BILLING", None)
         if spec.get("billing") == "api_credits":
             env["SWITCHYARD_ROLE_BILLING"] = "api_credits"
+        env.pop("SWITCHYARD_GLM_ENDPOINT", None)  # SYRD-1081: likewise, where a claude-glm role's requests go
+        if spec.get("endpoint"):
+            env["SWITCHYARD_GLM_ENDPOINT"] = spec["endpoint"]
         projected.append(role)
         retired.pop(name, None)
     active = {r["role"] for r in projected}

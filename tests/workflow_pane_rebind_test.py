@@ -260,8 +260,8 @@ def run_command(board, plan, verified, config, *, apply=False, expect="", journa
 def test_the_migration_carries_the_schema_definition_exactly() -> None:
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
     # The newest migration that defines it is the copy every board runs: pgu958 wrote it, SYRD-634's
-    # pgu1003 replaced it to take the copilot runtime, and SYRD-1033's pgu1094 added claude-sdk.
-    migration = (ROOT / "scripts/ticket_board/migrations/pgu1094_syrd1033_claude_sdk_runtime.sql").read_text()
+    # pgu1003 replaced it to take the copilot runtime, SYRD-1033's pgu1094 added claude-sdk, and SYRD-1081's pgu1098 claude-glm.
+    migration = (ROOT / "scripts/ticket_board/migrations/pgu1098_syrd1081_claude_glm_runtime.sql").read_text()
     start = schema.index(f"CREATE OR REPLACE FUNCTION {FUNCTION}(")
     end_marker = f"REVOKE ALL ON FUNCTION {FUNCTION}(bigint, jsonb, jsonb, text) FROM PUBLIC;\n"
     block = schema[start:schema.index(end_marker, start) + len(end_marker)]

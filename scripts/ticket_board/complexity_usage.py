@@ -235,7 +235,7 @@ def find_session_transcript(runtime: str, session_id: str, *, home: Path | None 
         return None
     base = home or Path.home()
     rt = (runtime or "").strip().lower()
-    if rt in {"claude", "claude-sdk"}:
+    if rt in {"claude", "claude-sdk", "claude-glm"}:
         projects = base / ".claude" / "projects"
         if projects.is_dir():
             for candidate in projects.glob(f"*/{sid}.jsonl"):
@@ -263,7 +263,7 @@ def usage_for_session(
 ) -> dict[str, Any] | None:
     """Read token usage for one `(runtime, model, session_id)`, falling back to provider allowance bucket for agy."""
     rt = (runtime or "").strip().lower()
-    if rt in {"claude", "claude-sdk", "codex"}:
+    if rt in {"claude", "claude-sdk", "claude-glm", "codex"}:
         path = find_session_transcript(rt, session_id, home=home)
         if path is None:
             return None
@@ -276,7 +276,7 @@ def usage_for_session(
             return None  # unchanged since last recorded
         parsed = (
             parse_claude_usage(path, since=since, until=until, allow_untimed=allow_untimed)
-            if rt in {"claude", "claude-sdk"}
+            if rt in {"claude", "claude-sdk", "claude-glm"}
             else parse_codex_usage(path, since=since, until=until)
         )
         if parsed is not None and cache is not None:
@@ -463,7 +463,7 @@ def run_usage(
         since: float | None = None
         until: float | None = None
         allow_untimed = True
-        if sid and rt in {"claude", "claude-sdk", "codex"}:
+        if sid and rt in {"claude", "claude-sdk", "claude-glm", "codex"}:
             siblings = by_role_sid.get((role, sid), [])
             shared = (role not in ephemeral_roles) or len(siblings) > 1
             if shared:

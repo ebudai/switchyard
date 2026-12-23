@@ -23,7 +23,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 # Kept self-contained so `python3 scripts/ticket_board/write_client.py` works without a parent package
 # and without importing `runtime_catalog` into server/listener release layouts.
-_EFFORT_RUNTIMES = frozenset({"claude", "claude-sdk", "codex", "hermes", "copilot"})
+_EFFORT_RUNTIMES = frozenset({"claude", "claude-sdk", "claude-glm", "codex", "hermes", "copilot"})
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,79}$")
 _EFFORT_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 _CLAUDE_FALLBACK_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6")
@@ -46,8 +46,10 @@ def _model_family(runtime: str, model: str = "") -> str:
             return "claude"
         if any(tok in low_m for tok in ("gemini", "orchestrator")):
             return "gemini"
+        if "glm" in low_m:
+            return "glm"
         low_r = (runtime or "").strip().lower()
-        return {"claude": "claude", "claude-sdk": "claude", "codex": "openai", "agy": "gemini"}.get(low_r, "")
+        return {"claude": "claude", "claude-sdk": "claude", "claude-glm": "glm", "codex": "openai", "agy": "gemini"}.get(low_r, "")
 
 
 LEVELS = (1, 2, 3)
@@ -83,6 +85,8 @@ DEFAULT_SPECS: dict[str, dict[int, tuple[str, str, str] | None]] = {
         2: ("terra", "gpt-6.1-terra", "high"),
         3: ("sol", "gpt-6.1-sol", "high"),
     },
+    # The role's declared model at every level: its id is its seller's (SYRD-1081).
+    "claude-glm": {level: None for level in LEVELS},
 }
 
 
@@ -396,7 +400,7 @@ def validate_level(level: Any, *, allow_none: bool = False) -> int | None:
 def validate_mappings(mappings: Any, *, allow_fable: bool = False) -> dict[str, Any]:
     if not isinstance(mappings, dict):
         raise ValueError("complexity mappings must be a JSON object")
-    valid_keys = frozenset({"claude", "claude-sdk", "codex", "agy", "agy:gemini", "agy:claude", "hermes", "copilot"})
+    valid_keys = frozenset({"claude", "claude-sdk", "claude-glm", "codex", "agy", "agy:gemini", "agy:claude", "hermes", "copilot"})
     for key, entries in mappings.items():
         if key not in valid_keys or not isinstance(entries, dict):
             raise ValueError(f"invalid complexity mapping key {key!r}")

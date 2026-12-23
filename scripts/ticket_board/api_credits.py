@@ -3,7 +3,8 @@
 
 * **Allowance & billing constants**: `API_CREDITS_ALLOWANCE` (`anthropic_api_credits`),
   `API_CREDITS_BILLING` (`api_credits`), `API_CREDITS_RUNTIMES` (`claude-sdk`), and
-  `CLAUDE_FORBIDDEN_API_ENV_KEYS` (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`).
+  `CLAUDE_FORBIDDEN_API_ENV_KEYS` (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  and `ANTHROPIC_BASE_URL`, which would send a plan session elsewhere: SYRD-1081).
 * **Credential handling**: reads the User's API key from a tenant-uid-only file outside
   the repo and workflow document (`~/.config/switchyard/anthropic-api-credits.key`, or
   `SWITCHYARD_ANTHROPIC_API_CREDITS_KEY_FILE`), refusing symlinks, wrong ownership, or
@@ -47,7 +48,8 @@ API_CREDITS_RUNTIMES = frozenset({"claude-sdk"})
 DEFAULT_KEY_REL_PATH = Path(".config/switchyard/anthropic-api-credits.key")
 KEY_FILE_ENV = "SWITCHYARD_ANTHROPIC_API_CREDITS_KEY_FILE"
 ROLE_BILLING_ENV = "SWITCHYARD_ROLE_BILLING"
-CLAUDE_FORBIDDEN_API_ENV_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+#: The endpoint too (SYRD-1081): a `claude` pane goes to the account's own plan, never to another provider's address.
+CLAUDE_FORBIDDEN_API_ENV_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
 
 ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
@@ -140,6 +142,7 @@ def read_api_credits_key(
     *,
     expected_uid: int | None = None,
     environ: Mapping[str, str] | None = None,
+    label: str = "API credits key",
 ) -> str:
     """Read the Anthropic API key from a tenant-uid-only regular file (never a symlink).
 
@@ -153,12 +156,12 @@ def read_api_credits_key(
     try:
         pstat = os.lstat(parent)
     except OSError as exc:
-        raise CredentialError(f"API credits key directory {parent} is not accessible: {exc.strerror or exc}") from None
+        raise CredentialError(f"{label} directory {parent} is not accessible: {exc.strerror or exc}") from None
     if stat.S_ISLNK(pstat.st_mode) or not stat.S_ISDIR(pstat.st_mode):
-        raise CredentialError(f"API credits key directory {parent} must be a real directory")
+        raise CredentialError(f"{label} directory {parent} must be a real directory")
     if pstat.st_mode & 0o022:
         raise CredentialError(
-            f"API credits key directory {parent} has unsafe mode {stat.S_IMODE(pstat.st_mode):04o} "
+            f"{label} directory {parent} has unsafe mode {stat.S_IMODE(pstat.st_mode):04o} "
             "(must not be group/world-writable)"
         )
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -166,19 +169,19 @@ def read_api_credits_key(
         fd = os.open(target, flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise CredentialError(f"API credits key file {target} must not be a symlink") from None
-        raise CredentialError(f"API credits key file {target} is not readable: {exc.strerror or exc}") from None
+            raise CredentialError(f"{label} file {target} must not be a symlink") from None
+        raise CredentialError(f"{label} file {target} is not readable: {exc.strerror or exc}") from None
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            raise CredentialError(f"API credits key file {target} must be a regular file")
+            raise CredentialError(f"{label} file {target} must be a regular file")
         if info.st_uid != uid:
             raise CredentialError(
-                f"API credits key file {target} is owned by uid {info.st_uid}, expected tenant uid {uid}"
+                f"{label} file {target} is owned by uid {info.st_uid}, expected tenant uid {uid}"
             )
         if info.st_mode & 0o077:
             raise CredentialError(
-                f"API credits key file {target} has unsafe mode {stat.S_IMODE(info.st_mode):04o} "
+                f"{label} file {target} has unsafe mode {stat.S_IMODE(info.st_mode):04o} "
                 "(must be readable only by the tenant uid, e.g. 0600)"
             )
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
@@ -189,7 +192,7 @@ def read_api_credits_key(
             os.close(fd)
     key = raw.strip()
     if not key or "\n" in key or "\r" in key or any(ch.isspace() for ch in key):
-        raise CredentialError(f"API credits key file {target} must contain a single non-empty key line")
+        raise CredentialError(f"{label} file {target} must contain a single non-empty key line")
     return key
 
 

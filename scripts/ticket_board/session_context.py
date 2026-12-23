@@ -47,6 +47,7 @@ RESUME_WAIT_SECONDS = 15.0
 #: Providers with a verified in-session resume that takes a session id.
 RESUME_COMMANDS = {
     "claude": "/resume {session_id}",
+    "claude-glm": "/resume {session_id}",
     # Copilot 1.0.101 switches to the named session and announces it with a
     # sessionStart `resume` at the next prompt
     # (tests/fixtures/copilot-1.0.101/hooks/session-id-resume-then-in-session-resume.jsonl).

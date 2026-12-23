@@ -239,6 +239,13 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds the review-measure and trial tables, two AFTER triggers (on tickets and ticket_role_sessions) that "
         "write only those tables, and functions only the new board calls; an older board neither asks Audit for the "
         "answers nor records them, and a verdict it takes has none"),
+    "pgu1098_syrd1081_claude_glm_runtime.sql": OlderCode(
+        True, "widens runtime CHECK constraints and runtime validators to allow 'claude-glm', gives GLM models the "
+        "family 'glm' in model_family, and validates a role's 'endpoint', all with the same signatures",
+        "NOT EXISTS (SELECT 1 FROM ticket_board.workflow_roles r "
+        "WHERE r.definition->>'runtime' = 'claude-glm' "
+        "OR r.definition ? 'endpoint')",
+        "no role declares the claude-glm runtime or an endpoint"),
 }
 
 

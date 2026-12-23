@@ -51,7 +51,8 @@ def test_every_supported_cli_has_a_verified_install_command() -> None:
 
     assert set(table) == set(CLIS), sorted(table)
     # Every CLI Switchyard probes for must have something to say when missing.
-    assert set(team_launcher.FIRST_RUN_AUTH_STATUS_COMMANDS) <= set(table)
+    # `claude-glm` is not one to install: it is Switchyard's own program around the installed `claude` (SYRD-1081).
+    assert set(team_launcher.FIRST_RUN_AUTH_STATUS_COMMANDS) - {"claude-glm"} <= set(table)
     for cli, command in table.items():
         if cli == "claude-sdk":
             assert "/opt/switchyard/claude-sdk-venv" in command and "pip install 'claude-agent-sdk==" in command, (cli, command)

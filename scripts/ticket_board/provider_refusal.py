@@ -30,6 +30,8 @@ import hashlib
 import json
 import subprocess
 from typing import Any
+
+from . import zai_plan
 from .tmux_target import exact_tmux_target
 
 #: Codex's own words when it refuses for cybersecurity, as its binary carries them (codex-cli 0.166.0, 2026-11-07).
@@ -115,11 +117,11 @@ def evidence_for(gate: Any, role: str, target: str, state: Any, registration: di
     runtime = registration["runtime"]
     found: dict[str, Any] | None = None
     refusal = state.last_refusal if isinstance(getattr(state, "last_refusal", None), dict) else None
-    if runtime == "claude" and refusal and str(refusal.get("evidence") or ""):
+    if runtime in zai_plan.CLAUDE_CODE_RUNTIMES and refusal and str(refusal.get("evidence") or ""):
         if not _registered_process(refusal, registration):
             return None  # another process's record
         found = {"category": str(refusal.get("category") or "")[:32], "source": str(refusal.get("source") or "")[:64],
-                 "evidence": f"claude:{refusal['evidence']}"}
+                 "evidence": f"{runtime}:{refusal['evidence']}"}
     elif (runtime == "codex" and sighted is not None and (state.state, state.source) in CODEX_UNENDED
           and state.turn_started_at is not None
           and _registered_process(getattr(state, "turn_process", None), registration)):

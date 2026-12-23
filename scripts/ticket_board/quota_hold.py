@@ -35,7 +35,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from . import agy_menu_recovery, agy_usage, api_credits, provider_prompt, provider_quota, provider_refusal
+from . import agy_menu_recovery, agy_usage, api_credits, provider_prompt, provider_quota, provider_refusal, zai_plan
 from .tmux_target import exact_tmux_target
 
 GRACE_ENV = "TICKET_BOARD_QUOTA_HOLD_GRACE_SECONDS"
@@ -272,6 +272,15 @@ def evidence_for(gate: Any, role: str, target: str, state: Any, registration: di
         found = provider_quota.classify_claude(str(error.get("error") or ""), error.get("quota"),
                                                str(error.get("message") or ""), observed=observed)
         turn, source = f"stopfailure:{observed}", "claude.StopFailure"
+    elif found is None and runtime == zai_plan.RUNTIME and error and error.get("source") == "claude-glm.StopFailure":
+        if not _registered_process(error, registration):
+            return None
+        try:
+            observed = float(error["observed_at"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        found = zai_plan.classify(str(error.get("message") or ""), observed=observed)
+        turn, source = f"stopfailure:{observed}", "claude-glm.StopFailure"
     elif (found is None and runtime == "codex" and (state.state, state.source) in CODEX_UNENDED and state.turn_started_at is not None
           and _registered_process(getattr(state, "turn_process", None), registration)):
         found = _codex_screen(gate, target)

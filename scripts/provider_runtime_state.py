@@ -76,7 +76,7 @@ def provider_state_generation(cli: str, *, owner_home: Path) -> str:
         facts[artifact.relative_path] = (owner_home / artifact.relative_path).exists()
     if cli in launcher.FIRST_RUN_SETUP_CLIS:
         facts["account_setup"] = launcher._provider_account_setup_complete(cli, owner_home=owner_home)
-    if cli == "claude":
+    if cli in ("claude", "claude-glm"):
         config = launcher._read_json_object(owner_home / ".claude.json")
         projects = config.get("projects")
         facts["trusted"] = sorted(

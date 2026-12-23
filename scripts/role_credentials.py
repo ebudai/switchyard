@@ -312,6 +312,7 @@ ROLE_CREDENTIAL_ARTIFACTS: dict[str, tuple[RoleCredentialArtifact, ...]] = {
     # in there itself.
     "copilot": (),
     "claude-sdk": (),
+    "claude-glm": (),
 }
 
 

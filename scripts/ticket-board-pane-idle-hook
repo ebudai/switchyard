@@ -59,7 +59,7 @@ TURN_START_EVENTS = frozenset({"UserPromptSubmit", "PreInvocation", "pre_llm_cal
 #: Claude Code's Stop carries `background_tasks` (2.1.284), and agy's Stop
 #: carries `fullyIdle: false` while a background command, subagent or timer is
 #: in flight for reactive wakeup (1.5.27, SYRD-1016). No other runtime is assumed to.
-BACKGROUND_WORK_SOURCES = frozenset({"claude.Stop", "claude-sdk.Stop", "gemini.Stop"})
+BACKGROUND_WORK_SOURCES = frozenset({"claude.Stop", "claude-sdk.Stop", "claude-glm.Stop", "gemini.Stop"})
 #: Hermes runs a background memory/skill review after a turn, in the same session
 #: (SYRD-556): a forked agent with the parent's session id whose own
 #: pre_llm_call, post_llm_call and on_session_end reach these hooks exactly as the
@@ -94,6 +94,7 @@ RESUME_HISTORY_MAX_BYTES = 256 * 1024
 TOOL_ACTIVITY_SOURCES = frozenset({
     "claude.PreToolUse", "claude.PostToolUse",
     "claude-sdk.PreToolUse", "claude-sdk.PostToolUse",
+    "claude-glm.PreToolUse", "claude-glm.PostToolUse",
     "codex.PreToolUse", "codex.PostToolUse",
 })
 
@@ -350,7 +351,11 @@ def _session_start_record(payload: object, *, pid: int | None = None, proc_root:
 
 
 #: Claude Code's turn ended by an API error (SYRD-644): it runs this instead of Stop.
-PROVIDER_FAILURE_SOURCES = frozenset({"claude.StopFailure", "claude-sdk.StopFailure"})
+PROVIDER_FAILURE_SOURCES = frozenset({"claude.StopFailure", "claude-sdk.StopFailure", "claude-glm.StopFailure"})
+#: Set in a `claude-glm` pane (SYRD-1081): Claude Code on z.ai's plan runs the account's `claude.*` hooks, and what they
+#: say is filed under its own runtime. Every such pane with the same endpoint spends the one plan it has a key for.
+GLM_PANE_ENV = "SWITCHYARD_CLAUDE_GLM_PANE"
+GLM_ACCOUNT = hashlib.sha256(f"glm:{os.environ.get('SWITCHYARD_GLM_ENDPOINT', '')}".encode()).hexdigest()[:32]
 PROVIDER_MESSAGE_CHARS = 240
 TRANSCRIPT_TAIL_BYTES = 256 * 1024
 API_ERROR_WAIT_SECONDS = 2.0
@@ -360,7 +365,8 @@ def _transcript_facts(payload: dict, since: float | None) -> tuple[dict, dict | 
     """This turn's API-error limit fields (Claude Code 2.1.318 writes them ~0.1 s after StopFailure starts: given the
     turn's start, wait for this turn's, 5 s of slack for the start hook, never an earlier one's), and the session's
     account, from its own session-owner record (tail, else head), hashed, with the process it is true of (SYRD-735)."""
-    deadline, session = time.monotonic() + (API_ERROR_WAIT_SECONDS if since is not None else 0), payload.get("session_id")
+    glm = os.environ.get(GLM_PANE_ENV) == "1"  # z.ai's errors carry no limit fields to wait for
+    deadline, session = time.monotonic() + (API_ERROR_WAIT_SECONDS if since is not None and not glm else 0), payload.get("session_id")
     while True:
         try:
             with Path(str(payload.get("transcript_path"))).open("rb") as handle:
@@ -377,8 +383,9 @@ def _transcript_facts(payload: dict, since: float | None) -> tuple[dict, dict | 
         limits = error.get("quotaLimits") if fresh and isinstance(error.get("quotaLimits"), dict) else {}
         quota = {key: limits[key] for key in ("status", "resetsAt", "rateLimitType") if key in limits}
         if quota or time.monotonic() >= deadline:
-            who = owner and f"{owner['accountUuid']}:{owner.get('organizationUuid')}".encode()
-            return quota, owner and {"account": hashlib.sha256(who).hexdigest()[:32], "session_id": str(session)[:128],
+            who = GLM_ACCOUNT if glm else owner and hashlib.sha256(
+                f"{owner['accountUuid']}:{owner.get('organizationUuid')}".encode()).hexdigest()[:32]
+            return quota, who and {"account": who, "session_id": str(session)[:128],
                                      **dict(zip(("pane_pid", "pane_start_time"), _pane_root_identity(os.getpid()) or ()))}
         time.sleep(0.05)
 
@@ -452,7 +459,7 @@ def _record_provider_failure(state_dir: str | Path, target: str, source: str, pa
     # attempt can reach it. Any other API error leaves the state as it was, and
     # keeps the handling it had.
     if (payload.get("error") == "rate_limit" and quota.get("status") == "rejected") or (
-        source == "claude-sdk.StopFailure"
+        source in ("claude-sdk.StopFailure", "claude-glm.StopFailure")
     ):
         record.update({"state": "idle", "source": source, "updated_at": time.time()})
     refusal = _last_refusal(payload.get("transcript_path"))
@@ -508,10 +515,11 @@ def _write_state(state_dir: str | Path, target: str, state: str, *, source: str 
         if isinstance(previous.get("turn_process"), dict):
             payload["turn_process"] = previous["turn_process"]
     # When the turn Claude's idle prompt restates ENDED, its Stop's: PaneHookState.turn_ended_at's rule (SYRD-987).
-    if normalized_state == "idle" and source == "claude.Notification.idle_prompt" and isinstance(previous, dict) \
+    if normalized_state == "idle" and source in ("claude.Notification.idle_prompt", "claude-glm.Notification.idle_prompt") \
+            and isinstance(previous, dict) \
             and previous.get("state") == "idle":
         ended = previous.get("turn_ended_at", previous.get("updated_at") if previous.get("source") in (
-            "claude.Stop", "claude.StopFailure") else None)
+            "claude.Stop", "claude.StopFailure", "claude-glm.Stop", "claude-glm.StopFailure") else None)
         if isinstance(ended, (int, float)) and not isinstance(ended, bool) and 0 < ended <= written_at:
             payload["turn_ended_at"] = ended
             background_work = background_work or (previous.get("background_work") if isinstance(
@@ -647,26 +655,12 @@ def _extract_payload_session_id(payload: object) -> str:
 
 
 def _env_session_id(environ: dict[str, str]) -> str:
-    for key in (
-        "TICKET_BOARD_PANE_SESSION_ID",
-        "PGU_PANE_SESSION_ID",
-        "CLAUDE_SESSION_ID",
-        "CODEX_SESSION_ID",
-        "GEMINI_SESSION_ID",
-        "SESSION_ID",
-    ):
-        value = environ.get(key, "").strip()
-        if value:
-            return value
-    return ""
+    return _env_first(environ, "TICKET_BOARD_PANE_SESSION_ID", "PGU_PANE_SESSION_ID", "CLAUDE_SESSION_ID",
+                      "CODEX_SESSION_ID", "GEMINI_SESSION_ID", "SESSION_ID")
 
 
 def _launcher_resume_session_id(environ: dict[str, str]) -> str:
-    for key in ("TICKET_BOARD_PANE_SESSION_ID", "PGU_PANE_SESSION_ID"):
-        value = environ.get(key, "").strip()
-        if value:
-            return value
-    return ""
+    return _env_first(environ, "TICKET_BOARD_PANE_SESSION_ID", "PGU_PANE_SESSION_ID")
 
 
 def _extract_session_id(payload: object, environ: dict[str, str], explicit_session_id: str = "") -> str:
@@ -1196,6 +1190,8 @@ def main(argv: list[str] | None = None) -> int:
     # `claude-sdk.*` hooks, so ignore nested `claude.*` hooks completely.
     if os.environ.get("SWITCHYARD_CLAUDE_SDK_PANE") == "1" and args.source.startswith("claude."):
         return 0
+    if os.environ.get(GLM_PANE_ENV) == "1" and args.source.startswith("claude."):
+        args.source = "claude-glm." + args.source.removeprefix("claude.")
     target = _resolve_target(args.target.strip(), os.environ)
     state_dir = _resolve_pane_state_dir(args.state_dir, target, os.environ) if target is not None else None
     session_dir = _resolve_pane_session_dir(args.session_dir, target, os.environ) if target is not None else None
@@ -1234,7 +1230,7 @@ def main(argv: list[str] | None = None) -> int:
         # Read first: this turn end's input says whether the session is done or paused on background work (SYRD-538, SYRD-1016).
         payload = _read_stdin_json(timeout=args.stdin_timeout)
         bg = _background_work(payload, args.source)
-        if args.source == "claude.Stop":
+        if args.source in ("claude.Stop", "claude-glm.Stop"):
             refusal = _last_refusal(payload.get("transcript_path")) if isinstance(payload, dict) else {}
             _write_state(state_dir, target, args.state, source=args.source, background_work=bg,
                          checkout={**_checkout(payload), "at": time.time(),

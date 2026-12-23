@@ -43,6 +43,9 @@ class _ThreadingLoopbackServer(socketserver.ThreadingMixIn, http.server.HTTPServ
 class LoopbackAuthProxy:
     """In-process loopback HTTP reverse proxy keeping the real `ANTHROPIC_API_KEY` out of child envs."""
 
+    #: A subclass's own forwarding of a request whose token is right (`zai_proxy`, SYRD-1081); None: the one below.
+    handle: Callable[[Any], None] | None = None
+
     def __init__(
         self,
         *,
@@ -133,6 +136,9 @@ class LoopbackAuthProxy:
                     self.wfile.flush()
                     return
 
+                if proxy.handle is not None:
+                    proxy.handle(self)
+                    return
                 body = self._read_request_body()
                 fwd_headers: dict[str, str] = {}
                 for k, v in self.headers.items():

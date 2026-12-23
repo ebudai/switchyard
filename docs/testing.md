@@ -25,14 +25,19 @@ across the repository.
 Implementer's full sweep against `origin/main`:
 
 ```
-python3 tests/sweep.py --all --against origin/main --jobs 16
+python3 tests/sweep.py --all --against origin/main
 ```
 
 General invocation:
 
 ```
-python3 tests/sweep.py [--root TREE] [--out DIR] [--jobs N] [--against COMMIT] (--all | <suite>...)
+python3 tests/sweep.py [--root TREE] [--out DIR] [--jobs N] [--against COMMIT] [--no-base-cache] (--all | <suite>...)
 ```
+
+Without `--jobs`, the sweep chooses a job count from the host's core count and
+current 1-minute load (about 16 alone on a 32-core host, flooring at 8 on 32
+cores under load), prints the chosen count, and declares its board budget from
+it. `--jobs N` overrides that choice.
 
 `--all` runs every `tests/*_test.py` and `tests/*_test.sh` in one pool, keeping
 load-sensitive retries. Suites that only make sense when named explicitly (such
@@ -70,7 +75,22 @@ interrupted run). Each red suite is reported as one of:
 With `--against`, the command exits non-zero only when at least one suite is
 **broken here** or **new here**. The summary at the end is compact enough to
 paste into a ticket handover and names the commit, tree, base, suite counts,
-exclusions and classified red suites.
+exclusions, classified red suites, and how many base results were reused.
+
+`--against` saves each base-checkout suite result and its log in the account's
+cache directory (`$XDG_CACHE_HOME/switchyard/sweep-base-cache`, defaulting to
+`~/.cache/switchyard/sweep-base-cache`), keyed by the base commit's tree, the
+suite, where it ran (`sandbox` or `host`), `--timeout`, `tests/sweep.py`,
+`tests/sweep_requirements.py`, the Python version, and the account. Interrupted
+and drift-only results are never saved, and a red base result (`FAIL` or
+`TIMEOUT`) is saved only after a second base run confirms the same normalized
+failure line (so a one-off load flake or timeout is never stored as a fact).
+Writes are atomic so concurrent sweeps do not corrupt entries, and old base
+trees are pruned automatically. A saved result settles **also red there** only
+when its normalized failure line matches the candidate's; when the failure line
+differs or a saved result would make a suite **broken here**, the sweep reruns
+that suite on the base checkout first. Pass `--no-base-cache` to ignore saved
+base results and rerun every red suite on the base.
 
 Each suite runs cold, from nothing of your pane: in a bwrap sandbox, with no
 network, a private `/tmp` and `/run`, a disposable HOME and `env -i`. Some suites need what only the host

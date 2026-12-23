@@ -1219,10 +1219,424 @@ def test_real_second_uid_probe_and_interrupt_during_probe() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_base_cache_reuses_results_and_no_base_cache_ignores_them() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-cache."))
+    cache_dir = tmp / "xdg-cache"
+    repo = _tree({"red_test": "import sys; print('same boom'); sys.exit(1)\n"})
+    try:
+        _git(repo, "init")
+        _git(repo, "config", "user.name", "Test")
+        _git(repo, "config", "user.email", "test@example.com")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "base")
+        base_sha = _git(repo, "rev-parse", "HEAD")
+        (repo / "marker.txt").write_text("candidate\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "candidate")
+
+        orig_clean = sweep._clean_checkout
+        checkout_calls = 0
+
+        @contextlib.contextmanager
+        def _counting_checkout(root: Path, commit: str):
+            nonlocal checkout_calls
+            checkout_calls += 1
+            with orig_clean(root, commit) as co:
+                yield co
+
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache_dir)}), \
+                mock.patch.object(sweep, "_clean_checkout", side_effect=_counting_checkout):
+            out1 = io.StringIO()
+            with contextlib.redirect_stdout(out1):
+                rc1 = sweep.main(["--root", str(repo), "--out", str(tmp / "logs1"),
+                                  "--jobs", "1", "--no-sandbox", "--against", base_sha, "--all"])
+            check(rc1 == 0 and checkout_calls == 1 and "sweep: reused 0 base results" in out1.getvalue(),
+                  f"first sweep populates base cache: rc={rc1} checkouts={checkout_calls} out={out1.getvalue()!r}")
+
+            out2 = io.StringIO()
+            with contextlib.redirect_stdout(out2):
+                rc2 = sweep.main(["--root", str(repo), "--out", str(tmp / "logs2"),
+                                  "--jobs", "1", "--no-sandbox", "--against", base_sha, "--all"])
+            check(rc2 == 0 and checkout_calls == 1 and "sweep: reused 1 base result" in out2.getvalue()
+                  and (tmp / "logs2" / "against" / "red_test.log").is_file(),
+                  f"second sweep reuses base result without checking out base: rc={rc2} checkouts={checkout_calls} out={out2.getvalue()!r}")
+
+            out3 = io.StringIO()
+            with contextlib.redirect_stdout(out3):
+                rc3 = sweep.main(["--root", str(repo), "--out", str(tmp / "logs3"),
+                                  "--jobs", "1", "--no-sandbox", "--no-base-cache", "--against", base_sha, "--all"])
+            check(rc3 == 0 and checkout_calls == 2 and "sweep: reused 0 base results" in out3.getvalue(),
+                  f"--no-base-cache ignores saved base results: rc={rc3} checkouts={checkout_calls} out={out3.getvalue()!r}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_base_cache_key_invalidation_and_pruning() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-cache-key."))
+    try:
+        cache_dir = tmp / "cache"
+        log_src = tmp / "src.log"
+        log_src.write_text("# tests/a_test.py: host\nboom\n", encoding="utf-8")
+        p = sweep.Plan("tests/a_test.py", "host", "")
+        res = sweep.Result(p, "FAIL", 1.2, log_src)
+        base_key = sweep._base_cache_key(
+            base_tree="tree1", suite="tests/a_test.py", where="host",
+            sweep_hash="sh1", reqs_hash="rh1", timeout=1500.0, python_version="3.12.0", account="1000:1000",
+        )
+        sweep._save_base_cache(cache_dir, "tree1", base_key, res)
+        loaded = sweep._load_base_cache(cache_dir, "tree1", base_key, p, tmp / "hit.log")
+        check(loaded is not None and loaded.status == "FAIL" and (tmp / "hit.log").read_text() == log_src.read_text(),
+              f"exact key hits base cache: {loaded}")
+
+        # Each part of the key must invalidate the entry.
+        variants = [
+            {"base_tree": "tree2"},
+            {"suite": "tests/b_test.py"},
+            {"where": "sandbox"},
+            {"sweep_hash": "sh2"},
+            {"reqs_hash": "rh2"},
+            {"timeout": 300.0},
+            {"python_version": "3.13.0"},
+            {"account": "2000:2000"},
+        ]
+        for change in variants:
+            kwargs = {
+                "base_tree": "tree1", "suite": "tests/a_test.py", "where": "host",
+                "sweep_hash": "sh1", "reqs_hash": "rh1", "timeout": 1500.0,
+                "python_version": "3.12.0", "account": "1000:1000",
+                **change,
+            }
+            vkey = sweep._base_cache_key(**kwargs)
+            miss = sweep._load_base_cache(cache_dir, str(kwargs["base_tree"]), vkey, p, tmp / "miss.log")
+            check(miss is None, f"changing {change} invalidates base cache: {miss}")
+
+        # Interrupted and drift-only results are never saved.
+        interrupted_key = sweep._base_cache_key(
+            base_tree="tree1", suite="tests/int_test.py", where="host",
+            sweep_hash="sh1", reqs_hash="rh1", timeout=1500.0, python_version="3.12.0", account="1000:1000",
+        )
+        sweep._save_base_cache(cache_dir, "tree1", interrupted_key, sweep.Result(p, "INTERRUPTED", 0.5, log_src))
+        check(sweep._load_base_cache(cache_dir, "tree1", interrupted_key, p, tmp / "int.log") is None,
+              "INTERRUPTED result is never saved")
+
+        drift_log = tmp / "drift.log"
+        drift_log.write_text("# tests/a_test.py: host\na_test: 1 checks ok\ntest boundary: LIVE DRIFT\n  /x\n",
+                             encoding="utf-8")
+        drift_key = sweep._base_cache_key(
+            base_tree="tree1", suite="tests/drift_test.py", where="host",
+            sweep_hash="sh1", reqs_hash="rh1", timeout=1500.0, python_version="3.12.0", account="1000:1000",
+        )
+        sweep._save_base_cache(cache_dir, "tree1", drift_key, sweep.Result(p, "FAIL", 0.5, drift_log))
+        check(sweep._load_base_cache(cache_dir, "tree1", drift_key, p, tmp / "d.log") is None,
+              "drift-only result is never saved")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_base_cache_real_sweep_invalidation_timeout_flake_and_pruning() -> None:
+    import json
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-cache-real."))
+    cache_dir = tmp / "xdg-cache"
+    base_cache_root = cache_dir / "switchyard" / "sweep-base-cache"
+    # Pre-populate old base trees to verify real-sweep pruning.
+    for idx in range(sweep.MAX_CACHED_BASES + 2):
+        d = base_cache_root / f"oldtree{idx:02d}"
+        d.mkdir(parents=True, exist_ok=True)
+        os.utime(d, (1000 + idx, 1000 + idx))
+
+    flake_marker = tmp / "base-flake-once"
+    repo = _tree({
+        "red_test": "import sys; print('same boom'); sys.exit(1)\n",
+        "slow_test": "import time; time.sleep(0.8); print('ok')\n",
+        "flake_test": (
+            f"from pathlib import Path; import sys\n"
+            f"m = Path({str(flake_marker)!r})\n"
+            f"if not m.exists():\n"
+            f"    m.write_text('seen')\n"
+            f"    print('transient boom')\n"
+            f"    sys.exit(1)\n"
+            f"print('ok')\n"
+        ),
+    })
+    (repo / "tests" / "sweep_requirements.py").write_text(
+        "def host_reason(s): return ''\n"
+        "def load_sensitive(s): return False\n"
+        "def isolates_in_main(s): return False\n"
+        "def explicit_only_reason(s): return ''\n"
+        "def requirements(s): return ()\n",
+        encoding="utf-8",
+    )
+    try:
+        _git(repo, "init")
+        _git(repo, "config", "user.name", "Test")
+        _git(repo, "config", "user.email", "test@example.com")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "base")
+        base_sha = _git(repo, "rev-parse", "HEAD")
+        base_tree = _git(repo, "rev-parse", f"{base_sha}^{{tree}}")
+
+        # Candidate: slow_test hangs (3s), flake_test always fails with the same line as base's 1-time flake.
+        (repo / "tests" / "slow_test.py").write_text("import time; time.sleep(3.0)\n")
+        (repo / "tests" / "flake_test.py").write_text("import sys; print('transient boom'); sys.exit(1)\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "candidate")
+
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache_dir)}):
+            # 1. Sweep red_test -> populates cache with real non-empty sweep_hash and reqs_hash, and prunes old trees.
+            out_r1 = io.StringIO()
+            with contextlib.redirect_stdout(out_r1):
+                rc_r1 = sweep.main(["--root", str(repo), "--out", str(tmp / "r1"),
+                                    "--jobs", "1", "--no-sandbox", "--against", base_sha, "red_test"])
+            remaining_trees = [p.name for p in base_cache_root.iterdir() if p.is_dir()]
+            saved_files = list((base_cache_root / base_tree).glob("red_test-*.json"))
+            saved_key = json.loads(saved_files[0].read_text(encoding="utf-8"))["key"] if saved_files else {}
+            check(rc_r1 == 0 and len(remaining_trees) == sweep.MAX_CACHED_BASES and base_tree in remaining_trees
+                  and len(str(saved_key.get("sweep_hash", ""))) == 64
+                  and len(str(saved_key.get("reqs_hash", ""))) == 64,
+                  f"real sweep writes non-empty hashes and prunes old trees: trees={len(remaining_trees)} key={saved_key}")
+
+            # 2. A modified copy of sweep.py must NOT reuse the cached red_test result.
+            alt_dir = tmp / "alt-sweep"
+            alt_dir.mkdir()
+            for fname in ("sweep.py", "sweep_requirements.py", "live_boundary.py"):
+                shutil.copy2(HERE / fname, alt_dir / fname)
+            with (alt_dir / "sweep.py").open("a", encoding="utf-8") as fh:
+                fh.write("\n# modified sweep tool\n")
+            alt_proc = subprocess.run(
+                [sys.executable, "-B", str(alt_dir / "sweep.py"), "--root", str(repo), "--out", str(tmp / "alt"),
+                 "--jobs", "1", "--no-sandbox", "--against", base_sha, "red_test"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                env={**os.environ, "XDG_CACHE_HOME": str(cache_dir), "PYTHONPATH": str(HERE.parent)},
+            )
+            check(alt_proc.returncode == 0 and "sweep: reused 0 base results" in alt_proc.stdout,
+                  f"modified sweep.py invalidates base cache: rc={alt_proc.returncode} out={alt_proc.stdout!r} err={alt_proc.stderr!r}")
+
+            # 3. Saved timeout at --timeout 0.3 must NOT hide a hang at --timeout 1.5.
+            out_t1 = io.StringIO()
+            with contextlib.redirect_stdout(out_t1):
+                rc_t1 = sweep.main(["--root", str(repo), "--out", str(tmp / "t1"),
+                                    "--jobs", "1", "--timeout", "0.3", "--no-sandbox", "--against", base_sha, "slow_test"])
+            out_t2 = io.StringIO()
+            with contextlib.redirect_stdout(out_t2):
+                rc_t2 = sweep.main(["--root", str(repo), "--out", str(tmp / "t2"),
+                                    "--jobs", "1", "--timeout", "1.5", "--no-sandbox", "--against", base_sha, "slow_test"])
+            check(rc_t1 == 0 and rc_t2 == 1 and "1 broken here" in out_t2.getvalue()
+                  and "sweep: reused 0 base results" in out_t2.getvalue(),
+                  f"--timeout is in the key (saved timeout does not hide hang): rc1={rc_t1} rc2={rc_t2} out2={out_t2.getvalue()!r}")
+
+            # 4. A 1-time base flake is NEVER stored as red; both sweep 1 and sweep 2 report broken here.
+            out_f1 = io.StringIO()
+            with contextlib.redirect_stdout(out_f1):
+                rc_f1 = sweep.main(["--root", str(repo), "--out", str(tmp / "f1"),
+                                    "--jobs", "1", "--no-sandbox", "--against", base_sha, "flake_test"])
+            out_f2 = io.StringIO()
+            with contextlib.redirect_stdout(out_f2):
+                rc_f2 = sweep.main(["--root", str(repo), "--out", str(tmp / "f2"),
+                                    "--jobs", "1", "--no-sandbox", "--against", base_sha, "flake_test"])
+            check(rc_f1 == 1 and rc_f2 == 1 and "1 broken here" in out_f1.getvalue()
+                  and "1 broken here" in out_f2.getvalue(),
+                  f"1-time base flake is not stored as red: rc1={rc_f1} rc2={rc_f2} out1={out_f1.getvalue()!r} out2={out_f2.getvalue()!r}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_a_red_base_result_is_saved_only_when_both_runs_fail_with_the_same_line() -> None:
+    # The base suite fails once with line A, once with line B, then always passes; the candidate always fails
+    # `boom`. A equals the candidate's line (confirmed in the pool) or differs from it (confirmed alone). Either
+    # way two base runs that disagree save nothing, so the next sweep runs the base again and finds the break.
+    for first, second in (("boom", "other trouble"), ("alpha", "boom")):
+        tmp = Path(tempfile.mkdtemp(prefix="sweep-cache-confirm."))
+        cache_dir = tmp / "xdg-cache"
+        runs = tmp / "base-runs"
+        repo = _tree({
+            "two_reds_test": (
+                f"from pathlib import Path; import sys\n"
+                f"m = Path({str(runs)!r})\n"
+                f"n = len(m.read_text()) if m.exists() else 0\n"
+                f"m.write_text('x' * (n + 1))\n"
+                f"lines = {[first, second]!r}\n"
+                f"if n < len(lines):\n"
+                f"    print(lines[n])\n"
+                f"    sys.exit(1)\n"
+                f"print('ok')\n"
+            ),
+        })
+        try:
+            _git(repo, "init")
+            _git(repo, "config", "user.name", "Test")
+            _git(repo, "config", "user.email", "test@example.com")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "base")
+            base_sha = _git(repo, "rev-parse", "HEAD")
+            base_tree = _git(repo, "rev-parse", f"{base_sha}^{{tree}}")
+            (repo / "tests" / "two_reds_test.py").write_text("import sys; print('boom'); sys.exit(1)\n")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "candidate")
+
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache_dir)}):
+                argv = ["--root", str(repo), "--jobs", "1", "--no-sandbox", "--against", base_sha, "two_reds_test"]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    sweep.main([*argv, "--out", str(tmp / "one")])
+                base_runs = len(runs.read_text()) if runs.exists() else 0
+                tree_dir = cache_dir / "switchyard" / "sweep-base-cache" / base_tree
+                saved = [p.read_text(encoding="utf-8") for p in tree_dir.glob("two_reds_test-*.json")]
+                check(base_runs == 2 and saved == [],
+                      f"base fails {first!r} then {second!r}: run twice, nothing saved: runs={base_runs} saved={saved}")
+
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = sweep.main([*argv, "--out", str(tmp / "two")])
+                text = out.getvalue()
+                check(rc == 1 and "sweep:   broken here (1): two_reds_test" in text
+                      and "sweep: reused 0 base results" in text,
+                      f"the next sweep after {first!r} then {second!r} runs the base again: broken here: rc={rc}\n{text}")
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_base_cache_reruns_on_differing_failure_or_suspected_break() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-cache-rerun."))
+    cache_dir = tmp / "xdg-cache"
+    repo = _tree({
+        "diff_test": "import sys; print('base failure'); sys.exit(1)\n",
+        "pass_test": "print('base ok')\n",
+    })
+    try:
+        _git(repo, "init")
+        _git(repo, "config", "user.name", "Test")
+        _git(repo, "config", "user.email", "test@example.com")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "base")
+        base_sha = _git(repo, "rev-parse", "HEAD")
+
+        # Candidate changes diff_test's failure line and breaks pass_test.
+        (repo / "tests" / "diff_test.py").write_text("import sys; print('candidate failure'); sys.exit(1)\n")
+        (repo / "tests" / "pass_test.py").write_text("import sys; print('broken now'); sys.exit(1)\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "candidate")
+
+        orig_clean = sweep._clean_checkout
+        checkout_calls = 0
+
+        @contextlib.contextmanager
+        def _counting_checkout(root: Path, commit: str):
+            nonlocal checkout_calls
+            checkout_calls += 1
+            with orig_clean(root, commit) as co:
+                yield co
+
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache_dir)}), \
+                mock.patch.object(sweep, "_clean_checkout", side_effect=_counting_checkout):
+            out1 = io.StringIO()
+            with contextlib.redirect_stdout(out1):
+                rc1 = sweep.main(["--root", str(repo), "--out", str(tmp / "logs1"),
+                                  "--jobs", "1", "--no-sandbox", "--against", base_sha, "--all"])
+            check(rc1 == 1 and checkout_calls == 1 and "2 broken here" in out1.getvalue(),
+                  f"first sweep classifies both as broken here: rc={rc1} out={out1.getvalue()!r}")
+
+            # Second sweep must NOT trust cached PASS (suspected break) or cached differing FAIL;
+            # it must check out base and rerun both.
+            out2 = io.StringIO()
+            with contextlib.redirect_stdout(out2):
+                rc2 = sweep.main(["--root", str(repo), "--out", str(tmp / "logs2"),
+                                  "--jobs", "1", "--no-sandbox", "--against", base_sha, "--all"])
+            check(rc2 == 1 and checkout_calls == 2 and "sweep: reused 0 base results" in out2.getvalue()
+                  and "2 broken here" in out2.getvalue(),
+                  f"second sweep reruns base for differing failure and suspected break: rc={rc2} checkouts={checkout_calls} out={out2.getvalue()!r}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_base_cache_concurrent_writes_are_safe() -> None:
+    import concurrent.futures
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-cache-conc."))
+    try:
+        cache_dir = tmp / "cache"
+        p = sweep.Plan("tests/c_test.py", "host", "")
+        key = sweep._base_cache_key(
+            base_tree="tree_conc", suite="tests/c_test.py", where="host",
+            sweep_hash="sh", reqs_hash="rh", python_version="3.12.0", account="1000:1000",
+        )
+
+        def _writer(i: int) -> None:
+            log = tmp / f"w{i}.log"
+            log.write_text(f"# tests/c_test.py: host\nwriter {i}\n" + ("x" * 4096), encoding="utf-8")
+            sweep._save_base_cache(cache_dir, "tree_conc", key, sweep.Result(p, "FAIL", float(i), log))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            futs = [pool.submit(_writer, i) for i in range(16)]
+            for f in futs:
+                f.result()
+
+        loaded = sweep._load_base_cache(cache_dir, "tree_conc", key, p, tmp / "final.log")
+        leftovers = list((cache_dir / "tree_conc").glob(".tmp.*"))
+        check(loaded is not None and loaded.status == "FAIL" and not leftovers,
+              f"concurrent cache writes leave valid entry and no temp files: loaded={loaded} leftovers={leftovers}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_choose_jobs_alone_under_load_and_override() -> None:
+    check(sweep.choose_jobs(cpus=32, load=0.0) == 16, f"alone on 32 cores: {sweep.choose_jobs(cpus=32, load=0.0)}")
+    check(sweep.choose_jobs(cpus=32, load=16.0) == 8, f"under load 16 on 32 cores: {sweep.choose_jobs(cpus=32, load=16.0)}")
+    check(sweep.choose_jobs(cpus=32, load=40.0) == 8, f"saturated 32-core host floors at 8: {sweep.choose_jobs(cpus=32, load=40.0)}")
+    check(sweep.choose_jobs(cpus=4, load=10.0) == 1, f"saturated small host floors at 1: {sweep.choose_jobs(cpus=4, load=10.0)}")
+    with mock.patch.object(os, "cpu_count", return_value=32), \
+            mock.patch.object(os, "getloadavg", return_value=(16.0, 16.0, 16.0)):
+        check(sweep.choose_jobs() == 8, f"choose_jobs() reads os.getloadavg(): {sweep.choose_jobs()}")
+    with mock.patch.object(os, "cpu_count", return_value=32), \
+            mock.patch.object(os, "getloadavg", return_value=(0.0, 0.0, 0.0)):
+        check(sweep.choose_jobs() == 16, f"choose_jobs() reads os.getloadavg() when idle: {sweep.choose_jobs()}")
+
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-jobs."))
+    repo = _tree({"ok_test": "print('ok')\n"})
+    try:
+        declared_jobs: list[int] = []
+        orig_declare = sweep.declare
+
+        def _capture_declare(suites: int, jobs: int, timeout: float, argv: list[str], *, against: bool = False):
+            declared_jobs.append(jobs)
+            return None
+
+        with mock.patch.object(sweep, "choose_jobs", return_value=12), \
+                mock.patch.object(sweep, "declare", side_effect=_capture_declare):
+            out_auto = io.StringIO()
+            with contextlib.redirect_stdout(out_auto):
+                rc1 = sweep.main(["--root", str(repo), "--out", str(tmp / "logs1"), "--no-sandbox", "ok_test"])
+            check(rc1 == 0 and "sweep: chose 12 jobs" in out_auto.getvalue() and declared_jobs == [12],
+                  f"auto jobs printed and passed to declare: rc={rc1} declared={declared_jobs} out={out_auto.getvalue()!r}")
+
+            out_override = io.StringIO()
+            with contextlib.redirect_stdout(out_override):
+                rc2 = sweep.main(["--root", str(repo), "--out", str(tmp / "logs2"), "--jobs", "5",
+                                  "--no-sandbox", "ok_test"])
+            check(rc2 == 0 and "sweep: chose " not in out_override.getvalue() and declared_jobs == [12, 5],
+                  f"--jobs overrides auto selection and passes to declare: rc={rc2} declared={declared_jobs}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> int:
-    for name, value in list(globals().items()):
-        if name.startswith("test_") and callable(value):
-            value()
+    # Point the whole suite at a temporary XDG_CACHE_HOME so running sweep_test.py by hand
+    # never writes to or prunes the account's live sweep-base-cache.
+    real_cache = sweep.default_base_cache_dir()
+    real_before = sorted(p.name for p in real_cache.iterdir()) if real_cache.is_dir() else None
+    tmp_cache = Path(tempfile.mkdtemp(prefix="sweep-test-xdg-cache."))
+    try:
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(tmp_cache)}):
+            for name, value in list(globals().items()):
+                if name.startswith("test_") and callable(value):
+                    value()
+    finally:
+        shutil.rmtree(tmp_cache, ignore_errors=True)
+    real_after = sorted(p.name for p in real_cache.iterdir()) if real_cache.is_dir() else None
+    check(real_before == real_after,
+          f"running sweep_test.py leaves the live base cache untouched: before={real_before} after={real_after}")
     print(f"sweep_test: {CHECKS} checks ok")
     return 0
 

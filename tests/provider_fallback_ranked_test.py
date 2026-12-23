@@ -963,7 +963,9 @@ def test_end_to_end_ranked_fallbacks(cluster: Any, tmp: Path) -> None:
 
                 # 14b. When an agy candidate IS reached, it spawns at most once non-blockingly and falls back to default immediately!
                 aconn.execute("UPDATE ticket_board.provider_quota_holds SET state = 'ended', end_reason = 'test_clear', deadline = clock_timestamp() - interval '1 minute'")
+                lconn.execute("SELECT ticket_board.end_role_fallback('main', 'test_reset', false)")
                 lconn.execute("SELECT ticket_board.end_role_fallback('audit', 'test_reset', false)")
+                reg("main", "agy", 46803)
                 reg("audit", "claude", 46802)
                 _create_hold(aconn, "audit", "claude")
                 _create_hold(aconn, "main", "codex")  # hold codex so audit reaches agy-claude

@@ -48,6 +48,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Give a role a copied image (Ctrl-V in its presentation tab, or a command) | [Desktop access: handing over one image](desktop-access.md#handing-over-one-image) | `switchyard paste-image --help` |
 | Configure User phone notifications | [User notifications](user-notifications.md) | the setup and UAT commands in that guide |
 | Change a role's agent or model | [Role runtime](role-runtime.md) | `switchyard set-role-runtime --help`; `switchyard reconcile-role-models --help` |
+| Configure or change ranked provider fallbacks (`provider_ranking`, `"ranked"`, `exclude`, `fallback_level`) | [Role runtime: ranked provider fallbacks](role-runtime.md#ranked-provider-fallbacks) and [Director guide](onboarding/switchyard-director-guide.md) | `curl -sS "$TICKET_BOARD_URL/api/workflow"`; `curl -sS "$TICKET_BOARD_URL/api/provider-fallbacks"` |
 | Install, qualify or stop the host's local model service, or see what holds the GPU | [Local model service](local-model-service.md) | `switchyard local-model --help`; `switchyard local-model status` |
 | Run or add tests | [Testing](testing.md) and [contributing](../CONTRIBUTING.md) | the repository's current test entry points |
 | See how another tenant's board is doing: roles, listener, stalled deliveries | [Director guide: `/api/diagnostics`](onboarding/switchyard-director-guide.md#seeing-how-another-tenant-is-doing-apidiagnostics), then [SYRD-904 diagnostics](syrd-904-board-diagnostics.md) | `curl http://127.0.0.1:<port>/api/diagnostics` |

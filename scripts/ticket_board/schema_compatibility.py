@@ -231,6 +231,10 @@ DECLARED: dict[str, OlderCode] = {
         "AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.definition->'fallbacks') fb "
         "WHERE fb->>'runtime' = 'claude-sdk')))",
         "no role declares the claude-sdk runtime"),
+    "pgu1095_syrd1076_fallback_return_handover.sql": OlderCode(
+        True, "adds a four-argument end_role_fallback(text, text, boolean, boolean) overload for mid-ticket "
+        "return-to-primary handovers while keeping the three-argument end_role_fallback(text, text, boolean) "
+        "wrapper with identical behavior for older code"),
 }
 
 

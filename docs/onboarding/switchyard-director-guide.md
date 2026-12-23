@@ -454,6 +454,36 @@ Router sets complexity inside `router-assign` in the same single write (with a r
 
 **Router learns complexity from past outcomes (SYRD-1037).** Every complexity decision and outcome stays in the board's searchable catalog (`ticket-board-read complexity-catalog [--query TEXT] [--kind all|surprises|too_low|too_high|fit|unrated]` or `GET /api/complexity-catalog`). With each ticket Router receives, the board runs PostgreSQL full-text search over title and body and attaches at most 5 similar past cases (never chosen by recency) to Router's hand-off and `routing.similar_cases`: surprises (`set too low`, `set too high`, or first-pass low-token estimates) come first, confirmed fits only when no surprise is similar enough, and each one-liner shows the level the ticket actually needed (ground truth, never Router's original pick). Each decision records `shown_cases` and `past_cases_enabled` so impact is measurable. Toggle past cases for A/B testing via `ticket-board-write set-complexity-config --no-past-cases` / `--past-cases`, or run `scripts/router_canary.py seed --past-cases off` vs `--past-cases on` and `scripts/router_canary.py compare --without <runA> --with <runB>` to check whether past cases improved first-pass rate or token use. When the same surprise recurs (visible via `[shown Nx]` and `kind=surprises` in the catalog), promote it into the project's Router prompt calibration examples (`switchyard role-prompt set`) and this guide so the lesson survives a project reset.
 
+**Ranked provider fallbacks (SYRD-1039).** Instead of maintaining per-role `{runtime, model}` fallback lists, a project can declare a top-level `provider_ranking` (ordered subset of `claude`, `agy-gemini`, `codex`, `agy-claude`; default `["claude", "agy-gemini", "codex", "agy-claude"]`) and set an ephemeral role's `fallbacks` to `"ranked"` or `{"mode": "ranked", "exclude": [...], "entries": [...]}` (`exclude` omits specific providers for that role; optional `entries` is used only when no fallback level is available). When a ranked role hits a quota hold, the listener walks `provider_ranking` in order, skips the held provider and any `exclude` entries, and resolves the first unheld provider's model/effort from the SYRD-1036 level table:
+- **Ephemeral implementers** use the active (or reserved) ticket's complexity (`1`-`3`, `level N from ticket complexity`).
+- **Other ephemeral roles** (such as an ephemeral `audit`, `inspector`, `librarian`, `researcher`, or `planner`) use their role-level `fallback_level` (`1`-`3`, `level N from role level`; only roles with `"ephemeral": true` and ranked fallbacks may set `fallback_level`, otherwise `validate` and `apply` refuse it).
+- **Review-independence demotion**: a provider in the reviewer's live model family (or the implementer's live family when a reviewer switches) is **tried last, never excluded**, preserving cross-model review whenever another family is free without stranding the role if only that family is unheld.
+- **Returning to primary**: if a role is on a fallback that gets held and the ranked walk reaches the primary's own provider while it is free again, the listener restores it to its primary on the primary's own model rather than recording it as `fallback 1` (a higher-ranked free provider is still taken first, and an excluded or unlisted primary is never reached this way).
+
+To change `provider_ranking`, `fallbacks`, `exclude`, or `fallback_level`, use `ticket-board-workflow` so the board, project files (`workflow.json` / launcher config), and rollback journal stay in sync (one supported command per step, with `CONFIG` set to the project's launcher config):
+1. Read the current workflow and revision: `ticket-board-workflow show --board-url "$TICKET_BOARD_URL" > /tmp/workflow-show.json`
+2. Edit `provider_ranking` and an ephemeral implementer (`main`) into `/tmp/workflow-doc.json`:
+   ```bash
+   python3 -c '
+   import json
+   w = json.load(open("/tmp/workflow-show.json"))
+   doc = w["document"]
+   doc["provider_ranking"] = ["claude", "agy-gemini", "codex", "agy-claude"]
+   for role in doc["roles"]:
+       if role.get("name") == "main":
+           role["fallbacks"] = {"mode": "ranked", "exclude": ["agy-claude"]}
+   json.dump(doc, open("/tmp/workflow-doc.json", "w"), indent=2)
+   print("expected_revision:", w["revision"])
+   '
+   ```
+   To set `fallback_level` on a non-implementer role, that role must be ephemeral (`"ephemeral": true`), e.g. `{"name": "inspector", "ephemeral": true, "fallbacks": "ranked", "fallback_level": 3}`.
+3. Validate: `ticket-board-workflow validate --config "$CONFIG" --document /tmp/workflow-doc.json`
+4. Preview: `ticket-board-workflow apply --config "$CONFIG" --board-url "$TICKET_BOARD_URL" --socket "$TICKET_BOARD_SOCKET" --caller-role director --document /tmp/workflow-doc.json --expected-revision <rev> --dry-run`
+5. Apply: `ticket-board-workflow apply --config "$CONFIG" --board-url "$TICKET_BOARD_URL" --socket "$TICKET_BOARD_SOCKET" --caller-role director --document /tmp/workflow-doc.json --expected-revision <rev>`. The tool saves a rollback journal beside the launcher config, `workflow-before-<rev>.json` (named after the revision it replaced), and prints its path as `journal`.
+6. Verify live state: `curl -sS "$TICKET_BOARD_URL/api/provider-fallbacks"` (or `switchyard status` from the host).
+
+To undo the change, roll back with that journal (`<rev>` is the same number; add `--dry-run` to preview): `ticket-board-workflow rollback --config "$CONFIG" --board-url "$TICKET_BOARD_URL" --socket "$TICKET_BOARD_SOCKET" --caller-role director --journal "$(dirname "$CONFIG")/workflow-before-<rev>.json"`
+
 **Say which test tier a ticket needs, when the project's tests have tiers.** A ticket's
 test tier is `partial` or `full`, with an optional one-line reason, and only you set it: at
 creation (`ticket-board-write create-ticket ... --test-tier full --test-tier-reason-file F`)

@@ -145,28 +145,54 @@ def _agy_usage_message(listener: Any, role: str, allowance: str, reading: agy_us
         (r for r in (workflow.get("roles") or []) if isinstance(r, dict) and r.get("name") == role),
         None,
     )
-    fallbacks = (role_def or {}).get("fallbacks") if isinstance(role_def, dict) else None
-    if not isinstance(fallbacks, list) or not fallbacks:
+    if not isinstance(role_def, dict):
+        return base
+    from . import provider_fallback_ranked as ranked
+
+    is_ranked, exclude_providers, model_entries = ranked.parse_role_fallbacks(role_def)
+    if not is_ranked and not model_entries:
         return base
     blocked_fb_notes: list[str] = []
     any_usable = False
-    for fb in fallbacks:
-        if not isinstance(fb, dict):
-            continue
-        fb_rt = str(fb.get("runtime") or "")
-        fb_model = str(fb.get("model") or "")
-        if fb_rt != "agy":
-            any_usable = True
-            break
-        fb_allow = provider_quota._allowance_from_text(fb_model) or "gemini"
-        if fb_allow == allowance:
-            continue
-        fb_st = reading.allowance(fb_allow)
-        if fb_st is not None and fb_st.out is True:
-            blocked_fb_notes.append(f"fallback {fb_allow} on agy also out (resets {_fmt_utc(fb_st.reset_at)})")
-        else:
-            any_usable = True
-            break
+    if is_ranked:
+        ranking = workflow.get("provider_ranking") or list(ranked.DEFAULT_PROVIDER_RANKING)
+        cur_provider = "agy-claude" if allowance == "claude" else "agy-gemini"
+        for prov in ranked.order_ranked_providers(ranking, cur_provider=cur_provider, exclude=exclude_providers):
+            spec = ranked.RANKED_PROVIDER_SPEC[prov]
+            if spec["runtime"] != "agy":
+                any_usable = True
+                break
+            fb_allow = spec["allowance"] or "gemini"
+            if fb_allow == allowance:
+                continue
+            fb_st = reading.allowance(fb_allow)
+            if fb_st is not None and fb_st.out is True:
+                note = f"fallback {fb_allow} on agy also out (resets {_fmt_utc(fb_st.reset_at)})"
+                if note not in blocked_fb_notes:
+                    blocked_fb_notes.append(note)
+            else:
+                any_usable = True
+                break
+    if not any_usable:
+        for fb in model_entries:
+            if not isinstance(fb, dict):
+                continue
+            fb_rt = str(fb.get("runtime") or "")
+            fb_model = str(fb.get("model") or "")
+            if fb_rt != "agy":
+                any_usable = True
+                break
+            fb_allow = provider_quota._allowance_from_text(fb_model) or "gemini"
+            if fb_allow == allowance:
+                continue
+            fb_st = reading.allowance(fb_allow)
+            if fb_st is not None and fb_st.out is True:
+                note = f"fallback {fb_allow} on agy also out (resets {_fmt_utc(fb_st.reset_at)})"
+                if note not in blocked_fb_notes:
+                    blocked_fb_notes.append(note)
+            else:
+                any_usable = True
+                break
     if not any_usable and blocked_fb_notes:
         return plain(f"{base}; {'; '.join(blocked_fb_notes)}")[:provider_quota.MESSAGE_CHARS]
     return plain(base)[:provider_quota.MESSAGE_CHARS]

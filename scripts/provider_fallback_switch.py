@@ -268,7 +268,7 @@ def switch_role(
         idle_ok = (
             hook_state is None
             or hook_state.state == "idle"
-            or (action == "switch" and cur_rt == "codex" and (hook_state.state, hook_state.source) in quota_hold.CODEX_UNENDED)
+            or (action in {"switch", "restore"} and cur_rt == "codex" and (hook_state.state, hook_state.source) in quota_hold.CODEX_UNENDED)
         )
         if not idle_ok:
             return {"status": "refused", "role": role.role, "transient": True,

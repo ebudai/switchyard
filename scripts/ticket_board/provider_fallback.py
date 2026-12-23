@@ -814,10 +814,16 @@ def _apply_switch_result(listener: Any, conn: Any, meta: dict[str, Any], answer:
         )
         return True
     if action == "restore" and status_val == "restored":
-        conn.execute(
-            "SELECT ticket_board.end_role_fallback(%s, %s, %s)",
-            (role, meta.get("reason") or "primary_hold_cleared", True),
-        )
+        if meta.get("handover") and _has_fn(conn, "ticket_board.end_role_fallback(text,text,boolean,boolean)"):
+            conn.execute(
+                "SELECT ticket_board.end_role_fallback(%s, %s, %s, %s)",
+                (role, meta.get("reason") or "primary_hold_cleared", True, True),
+            )
+        else:
+            conn.execute(
+                "SELECT ticket_board.end_role_fallback(%s, %s, %s)",
+                (role, meta.get("reason") or "primary_hold_cleared", True),
+            )
         listener.refresh_workflow(conn)
         listener.logger.info(
             "Provider fallback: restored %s to primary (%s / %s)",
@@ -1003,6 +1009,7 @@ def run(
                 fallback_level: int | None = None
                 fallback_level_source = ""
                 chosen: tuple[int, Mapping[str, Any]] | None = None
+                restore_to_primary = False
                 usage_waiting = False
                 usage_enabled = agy_usage.is_enabled(listener, gate, environ)
                 tracker = agy_usage.tracker_for(gate) if usage_enabled else None
@@ -1023,6 +1030,15 @@ def run(
                         proj_mappings, proj_fable = ranked.project_complexity_config(conn)
                         ranking = workflow.get("provider_ranking") or list(DEFAULT_PROVIDER_RANKING)
                         cur_provider = provider_id_for(cur_runtime, cur_model, limit=str(hold.get("limit") or ""))
+                        primary_provider = (
+                            provider_id_for(
+                                primary_runtime,
+                                primary_model,
+                                limit=str(active_fb.get("primary_allowance") or ""),
+                            )
+                            if active_fb is not None
+                            else ""
+                        )
                         ordered_provs = ranked.order_ranked_providers(
                             ranking, cur_provider=cur_provider, exclude=exclude_providers, demoted_families=demoted,
                         )
@@ -1051,6 +1067,20 @@ def run(
                                     fb_st = tracker.reading.allowance(fb_al or "gemini")
                                     if fb_st is not None and fb_st.out is True:
                                         continue
+                            if active_fb is not None and prov == primary_provider:
+                                if _target_hold(
+                                    conn,
+                                    primary_runtime,
+                                    primary_model,
+                                    billing=str(role_def.get("billing") or ""),
+                                    allowance=str(active_fb.get("primary_allowance") or ""),
+                                ).get("held"):
+                                    continue
+                                if api_credits.lapsed_unchecked_hold(conn, active_fb):
+                                    if not _maybe_probe_api_credits(listener, conn, environ=environ, clock=clock, force_lapsed=True):
+                                        continue
+                                restore_to_primary = True
+                                break
                             if _target_hold(conn, fb_rt, spec["probe_model"], allowance=fb_al).get("held"):
                                 continue
                             entry = ranked.resolve_provider_candidate(
@@ -1075,6 +1105,25 @@ def run(
                         fallback_level_source = ""
                 else:
                     candidates = list(model_entries)
+
+                if restore_to_primary and active_fb is not None:
+                    meta = {
+                        "action": "restore",
+                        "role": role,
+                        "fallback_id": active_fb["id"],
+                        "fallback_index": active_fb["fallback_index"],
+                        "from_runtime": cur_runtime,
+                        "from_model": cur_model,
+                        "primary_runtime": primary_runtime,
+                        "primary_model": primary_model,
+                        "reason": "primary_hold_cleared",
+                        "handover": True,
+                    }
+                    last_attempt[role] = clock()
+                    if _start_switch(listener, conn, meta, environ=environ, spawn=spawn, clock=clock):
+                        actions += 1
+                        break
+                    continue
 
                 if chosen is None and not usage_waiting and candidates:
                     for idx, entry in enumerate(candidates, 1):

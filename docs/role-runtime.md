@@ -296,3 +296,136 @@ never join the queue (`SET statement_timeout='5s'; SET lock_timeout='3s';`):
 This is the procedure that recovered MEFP on 2026-10-07: the apply's transaction
 was aborted, the reader ended on its own, and every record matched before and
 after.
+
+## Ranked provider fallbacks
+
+When an ephemeral role hits a provider quota hold, it can either walk an
+explicit list of `{runtime, model}` fallbacks or use **ranked fallbacks**
+(SYRD-1039). Ranked fallbacks pick the next unheld provider from a single
+project-level order and resolve the model and effort for that provider from the
+project's complexity level table (SYRD-1036).
+
+### What the ranking means
+
+- **`provider_ranking`** (top-level workflow field): an ordered, non-empty array
+  of distinct known provider IDs from `claude`, `agy-gemini`, `codex`, and
+  `agy-claude`. When omitted, the default order is
+  `["claude", "agy-gemini", "codex", "agy-claude"]`.
+- **`"fallbacks": "ranked"`** (on an ephemeral role): walk `provider_ranking` in
+  order, skipping the currently held provider, and switch to the first unheld
+  provider that has an available model at the role's fallback level.
+- **`"fallbacks": {"mode": "ranked", "exclude": [...], "entries": [...]}`**:
+  same ranked walk, omitting any provider listed in `exclude` (each must be a
+  known provider ID, no duplicates). Optional `entries` is a model-form list
+  used only if no fallback level is available (for example, an unrated ticket).
+- **Returning to primary**: if a role is already on a fallback that gets held
+  and the ranked walk reaches the primary's own provider while it is free again,
+  the listener restores the role to its primary on the primary's own model
+  rather than recording the primary as `fallback 1`. A higher-ranked free
+  provider is still taken first, and an excluded or unlisted primary is never
+  reached this way.
+
+### Which level each kind of role uses
+
+- **Ephemeral implementers** use the active (or reserved) ticket's **ticket
+  complexity** (`1`, `2`, or `3`, reported as `level N from ticket complexity`).
+  If the ticket is unrated, ranked resolution does not pick a level (and falls
+  back to `entries` if any are declared).
+- **Other ephemeral roles** (such as an ephemeral `audit`, `inspector`,
+  `librarian`, `researcher`, or `planner`) use their role-level
+  **`fallback_level`** (`1`, `2`, or `3`, reported as `level N from role
+  level`). Only roles with `"ephemeral": true` and ranked fallbacks may set
+  `fallback_level`; `validate` and `apply` refuse it on non-ephemeral roles.
+
+### Cross-model review independence (demoted, never excluded)
+
+At the moment of a switch, the listener checks the live model family on the
+other side of the review boundary (the reviewer's live family when an
+implementer switches; the implementer's live family when a reviewer switches).
+Any provider in that family is **moved to the end of the ranking and tried
+last, never excluded**. That keeps cross-model review independence whenever
+another family is unheld, without stranding a role when only the same family is
+available.
+
+### How to change ranked fallbacks
+
+Use `ticket-board-workflow` so the board, the project's launcher config /
+`workflow.json`, and the rollback journal stay in sync (do not `POST
+/api/workflow` directly). Run one supported command per step from the
+Director's pane or host (with `$TICKET_BOARD_URL`, `$TICKET_BOARD_SOCKET`, and
+`CONFIG` set to the project's launcher config):
+
+1. Read the current workflow document and its revision:
+
+   ```bash
+   ticket-board-workflow show --board-url "$TICKET_BOARD_URL" > /tmp/workflow-show.json
+   ```
+
+2. Edit `provider_ranking` and an ephemeral implementer's `fallbacks` (here
+   `main`), writing the updated document to `/tmp/workflow-doc.json`:
+
+   ```bash
+   python3 -c '
+   import json
+   w = json.load(open("/tmp/workflow-show.json"))
+   doc = w["document"]
+   doc["provider_ranking"] = ["claude", "agy-gemini", "codex", "agy-claude"]
+   for role in doc["roles"]:
+       if role.get("name") == "main":
+           role["fallbacks"] = {"mode": "ranked", "exclude": ["agy-claude"]}
+   json.dump(doc, open("/tmp/workflow-doc.json", "w"), indent=2)
+   print("expected_revision:", w["revision"])
+   '
+   ```
+
+   To configure a non-implementer role's `fallback_level`, the role **must be
+   ephemeral** (`"ephemeral": true` in `doc["roles"]`; otherwise `validate` and
+   `apply` refuse it):
+
+   ```json
+   {
+     "name": "inspector",
+     "ephemeral": true,
+     "fallbacks": "ranked",
+     "fallback_level": 3
+   }
+   ```
+
+3. Validate the edited document against the project's launcher config:
+
+   ```bash
+   ticket-board-workflow validate --config "$CONFIG" --document /tmp/workflow-doc.json
+   ```
+
+4. Preview the change without writing (`<rev>` is the `expected_revision`
+   printed in step 2):
+
+   ```bash
+   ticket-board-workflow apply --config "$CONFIG" --board-url "$TICKET_BOARD_URL" --socket "$TICKET_BOARD_SOCKET" --caller-role director --document /tmp/workflow-doc.json --expected-revision <rev> --dry-run
+   ```
+
+5. Apply the change:
+
+   ```bash
+   ticket-board-workflow apply --config "$CONFIG" --board-url "$TICKET_BOARD_URL" --socket "$TICKET_BOARD_SOCKET" --caller-role director --document /tmp/workflow-doc.json --expected-revision <rev>
+   ```
+
+   The tool saves a rollback journal beside the launcher config, named
+   `workflow-before-<rev>.json` after the revision it replaced, and prints its
+   path as `journal`. Keep it: it is how the change is undone.
+
+6. Confirm the live ranking and role fallback status:
+
+   ```bash
+   curl -sS "$TICKET_BOARD_URL/api/provider-fallbacks"
+   ```
+
+   From the host, `switchyard status` also displays each role's active provider,
+   mode (`primary` or `fallback N`), and fallback level source.
+
+To undo the change, roll back with the journal that step 5 saved (`<rev>` is the
+same number; add `--dry-run` to preview):
+
+```bash
+ticket-board-workflow rollback --config "$CONFIG" --board-url "$TICKET_BOARD_URL" --socket "$TICKET_BOARD_SOCKET" --caller-role director --journal "$(dirname "$CONFIG")/workflow-before-<rev>.json"
+```

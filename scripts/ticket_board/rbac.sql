@@ -820,6 +820,7 @@ REVOKE ALL ON FUNCTION ticket_board.model_family(text, text),
     ticket_board.record_ticket_commit_provenance(),
     ticket_board.record_role_fallback_switch(text, integer, text, text, text, text, text, text, text, bigint, timestamptz, text),
     ticket_board.end_role_fallback(text, text, boolean),
+    ticket_board.end_role_fallback(text, text, boolean, boolean),
     ticket_board.provider_fallback_status(timestamptz),
     ticket_board.ticket_provider_record(text) FROM PUBLIC;
 GRANT SELECT ON ticket_board.role_provider_fallbacks, ticket_board.ticket_role_sessions,
@@ -833,7 +834,8 @@ GRANT EXECUTE ON FUNCTION ticket_board.model_family(text, text),
 GRANT EXECUTE ON FUNCTION ticket_board.check_ticket_cross_model_fallback(text, text, integer, text, text),
     ticket_board.note_ticket_role_session(text, text, text, text, text, bigint, text),
     ticket_board.record_role_fallback_switch(text, integer, text, text, text, text, text, text, text, bigint, timestamptz, text),
-    ticket_board.end_role_fallback(text, text, boolean) TO ticket_board_listener;
+    ticket_board.end_role_fallback(text, text, boolean),
+    ticket_board.end_role_fallback(text, text, boolean, boolean) TO ticket_board_listener;
 
 -- SYRD-1027: once-per-episode Director notice when a provider fallback switch or restore fails or is refused.
 REVOKE ALL ON FUNCTION ticket_board.note_provider_fallback_failure(text, text, text) FROM PUBLIC;

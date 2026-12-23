@@ -145,8 +145,8 @@ def before(got: dict) -> None:
 
 
 def _normalize_catalog(case: dict) -> dict:
-    """Normalize intentional recorded-catalog version/date and Researcher-default label updates (SYRD-1034) when
-    comparing transcripts with BEFORE."""
+    """Normalize intentional recorded-catalog version/date, Researcher-default label (SYRD-1034), Planner (SYRD-1030),
+    and Claude Opus 5.6 default (SYRD-1042) updates when comparing transcripts with BEFORE."""
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from scripts.ticket_board import runtime_catalog as rc
@@ -155,9 +155,18 @@ def _normalize_catalog(case: dict) -> dict:
     out = []
     for kind, line in case["transcript"]:
         if isinstance(line, str):
+            if line == "  2) Opus 5.5 -- the previous default, still chosen explicitly":
+                continue
             line = line.replace(current_note, "recorded 2026-11-27 (catalog v5)")
             line = line.replace("it starts on agy with Gemini Neon (Low)",
                                 "it starts on agy with Gemini 4 Hydrogen (High)")
+            line = line.replace("  1) Opus 5.6 -- the default for a Claude role  [default]",
+                                "  1) Opus 5.5 -- the default for a Claude role  [default]")
+            line = line.replace("  3) Opus 5 -- an earlier default, still chosen explicitly",
+                                "  2) Opus 5 -- the previous default, still chosen explicitly")
+            line = line.replace("  4) Haiku 5.5 -- Router's default",
+                                "  3) Haiku 5.5 -- Router's default")
+            line = line.replace("model [Opus 5.6]: ", "model [Opus 5.5]: ")
             line = line.replace(
                 "A dedicated Planner runs as one more model session (additional cost) and works with ephemeral benches; an existing role uses no extra session.",
                 "No extra session: the owner is a role the project already has.",

@@ -82,15 +82,17 @@ def test_the_agy_catalog_records_the_researcher_default_and_retires_hydrogen() -
     check(neon_choice.label == "Gemini Neon (Low)" and "Researcher's default" in neon_choice.description,
           f"Neon Low entry label and description: {neon_choice}")
     check(helium_choice.label == "Gemini Helium (High)", f"Helium High entry label: {helium_choice}")
-    check(agy[0] == "gemini-3.7-flash-high", f"and agy's first model, every other agy role's default, stays: {agy}")
+    check(agy[0] == "gemini-4-neon-medium", f"and agy's first model is now Gemini Neon (Medium) (SYRD-1042): {agy}")
     check(rs.RESEARCHER_DEFAULT_RUNTIME == "agy" and rs.RESEARCHER_DEFAULT_MODEL == NEON_LOW,
           f"the Researcher's defaults: {rs.RESEARCHER_DEFAULT_RUNTIME} {rs.RESEARCHER_DEFAULT_MODEL}")
     check(not catalog.runtime_takes_effort("agy"), "agy takes no effort, so 'low' is part of the model id")
-    check(catalog.CATALOG_VERSION == 6 and catalog.CATALOG_RECORDED == "2026-12-21",
+    check(catalog.CATALOG_VERSION == 7 and catalog.CATALOG_RECORDED == "2026-12-22",
           f"the recorded tables changed, so their version and date did: v{catalog.CATALOG_VERSION} "
           f"{catalog.CATALOG_RECORDED}")
-    check(catalog.default_model("claude") == "claude-opus-5-5" and catalog.default_model("agy") == "",
-          "every other role's default is unchanged: Opus 5.5 on Claude, agy's own elsewhere")
+    check(catalog.default_model("claude") == "claude-opus-5-6"
+          and catalog.default_model("agy") == ""
+          and catalog.picker_default_model("agy") == "gemini-4-neon-medium",
+          "SYRD-1042 defaults: Opus 5.6 on Claude, Neon Medium in agy picker, agy's own in add-role")
     for old, new in HYDROGEN_TO_HELIUM:
         check(catalog.RETIRED_MODELS.get("agy", {}).get(old) == new,
               f"RETIRED_MODELS maps {old} -> {new}: {catalog.RETIRED_MODELS}")
@@ -105,7 +107,7 @@ def test_the_agy_catalog_records_the_researcher_default_and_retires_hydrogen() -
         refusal = catalog.retired_model_refusal("agy", old)
         check(old in refusal and new in refusal, f"refusal names {old} and {new}: {refusal}")
     check(catalog.retired_model_replacement("claude", "claude-opus-5") == ""
-          and catalog.retired_default_replacement("claude", "claude-opus-5") == "claude-opus-5-5"
+          and catalog.retired_default_replacement("claude", "claude-opus-5") == "claude-opus-5-6"
           and catalog.retired_model_refusal("claude", "claude-opus-5") == "",
           "Opus 5 remains a retired default, never a retired model: explicit distinction holds")
 
@@ -198,8 +200,8 @@ def test_new_offers_agy_and_neon_low_first() -> None:
           f"live agy models listing Hydrogen still hides it from the picker: {out}")
 
     chosen, _ = choose(Asked("4", "claude", "", ""))
-    check(chosen == launcher.RoleSelection(rs.RESEARCHER_ROLE, "claude", model="claude-opus-5-5", effort="high"),
-          f"choosing Claude offers Opus 5.5 at high, as before: {chosen}")
+    check(chosen == launcher.RoleSelection(rs.RESEARCHER_ROLE, "claude", model="claude-opus-5-6", effort="high"),
+          f"choosing Claude offers Opus 5.6 at high (SYRD-1042): {chosen}")
     chosen, _ = choose(Asked("4", "codex", "", ""))
     check(chosen.cli == "codex" and chosen.model == catalog.RECORDED_MODELS["codex"][0].value,
           f"and Codex its own first model: {chosen}")

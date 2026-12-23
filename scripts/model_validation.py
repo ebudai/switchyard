@@ -101,6 +101,13 @@ def _model_field(
             choice for choice in found.choices
             if not runtime_catalog.retired_model_replacement(runtime, choice.value)
         )
+        default = runtime_catalog.picker_default_model(runtime)
+        if default and not configured:
+            for index, choice in enumerate(offered):
+                if choice.value == default:
+                    if index > 0:
+                        offered = (choice, *offered[:index], *offered[index + 1:])
+                    break
         return with_existing_value(offered, configured)
 
     def validate_model(value: str) -> str:

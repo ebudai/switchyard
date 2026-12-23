@@ -319,8 +319,8 @@ def test_the_real_prompt_on_a_terminal_and_without_one() -> None:
     got, out = child(on_a_terminal=True, lines="\n\n\n\n")
     check(got.get("choice") == [sinks.CONNECT, "syrd"] and f"{QUESTION} [syrd]: " in out,
           f"on a terminal, the real input asks, and Enter takes syrd: {got} {out[-1500:]}")
-    check(got.get("model") == "claude-opus-5-5" and "director model [Opus 5.5]: " in out,
-          f"and a Claude role's model question defaults to Opus 5.5, which Enter takes: {got} {out[-800:]}")
+    check(got.get("model") == "claude-opus-5-6" and "director model [Opus 5.6]: " in out,
+          f"and a Claude role's model question defaults to Opus 5.6, which Enter takes: {got} {out[-800:]}")
     got, out = child(on_a_terminal=False, lines="")
     check(got.get("choice", ["", ""])[0] == "raised" and "--upstream-report-board <sapi|syrd>" in got["choice"][1]
           and QUESTION not in out,
@@ -328,22 +328,27 @@ def test_the_real_prompt_on_a_terminal_and_without_one() -> None:
 
 
 # -- a Claude role's model --------------------------------------------------------------------------------------------
-def test_a_claude_role_defaults_to_opus_5_5() -> None:
+def test_a_claude_role_defaults_to_opus_5_6() -> None:
     from scripts.ticket_board import runtime_catalog
 
     offered = [c.value for c in runtime_catalog.RECORDED_MODELS["claude"]]
-    check(offered[:2] == ["claude-opus-5-5", "claude-opus-5"],
-          f"Opus 5.5 first, the default; Opus 5 still offered: {offered}")
+    check(offered[:3] == ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+          f"Opus 5.6 first, the default; Opus 5.5 and Opus 5 still offered: {offered}")
     for role in ("director", "audit", "designer"):
         asked: list[str] = []
         shown: list[str] = []
         plan = team_launcher._prompt_role_runtime_plan(
             role, default_cli="claude", input_func=lambda prompt: asked.append(prompt) or "", print_func=shown.append)
-        check(plan.cli == "claude" and plan.model == "claude-opus-5-5" and f"{role} model [Opus 5.5]: " in asked,
-              f"{role}: Enter at the model question records claude-opus-5-5: {plan} {asked}")
-        check(any("Opus 5 -- " in line for line in shown), f"{role}: and Opus 5 is listed: {shown}")
+        check(plan.cli == "claude" and plan.model == "claude-opus-5-6" and f"{role} model [Opus 5.6]: " in asked,
+              f"{role}: Enter at the model question records claude-opus-5-6: {plan} {asked}")
+        check(any("Opus 5.5 -- " in line for line in shown) and any("Opus 5 -- " in line for line in shown),
+              f"{role}: and Opus 5.5 and Opus 5 are listed: {shown}")
     plan = team_launcher._prompt_role_runtime_plan("director", default_cli="claude",
                                                    input_func=lambda _prompt, said=iter(["", "2", ""]): next(said),
+                                                   print_func=lambda _l: None)
+    check(plan.model == "claude-opus-5-5", f"Opus 5.5 is still chosen by number: {plan}")
+    plan = team_launcher._prompt_role_runtime_plan("director", default_cli="claude",
+                                                   input_func=lambda _prompt, said=iter(["", "3", ""]): next(said),
                                                    print_func=lambda _l: None)
     check(plan.model == "claude-opus-5", f"Opus 5 is still chosen by number: {plan}")
 

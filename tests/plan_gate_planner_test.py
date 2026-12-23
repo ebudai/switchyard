@@ -224,15 +224,15 @@ def test_switchyard_new_onboarding_preview_and_projection() -> None:
 
     # Guided prompt choosing planner walks runtime -> model -> effort (claude) or skips effort (agy).
     out: list[str] = []
-    answers = iter(["4", "1", "1", "2"])  # 4=planner, 1=claude, 1=Opus 5.5, 2=medium
+    answers = iter(["4", "1", "1", "2"])  # 4=planner, 1=claude, 1=Opus 5.6, 2=medium
     picked = onboarding.prompt_plan(["main", "ops"], input_func=lambda _p: next(answers), print_func=out.append)
-    check(picked == RoleSelection("planner", "claude", "claude-opus-5-5", "medium"),
+    check(picked == RoleSelection("planner", "claude", "claude-opus-5-6", "medium"),
           f"prompt_plan picks Planner with runtime/model/effort: {picked}")
 
     answers_agy = iter(["4", "3", "1"])  # 4=planner, 3=agy, 1=first model, no effort asked
     picked_agy = onboarding.prompt_plan(["main", "ops"], input_func=lambda _p: next(answers_agy), print_func=out.append)
-    check(picked_agy == RoleSelection("planner", "agy", picked_agy.model, "") and bool(picked_agy.model),
-          f"prompt_plan skips effort on agy: {picked_agy}")
+    check(picked_agy == RoleSelection("planner", "agy", "gemini-4-neon-medium", ""),
+          f"prompt_plan skips effort on agy and takes Neon Medium: {picked_agy}")
 
     check("which the Planner needs" in refusal(
         lambda: onboarding.prompt_plan(["main", "planner"], input_func=lambda _p: "4", print_func=out.append)),
@@ -242,7 +242,7 @@ def test_switchyard_new_onboarding_preview_and_projection() -> None:
     base_plan = [RoleSelection("director", "claude"), RoleSelection("main", "codex")]
     roles, record = onboarding.split_role_plan([*base_plan, picked])
     check(roles == tuple(base_plan)
-          and record == (("owner", "planner"), ("runtime", "claude"), ("model", "claude-opus-5-5"), ("effort", "medium")),
+          and record == (("owner", "planner"), ("runtime", "claude"), ("model", "claude-opus-5-6"), ("effort", "medium")),
           f"split_role_plan extracts Planner record: {record}")
     check(onboarding.is_planner(record) and not onboarding.is_planner((("owner", "main"),)),
           "is_planner distinguishes Planner from existing owner")
@@ -327,7 +327,7 @@ def test_switchyard_new_onboarding_preview_and_projection() -> None:
         }, indent=2) + "\n")
         onboarding.record_planner_runtime(cfg_path, plan=record)
         entry = json.loads(cfg_path.read_text())["roles"][0]
-        check(entry["model"] == "claude-opus-5-5" and entry["effort"] == "medium",
+        check(entry["model"] == "claude-opus-5-6" and entry["effort"] == "medium",
               f"record_planner_runtime applies Planner's own model and effort: {entry}")
 
         # runtime_projection keeps project.plan in sync when set-role-runtime changes Planner's model/runtime.

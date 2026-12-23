@@ -83,9 +83,10 @@ def test_new_offers_haiku_high_and_enter_takes_them() -> None:
     check(any("on claude it starts on Haiku 5.5 at high effort" in line
               and "on another runtime on that runtime's own default model" in line for line in said),
           f"and the menu says so, for claude and for every other runtime: {said[:4]}")
-    check(any("Opus 5.5 --" in line for line in said) and any("Opus 5 --" in line for line in said),
+    check(any("Opus 5.6 --" in line for line in said) and any("Opus 5.5 --" in line for line in said)
+          and any("Opus 5 --" in line for line in said),
           f"the other Claude models are still offered: {said}")
-    chosen, _asked, _said = router("on", "", "2", "low")
+    chosen, _asked, _said = router("on", "", "3", "low")
     check((chosen.model, chosen.effort) == ("claude-opus-5", "low"), f"and chosen by number or name: {chosen}")
 
 

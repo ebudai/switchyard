@@ -73,6 +73,8 @@ OLD, NEW = "claude-sonnet-5", "claude-opus-5-5"
 RETIRED = case.startswith("retired")
 if RETIRED:  # the template is the retired default; director kept its effort, and ops never left Opus 5
     OLD = "claude-opus-5"
+    if case == "retired":
+        NEW = "claude-opus-5-6"
 
 
 def line(**record):
@@ -439,6 +441,52 @@ elif case == "retired":
     result["unrelated_dry"] = upgrade(config, dry_run=True)
     result["unrelated"] = upgrade(config)
     result["unrelated_models"] = models()
+    # SYRD-1042: Opus 5.5 and gemini-3.7-flash-high are NOT retired; an upgrade leaves roles on them alone
+    # (even without model_selected_at and at catalog v0), while stale Opus 5 still moves to Opus 5.6.
+    config = build()
+    raw = json.loads(CONFIG.read_text())
+    for entry in raw["roles"]:
+        if entry["role"] == "director":
+            entry["model"] = "claude-opus-5-5"
+        elif entry["role"] == "main":
+            entry["cli"] = ["agy"]
+            entry["live_commands"] = ["agy"]
+            entry["model"] = "gemini-3.7-flash-high"
+            entry.pop("effort", None)
+    CONFIG.write_text(json.dumps(raw, indent=2) + "\n")
+    director_transcript = launcher._claude_project_dir_for_workdir(str(HOME / "worktrees" / "director"), home=HOME) / "a1.jsonl"
+    director_transcript.write_text(turn("claude-opus-5-5", "high", "2026-10-10T10:30:00.000Z"))
+    config = launcher.load_project_config(PROJECT, CONFIG)
+    result["non_retired_applied"] = complete_upgrade(config)
+    result["non_retired_models"] = models()
+    # SYRD-1042 (Audit round 1, F1): a project already moved by SYRD-886 from Opus 5 to Opus 5.5
+    # (with an older `retired_default_moved` record lacking `to`) whose ops session last ran Opus 5
+    # must still have no drift and pass both start and upgrade gates.
+    config = build()
+    raw = json.loads(CONFIG.read_text())
+    raw["retired_defaults_moved"] = ["claude-opus-5"]
+    for entry in raw["roles"]:
+        if entry["role"] in CLAUDE:
+            entry["model"] = "claude-opus-5-5"
+            entry["retired_default_moved"] = {"from": "claude-opus-5", "at": "2026-11-26T00:00:00.000+00:00"}
+    CONFIG.write_text(json.dumps(raw, indent=2) + "\n")
+    for name, sid in CLAUDE.items():
+        if name == "research":
+            continue
+        tpath = launcher._claude_project_dir_for_workdir(str(HOME / "worktrees" / name), home=HOME) / f"{sid}.jsonl"
+        tpath.write_text(turn("claude-opus-5" if name == "ops" else "claude-opus-5-5", "high", "2026-10-10T10:30:00.000Z"))
+    config = launcher.load_project_config(PROJECT, CONFIG)
+    result["prior_moved_drift"] = [d.describe() for d in rms.role_model_drift(config, config_path=CONFIG)]
+    result["prior_moved_start"] = launch(config, mode="start")
+    result["prior_moved_upgrade_dry"] = upgrade(config, dry_run=True)
+    result["prior_moved_upgrade"] = complete_upgrade(config)
+    result["prior_moved_models"] = models()
+    # An unrelated configured model (e.g. claude-sonnet-5-5) on an old move record is NOT excused.
+    raw["roles"][0]["model"] = "claude-sonnet-5-5"
+    tpath0 = launcher._claude_project_dir_for_workdir(str(HOME / "worktrees" / raw["roles"][0]["role"]), home=HOME) / f"{CLAUDE[raw['roles'][0]['role']]}.jsonl"
+    tpath0.write_text(turn("claude-opus-5", "high", "2026-10-10T10:30:00.000Z"))
+    CONFIG.write_text(json.dumps(raw, indent=2) + "\n")
+    result["prior_moved_unrelated_drift"] = [d.describe() for d in rms.role_model_drift(launcher.load_project_config(PROJECT, CONFIG), config_path=CONFIG)]
 elif case == "retired_hydrogen":
     # SYRD-1034: Hydrogen is retired outright (unlike Opus 5, a retired default). Even an explicit pick
     # (`model_selected_at`) at a current catalog version, on a tenant already marked for `claude-opus-5`, moves to
@@ -780,8 +828,8 @@ def retired_hydrogen() -> None:
 
 
 def retired() -> None:
-    """SYRD-886: an upgrade moves a role configured with the retired default to its replacement; any other drift holds."""
-    old, new = "claude-opus-5", "claude-opus-5-5"
+    """SYRD-886 / SYRD-1042: an upgrade moves a role configured with the retired default to its replacement; any other drift holds."""
+    old, new = "claude-opus-5", "claude-opus-5-6"
     claude = ("director", "audit", "ops", "research")
     moved = {role: f"otto's {role} from {old}, a retired default, to {new}; its effort, runtime and conversation stay as "
                    "they are, and nothing restarts it for this" for role in claude}
@@ -813,7 +861,7 @@ def retired() -> None:
         "ops": f"claude --resume c3 --model {new} --effort high",
         "research": f"claude --model {new} --effort high --dangerously-skip-permissions"},
           f"retired: each resumes its own conversation on {new} at its next start: {done['commands_after']}")
-    check(done["applied_marks"] == {"tenant": [old], "roles": {**{role: ["at", "from"] for role in claude}, "main": []}},
+    check(done["applied_marks"] == {"tenant": [old], "roles": {**{role: ["at", "from", "to"] for role in claude}, "main": []}},
           f"retired: the tenant is marked moved, and each moved role records the move: {done['applied_marks']}")
     check(done["drift_after"] == [] and done["reload_after"]["code"] == "past the gate",
           f"retired: ops, still on {old}, is no drift, and a reload goes on and takes {new}: "
@@ -845,6 +893,25 @@ def retired() -> None:
           and any(line.startswith("switchyard: refusing to upgrade otto:") for line in unrelated["printed"])
           and done["unrelated_models"] == untouched,
           f"retired: and the upgrade refuses it as before, moving nothing: {unrelated} {done['unrelated_models']}")
+    non_retired = done["non_retired_applied"]
+    check(non_retired["code"] == 0
+          and done["non_retired_models"]["director"] == ["claude-opus-5-5", "high", False]
+          and done["non_retired_models"]["main"] == ["gemini-3.7-flash-high", None, False]
+          and done["non_retired_models"]["audit"] == [new, "high", False]
+          and done["non_retired_models"]["ops"] == [new, "high", False]
+          and done["non_retired_models"]["research"] == [new, "high", False],
+          f"SYRD-1042: Opus 5.5 and gemini-3.7-flash-high stay untouched while stale Opus 5 moves to {new}: "
+          f"{non_retired} {done['non_retired_models']}")
+    check(done["prior_moved_drift"] == []
+          and done["prior_moved_start"]["code"] == "past the gate"
+          and done["prior_moved_upgrade_dry"]["reached"] == ["pin"]
+          and done["prior_moved_upgrade"]["code"] == 0
+          and all(done["prior_moved_models"][r] == ["claude-opus-5-5", "high", False] for r in claude),
+          f"SYRD-1042 F1: project previously moved from Opus 5 to Opus 5.5 (without `to`) passes start and upgrade: "
+          f"{done['prior_moved_drift']} {done['prior_moved_start']} {done['prior_moved_upgrade_dry']} "
+          f"{done['prior_moved_upgrade']} {done['prior_moved_models']}")
+    check(len(done["prior_moved_unrelated_drift"]) == 1 and "claude-sonnet-5-5" in done["prior_moved_unrelated_drift"][0],
+          f"SYRD-1042 F1: unrelated configured model on old move record still drifts: {done['prior_moved_unrelated_drift']}")
 
 
 def in_process() -> None:

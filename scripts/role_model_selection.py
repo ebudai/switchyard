@@ -242,18 +242,19 @@ def _selected_at(config_path: Path) -> dict[str, datetime]:
     return stamps
 
 
-def _moved(config_path: Path) -> dict[str, tuple[str, datetime]]:
-    """Each role an upgrade moved off a retired default: (the retired model, when)."""
+def _moved(config_path: Path) -> dict[str, tuple[str, str, datetime]]:
+    """Each role an upgrade moved off a retired default: (the retired model, target or '', when)."""
     from scripts import team_launcher as launcher
 
     raw, _problem = launcher.read_tenant_document_no_follow(config_path, what="the project configuration")
-    moved: dict[str, tuple[str, datetime]] = {}
+    moved: dict[str, tuple[str, str, datetime]] = {}
     for entry in (raw or {}).get("roles") or []:
         record = entry.get(ROLE_MOVED_KEY) if isinstance(entry, dict) else None
         if isinstance(record, dict) and isinstance(record.get("from"), str):
             when = _parse_time(record.get("at"))
             if when is not None:
-                moved[str(entry.get("role") or "")] = (record["from"], when)
+                target = record.get("to") if isinstance(record.get("to"), str) else ""
+                moved[str(entry.get("role") or "")] = (record["from"], target, when)
     return moved
 
 
@@ -273,7 +274,7 @@ def role_model_drift(
 
     stamps = _selected_at(config_path)
     now = datetime.now(timezone.utc)
-    moved = {**_moved(config_path), **{name: (old, now) for name, (old, _new) in (moving or {}).items()}}
+    moved = {**_moved(config_path), **{name: (old, new, now) for name, (old, new) in (moving or {}).items()}}
     drifts: list[RoleDrift] = []
     for role in config.roles if roles is None else roles:
         if launcher._role_cli_name(role) != "claude" or launcher._uses_fresh_session_per_ticket(role):
@@ -295,12 +296,20 @@ def role_model_drift(
         model_differs = bool(configured_model) and not same_model(configured_model, turn.model)
         # A role an upgrade moved off a retired default whose process from before still runs it takes the
         # replacement at its next restart -- until it has run the replacement since, after which the retired
-        # model is a pick like any other (SYRD-886).
+        # model is a pick like any other (SYRD-886). Older move records without `to` also match prior retired-default
+        # targets (e.g. SYRD-886's move from Opus 5 to Opus 5.5) so a later default bump never blocks them (SYRD-1042).
         if model_differs and role.role in moved:
-            old, at = moved[role.role]
+            old, target, at = moved[role.role]
+            if target:
+                matches_move = configured_model == target
+            else:
+                matches_move = configured_model in (
+                    launcher.runtime_catalog.retired_default_replacement("claude", old),
+                    *launcher.runtime_catalog.PRIOR_RETIRED_DEFAULT_TARGETS.get("claude", ()),
+                )
             model_differs = not (
                 turn.model == old
-                and launcher.runtime_catalog.retired_default_replacement("claude", old) == configured_model
+                and matches_move
                 and not ran_since(Path(location), configured_model, at)
             )
         effort_differs = bool(configured_effort and turn.effort) and configured_effort != turn.effort
@@ -572,7 +581,7 @@ def _record_retired_moves(
         name = str(entry.get("role") or "") if isinstance(entry, dict) else ""
         if name in moves:
             entry["model"] = moves[name][1]
-            entry[ROLE_MOVED_KEY] = {"from": moves[name][0], "at": when}
+            entry[ROLE_MOVED_KEY] = {"from": moves[name][0], "to": moves[name][1], "at": when}
     retired_roles = raw.get("retired_workflow_roles")
     if isinstance(retired_roles, dict):
         for name, entry in retired_roles.items():
@@ -580,7 +589,7 @@ def _record_retired_moves(
                 old, new = moves[name]
                 if str(entry.get("model") or "").strip() == old:
                     entry["model"] = new
-                    entry[ROLE_MOVED_KEY] = {"from": old, "at": when}
+                    entry[ROLE_MOVED_KEY] = {"from": old, "to": new, "at": when}
     recorded_fb: list[tuple[str, str, str, str]] = []
     if isinstance(raw.get("workflow"), dict):
         migrated_wf, wf_moves = provider_fallback.migrate_retired_fallbacks(raw["workflow"])

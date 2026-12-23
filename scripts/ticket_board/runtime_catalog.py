@@ -43,12 +43,12 @@ from .prompt_schema import Choice
 
 #: Bumped when the recorded tables below change, so a project can record which
 #: version of this data it was configured against.
-CATALOG_VERSION = 6
+CATALOG_VERSION = 7
 
 #: When the recorded tables were last checked against the repository. A date an
 #: operator can compare against, in the shape the launcher already uses for
 #: vendor strings it knows will drift.
-CATALOG_RECORDED = "2026-12-21"
+CATALOG_RECORDED = "2026-12-22"
 
 PROVENANCE_RECORDED = "recorded"
 #: The `unverified_because` of a caller that has already said, once, why its recorded lists are not checked against
@@ -110,23 +110,30 @@ RUNTIMES: tuple[Choice, ...] = (
 #:   codex/agy -- `config/team-launcher/pgu.json`, the bundled launcher
 #:     configuration: gpt-5.6-sol (main), gpt-5.5 (app, ops),
 #:     gemini-3.7-flash-high (inspector).
-#:   claude -- claude-opus-5-5, first and so the default a Claude role is
-#:     offered and given (`default_model`): the User's decisions on SYRD-778
-#:     (2026-11-15) and SYRD-886 (2026-11-26, "I would like the default version
-#:     for opus to be 5.5 instead of 5"). The bundled config's director,
-#:     research and audit run it too.
+#:   claude -- claude-opus-5-6, first and so the default a Claude role is
+#:     offered and given (`default_model`): the User's decision on SYRD-1042
+#:     (2026-12-22, after putting syrd's Claude roles on Opus 5.6 and its agy
+#:     implementers on Gemini Neon Medium: "please change the defaults in
+#:     switchyard new to reflect that and the neon medium change as well").
+#:   claude -- claude-opus-5-5, the previous default (SYRD-778, SYRD-886):
+#:     kept as an explicit choice, not retired.
 #:   claude -- claude-opus-5, which that bundled config named until SYRD-886:
 #:     kept as an explicit choice, never a default.
 #:   claude -- claude-haiku-5-5, Router's default (`router_setup.ROUTER_DEFAULT_MODEL`):
 #:     the User's decision on SYRD-779, and what syrd's own Router runs
 #:     (`.switchyard/provision/syrd.json`, effort high).
+#:   agy -- gemini-4-neon-medium, first and so the default an agy role is
+#:     offered and given (`default_model`): the User's decision on SYRD-1042
+#:     (2026-12-22, "please change the defaults in switchyard new to reflect
+#:     that and the neon medium change as well"), listed by `agy models` on
+#:     2026-12-22 as `gemini-4-neon-medium` ("Gemini Neon (Medium)").
 #:   agy -- `tests/team_launcher_test_helpers.py`'s agy catalog, the shape
-#:     `agy models` returns: gemini-3.7-flash-high, gemini-3.7-pro.
+#:     `agy models` returns: gemini-3.7-flash-high (previous default, kept as
+#:     an explicit choice), gemini-3.7-pro.
 #:   agy -- gemini-4-neon-low, a new Researcher's default
 #:     (`research_stage.RESEARCHER_DEFAULT_MODEL`): the User's decision on
 #:     SYRD-1034 (2026-12-21, "thinking researcher should be neon low"), listed
-#:     by `agy models` on 2026-12-21 beside -medium, -high and -xhigh. Placed
-#:     after `gemini-3.7-flash-high` so no other role's agy default moves.
+#:     by `agy models` on 2026-12-21 beside -medium, -high and -xhigh.
 #:   agy -- gemini-helium-high, an explicit choice replacing the retired Gemini
 #:     Hydrogen family: the User on 2026-12-20/21 ("hydrogen has been superceded
 #:     by helium", "hydrogen is being superceded by helium so it should be
@@ -141,8 +148,9 @@ RUNTIMES: tuple[Choice, ...] = (
 #: asked first and this is what answers when it cannot be reached.
 RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
     "claude": (
-        Choice("claude-opus-5-5", "Opus 5.5", "the default for a Claude role"),
-        Choice("claude-opus-5", "Opus 5", "the previous default, still chosen explicitly"),
+        Choice("claude-opus-5-6", "Opus 5.6", "the default for a Claude role"),
+        Choice("claude-opus-5-5", "Opus 5.5", "the previous default, still chosen explicitly"),
+        Choice("claude-opus-5", "Opus 5", "an earlier default, still chosen explicitly"),
         Choice("claude-haiku-5-5", "Haiku 5.5", "Router's default"),
     ),
     "codex": (
@@ -150,6 +158,7 @@ RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
         Choice("gpt-5.5", "GPT-5.5", "configured for app and ops"),
     ),
     "agy": (
+        Choice("gemini-4-neon-medium", "Gemini Neon (Medium)", "the default for an agy role"),
         Choice("gemini-3.7-flash-high", "Gemini 3.7 Flash High", "configured for inspector"),
         Choice("gemini-3.7-pro", "Gemini 3.7 Pro"),
         Choice("gemini-4-neon-low", "Gemini Neon (Low)", "a new Researcher's default"),
@@ -234,7 +243,7 @@ RETIRED_MODELS: dict[str, dict[str, str]] = {
 #: running a retired default while configured with its replacement is no drift (`role_model_selection.role_model_drift`):
 #: it takes the replacement at its next ordinary restart.
 RETIRED_DEFAULT_MODELS: dict[str, dict[str, str]] = {
-    "claude": {"claude-opus-5": "claude-opus-5-5"},
+    "claude": {"claude-opus-5": "claude-opus-5-6"},
     **{runtime: dict(models) for runtime, models in RETIRED_MODELS.items()},
 }
 
@@ -263,14 +272,34 @@ def retired_default_replacement(runtime: str, model: str) -> str:
     return RETIRED_DEFAULT_MODELS.get(runtime, {}).get(model.strip(), "")
 
 
+#: Models that were previously the target of `RETIRED_DEFAULT_MODELS` before a newer default took over (SYRD-1042).
+#: Used only to honour older `retired_default_moved` records that did not store `"to"` (written by SYRD-886 when
+#: `claude-opus-5` moved to `claude-opus-5-5`).
+PRIOR_RETIRED_DEFAULT_TARGETS: dict[str, tuple[str, ...]] = {
+    "claude": ("claude-opus-5-5",),
+}
+
+
 def default_model(runtime: str) -> str:
     """The model a new role on `runtime` is configured with when nobody names one, or "" for the runtime's own.
 
-    Claude's is its first recorded model, the one `switchyard new` offers first, so `add-role` and `new` cannot
-    disagree (SYRD-886). Every other runtime is left to choose its own, as `add-role` always has: a recorded
-    table describes a vendor, not the owner's account, and only Claude's default is the User's decision.
+    Claude's (`claude-opus-5-6`) is its first recorded model, the one `switchyard new` offers first, so `add-role`
+    and `new` cannot disagree (SYRD-886, SYRD-1042). Every other runtime is left to choose its own in `add-role`:
+    `add-role` does not query a live account catalog, so writing a vendor slug for `agy` would fail the launch gate
+    on an account that does not list it.
     """
     recorded = RECORDED_MODELS.get(runtime, ()) if runtime == "claude" else ()
+    return recorded[0].value if recorded else ""
+
+
+def picker_default_model(runtime: str) -> str:
+    """The model `switchyard new`'s picker offers first when present in the catalog, or "" for catalog order.
+
+    Covers both Claude (`claude-opus-5-6`) and agy (`gemini-4-neon-medium`) (SYRD-1042). In a live catalog
+    (`agy models`), the picker promotes this model only when the account actually lists it, falling back to the
+    account's first listed model otherwise.
+    """
+    recorded = RECORDED_MODELS.get(runtime, ()) if runtime in ("claude", "agy") else ()
     return recorded[0].value if recorded else ""
 
 

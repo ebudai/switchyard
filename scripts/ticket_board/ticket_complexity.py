@@ -26,7 +26,7 @@ from typing import Any, Callable, Mapping, Sequence
 _EFFORT_RUNTIMES = frozenset({"claude", "codex", "hermes", "copilot"})
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,79}$")
 _EFFORT_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
-_CLAUDE_FALLBACK_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
+_CLAUDE_FALLBACK_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6")
 _CLAUDE_DEFAULT_CATALOG_DIR = Path.home() / ".claude" / "cache" / "model-catalog"
 _CODEX_DEFAULT_CACHE = Path.home() / ".codex" / "models_cache.json"
 
@@ -63,8 +63,8 @@ _AGY_MODEL_LINE_RE = re.compile(r"^\s*(?:[*-]\s+)?([A-Za-z0-9][A-Za-z0-9._:@/-]{
 DEFAULT_SPECS: dict[str, dict[int, tuple[str, str, str] | None]] = {
     "claude": {
         1: ("haiku", "claude-haiku-5-5", "high"),
-        2: ("sonnet", "claude-sonnet-5-5", "high"),
-        3: ("opus", "claude-opus-5-5", "high"),
+        2: ("sonnet", "claude-sonnet-5-6", "high"),
+        3: ("opus", "claude-opus-5-6", "high"),
     },
     "agy:gemini": {
         1: ("gemini-helium-high", "gemini-helium-high", ""),

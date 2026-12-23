@@ -97,6 +97,11 @@ def stub_dir(tmp: Path, log: Path) -> Path:
                 "  esac\n"
                 "done\n"
                 '[ "$#" -gt 0 ] || exit 0\n'
+                'case "$1:$3" in\n'
+                '  /usr/bin/python3:*tenant_paths.py)\n'
+                '    printf "tenant_paths %s\\n" "$*" >> "$PACKET_LOG"\n'
+                '    exit 0 ;;\n'
+                'esac\n'
                 'exec "$@"\n',
                 encoding="utf-8",
             )
@@ -223,13 +228,13 @@ def rendered_packet(tmp: Path) -> tuple[Path, Path]:
     # The packet stages these itself, from the installed release, in steps this
     # suite stubs out -- so they are created in the sandbox instead, on a tmpfs
     # that keeps the host's copy untouched.
-    (tmp / "prestage.txt").write_text(
-        "\n".join(
-            sorted(set(re.findall(r"/usr/local/lib/switchyard/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+", body)))
-        )
-        + "\n",
-        encoding="utf-8",
+    staged_paths = sorted(
+        set(re.findall(r"/usr/local/lib/switchyard/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+", body))
     )
+    staged_files = [
+        p for p in staged_paths if not any(other.startswith(p + "/") for other in staged_paths)
+    ]
+    (tmp / "prestage.txt").write_text("\n".join(staged_files) + "\n", encoding="utf-8")
     return provision, packet
 
 

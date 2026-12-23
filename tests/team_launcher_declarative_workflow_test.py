@@ -21,7 +21,7 @@ import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
 
-from root_tree_stand_in import roots_own
+from root_tree_stand_in import root_alone, roots_own
 from scripts.ticket_board.workflow_config import validate
 from scripts.workflow_launcher import (
     board_unit_role_account_gap,
@@ -81,8 +81,11 @@ def provisioning_ownership(owner):
                 # scoped chown executes, against disposable namespace files.
                 return host(args, **kwargs)
 
-            # The checkout stands in for root's installed release (SYRD-630).
-            with roots_own(ROOT):
+            # The checkout stands in for root's installed release (SYRD-630),
+            # and output stands in for a root-alone output dir (SYRD-759).
+            os.environ[launcher.PRIVILEGED_PROVISION_ROOT_ENV] = str(root / "etc-provision")
+            __import__("owner_home_sandbox").hold_owner_root(owner, root, ids=(identity.pw_uid, identity.pw_gid))
+            with roots_own(ROOT), root_alone(output):
                 provisioned = launcher.new_project_command(
                     "cerulean",
                     owner_user=owner,
@@ -106,19 +109,24 @@ def provisioning_ownership(owner):
             expected = {output, config, layout, output / "plan.json", artifact}
             if (output / "workflow.json").exists():
                 expected.add(output / "workflow.json")
-            assert set(assigned) == expected, assigned
-            assert all(p.stat().st_uid == identity.pw_uid for p in expected)
-            assert all(p.stat().st_gid == identity.pw_gid for p in expected)
+            # SYRD-667 / SYRD-607: new_project_command assigns launcher controls
+            # (cerulean.json, layout) by descriptor (os.fchown); plan.json and
+            # workflow.json are published as root-owned records in provision/
+            # until operator-commands.sh (simulated by FakeRunner here) hands
+            # the provision directory to the tenant.
+            launcher_controls = {config, layout}
+            assert all(p.stat().st_uid == identity.pw_uid for p in launcher_controls), [
+                (str(p), p.stat().st_uid, identity.pw_uid) for p in launcher_controls
+            ]
+            assert all(p.stat().st_gid == identity.pw_gid for p in launcher_controls)
             assert receipt.stat().st_uid == unrelated.stat().st_uid == 0
             assert unrelated.parent.stat().st_uid == 0
             assert receipt.read_text() == "protected receipt"
-            # The owner can atomically update controls and add its first
-            # workflow after privileged setup, without another chown.
-            # Provisioning hands the project's .switchyard directory to the
-            # tenant with a recursive chown that this fixture simulates, so the
-            # artifact's parent is tenant-owned in production. Reproduce that,
-            # or the projection below is judged against a shape no real tenant
-            # has.
+            # Simulate operator-commands.sh handing the project's .switchyard
+            # and provision directory + records to the tenant before the tenant
+            # runs workflow projection below.
+            for p in expected - launcher_controls:
+                os.chown(p, identity.pw_uid, identity.pw_gid)
             os.chown(output.parent, identity.pw_uid, identity.pw_gid)
             unit = output / json.loads((output / "plan.json").read_text())["board_unit"]
             assert unit.is_file() and unit.stat().st_uid == 0, unit
@@ -418,6 +426,29 @@ def main():
             onboarding.read_text().strip()
             in result["hookSpecificOutput"]["additionalContext"]
         )
+        # Direct-script execution of project_provision.py must also resolve
+        # ticket_board.workflow_config inside workflow_record_document (SYRD-1073).
+        direct_check = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                (
+                    "import json, pathlib, runpy, sys; "
+                    "sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent)); "
+                    "ns = runpy.run_path(sys.argv[1]); "
+                    "doc = json.loads(sys.argv[2]); "
+                    "rec = {'project': 'cerulean', 'document': doc, 'digest': ns['workflow_document_digest'](doc)}; "
+                    "res = ns['workflow_record_document'](rec, project='cerulean'); "
+                    "assert isinstance(res, tuple) and res[0] is not None and res[1] == '', res"
+                ),
+                str(ROOT / "scripts/ticket_board/project_provision.py"),
+                json.dumps(document),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert direct_check.returncode == 0, direct_check.stderr
     print(
         "declarative launcher: exported enabled/disabled provisioning, project target guard, preserved designer/desktop, idempotent projection and SessionStart remit passed"
     )

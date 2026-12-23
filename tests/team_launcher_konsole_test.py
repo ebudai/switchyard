@@ -385,7 +385,9 @@ def test_launch_konsole_window_detaches_real_spawn_and_returns_status_line() -> 
         team_launcher.subprocess.Popen = FakePopen
         team_launcher.time.sleep = lambda _seconds: None
         sys.stdout = stdout
-        expected_args = konsole_launch_args(Path("/tmp/layout.json"), window_title="pgu")
+        expected_args = konsole_launch_args(
+            Path("/tmp/layout.json"), window_title="pgu", config_dir=Path("/tmp")
+        )
 
         assert launch_konsole_window(Path("/tmp/layout.json"), project="pgu") == 0
     finally:
@@ -434,7 +436,9 @@ def test_launch_konsole_window_injected_runner_still_detaches_process() -> None:
         os.environ["HOST_WAYLAND_DISPLAY"] = "/run/user/1000/wayland-0"
         os.environ.pop("PGU_HOST_WAYLAND_DISPLAY", None)
         team_launcher.time.sleep = lambda _seconds: None
-        expected_args = konsole_launch_args(Path("/tmp/layout.json"), window_title="pgu")
+        expected_args = konsole_launch_args(
+            Path("/tmp/layout.json"), window_title="pgu", config_dir=Path("/tmp")
+        )
 
         assert (
             launch_konsole_window(
@@ -463,6 +467,7 @@ def test_launch_konsole_window_injected_runner_still_detaches_process() -> None:
 
 def test_launch_konsole_window_real_spawn_returns_promptly_in_own_session() -> None:
     original_path = os.environ.get("PATH")
+    original_gui_program_path = team_launcher.gui_program_path
     original_host_wayland = os.environ.get("HOST_WAYLAND_DISPLAY")
     original_legacy_host_wayland = os.environ.get("PGU_HOST_WAYLAND_DISPLAY")
     original_stdout = sys.stdout
@@ -477,6 +482,9 @@ def test_launch_konsole_window_real_spawn_returns_promptly_in_own_session() -> N
             fake_konsole.write_text("#!/bin/sh\nprintf 'fake konsole started\\n'\nsleep 30\n", encoding="utf-8")
             fake_konsole.chmod(0o755)
             os.environ["PATH"] = f"{fake_bin}{os.pathsep}{original_path or ''}"
+            team_launcher.gui_program_path = lambda name: (
+                str(fake_konsole) if name == "konsole" else original_gui_program_path(name)
+            )
             os.environ["HOST_WAYLAND_DISPLAY"] = "/run/user/1000/wayland-0"
             os.environ.pop("PGU_HOST_WAYLAND_DISPLAY", None)
             sys.stdout = stdout
@@ -493,6 +501,7 @@ def test_launch_konsole_window_real_spawn_returns_promptly_in_own_session() -> N
             assert os.getsid(pid) == pid
             assert os.getpgid(pid) == pid
     finally:
+        team_launcher.gui_program_path = original_gui_program_path
         sys.stdout = original_stdout
         if pid is not None:
             try:

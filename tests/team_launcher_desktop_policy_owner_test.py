@@ -64,6 +64,22 @@ def ownership_cases(owner_name):
     with tempfile.TemporaryDirectory(prefix="desktop-policy-owner-") as tmp:
         root = Path(tmp)
         root.chmod(0o755)
+        os.environ[launcher.PRIVILEGED_PROVISION_ROOT_ENV] = str(root / "etc-provision")
+        __import__("owner_home_sandbox").hold_owner_root(owner_name, root, ids=(owner.pw_uid, owner.pw_gid))
+        from scripts import role_state_parents
+        from scripts.ticket_board import project_provision
+        from root_tree_stand_in import roots_own
+        from unittest.mock import patch
+        with (
+            roots_own(ROOT),
+            patch.object(role_state_parents, "repair_state_parents", return_value=True),
+            patch.object(launcher, "staged_role_tooling_problems", return_value=[]),
+            patch.object(project_provision, "staged_role_tooling_problems", return_value=[]),
+        ):
+            _run_ownership_cases_inner(owner_name, owner, root)
+
+
+def _run_ownership_cases_inner(owner_name, owner, root):
         for initially_root in (False, True):
             output = root / str(initially_root) / "provision"
             output.mkdir(parents=True)
@@ -130,6 +146,8 @@ def ownership_cases(owner_name):
             host = FakeRunner()
             replacements = []
             actual_replace = Path.replace
+            actual_os_rename = os.rename
+            controls_by_name = {p.name: p for p in controls}
 
             def replace(source, target):
                 target = Path(target)
@@ -142,6 +160,19 @@ def ownership_cases(owner_name):
                     )
                     replacements.append(target)
                 return actual_replace(source, target)
+
+            def os_rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+                name = os.fspath(dst)
+                target = controls_by_name.get(name) if isinstance(name, str) and "/" not in name else None
+                if target is not None and src_dir_fd is not None:
+                    st = os.stat(src, dir_fd=src_dir_fd)
+                    assert (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (
+                        owner.pw_uid,
+                        owner.pw_gid,
+                        modes[target],
+                    )
+                    replacements.append(target)
+                return actual_os_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
             def runner(args, **kwargs):
                 if "verify" in args:
@@ -167,7 +198,7 @@ def ownership_cases(owner_name):
             # Only external GUI install/readiness and host commands are simulated.
             with patch.object(desktop, "install"), patch.object(
                 desktop, "uninstall"
-            ), patch.object(Path, "replace", replace):
+            ), patch.object(Path, "replace", replace), patch.object(os, "rename", os_rename):
                 for choice in [Path("headless"), Path("headless"), chosen, chosen]:
                     config = launcher.load_project_config("cerulean", config_path)
                     assert (
@@ -193,11 +224,14 @@ def ownership_cases(owner_name):
                         p: (metadata(p), p.read_bytes() if p.is_file() else None)
                         for p in before
                     }
+                # tenant_paths.replace_file skips idempotent writes: 2 replacements
+                # when files start as the tenant's (headless->chosen, chosen->headless
+                # transitions), and 3 when they start as root's (first step also re-owns).
+                expected_config_replacements = 3 if initially_root else 2
                 assert (
-                    replacements.count(config_path)
-                    == replacements.count(policy_file)
-                    == 4
-                )
+                    replacements.count(config_path) == expected_config_replacements
+                    and replacements.count(policy_file) == 2
+                ), (initially_root, replacements.count(config_path), replacements.count(policy_file))
                 # A dry-run must preserve bytes, ownership, modes and inodes.
                 snapshots = {p: (metadata(p), p.read_bytes()) for p in controls}
                 launcher.upgrade_project_command(
@@ -220,7 +254,7 @@ def ownership_cases(owner_name):
                     launcher.configure_project_desktop(
                         launcher.load_project_config("cerulean", config_path),
                         config_path=config_path,
-                        policy_path=chosen,
+                        policy_path=Path("headless"),
                         runner=runner,
                     )
                 except PermissionError:

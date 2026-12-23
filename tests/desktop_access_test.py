@@ -261,6 +261,11 @@ def test_exported_new_project_before_first_role():
             # Execute the very first runtime command against a harmless Python
             # receiver, proving env -u removes inherited unusable X11 variables.
             code='import os,json;print(json.dumps({k:os.getenv(k) for k in ["WAYLAND_DISPLAY","XDG_RUNTIME_DIR","DISPLAY","XAUTHORITY"]}))'
+            live_scripts = root / 'homes' / 'cerulean-worker' / 'cerulean-ticketboard-live' / 'current' / 'scripts'
+            live_scripts.mkdir(parents=True, exist_ok=True)
+            reg_stub = live_scripts / 'ticket-board-register-runtime'
+            reg_stub.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n', encoding='utf-8')
+            reg_stub.chmod(0o755)
             role=mod.replace(config.roles[0],cli=[sys.executable,'-c',code],yolo=False,model='',extra_args=[])
             command=mod.cli_command_for_role(role,session_dir=root/'sessions')
             result=subprocess.run(command,env={**os.environ,'DISPLAY':':99','XAUTHORITY':'/unreadable'},text=True,capture_output=True,check=True)
@@ -299,6 +304,7 @@ def test_exported_new_project_before_first_role():
             # SYRD-373: the sign-in phase reads it from `scripts.team_launcher` too.
             for target in {id(mod):mod,id(phase_launcher):phase_launcher}.values():
                 stack.enter_context(patch.object(target,'role_isolation_gaps',return_value=[]))
+                stack.enter_context(patch.object(target,'staged_role_tooling_problems',return_value=[]))
             # SYRD-371: the accounts phase reads it from `scripts.team_launcher` too.
             for target in {id(mod):mod,id(phase_launcher):phase_launcher}.values():
                 stack.enter_context(patch.object(target,'_ensure_owner_user_and_project_dir',return_value=mod.OwnerUserProvisionResult(False,False)))
@@ -312,6 +318,8 @@ def test_exported_new_project_before_first_role():
             for target in {id(mod):mod,id(phase_launcher):phase_launcher}.values():
                 stack.enter_context(patch.object(target,'launch_project',side_effect=first_launch))
             stack.enter_context(patch.object(desktop,'install',side_effect=lambda *a,**k:events.append('gui-policy-unit-acl-installed')))
+            from root_tree_stand_in import pretend_root_staging
+            stack.enter_context(pretend_root_staging(root))
             assert mod.switchyard_new_command(from_artifact=artifact,desktop_policy=choice,source_repo=export,
                 output_dir=output,yes=True,allow_existing_owner_user=True,git_init=False,runner=runner,euid_getter=lambda:0,
                 home_base=root/'homes',registry_dir=root/'registry',config_dir=root/'configs',print_func=lambda _:None)==0

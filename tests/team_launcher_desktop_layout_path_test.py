@@ -241,8 +241,17 @@ def test_the_owner_half_hands_the_desktop_half_back_instead_of_refusing() -> Non
         with os.fdopen(read_fd, "r", encoding="utf-8") as handle:
             payload = json.loads(handle.read())
         # It reported facts, not a document, and it opened nothing.
-        assert sorted(payload) == ["pane_program", "project", "schema", "slot_count"], payload
+        assert sorted(payload) == [
+            "layout",
+            "pane_program",
+            "project",
+            "schema",
+            "slot_count",
+            "slot_titles",
+            "window_title",
+        ], payload
         assert payload["project"] == PROJECT and payload["slot_count"] == len(ROLES)
+        assert payload["layout"] == "separate" and payload["window_title"] == PROJECT
         assert opened == [], opened
 
 
@@ -252,6 +261,9 @@ def _handoff(tmp: Path, caller: str, **overrides) -> Path:
         "project": PROJECT,
         "slot_count": len(ROLES),
         "pane_program": str(_pinned_pane_program()),
+        "layout": "separate",
+        "window_title": PROJECT,
+        "slot_titles": [r.title() for r in ROLES],
     }
     payload.update(overrides)
     path = team_launcher.presentation_handoff_path(PROJECT, caller)
@@ -315,9 +327,9 @@ def test_the_caller_stages_the_layout_in_its_own_state_and_opens_its_own_window(
             )
             assert written == expected, written
             assert caller.home in written.parents, written
-            # Written by its owner, so it is private and needs no handover.
+            # Written by its owner, so the file itself is private (0600);
+            # an existing parent directory keeps its mode so named ACLs are not masked (SYRD-682).
             assert stat.S_IMODE(written.stat().st_mode) == 0o600
-            assert stat.S_IMODE(written.parent.stat().st_mode) == 0o700
             # Its own session: no privilege drop is asked for.
             assert opened[0]["gui_user"] is None, opened
             # And the handoff is consumed rather than left lying about.

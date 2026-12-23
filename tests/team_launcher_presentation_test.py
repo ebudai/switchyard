@@ -283,7 +283,8 @@ def _running_window_proc(root: Path, project: str = "porter") -> Path:
     proc_root = root / "proc"
     entry = proc_root / "4242"
     entry.mkdir(parents=True, exist_ok=True)
-    argv = ["konsole", "--separate", "--layout", f"/x/{project}-presentation-layout.json"]
+    layout_path = root / ".switchyard" / project / f"{project}-presentation-layout.json"
+    argv = ["konsole", "--separate", "--layout", str(layout_path)]
     (entry / "cmdline").write_bytes(("\0".join(argv) + "\0").encode("utf-8"))
     uid = os.getuid()
     (entry / "status").write_text(
@@ -1060,12 +1061,12 @@ def test_isolated_tmux_clients_preserve_visible_sizes_and_a_single_status_bar() 
             viewer_ttys = set(tmux("tmux", "list-panes", "-s", "-t", "=porter-viewer", "-F", "#{pane_tty}").split())
             assert len(viewer_ttys) == 2
             for slot in (0, 1):
-                observers = {
-                    tty: flags for tty, flags in client_flags(f"porter-display-{slot}").items()
-                    if tty in viewer_ttys
-                }
-                assert len(observers) == 1
-                assert all("ignore-size" in flags for flags in observers.values())
+                wait_for(
+                    lambda slot=slot: len(
+                        observers := {tty: flags for tty, flags in client_flags(f"porter-display-{slot}").items() if tty in viewer_ttys}
+                    ) == 1 and all("ignore-size" in flags for flags in observers.values()),
+                    f"viewer observer on porter-display-{slot} never got ignore-size",
+                )
 
             def sizes_preserved() -> bool:
                 return {session: window_size(session) for session in watched} == visible_sizes

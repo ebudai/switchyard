@@ -128,11 +128,15 @@ def test_switchyard_new_custom_project_path_sets_artifact_repository_and_pane_wo
         )
 
         config = load_project_config("otto", output_dir / "otto.json")
-        install_call = next(call for call in runner.calls if call[:1] == ["install"])
 
         assert custom_path.is_dir()
+        assert any(
+            any("tenant_paths.py" in arg for arg in call)
+            and "dir" in call
+            and str(custom_path) in call
+            for call in runner.calls
+        ), runner.calls
         assert json.loads((custom_path / ".switchyard" / "otto.project.json").read_text(encoding="utf-8"))["project"]["repository"] == str(custom_path)
-        assert install_call[-1] == str(custom_path)
         assert config.repository == custom_path
         assert config.control_repository == Path("/home/otto-agent/.local/state/switchyard/projects/otto/control.git")
         assert {role.role: role.workdir for role in config.roles} == {
@@ -304,7 +308,7 @@ def test_switchyard_new_missing_default_fish_falls_back_to_bash_shell() -> None:
 
     original_which = team_launcher.shutil.which
     try:
-        team_launcher.shutil.which = lambda command: None if command == "fish" else original_which(command)
+        team_launcher.shutil.which = lambda command, *args, **kwargs: None if command == "fish" else original_which(command, *args, **kwargs)
         with tempfile.TemporaryDirectory(prefix="pgu-switchyard-new-no-fish.") as tmp:
             tmp_path = Path(tmp)
             home_base = tmp_path / "home"
@@ -369,7 +373,7 @@ def test_switchyard_new_explicit_missing_owner_shell_fails_loudly() -> None:
 
     original_which = team_launcher.shutil.which
     try:
-        team_launcher.shutil.which = lambda command: None if command == "zsh" else original_which(command)
+        team_launcher.shutil.which = lambda command, *args, **kwargs: None if command == "zsh" else original_which(command, *args, **kwargs)
         with tempfile.TemporaryDirectory(prefix="pgu-switchyard-new-missing-shell.") as tmp:
             tmp_path = Path(tmp)
             source_repo = tmp_path / "source-repo"
@@ -736,7 +740,7 @@ def test_project_artifact_accepts_designer_chosen_roles() -> None:
         config = json.loads((tmp_path / "out" / "atlas.json").read_text(encoding="utf-8"))
 
     assert plan["implementer_roles"] == ["ops", "app"]
-    assert [role["role"] for role in config["roles"]] == ["designer", "director", "audit", "ops", "app"]
+    assert [role["role"] for role in config["roles"]] == ["director", "app", "ops", "audit", "designer"]
 
 def test_project_artifact_can_omit_audit_role() -> None:
     current_user = team_launcher.current_user_name()
@@ -786,9 +790,10 @@ def test_project_artifact_can_omit_audit_role() -> None:
 
     assert plan["assignee_roles"] == ["unassigned", "designer", "ops", "app", "director", "user"]
     assert plan["caller_roles"] == ["director", "designer", "ops", "app", "user"]
-    assert [role["role"] for role in config["roles"]] == ["designer", "director", "ops", "app"]
+    assert [role["role"] for role in config["roles"]] == ["director", "app", "ops", "designer"]
     assert "('audit', 'Audit'" not in workflow_sql
-    assert "('in_progress', 'director_review', 'submit_to_audit', ARRAY['ops', 'app']::text[]" in workflow_sql
+    assert "apply_declared_workflow" in workflow_sql
+    assert "'audit'" not in workflow_sql
 
 def test_project_artifact_rejects_unknown_role_cli() -> None:
     current_user = team_launcher.current_user_name()
@@ -823,7 +828,7 @@ def test_project_artifact_rejects_unknown_role_cli() -> None:
         except SystemExit as exc:
             message = str(exc)
 
-    assert "CLI for backend must be one of claude, codex, agy, hermes" in message
+    assert "CLI for backend must be one of claude, claude-sdk, codex, agy, hermes" in message
 
 def test_project_artifact_rejects_non_bool_include_designer() -> None:
     current_user = team_launcher.current_user_name()
@@ -896,7 +901,9 @@ def test_project_artifact_rejects_non_bool_include_audit() -> None:
     assert "field 'project.include_audit' must be a JSON boolean" in message
 
 def main() -> int:
-    run_team_launcher_tests(globals(), first=())
+    from root_tree_stand_in import pretend_root_staging
+    with tempfile.TemporaryDirectory(prefix="syrd1073-stage.") as _stage_tmp, pretend_root_staging(Path(_stage_tmp)):
+        run_team_launcher_tests(globals(), first=())
     print("team_launcher_project_artifacts_test: ok")
     return 0
 

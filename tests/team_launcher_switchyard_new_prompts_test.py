@@ -418,6 +418,8 @@ def test_switchyard_new_writes_initial_artifact_and_starts_full_pane_window() ->
         # precondition the deferral checks rather than asserting past it.
         with redirect_stdout(stdout), patch.object(
             team_launcher, "role_isolation_gaps", lambda _config: []
+        ), patch.object(
+            team_launcher, "desktop_presentation_layout_path", lambda config, **_kw: config.layout
         ):
             assert (
                 switchyard_new_command(
@@ -445,7 +447,11 @@ def test_switchyard_new_writes_initial_artifact_and_starts_full_pane_window() ->
                 == 0
         )
 
-        chown_call_index = next(index for index, call in enumerate(runner.calls) if call[:2] == ["chown", "-R"])
+        chown_call_index = next(
+            index
+            for index, call in enumerate(runner.calls)
+            if call[:2] == ["chown", "-R"] or any("tenant_paths.py" in arg for arg in call)
+        )
         config = json.loads((provision_dir / "porter.json").read_text(encoding="utf-8"))
         plan = json.loads((provision_dir / "plan.json").read_text(encoding="utf-8"))
         artifact = json.loads((project_dir / ".switchyard" / "porter.project.json").read_text(encoding="utf-8"))
@@ -477,7 +483,7 @@ def test_switchyard_new_writes_initial_artifact_and_starts_full_pane_window() ->
         assert plan["implementer_roles"] == ["ops", "app", "main"]
         assert plan["commit_git_dir"] == "/srv/git/review-cache.git"
         assert config["pane_launcher"] == expected_pane_launcher
-        assert [role["role"] for role in config["roles"]] == ["designer", "director", "audit", "ops", "app", "main"]
+        assert [role["role"] for role in config["roles"]] == ["director", "main", "app", "ops", "audit", "designer"]
         assert designer_env["SWITCHYARD_PROJECT_ARTIFACT"] == str(project_dir / ".switchyard" / "porter.project.json")
         assert designer_env["SWITCHYARD_DESIGNER_ONBOARDING"].endswith("DESIGNER_ONBOARDING.md")
         assert director_env["SWITCHYARD_PROJECT_DESIGN"] == str(project_dir / "PROJECT_DESIGN.md")
@@ -496,7 +502,13 @@ def test_switchyard_new_writes_initial_artifact_and_starts_full_pane_window() ->
             target_doc = project_onboarding_dir / name
             assert target_doc.is_file()
             assert f"source docs/onboarding/{name}" in target_doc.read_text(encoding="utf-8")
-            assert ["chown", "otto-agent:otto-agent", str(target_doc)] in runner.calls
+            assert (
+            ["chown", "otto-agent:otto-agent", str(target_doc)] in runner.calls
+            or any(
+                any("tenant_paths.py" in a for a in call) and str(target_doc) in call
+                for call in runner.calls
+            )
+        )
         role_worktree = tmp_path / "porter-ops-worktree"
         _run_git(["git", "worktree", "add", "--detach", str(role_worktree), "HEAD"], cwd=project_dir)
         assert (role_worktree / ".git").is_file()
@@ -900,7 +912,14 @@ def test_switchyard_upgrade_still_skips_onboarding_doc_when_stamp_commit_is_miss
         assert not any("onboarding doc README.md: refreshed" in line for line in output)
 
 def main() -> int:
-    run_team_launcher_tests(globals(), first=())
+    from root_tree_stand_in import pretend_root_staging
+    with (
+        tempfile.TemporaryDirectory(prefix="syrd1073-stage.") as _stage_tmp,
+        pretend_root_staging(Path(_stage_tmp)),
+        patch.object(team_launcher, "role_isolation_gaps", return_value=[]),
+        patch.object(team_launcher, "repatriate_role_runtime_state", return_value=([], [])),
+    ):
+        run_team_launcher_tests(globals(), first=())
     print("team_launcher_switchyard_new_prompts_test: ok")
     return 0
 

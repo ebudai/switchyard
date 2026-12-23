@@ -232,7 +232,7 @@ def owner_patches(home: Path):
 def grants_precede_deploy(packet: Path) -> bool:
     lines = packet.read_text(encoding="utf-8").splitlines()
     deploy = next(i for i, l in enumerate(lines) if "ticket-board-service.sh" in l and l.rstrip().endswith("deploy"))
-    grant = next(i for i, l in enumerate(lines) if "setfacl -R -m u:boardsvc:rx" in l)
+    grant = next(i for i, l in enumerate(lines) if "'u:boardsvc:rx' '--recursive'" in l)
     return grant < deploy
 
 
@@ -273,7 +273,7 @@ def privileged_cases() -> int:
         # replace this, not re-run it.
         stale = packet.read_text(encoding="utf-8").splitlines()
         deploy_at = next(i for i, l in enumerate(stale) if "ticket-board-service.sh" in l and l.rstrip().endswith("deploy"))
-        grant_at = next(i for i, l in enumerate(stale) if "setfacl -R -m u:boardsvc:rx" in l)
+        grant_at = next(i for i, l in enumerate(stale) if "'u:boardsvc:rx' '--recursive'" in l)
         deploy_line = stale.pop(deploy_at)
         stale.insert(grant_at, deploy_line)
         packet.write_text("\n".join(stale) + "\n", encoding="utf-8")

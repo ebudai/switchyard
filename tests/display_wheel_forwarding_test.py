@@ -200,6 +200,10 @@ class _Server:
             # this path stands or falls with the product, not with this test.
             for argv in (c for c in _slot_calls() if c[-2:] == ["mouse", "on"]):
                 self.tmux(*argv[1:])
+        else:
+            # Ensure the role session actually starts with mouse off even when
+            # /etc/tmux.conf enables mouse globally on this host.
+            self.tmux("set-option", "-t", "=sample-director:", "mouse", "off")
         nested = shlex.join(["env", "TMUX=", "tmux", "-L", self.name, "-f", "/dev/null",
                              "attach", "-f", "!no-detach-on-destroy", "-t", "=sample-director"])
         self.tmux("new-session", "-d", "-s", "sample-display-0", "-x", "80", "-y", "24", nested)

@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import pwd
+from unittest.mock import patch
+
 from team_launcher_test_helpers import *
 
 def _readme_switchyard_help_block() -> str:
@@ -46,11 +49,24 @@ def test_legacy_and_switchyard_entrypoints_render_same_plain_konsole_command() -
         original_current_user_name = team_launcher.current_user_name
         original_geteuid = team_launcher.os.geteuid
         original_first_run_auth = team_launcher.run_switchyard_launch_first_run_auth
+        original_recorded_owner = team_launcher.root_recorded_owner
+        original_staged = team_launcher.staged_role_tooling_problems
+        from scripts import board_tab
+        original_board_action = team_launcher._board_system_unit_action
+        original_start_listener = team_launcher.start_owner_listener
+        original_board_active = team_launcher.board_system_unit_is_active
+        original_board_timeout = board_tab.BOARD_READY_TIMEOUT_SECONDS
         try:
             team_launcher.DEFAULT_CONFIG_DIR = config_dir
             team_launcher.DEFAULT_SWITCHYARD_REGISTRY_DIR = registry_dir
             team_launcher.current_user_name = lambda: "root"
             team_launcher.os.geteuid = lambda: 0  # type: ignore[method-assign]
+            team_launcher.root_recorded_owner = lambda _project, *_a, **_k: (desktop_user, "")
+            team_launcher.staged_role_tooling_problems = lambda *_a, **_k: []
+            team_launcher._board_system_unit_action = lambda *_a, **_k: []
+            team_launcher.start_owner_listener = lambda *_a, **_k: []
+            team_launcher.board_system_unit_is_active = lambda *_a, **_k: True
+            board_tab.BOARD_READY_TIMEOUT_SECONDS = 0
             team_launcher.run_switchyard_launch_first_run_auth = lambda _config: team_launcher.FirstRunAuthReport({}, [])
 
             def launch_with_fake_runner(config: team_launcher.ProjectConfig, **kwargs: object) -> int:
@@ -73,6 +89,12 @@ def test_legacy_and_switchyard_entrypoints_render_same_plain_konsole_command() -
             team_launcher.DEFAULT_SWITCHYARD_REGISTRY_DIR = original_registry_dir
             team_launcher.current_user_name = original_current_user_name
             team_launcher.os.geteuid = original_geteuid  # type: ignore[method-assign]
+            team_launcher.root_recorded_owner = original_recorded_owner
+            team_launcher.staged_role_tooling_problems = original_staged
+            team_launcher._board_system_unit_action = original_board_action
+            team_launcher.start_owner_listener = original_start_listener
+            team_launcher.board_system_unit_is_active = original_board_active
+            board_tab.BOARD_READY_TIMEOUT_SECONDS = original_board_timeout
             team_launcher.run_switchyard_launch_first_run_auth = original_first_run_auth
 
         assert not any(any(Path(part).name == "konsole" for part in call) for call in runner.calls)
@@ -95,15 +117,17 @@ def test_legacy_and_switchyard_entrypoints_render_same_plain_konsole_command() -
         os.environ["TEAM_LAUNCHER_GUI_USER"] = desktop_user
         with tempfile.TemporaryDirectory(prefix="pgu-team-launcher-entrypoint-konsole.") as tmp:
             tmp_path = Path(tmp)
-            repo = tmp_path / "repo"
+            agent_home = tmp_path / "agent-home"
+            agent_home.mkdir()
+            repo = agent_home / "repo"
             repo.mkdir()
-            config_dir = tmp_path / "config"
+            config_dir = agent_home / "config"
             config_dir.mkdir()
             registry_dir = tmp_path / "registry"
             registry_dir.mkdir()
-            config_path = _write_minimal_shared_checkout_config(config_dir, repo, ["ops"], run_as_user="agent")
-            # Root reads and writes the owner's files only inside its roots (SYRD-610): here, the scratch directory.
-            __import__("owner_home_sandbox").hold_owner_root("agent", tmp_path, ids=(os.getuid(), os.getgid()))
+            config_path = _write_minimal_shared_checkout_config(config_dir, repo, ["ops"], run_as_user=desktop_user)
+            # Root reads and writes the owner's files only inside its roots (SYRD-610, SYRD-759).
+            __import__("owner_home_sandbox").hold_owner_root(desktop_user, agent_home, ids=(os.getuid(), os.getgid()))
             (config_dir / "layout.json").write_text(
                 json.dumps(
                     {
@@ -117,8 +141,8 @@ def test_legacy_and_switchyard_entrypoints_render_same_plain_konsole_command() -
                 + "\n",
                 encoding="utf-8",
             )
-            legacy_layout = tmp_path / "legacy-layout.json"
-            switchyard_layout = tmp_path / "switchyard-layout.json"
+            legacy_layout = agent_home / "legacy-layout.json"
+            switchyard_layout = agent_home / "switchyard-layout.json"
 
             legacy_command, legacy_pane_commands = run_entrypoint(
                 ["team-launcher"],
@@ -147,10 +171,11 @@ def test_legacy_and_switchyard_entrypoints_render_same_plain_konsole_command() -
             "env",
             "-i",
             f"PATH={team_launcher.DEFAULT_PANE_BASE_PATH}",
-            f"HOME={Path.home()}",
+            f"HOME={pwd.getpwnam(desktop_user).pw_dir}",
             f"USER={desktop_user}",
             f"LOGNAME={desktop_user}",
             f"XDG_RUNTIME_DIR=/run/user/{os.getuid()}",
+            f"XDG_CONFIG_DIRS={agent_home}:/etc/xdg",
             "QT_QPA_PLATFORM=wayland",
             "WAYLAND_DISPLAY=/run/user/1000/wayland-0",
         ]
@@ -180,7 +205,8 @@ def test_legacy_and_switchyard_entrypoints_render_same_plain_konsole_command() -
         for rendered in (legacy_pane_commands[0], switchyard_pane_commands[0]):
             argv = shlex.split(rendered)
             assert Path(argv[0]).name == team_launcher.PANE_WINDOW_NAME, argv
-            assert argv[1:5] == ["sudo", "-u", "agent", "-H"], argv
+            sudo_idx = argv.index("sudo")
+            assert argv[sudo_idx:sudo_idx + 4] == ["sudo", "-u", desktop_user, "-H"], argv
         assert " pane attach-or-start ops " in f" {legacy_pane_commands[0]} "
         assert " pane attach-or-start ops " in f" {switchyard_pane_commands[0]} "
     finally:
@@ -506,7 +532,7 @@ def test_team_launcher_main_resolves_registered_project_for_stop() -> None:
 
     assert calls == [{"project": "otto", "run_as_user": "otto-agent"}]
 
-def test_team_launcher_main_prefers_checkout_config_before_registry_for_pgu() -> None:
+def test_team_launcher_main_prefers_registry_before_checkout_config_for_pgu() -> None:
     with tempfile.TemporaryDirectory(prefix="pgu-team-launcher-registry-precedence.") as tmp:
         tmp_path = Path(tmp)
         config_dir = tmp_path / "config"
@@ -570,8 +596,9 @@ def test_team_launcher_main_prefers_checkout_config_before_registry_for_pgu() ->
             team_launcher.DEFAULT_SWITCHYARD_REGISTRY_DIR = original_registry_dir
             team_launcher.launch_project = original_launch_project
 
+    # Installed registry entry wins by default; explicit --config overrides it.
     assert calls == [
-        {"config_path": checkout_config, "workdirs": [str(checkout_repo)]},
+        {"config_path": registry_config, "workdirs": [str(registry_repo)]},
         {"config_path": checkout_config, "workdirs": [str(checkout_repo)]},
     ]
 
@@ -697,7 +724,26 @@ def test_switchyard_new_rejects_dashed_slug_before_mutating() -> None:
     assert not (home_base / "otto-agent").exists()
 
 def main() -> int:
-    run_team_launcher_tests(globals(), first=())
+    from scripts import board_services
+    real_registry_dir = team_launcher.switchyard_registry_dir
+    default_etc_reg = Path("/etc/switchyard/projects")
+
+    def _test_registry_dir() -> Path:
+        if team_launcher.DEFAULT_SWITCHYARD_REGISTRY_DIR != default_etc_reg:
+            return team_launcher.DEFAULT_SWITCHYARD_REGISTRY_DIR
+        return real_registry_dir()
+
+    with (
+        patch.object(team_launcher, "staged_role_tooling_problems", return_value=[]),
+        patch.object(team_launcher, "board_system_unit_is_active", return_value=True),
+        patch.object(board_services, "board_system_unit_is_active", return_value=True),
+        patch.object(team_launcher, "_board_system_unit_action", return_value=[]),
+        patch.object(board_services, "_board_system_unit_action", return_value=[]),
+        patch.object(team_launcher, "capture_listener_state", return_value="active"),
+        patch.object(board_services, "capture_listener_state", return_value="active"),
+        patch.object(team_launcher, "switchyard_registry_dir", side_effect=_test_registry_dir),
+    ):
+        run_team_launcher_tests(globals(), first=())
     print("team_launcher_switchyard_commands_test: ok")
     return 0
 

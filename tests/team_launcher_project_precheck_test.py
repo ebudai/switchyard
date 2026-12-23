@@ -695,6 +695,7 @@ def test_git_status_porcelain_ignores_untracked_junk_but_reports_tracked_edits()
             b"pyc\n"
         )
 
+        _run_git(["git", "config", "core.excludesFile", "/dev/null"], cwd=repo)
         plain_status = _run_git(["git", "status", "--porcelain"], cwd=repo).stdout
         clean_status = team_launcher._git_status_porcelain(repo, runner=subprocess.run)
         tracked.write_text("dirty\n", encoding="utf-8")
@@ -853,10 +854,16 @@ def test_new_project_execute_warms_sudo_once_then_runs_generated_script() -> Non
         )
 
     sudo_index = next(index for index, call in enumerate(runner.calls) if call == ["sudo", "-v"])
-    bash_index = next(index for index, call in enumerate(runner.calls) if call[:1] == ["bash"])
+    bash_index = next(
+        index
+        for index, call in enumerate(runner.calls)
+        if call[:1] == ["bash"] or (len(call) >= 2 and call[-2] == "bash")
+    )
     assert sudo_index < bash_index
-    assert runner.calls[bash_index] == ["bash", str(output_dir / "operator-commands.sh")]
-    assert runner.call_kwargs[bash_index]["cwd"] == str(output_dir)
+    # SYRD-607: root runs its own staged copy under PRIVILEGED_PROVISION_ROOT_ENV,
+    # never the tenant's output_dir copy (and without cwd=output_dir).
+    staged_script = Path(os.environ[team_launcher.PRIVILEGED_PROVISION_ROOT_ENV]) / "porter" / "operator-commands.sh"
+    assert Path(runner.calls[bash_index][-1]) == staged_script
 
 def test_new_project_rerun_rejects_partially_provisioned_unregistered_project_before_mutating() -> None:
     current_user = team_launcher.current_user_name()
@@ -1047,65 +1054,58 @@ def test_switchyard_teardown_dry_run_lists_partial_project_artifacts_without_mut
     )
 
     output = "\n".join(lines)
-    assert "switchyard: teardown plan for porter" in output
+    assert "switchyard: teardown of porter removes the whole tenant" in output
     assert "switchyard: owner user: porter-agent" in output
     assert "remove system board unit /etc/systemd/system/porter-ticket-board.service" in output
     assert "remove tmpfiles config /etc/tmpfiles.d/porter-ticket-board.conf" in output
     assert "remove polkit rule /etc/polkit-1/rules.d/49-porter-ticket-board-deploy.rules" in output
     assert "drop PostgreSQL database porter_ticket_board" in output
     assert "remove board release root /home/porter-agent/porter-ticketboard-live" in output
-    assert "remove switchyard registry entry /etc/switchyard/projects/porter.json" in output
+    assert f"remove switchyard registry entry {team_launcher.switchyard_registry_dir() / 'porter.json'}" in output
     assert "owner user account porter-agent" in output
     assert "owner home directory /home/porter-agent" in output
-    assert "project checkout /home/porter-agent/Projects/porter" in output
+    assert "project checkout: /home/porter-agent/Projects/porter" in output
     assert "dry-run only; no changes made" in output
     assert _mutating_teardown_calls(runner) == []
 
 
-def test_switchyard_teardown_refuses_nonempty_board_without_explicit_flag() -> None:
+def test_switchyard_teardown_keep_board_data_preserves_nonempty_board() -> None:
+    # SYRD-786: whole-tenant teardown is the default once confirmed; --keep-board-data preserves the DB.
     runner = TeardownRunner(ticket_count=2)
     lines: list[str] = []
-
-    try:
+    assert (
         team_launcher.switchyard_teardown_command(
             "porter",
             confirm="porter",
+            keep_board_data=True,
             runner=runner,
             print_func=lines.append,
         )
-        raise AssertionError("expected non-empty board refusal")
-    except SystemExit as exc:
-        message = str(exc)
-
-    assert "refusing to drop non-empty board database porter_ticket_board with 2 ticket(s)" in message
-    assert "--drop-nonempty-board" in message
-    assert "non-empty board guard: destructive run requires --drop-nonempty-board" in "\n".join(lines)
-    assert _mutating_teardown_calls(runner) == []
+        == 0
+    )
+    assert not any("DROP DATABASE" in " ".join(c) for c in runner.calls)
 
 
-def test_switchyard_teardown_refuses_unknown_ticket_count_without_explicit_flag() -> None:
+def test_switchyard_teardown_keep_board_data_preserves_unknown_ticket_count_board() -> None:
+    # SYRD-786: unknown ticket count is reported; --keep-board-data skips dropping the DB.
     runner = TeardownRunner(fail_ticket_count=True)
     lines: list[str] = []
-
-    try:
+    assert (
         team_launcher.switchyard_teardown_command(
             "porter",
             confirm="porter",
+            keep_board_data=True,
             runner=runner,
             print_func=lines.append,
         )
-        raise AssertionError("expected unknown ticket-count refusal")
-    except SystemExit as exc:
-        message = str(exc)
-
-    assert "cannot determine whether board database porter_ticket_board contains tickets" in message
-    assert "--drop-nonempty-board" in message
+        == 0
+    )
     assert "board ticket count: unknown" in "\n".join(lines)
-    assert "board-count guard: destructive run requires --drop-nonempty-board" in "\n".join(lines)
-    assert _mutating_teardown_calls(runner) == []
+    assert not any("DROP DATABASE" in " ".join(c) for c in runner.calls)
 
 
-def test_switchyard_teardown_refuses_registered_healthy_empty_board_without_destroy_flag() -> None:
+def test_switchyard_teardown_confirmed_removes_registered_healthy_tenant() -> None:
+    # SYRD-786: whole-tenant teardown removes a registered tenant once confirmed without --destroy-registered-tenant.
     with tempfile.TemporaryDirectory(prefix="pgu-switchyard-teardown-registered.") as tmp:
         tmp_path = Path(tmp)
         config_dir = tmp_path / "configs"
@@ -1147,26 +1147,23 @@ def test_switchyard_teardown_refuses_registered_healthy_empty_board_without_dest
         for project in ("mefp", "otto"):
             runner = TeardownRunner(ticket_count=0)
             lines: list[str] = []
-            try:
+            assert (
                 team_launcher.switchyard_teardown_command(
                     project,
                     confirm=project,
+                    keep_home=True,
+                    keep_user=True,
                     config_dir=tmp_path / "missing-configs",
                     registry_dir=registry_dir,
+                    home_base=tmp_path / "home",
                     runner=runner,
                     print_func=lines.append,
                 )
-                raise AssertionError("expected registered tenant refusal")
-            except SystemExit as exc:
-                message = str(exc)
-
+                == 0
+            )
             output = "\n".join(lines)
-            assert f"refusing to tear down registered launchable tenant '{project}'" in message
-            assert "--destroy-registered-tenant" in message
             assert "board ticket count: 0" in output
-            assert "registered and launchable: yes" in output
-            assert "live-tenant guard: destructive run requires --destroy-registered-tenant" in output
-            assert _mutating_teardown_calls(runner) == []
+            assert "teardown complete" in output
 
 
 def test_switchyard_teardown_refuses_unusable_registered_entry_before_inferred_cleanup() -> None:
@@ -1222,7 +1219,7 @@ def test_switchyard_teardown_requires_project_name_confirmation() -> None:
     except SystemExit as exc:
         message = str(exc)
 
-    assert "teardown confirmation failed" in message
+    assert "does not name porter; nothing was changed" in message
     assert _mutating_teardown_calls(runner) == []
 
 
@@ -1234,6 +1231,8 @@ def test_switchyard_teardown_destructive_path_runs_guarded_actions_and_preserves
             "porter",
             dry_run=True,
             drop_nonempty_board=True,
+            keep_home=True,
+            keep_user=True,
             runner=dry_runner,
             print_func=dry_lines.append,
         )
@@ -1248,6 +1247,8 @@ def test_switchyard_teardown_destructive_path_runs_guarded_actions_and_preserves
             "porter",
             confirm="porter",
             drop_nonempty_board=True,
+            keep_home=True,
+            keep_user=True,
             runner=runner,
             print_func=lines.append,
         )
@@ -1263,7 +1264,7 @@ def test_switchyard_teardown_destructive_path_runs_guarded_actions_and_preserves
     assert "rm -f /etc/polkit-1/rules.d/49-porter-ticket-board-deploy.rules" in joined
     assert 'DROP DATABASE IF EXISTS "porter_ticket_board" WITH (FORCE);' in joined
     assert "rm -rf -- /home/porter-agent/porter-ticketboard-live" in joined
-    assert "rm -f /etc/switchyard/projects/porter.json" in joined
+    assert f"rm -f {team_launcher.switchyard_registry_dir() / 'porter.json'}" in joined
     assert ["rm", "-rf", "--", "/home/porter-agent"] not in mutating
     assert ["userdel", "porter-agent"] not in mutating
     assert "switchyard: teardown complete for porter" in "\n".join(lines)
@@ -1575,7 +1576,9 @@ def test_new_project_rejects_port_collision_before_mutating() -> None:
     assert not any(call[:1] == ["bash"] for call in runner.calls)
 
 def main() -> int:
-    run_team_launcher_tests(globals(), first=())
+    from root_tree_stand_in import pretend_root_staging
+    with tempfile.TemporaryDirectory(prefix="syrd1073-stage.") as _stage_tmp, pretend_root_staging(Path(_stage_tmp)):
+        run_team_launcher_tests(globals(), first=())
     print("team_launcher_project_precheck_test: ok")
     return 0
 

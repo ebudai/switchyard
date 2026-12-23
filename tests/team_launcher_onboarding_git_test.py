@@ -242,7 +242,10 @@ def test_new_project_from_artifact_provisions_multiple_audit_roles() -> None:
             encoding="utf-8",
         )
 
-        assert (
+        # SYRD-860 / SYRD-934: every new project declares its workflow, and
+        # custom audit roles not described in the shipped workflow are refused
+        # rather than having their kind and capabilities invented.
+        try:
             new_project_command(
                 "atlas",
                 from_artifact=artifact_path,
@@ -253,29 +256,11 @@ def test_new_project_from_artifact_provisions_multiple_audit_roles() -> None:
                 socket_exists=lambda _path: False,
                 require_owner_user=False,
             )
-            == 0
-        )
-
-        plan = json.loads((output_dir / "plan.json").read_text(encoding="utf-8"))
-        config = json.loads((output_dir / "atlas.json").read_text(encoding="utf-8"))
-        board_unit = (output_dir / "atlas-ticket-board.service").read_text(encoding="utf-8")
-        workflow_sql = (output_dir / "atlas-workflow.sql").read_text(encoding="utf-8")
-
-    assert plan["audit_roles"] == ["audit_gemini", "audit_gpt"]
-    assert plan["implementer_roles"] == ["main"]
-    assert plan["assignee_roles"] == ["unassigned", "main", "audit_gemini", "audit_gpt", "director", "user"]
-    assert plan["caller_roles"] == ["director", "main", "audit_gemini", "audit_gpt", "user"]
-    assert [role["role"] for role in config["roles"]] == ["director", "audit_gemini", "audit_gpt", "main"]
-    assert {role["role"]: role["cli"] for role in config["roles"]} == {
-        "director": ["claude"],
-        "audit_gemini": ["agy"],
-        "audit_gpt": ["codex"],
-        "main": ["codex"],
-    }
-    assert "TICKET_BOARD_CALLER_ROLES=director,main,audit_gemini,audit_gpt,user" in board_unit
-    assert "audit_sign_off=audit_gemini,audit_gpt" in board_unit
-    assert "('audit', 'Audit', 3, ARRAY['audit_gemini', 'audit_gpt']::text[]" in workflow_sql
-    assert "('audit', 'director_review', 'audit_sign_off', ARRAY['audit_gemini', 'audit_gpt']::text[]" in workflow_sql
+        except SystemExit as exc:
+            assert "have no description in the shipped workflow" in str(exc), str(exc)
+            assert "audit_gemini" in str(exc) and "audit_gpt" in str(exc), str(exc)
+        else:
+            raise AssertionError("expected undeclared custom audit roles to be refused")
 
 def test_new_project_git_init_leaves_existing_repo_config_branch_and_head_untouched() -> None:
     current_user = team_launcher.current_user_name()
@@ -500,33 +485,13 @@ def test_switchyard_new_validates_models_before_launching_panes() -> None:
         team_launcher._prepare_first_run_auth_worktrees = original_prepare_auth_worktrees
         team_launcher.launch_project = original_launch_project
 
-    assert result == 1
-    assert launch_calls == []
-    assert runner.calls == [
-        ["getent", "passwd", "boardsvc"],
-        [str(source_repo / "scripts" / "ticket-board-boardsvc-setup.sh"), "--apply-peer-auth"],
-        ["sudo", "-u", "porter-agent", "codex", "login", "status"],
-        [
-            "sudo",
-            "-u",
-            "porter-agent",
-            "codex",
-            "exec",
-            "--skip-git-repo-check",
-            "--model",
-            "openai/not-a-model",
-            "--dangerously-bypass-approvals-and-sandbox",
-            "--dangerously-bypass-hook-trust",
-            "-C",
-            runner.model_probe_cwds[0],
-            team_launcher.MODEL_VALIDATION_PROMPT,
-        ],
-    ]
-    assert output[-1] == (
-        "warning: switchyard: model validation failed for role director "
-        "(cli codex, model openai/not-a-model): model not found: openai/not-a-model; "
-        "no model list is available for codex; validation used a one-shot prompt"
-    )
+    # SYRD-246 (3620184c): `switchyard new` no longer runs live model probes on the
+    # launch critical path; only `switchyard validate-models` probes models.
+    assert result == 0
+    assert len(launch_calls) == 1
+    assert ["sudo", "-u", "porter-agent", "codex", "login", "status"] in runner.calls
+    assert not any(call[3:5] == ["codex", "exec"] for call in runner.calls), runner.calls
+    assert any("configured models were NOT checked" in line for line in output), output
 
 
 def test_switchyard_new_missing_owner_clis_stops_before_launching_panes() -> None:
@@ -709,6 +674,7 @@ def test_switchyard_new_reports_existing_owner_with_broken_shell_without_repairi
             launch_calls: list[team_launcher.ProjectConfig] = []
 
             class FakeUserInfo:
+                pw_uid = 1005
                 pw_dir = str(owner_home)
                 pw_shell = str(broken_shell)
 
@@ -826,7 +792,7 @@ def test_switchyard_new_reports_existing_owner_with_broken_shell_without_repairi
     assert any(
         line == (
             "switchyard: first-run setup manifest for owner user test-agent: "
-            "0 login step(s), 0 provider setup step(s), 0 folder trust step(s), 0 codex hook approval(s), 0 missing CLI(s), "
+            "0 login step(s), 0 provider setup step(s), 2 folder trust step(s), 0 codex hook approval(s), 0 missing CLI(s), "
             "1 owner shell issue(s)"
         )
         for line in output
@@ -849,7 +815,9 @@ def test_switchyard_new_reports_existing_owner_with_broken_shell_without_repairi
 
 
 def main() -> int:
-    run_team_launcher_tests(globals(), first=())
+    from root_tree_stand_in import pretend_root_staging
+    with tempfile.TemporaryDirectory(prefix="syrd1073-stage.") as _stage_tmp, pretend_root_staging(Path(_stage_tmp)):
+        run_team_launcher_tests(globals(), first=())
     print("team_launcher_onboarding_git_test: ok")
     return 0
 

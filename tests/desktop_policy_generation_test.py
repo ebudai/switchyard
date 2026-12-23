@@ -357,7 +357,7 @@ def test_the_headless_install_is_explicit_and_needs_no_compositor() -> None:
         refused(
             lambda: resolve(
                 tmp_path, owner_resolver=ambiguous, owners_lister=lambda: ["ana", "ben"],
-                input_func=must_not_ask,
+                yes=True, input_func=must_not_ask,
             ),
             "Several accounts",
         )
@@ -523,6 +523,7 @@ def test_a_desktop_project_is_granted_installed_and_verified_before_its_first_ro
             # SYRD-373: the sign-in phase reads it from `scripts.team_launcher` too.
             for target in {id(mod): mod, id(phase_launcher): phase_launcher}.values():
                 stack.enter_context(patch.object(target, "role_isolation_gaps", return_value=[]))
+                stack.enter_context(patch.object(target, "staged_role_tooling_problems", return_value=[]))
             # SYRD-371: the accounts phase reads it from `scripts.team_launcher` too.
             for target in {id(mod): mod, id(phase_launcher): phase_launcher}.values():
                 stack.enter_context(
@@ -545,6 +546,8 @@ def test_a_desktop_project_is_granted_installed_and_verified_before_its_first_ro
             # says owns the running desktop.
             stack.enter_context(patch.object(desktop, "active_wayland_owners", return_value=[OWNER]))
             stack.enter_context(patch.object(desktop, "resolve_gui_owner", return_value=OWNER))
+            from root_tree_stand_in import pretend_root_staging
+            stack.enter_context(pretend_root_staging(root))
 
             def must_not_ask(prompt: str) -> str:
                 raise AssertionError(f"asked: {prompt}")

@@ -9,6 +9,8 @@ import re
 import stat as stat_module
 from contextlib import contextmanager
 
+from unittest.mock import patch
+
 from team_launcher_test_helpers import *
 
 # A real passwd-backed account that owns the fixture token it writes. Production
@@ -194,7 +196,7 @@ def _provision(
     stdout = StringIO()
     outcome: object
     try:
-        with redirect_stdout(stdout):
+        with redirect_stdout(stdout), patch.object(team_launcher, "launch_project", return_value=0):
             outcome = switchyard_new_command(
                 desktop_policy=Path("headless"),
                 project_path=project_path,
@@ -1073,7 +1075,9 @@ def test_provisioning_refuses_an_unreachable_owner_home() -> None:
 
 
 def main() -> int:
-    run_team_launcher_tests(globals(), first=())
+    from root_tree_stand_in import pretend_root_staging
+    with tempfile.TemporaryDirectory(prefix="syrd1073-stage.") as _stage_tmp, pretend_root_staging(Path(_stage_tmp)):
+        run_team_launcher_tests(globals(), first=())
     print("team_launcher_agy_credential_seeding_test: ok")
     return 0
 

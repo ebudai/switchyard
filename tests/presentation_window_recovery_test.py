@@ -199,7 +199,8 @@ def _window_proc_root(tmp: Path, *, alive: bool = True, uid: int | None = None) 
         return proc_root
     entry = proc_root / "4242"
     entry.mkdir(exist_ok=True)
-    argv = ["konsole", "--separate", "--layout", f"/x/{PROJECT}-presentation-layout.json"]
+    layout_path = tmp / ".switchyard" / PROJECT / f"{PROJECT}-presentation-layout.json"
+    argv = ["konsole", "--separate", "--layout", str(layout_path)]
     (entry / "cmdline").write_bytes(("\0".join(argv) + "\0").encode("utf-8"))
     resolved = os.getuid() if uid is None else uid
     (entry / "status").write_text(
@@ -1051,7 +1052,7 @@ def test_a_locked_display_client_cannot_reach_tmux_at_all() -> None:
 def test_the_bridge_locks_the_transport_itself_rather_than_trusting_the_slot() -> None:
     """A slot made by an older release is still locked before anyone attaches."""
     bridge = _load_display_bridge()
-    assert bridge.LOCK_OPTIONS == presentation.display_lock_options(), (
+    assert bridge.LOCK_OPTIONS == (*presentation.display_lock_options(), ("mouse", "on")), (
         bridge.LOCK_OPTIONS, presentation.display_lock_options()
     )
     argv = bridge.lock_argv(SLOTS[0])
@@ -1101,7 +1102,8 @@ def test_a_cutover_that_succeeds_but_loses_the_window_is_not_a_success() -> None
         }
         config_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         printed: list[str] = []
-        with _PresentationTenant(config_path, account_uid=os.getuid()) as tenant:
+        from exact_release_fixture import exact_release_host
+        with _PresentationTenant(config_path, account_uid=os.getuid()) as tenant, exact_release_host():
             world = tenant.world
             original_reconnect = team_launcher.reconnect_presentation
 

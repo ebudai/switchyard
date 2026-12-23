@@ -193,12 +193,14 @@ def test_add_role_relayout_replaces_unrecognized_layout_and_starts_new_role() ->
     assert updated_plan["implementer_roles"] == ["app", "main", "ops"]
     assert updated_plan["commit_git_dir"] == "/srv/git/review-cache.git"
     assert any(call == ["sudo", "systemctl", "restart", "mefp-ticket-board.service"] for call in runner.calls)
+    # SYRD-69 (6077538a): roles share the project owner's account, so when the
+    # caller is the owner the pane launcher runs directly without `sudo -u`.
     pane_calls = [
         call
         for call in runner.calls
-        if call[:3] == ["sudo", "-u", "mefp-ops"]
-        and call[call.index("pane") - 1 : call.index("pane") + 3]
-        == ["mefp", "pane", "attach-or-start", "ops"]
+        if len(call) >= 5
+        and Path(call[0]).name == "team-launcher"
+        and call[1:5] == ["mefp", "pane", "attach-or-start", "ops"]
     ]
     assert len(pane_calls) == 1
     assert "--no-attach" in pane_calls[0]
@@ -328,10 +330,9 @@ def test_add_role_existing_role_reapplies_registration_without_reappending_confi
     assert any(call[:4] == ["sudo", "-u", "postgres", "psql"] for call in runner.calls)
     assert any(call == ["sudo", "systemctl", "restart", "mefp-ticket-board.service"] for call in runner.calls)
     assert any(
-        call[:3] == ["sudo", "-u", "mefp-main"]
-        and "pane" in call
-        and call[call.index("pane") - 1 : call.index("pane") + 3]
-        == ["mefp", "pane", "attach-or-start", "main"]
+        len(call) >= 5
+        and Path(call[0]).name == "team-launcher"
+        and call[1:5] == ["mefp", "pane", "attach-or-start", "main"]
         for call in runner.calls
     )
     assert "role main already exists in mefp; reapplied board registration" in output

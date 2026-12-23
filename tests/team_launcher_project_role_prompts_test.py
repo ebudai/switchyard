@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 from team_launcher_test_helpers import *
 
 def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
@@ -23,6 +25,9 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
     with tempfile.TemporaryDirectory(prefix="pgu-switchyard-new-roles.") as tmp:
         tmp_path = Path(tmp)
         home_base = tmp_path / "home"
+        (home_base / "otto-agent").mkdir(parents=True, exist_ok=True)
+        (home_base / "otto-agent" / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True, "theme": "dark"}), encoding="utf-8")
+        __import__("owner_home_sandbox").hold_owner_root("otto-agent", home_base / "otto-agent", ids=(os.getuid(), os.getgid()))
         output_dir = tmp_path / "out"
         source_repo = tmp_path / "source-repo"
         source_repo.mkdir()
@@ -36,10 +41,12 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
             "claude", "", "",                          # director: runtime, model, effort
             "agy", "",                                 # code-review: agy renders no effort
             "codex", "", "",                           # runtime: runtime, model, effort
+            "codex", "", "",                           # ops: runtime, model, effort (always included, SYRD-934)
             "",                                        # Router: Enter keeps it off (SYRD-599)
             "",                                        # documentation gate: Enter keeps it off (SYRD-624)
             "",                                        # research stage: Enter keeps it off (SYRD-842)
             "",                                        # plan gate: Enter keeps it off (SYRD-843)
+            "",                                        # ephemeral benches: Enter keeps it off (SYRD-1040)
         ])
         runner = PromptedRoleRunner()
         process_launcher = RecordingProcessLauncher()
@@ -49,7 +56,8 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
             prompts.append(prompt)
             return next(answers)
 
-        with redirect_stdout(stdout):
+        from root_tree_stand_in import pretend_root_staging
+        with redirect_stdout(stdout), pretend_root_staging(tmp_path), patch.object(team_launcher, "_owner_home_for_auth", return_value=home_base / "otto-agent"):
             assert (
                 switchyard_new_command(
                     desktop_policy=Path("headless"),
@@ -85,56 +93,64 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
     assert prompts == [
         "Include designer role [Y/n]: ",
         "Include audit role [Y/n]: ",
-        "Implementer roles [main, ops]: ",
-        "Implementer roles (exact value): ",
-        "Implementer roles [main, ops]: ",
-        "Implementer roles (exact value): ",
-        "Implementer roles [main, ops]: ",
+        "Other implementer roles [main]: ",
+        "Your roles (one or more names, separated by commas or spaces): ",
+        "Other implementer roles [code-review]: ",
+        "Your roles (one or more names, separated by commas or spaces): ",
+        "Other implementer roles [code-review, runtime]: ",
         "director runtime [Claude Code]: ",
-        "director model [Opus 5.5]: ",
+        "director model [Opus 5.6]: ",
         "director effort [high]: ",
         "code-review runtime [Codex]: ",
-        "code-review model [Gemini 3.7 Flash High]: ",
+        "code-review model [Gemini Neon (Medium)]: ",
         "runtime runtime [Codex]: ",
         "runtime model [GPT-5.6 Sol]: ",
         "runtime effort [high]: ",
+        "ops runtime [Codex]: ",
+        "ops model [GPT-5.6 Sol]: ",
+        "ops effort [high]: ",
         "Router (optional) [off]: ",
         "Documentation gate (optional) [off]: ",
         "Research stage (optional) [off]: ",  # SYRD-842
         "Plan gate (optional) [off]: ",  # SYRD-843
+        "Ephemeral benches (optional) [off]: ",  # SYRD-1040
     ], prompts
     # agy renders no effort level, so it is not asked for one.
     assert not any(prompt.startswith("code-review effort") for prompt in prompts)
     assert artifact["project"]["include_designer"] is False
     assert artifact["project"]["include_audit"] is False
     assert artifact["project"]["audit_roles"] == []
-    assert artifact["project"]["roles"] == ["code-review", "runtime"]
+    assert artifact["project"]["roles"] == ["code-review", "runtime", "ops"]
     assert artifact["project"]["role_clis"] == {
         "director": "claude",
+        "ops": "codex",
         "code-review": "agy",
         "runtime": "codex",
     }
     assert plan["draft_roles"] == []
-    assert plan["implementer_roles"] == ["code-review", "runtime"]
+    assert plan["implementer_roles"] == ["code-review", "runtime", "ops"]
     assert plan["audit_roles"] == []
-    assert plan["assignee_roles"] == ["unassigned", "code-review", "runtime", "director", "user"]
-    assert plan["caller_roles"] == ["director", "code-review", "runtime", "user"]
-    assert [role["role"] for role in config["roles"]] == ["director", "code-review", "runtime"]
+    assert plan["assignee_roles"] == ["unassigned", "code-review", "runtime", "ops", "director", "user"]
+    assert plan["caller_roles"] == ["director", "code-review", "runtime", "ops", "user"]
+    assert [role["role"] for role in config["roles"]] == ["director", "ops", "code-review", "runtime"]
     assert {role["role"]: role["cli"] for role in config["roles"]} == {
         "director": ["claude"],
+        "ops": ["codex"],
         "code-review": ["agy"],
         "runtime": ["codex"],
     }
     assert [role["target"] for role in config["roles"]] == [
         "mycoolthing-director:0.0",
+        "mycoolthing-ops:0.0",
         "mycoolthing-code-review:0.0",
         "mycoolthing-runtime:0.0",
     ]
-    assert "('draft', 'Draft', 0, ARRAY[]::text[]" in workflow_sql
-    assert "('draft', 'analysis', 'release_draft', ARRAY['director', 'user']::text[]" in workflow_sql
-    assert "('audit', 'Audit'" not in workflow_sql
-    assert "ARRAY['audit']::text[]" not in workflow_sql
-    assert "('in_progress', 'director_review', 'submit_to_audit', ARRAY['code-review', 'runtime']::text[]" in workflow_sql
+    assert "apply_declared_workflow" in workflow_sql
+    assert '"name": "draft"' in workflow_sql
+    assert '"action": "release_draft"' in workflow_sql
+    assert '"name": "audit"' not in workflow_sql
+    assert '"action": "submit_to_audit"' in workflow_sql
+    assert '"code-review", "runtime", "ops"' in workflow_sql
     assert not (project_dir / "PROJECT_DESIGN.md").exists()
     assert not (project_dir / ".switchyard" / "DESIGNER_ONBOARDING.md").exists()
     assert "switchyard: design phase skipped; no designer pane configured" in rendered
@@ -158,6 +174,9 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
     with tempfile.TemporaryDirectory(prefix="pgu-switchyard-new-default-roles.") as tmp:
         tmp_path = Path(tmp)
         home_base = tmp_path / "home"
+        (home_base / "otto-agent").mkdir(parents=True, exist_ok=True)
+        (home_base / "otto-agent" / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True, "theme": "dark"}), encoding="utf-8")
+        __import__("owner_home_sandbox").hold_owner_root("otto-agent", home_base / "otto-agent", ids=(os.getuid(), os.getgid()))
         output_dir = tmp_path / "out"
         source_repo = tmp_path / "source-repo"
         source_repo.mkdir()
@@ -167,7 +186,7 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
         # constrained identifier is the ticket's first acceptance criterion
         # (SYRD-115): designer, audit, the conventional role pair, and then
         # each role's runtime, model and effort straight off its list.
-        answers = iter([""] * 20)
+        answers = iter([""] * 25)
         runner = PromptedRoleRunner()
         process_launcher = RecordingProcessLauncher()
 
@@ -175,31 +194,33 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
             prompts.append(prompt)
             return next(answers)
 
-        assert (
-            switchyard_new_command(
-                desktop_policy=Path("headless"),
-                slug="porter",
-                agent_name="otto-agent",
-                project_name="Porter System",
-                project_path=home_base / "otto-agent" / "Projects" / "porter",
-                source_repo=source_repo,
-                output_dir=output_dir,
-                yes=True,
-                allow_existing_owner_user=True,
-                home_base=home_base,
-                euid_getter=lambda: 0,
-                runner=runner,
-                pane_state_dir=tmp_path / "pane-state",
-                input_func=input_func,
-                print_func=output.append,
-                port_in_use=lambda _port: False,
-                socket_exists=lambda _path: False,
-                session_record_timeout=0,
-                registry_dir=tmp_path / "registry",
-                konsole_process_launcher=process_launcher,
+        from root_tree_stand_in import pretend_root_staging
+        with pretend_root_staging(tmp_path), patch.object(team_launcher, "_owner_home_for_auth", return_value=home_base / "otto-agent"):
+            assert (
+                switchyard_new_command(
+                    desktop_policy=Path("headless"),
+                    slug="porter",
+                    agent_name="otto-agent",
+                    project_name="Porter System",
+                    project_path=home_base / "otto-agent" / "Projects" / "porter",
+                    source_repo=source_repo,
+                    output_dir=output_dir,
+                    yes=True,
+                    allow_existing_owner_user=True,
+                    home_base=home_base,
+                    euid_getter=lambda: 0,
+                    runner=runner,
+                    pane_state_dir=tmp_path / "pane-state",
+                    input_func=input_func,
+                    print_func=output.append,
+                    port_in_use=lambda _port: False,
+                    socket_exists=lambda _path: False,
+                    session_record_timeout=0,
+                    registry_dir=tmp_path / "registry",
+                    konsole_process_launcher=process_launcher,
+                )
+                == 0
             )
-            == 0
-        )
 
         project_dir = home_base / "otto-agent" / "Projects" / "porter"
         artifact = json.loads((project_dir / ".switchyard" / "porter.project.json").read_text(encoding="utf-8"))
@@ -209,15 +230,15 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
     assert prompts == [
         "Include designer role [Y/n]: ",
         "Include audit role [Y/n]: ",
-        "Implementer roles [main, ops]: ",
+        "Other implementer roles [main]: ",
         "designer runtime [Claude Code]: ",
-        "designer model [Opus 5.5]: ",
+        "designer model [Opus 5.6]: ",
         "designer effort [high]: ",
         "director runtime [Claude Code]: ",
-        "director model [Opus 5.5]: ",
+        "director model [Opus 5.6]: ",
         "director effort [high]: ",
         "audit runtime [Claude Code]: ",
-        "audit model [Opus 5.5]: ",
+        "audit model [Opus 5.6]: ",
         "audit effort [high]: ",
         "main runtime [Codex]: ",
         "main model [GPT-5.6 Sol]: ",
@@ -225,17 +246,21 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
         "ops runtime [Codex]: ",
         "ops model [GPT-5.6 Sol]: ",
         "ops effort [high]: ",
+        "Router (optional) [off]: ",
+        "Documentation gate (optional) [off]: ",
+        "Research stage (optional) [off]: ",
+        "Plan gate (optional) [off]: ",
+        "Ephemeral benches (optional) [off]: ",
     ], prompts
     assert "switchyard: project name: Porter System" in output
     assert "switchyard: slug: porter" in output
     assert "switchyard: owner user: otto-agent" in output
     assert f"switchyard: project path: {project_dir}" in output
-    assert "Conventional implementer roles:" in output
-    assert "  main: core/domain implementation and integration" in output
-    assert "  ops: environment, services, tooling, and infrastructure" in output
-    assert "  app: application/UI work" in output
-    assert "  research: investigation, design support, and unknowns" in output
-    assert "  perf: measurement and performance work" in output
+    assert "Other implementer roles:" in output
+    assert "  1) main -- core/domain implementation and integration  [default]" in output
+    assert "  2) app -- application/UI work" in output
+    assert "  3) research -- investigation, design support, and unknowns" in output
+    assert "  4) perf -- measurement and performance work" in output
     assert artifact["project"]["roles"] == ["main", "ops"]
     assert artifact["project"]["role_clis"] == {
         "designer": "claude",
@@ -245,7 +270,7 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
         "ops": "codex",
     }
     assert plan["implementer_roles"] == ["main", "ops"]
-    assert [role["role"] for role in config["roles"]] == ["designer", "director", "audit", "main", "ops"]
+    assert [role["role"] for role in config["roles"]] == ["director", "main", "ops", "audit", "designer"]
     assert {role["role"]: role["cli"] for role in config["roles"]} == {
         "designer": ["claude"],
         "director": ["claude"],
@@ -372,6 +397,9 @@ def test_switchyard_new_rejects_role_choices_without_required_director() -> None
     with tempfile.TemporaryDirectory(prefix="pgu-switchyard-new-required-roles.") as tmp:
         tmp_path = Path(tmp)
         home_base = tmp_path / "home"
+        (home_base / "otto-agent").mkdir(parents=True, exist_ok=True)
+        (home_base / "otto-agent" / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True, "theme": "dark"}), encoding="utf-8")
+        __import__("owner_home_sandbox").hold_owner_root("otto-agent", home_base / "otto-agent", ids=(os.getuid(), os.getgid()))
         output_dir = tmp_path / "out"
         try:
             switchyard_new_command(

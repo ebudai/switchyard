@@ -762,7 +762,8 @@ def build_plan(
         try:
             from .workflow_config import validate
         except ImportError:
-            from workflow_config import validate
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+            from ticket_board.workflow_config import validate
         workflow = validate(workflow,project=project)
     resolved_source_repo = source_repo or Path(__file__).resolve().parents[2]
     resolved_commit_git_dir = str(commit_git_dir) if commit_git_dir is not None else commit_git_dir_env_for_project(project=project, owner_home=home)
@@ -1059,7 +1060,8 @@ def workflow_record_document(
         try:
             from .workflow_config import validate
         except ImportError:  # pragma: no cover - direct script execution
-            from workflow_config import validate
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+            from ticket_board.workflow_config import validate
 
         validated = validate(document, project=project)
     except (ValueError, SystemExit) as exc:

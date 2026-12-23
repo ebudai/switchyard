@@ -410,6 +410,8 @@ def test_switchyard_status_json_reports_same_project_facts() -> None:
         "reports": {"atlas": {"state": "not-recorded", "board": "", "url": "", "detail": "", "recorded_at": "",
                               "takes_tenant_reports": False}},
         "work_pauses": {},
+        "role_providers": {},
+        "complexity_report": {},
     }
 
 def test_switchyard_status_lists_unreadable_config_as_unknown() -> None:

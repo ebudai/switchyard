@@ -94,6 +94,7 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
     # of a namespace it maps itself. live_boundary_test checks each such suite isolates itself first (SYRD-819).
     "user namespaces": tuple(sorted((
         *_SECOND_UID_USERNS_SUITES,
+        "operator_packet_cwd_test",
         "project_vm_ipv6_test",
         "release_layout_imports_test",
         "root_staging_parent_test",
@@ -119,6 +120,7 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
         "owned_home_test",
         "privileged_runtime_plan_boundary_test",
         "provision_root_trust_boundary_test",
+        "team_launcher_desktop_layout_path_test",
         "team_launcher_installed_release_deploy_test",
         "tenant_resume_presentation_handoff_test",
         # The board UI user's record must be root's to the board, every directory above it included, and inside bwrap

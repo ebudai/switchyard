@@ -184,6 +184,32 @@ def test_every_refusal() -> None:
         t["actors"] = [a for a in t["actors"] if a != "ops"]
     check("has no pane" in refusal(lambda: rs.with_research_stage(silent, role="ops")),
           "a role the board cannot tell about work cannot research")
+    # SYRD-1040 (4): a real second Director route into Implementation (not a pull policy's ready stage) is refused.
+    two_routes = copy.deepcopy(SHIPPED)
+    intake = copy.deepcopy(stage(two_routes, "analysis"))
+    intake.update(name="intake", label="Intake")
+    two_routes["stages"].insert(two_routes["stages"].index(stage(two_routes, "analysis")) + 1, intake)
+    route_tr = next(t for t in two_routes["transitions"] if t["from"] == "analysis" and t["to"] == "in_progress")
+    extra_moves = [
+        {**copy.deepcopy(route_tr), "from": "analysis", "to": "intake",
+         "action": "send_to_intake", "label": "Send to intake"},
+        {**copy.deepcopy(route_tr), "from": "intake", "to": "in_progress",
+         "action": "route_from_intake", "label": "Route from intake"},
+        *({**copy.deepcopy(t), "from": "intake"} for t in two_routes["transitions"]
+          if t["from"] == "analysis" and t["action"] in ("defer", "cancel")),
+    ]
+    two_routes["transitions"].extend(extra_moves)
+    validate(two_routes)  # valid workflow on its own, with two real triage routes
+    msg = refusal(lambda: rs.with_research_stage(two_routes, researcher={"runtime": "claude"}))
+    check("cannot tell where the Director routes work into Implementation from (analysis, intake)" in msg,
+          f"real second route into Implementation is refused with both stages named: {msg!r}")
+    with_second_after = researcher_doc()
+    with_second_after["stages"].insert(with_second_after["stages"].index(stage(with_second_after, "analysis")) + 1,
+                                       copy.deepcopy(intake))
+    with_second_after["transitions"].extend(copy.deepcopy(extra_moves))
+    val_msg = refusal(lambda: validate(with_second_after))
+    check("cannot tell where the Director routes work into Implementation from (analysis, intake)" in val_msg,
+          f"validator refuses a research-stage workflow that gains a real second route: {val_msg!r}")
 
 
 def test_it_composes_with_the_documentation_gate_router_and_publisher() -> None:

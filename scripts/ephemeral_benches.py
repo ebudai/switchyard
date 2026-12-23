@@ -32,7 +32,7 @@ from typing import Any, Mapping
 from scripts import worker_pool
 from scripts.worker_pool import DocumentChange, WorkerIdentity
 from scripts.worker_pool_command import WorkerPool
-from scripts.ticket_board.research_stage import REVIEW_STAGE as RESEARCH_REVIEW_STAGE
+from scripts.ticket_board.research_stage import RESEARCH_STAGE, REVIEW_STAGE as RESEARCH_REVIEW_STAGE
 
 IMPLEMENTER_BENCH = "impl"
 #: Not `audit`: a persistent role named `audit-2` exists on a tenant, and `<pool>-<N>` would count it as a member.
@@ -323,7 +323,22 @@ def enable(document: Mapping[str, Any], *, project: str, concurrency: int = DEFA
         raise BenchRefusal(f"the workflow has no review stage named {review_stage!r} for an auditor bench")
     current = status(result, review_stage=review_stage)
     if not current.persistent_implementers:
+        res_owners = (_stage(result, RESEARCH_STAGE) or {}).get("owners") or []
+        res_owner = res_owners[0] if len(res_owners) == 1 else None
+        if (res_owner and (_role(result, res_owner) or {}).get("kind") == IMPLEMENTER
+                and impl_stage in _ownership(result, res_owner)[0]):
+            raise BenchRefusal(
+                f"the research stage is owned by {res_owner}, the only active implementer in {impl_stage}, so no "
+                "implementer is left for the bench to replace; switch the research stage to a dedicated Researcher "
+                "(or add another implementer) before enabling ephemeral benches"
+            )
         raise BenchRefusal(f"no active implementer owns {impl_stage} for the implementer bench to be copied from")
+    plan_owner = (result.get("plan") or {}).get("owner")
+    if plan_owner in current.persistent_implementers:
+        raise BenchRefusal(
+            f"the plan gate is owned by implementer {plan_owner}, which the implementer bench deactivates; "
+            "switch the plan gate to a dedicated Planner (or designer) before enabling ephemeral benches"
+        )
     if not current.persistent_auditors:
         raise BenchRefusal(f"no active reviewer owns {review_stage} for the auditor bench to be copied from")
     if members(result, IMPLEMENTER_BENCH, live=False) and not is_enabled(result):

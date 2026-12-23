@@ -205,11 +205,11 @@ def test_planner_composes_with_router_docs_research_publisher_and_benches() -> N
           and eb.is_enabled(off2),
           f"disable retires Planner without disturbing benches: {impl_stage(off2)['owners']}")
 
-    # Contrast: persistent `main` owning the plan is STILL refused when benches deactivate it.
+    # Contrast: persistent `main` owning the plan is refused by benches before producing an invalid doc (SYRD-1040).
     main_planned = pg.with_plan_gate(copy.deepcopy(SHIPPED), owner="main")
-    bad = eb.enable(main_planned, project="cerulean", concurrency=1).document
-    check("invalid plan gate" in refusal(lambda: validate(bad, project="cerulean")),
-          "persistent implementer plan owner is still refused under benches")
+    why_main = refusal(lambda: eb.enable(main_planned, project="cerulean", concurrency=1))
+    check("plan gate" in why_main and "main" in why_main and "Planner" in why_main,
+          f"persistent implementer plan owner is refused under benches pointing to Planner: {why_main!r}")
 
 
 def test_switchyard_new_onboarding_preview_and_projection() -> None:

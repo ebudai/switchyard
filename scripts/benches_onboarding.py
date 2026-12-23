@@ -53,13 +53,25 @@ def benches_field() -> Any:
 MARKER = "ephemeral-benches"
 
 
-def prompt_selection(*, input_func: Callable[[str], str], print_func: Callable[[str], None]) -> Any:
+def prompt_selection(
+    *,
+    implementers: Sequence[str] = (),
+    research: Any = None,
+    plan_gate: Any = None,
+    input_func: Callable[[str], str],
+    print_func: Callable[[str], None],
+) -> Any:
     """The benches' selection for the guided role plan, or None for off: one `RoleSelection`, `MARKER` with the
     concurrency in place of a runtime, which `split_role_plan` takes out before any role is created."""
-    from scripts import team_launcher as launcher
+    from scripts import plan_onboarding, research_onboarding, team_launcher as launcher
 
     chosen = prompt_benches(input_func=input_func, print_func=print_func)
-    return launcher.RoleSelection(MARKER, str(concurrency(chosen))) if chosen else None
+    if not chosen:
+        return None
+    _, plan_record = plan_onboarding.split_role_plan((plan_gate,) if plan_gate is not None else ())
+    _, research_record = research_onboarding.split_role_plan((research,) if research is not None else ())
+    require_compatible_owners(chosen, implementer_roles=implementers, plan=plan_record, research=research_record)
+    return launcher.RoleSelection(MARKER, str(concurrency(chosen)))
 
 
 def split_role_plan(role_plan: Sequence[Any]) -> tuple[tuple[Any, ...], tuple[tuple[str, str], ...]]:
@@ -115,6 +127,40 @@ def require_audit(benches: Sequence[tuple[str, str]], *, include_audit: bool) ->
     if benches and not include_audit:
         raise SystemExit("switchyard: ephemeral benches need Audit: the auditor bench is modelled on the project's "
                          "auditor. Include audit in the role plan, or leave the benches off")
+
+
+def require_compatible_owners(
+    benches: Sequence[tuple[str, str]],
+    *,
+    implementer_roles: Sequence[str],
+    plan: Sequence[tuple[str, str]] = (),
+    research: Sequence[tuple[str, str]] = (),
+) -> None:
+    """Refuse plan/research owners that ephemeral benches cannot compose with:
+    - research owned by the *only* implementer leaves nobody for the implementer bench to replace (pointing to a
+      dedicated Researcher); with two or more implementers, the research owner stays active and the bench replaces
+      the others;
+    - a plan gate owned by an implementer the bench will deactivate (pointing to the dedicated Planner or designer);
+      an implementer that also owns research stays active and keeps the plan."""
+    if not benches:
+        return
+    impls = set(implementer_roles)
+    res_choice = dict(research)
+    res_owner = res_choice.get("role") if res_choice.get("stage") == "role" and res_choice.get("role") in impls else None
+    replaced = impls - ({res_owner} if res_owner else set())
+    if res_owner is not None and not replaced:
+        raise SystemExit(
+            f"switchyard: ephemeral benches cannot run when research is owned by {res_owner!r}, the only implementer: "
+            "no implementer is left for the bench to replace. Choose a dedicated Researcher (or add another "
+            "implementer), or leave the benches off"
+        )
+    plan_owner = dict(plan).get("owner", "off")
+    if plan_owner in replaced:
+        raise SystemExit(
+            f"switchyard: ephemeral benches cannot run with a plan gate owned by implementer {plan_owner!r}: "
+            "the benches deactivate persistent implementers. Choose the dedicated Planner (or designer) to own the "
+            "plan, or leave the benches off"
+        )
 
 
 def artifact_benches(raw: object, *, path: Path) -> tuple[tuple[str, str], ...]:

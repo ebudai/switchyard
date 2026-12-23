@@ -270,7 +270,13 @@ def _prompt_switchyard_role_plan(
     from scripts import benches_onboarding
 
     # SYRD-915: not asked when `--ephemeral [--concurrency N]` already chose.
-    benches = benches_onboarding.prompt_selection(input_func=input_func, print_func=print_func) if ask_benches else None
+    benches = (
+        benches_onboarding.prompt_selection(
+            implementers=implementers, research=research, plan_gate=gate,
+            input_func=input_func, print_func=print_func,
+        )
+        if ask_benches else None
+    )
     if benches is not None:
         plan.append(benches)
     return tuple(plan)

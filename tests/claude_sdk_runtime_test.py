@@ -1035,6 +1035,7 @@ def test_audit_round1_remediations_and_sdk_backend() -> None:
     # Finding 8 + Round 2 Finding 2: LoopbackAuthProxy (JSON + unbuffered live SSE via read1)
     upstream_received: list[dict[str, Any]] = []
     release_second_chunk = threading.Event()
+    chunk2_waited_for_client: list[bool] = []
 
     class _UpstreamHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1052,7 +1053,7 @@ def test_audit_round1_remediations_and_sdk_backend() -> None:
                 self.wfile.write(b"data: chunk1\n\n")
                 self.wfile.flush()
                 # Hold stream open until client proves it already received chunk1!
-                release_second_chunk.wait(timeout=5.0)
+                chunk2_waited_for_client.append(release_second_chunk.wait(timeout=5.0))
                 self.wfile.write(b"data: chunk2\n\n")
                 self.wfile.flush()
                 return
@@ -1086,19 +1087,24 @@ def test_audit_round1_remediations_and_sdk_backend() -> None:
             len(upstream_received) == 1 and upstream_received[0]["api_key"] == FAKE_KEY,
             f"upstream should receive real key, got {upstream_received}",
         )
-        # Round 2 Finding 2: early small SSE event MUST arrive BEFORE upstream sends chunk2 / closes!
+        # Round 2 Finding 2 + Final Sign-Off #3: early small SSE event MUST arrive BEFORE upstream sends chunk2 / closes!
         req_sse = urllib_request.Request(
             f"{proxy.base_url}/v1/messages/stream",
             data=b'{}',
             method="POST",
             headers={"x-api-key": proxy.proxy_token, "content-type": "application/json"},
         )
-        with urllib_request.urlopen(req_sse, timeout=5.0) as resp:
+        with urllib_request.urlopen(req_sse, timeout=1.5) as resp:
             first_line = resp.readline().decode("utf-8", errors="replace")
             check("data: chunk1" in first_line, f"early SSE event was buffered/delayed: {first_line!r}")
+            check(not chunk2_waited_for_client, "chunk2 must not have been released before chunk1 arrived")
             release_second_chunk.set()
             rest = resp.read().decode("utf-8", errors="replace")
             check("data: chunk2" in rest, f"second SSE event missing: {rest!r}")
+        check(
+            chunk2_waited_for_client == [True],
+            f"upstream must have been released by client (not timeout): {chunk2_waited_for_client}",
+        )
         # Wrong proxy token gets 401 without touching upstream
         req_bad = urllib_request.Request(
             f"{proxy.base_url}/v1/messages",
@@ -1674,6 +1680,230 @@ def test_round3_used_session_id_recovery_on_first_turn_crash_error_and_ctrl_c() 
     asyncio.run(_run())
 
 
+def test_final_signoff_venv_reexec_cost_accounting_and_project_dir_encoding() -> None:
+    """Director Final Sign-Off fixes: real venv re-exec, cumulative cost accounting, and project-dir encoding."""
+    import asyncio
+    import types
+    from scripts import provider_resume
+
+    # 1. Project folder encoding matches real `claude` CLI (replaces /, _, ., spaces, etc. with `-`, no collapsing)
+    sample_path = "/tmp/my_proj.v2/a__b..c space@1"
+    expected_key = "-tmp-my-proj-v2-a--b--c-space-1"
+    check(
+        claude_sdk_pane.encode_claude_project_dir(sample_path) == expected_key,
+        f"encode_claude_project_dir mismatch: {claude_sdk_pane.encode_claude_project_dir(sample_path)!r}",
+    )
+    check(
+        provider_resume._claude_project_dir_for_workdir(sample_path, home=Path("/h"))
+        == Path("/h/.claude/projects") / expected_key,
+        f"provider_resume._claude_project_dir_for_workdir mismatch",
+    )
+
+    # 2. Real `python3 -m venv` (default symlinks) + venv-only module via `scripts/claude-sdk`
+    with tempfile.TemporaryDirectory(prefix="syrd1033-venv.") as tmp:
+        venv_dir = Path(tmp) / "venv"
+        subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
+        venv_py = venv_dir / "bin" / "python3"
+        check(venv_py.is_symlink(), f"venv python3 should be a symlink: {venv_py}")
+        check(
+            os.path.realpath(venv_py) == os.path.realpath(sys.executable),
+            "venv python3 realpath must match system python3 (reproduces the realpath bug)",
+        )
+        purelib = subprocess.run(
+            [str(venv_py), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        (Path(purelib) / "claude_agent_sdk.py").write_text("MARKER = 'venv-only'\n", encoding="utf-8")
+        env_venv = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": tmp,
+            "ANTHROPIC_API_KEY": FAKE_KEY,
+            "SWITCHYARD_CLAUDE_SDK_PYTHON": str(venv_py),
+        }
+        proc = subprocess.run(
+            [str(ROOT / "scripts" / "claude-sdk"), "--check-auth"],
+            env=env_venv, capture_output=True, text=True, check=False,
+        )
+        check(
+            proc.returncode == 0 and "api_key ready" in proc.stdout,
+            f"scripts/claude-sdk failed to re-exec into symlinked venv: rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}",
+        )
+
+    # 3. Cumulative SDK `total_cost_usd` accounting across turns, background turn, dead client, /clear, and --resume
+    class _FakeOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    class _FakeHookMatcher:
+        def __init__(self, *, matcher: str | None = None, hooks: list[Any] | None = None) -> None:
+            self.matcher, self.hooks = matcher, hooks or []
+
+    class _FakeTextBlock:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+    class _FakeAssistantMessage:
+        def __init__(self, text: str, session_id: str) -> None:
+            self.content = [_FakeTextBlock(text)]
+            self.session_id = session_id
+
+    class ResultMessage:
+        def __init__(self, *, session_id: str, total_cost_usd: float, usage: dict[str, Any] | None = None) -> None:
+            self.session_id = session_id
+            self.total_cost_usd = total_cost_usd
+            self.usage = usage or {"input_tokens": 100, "output_tokens": 10}
+            self.is_error = False
+            self.result = ""
+
+    async def _run_cost() -> None:
+        with tempfile.TemporaryDirectory(prefix="syrd1033-cost.") as tmp:
+            root = Path(tmp)
+            home, cwd = root / "home", root / "repo_a.b"
+            home.mkdir(); cwd.mkdir()
+            clients: list[Any] = []
+            stop_payloads: list[dict[str, Any]] = []
+
+            class _RecHooks:
+                def emit(self, state: str, source: str, payload: dict[str, Any], **_kw: Any) -> None:
+                    if source == "claude-sdk.Stop":
+                        stop_payloads.append(dict(payload))
+
+            class _CostClient:
+                """Mirrors real `claude`: starts from last transcript `cost-state` (or 0 after a crash)."""
+
+                def __init__(self, *, options: _FakeOptions) -> None:
+                    self.options = options
+                    self.stream: asyncio.Queue[Any] = asyncio.Queue()
+                    self.sid = str(options.kwargs.get("resume") or options.kwargs.get("session_id") or "")
+                    tpath = claude_sdk_pane.transcript_path_for(cwd, self.sid, home=home)
+                    self.reported = claude_sdk_pane._transcript_cost_state(tpath) if "resume" in options.kwargs else 0.0
+                    clients.append(self)
+
+                async def connect(self) -> None:
+                    return None
+
+                async def disconnect(self) -> None:
+                    await self.stream.put(None)
+
+                async def query(self, prompt: str) -> None:
+                    deltas = {
+                        "t1": 0.006, "t2": 0.012,
+                        "c1": 0.006, "c2": 0.006, "c-big": 0.202,
+                        "t-after-clear": 0.006,
+                        "res1": 0.006, "res2": 0.006,
+                        "rc1": 0.006, "rc2": 0.006,
+                    }
+                    self.reported = round(self.reported + deltas[prompt], 10)
+                    await self.stream.put(_FakeAssistantMessage(prompt, session_id=self.sid))
+                    await self.stream.put(ResultMessage(session_id=self.sid, total_cost_usd=self.reported))
+
+                async def receive_messages(self) -> Any:
+                    while True:
+                        item = await self.stream.get()
+                        if item is None:
+                            return
+                        yield item
+
+            fake_sdk = types.ModuleType("claude_agent_sdk")
+            fake_sdk.ClaudeAgentOptions = _FakeOptions  # type: ignore[attr-defined]
+            fake_sdk.ClaudeSDKClient = _CostClient  # type: ignore[attr-defined]
+            fake_sdk.HookMatcher = _FakeHookMatcher  # type: ignore[attr-defined]
+            prev = sys.modules.get("claude_agent_sdk")
+            sys.modules["claude_agent_sdk"] = fake_sdk
+            try:
+                env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "ANTHROPIC_API_KEY": FAKE_KEY}
+                pane = claude_sdk_pane.ClaudeSdkPane(
+                    model="claude-opus-5-5", effort="high", cwd=str(cwd), yolo=True, resume="",
+                    environ=env, hooks=_RecHooks(), out=io.StringIO(), err=io.StringIO(),
+                )
+                try:
+                    r1 = await pane.handle_prompt("t1")
+                    check(abs(r1.cost_usd - 0.006) < 1e-9 and abs(pane.totals.total_cost_usd - 0.006) < 1e-9,
+                          f"turn1 cost wrong: r1={r1.cost_usd} tot={pane.totals.total_cost_usd}")
+                    t1_lines = [json.loads(l) for l in pane.transcript_path.read_text().splitlines() if l.strip()]
+                    t1_asst = [x["totalCostUsd"] for x in t1_lines if x.get("type") == "assistant"]
+                    check(len(t1_asst) == 1 and abs(t1_asst[0] - 0.006) < 1e-9, f"turn1 transcript cost wrong: {t1_asst}")
+                    pane.transcript_path.unlink()  # force synthetic write on turn2 too (fake client does not write JSONL)
+                    r2 = await pane.handle_prompt("t2")
+                    check(abs(r2.cost_usd - 0.012) < 1e-9 and abs(pane.totals.total_cost_usd - 0.018) < 1e-9,
+                          f"turn2 cost wrong: r2={r2.cost_usd} tot={pane.totals.total_cost_usd}")
+                    check(abs(stop_payloads[-1]["total_cost_usd"] - 0.012) < 1e-9
+                          and abs(stop_payloads[-1]["session_cost_usd"] - 0.018) < 1e-9,
+                          f"turn2 Stop payload cost wrong: {stop_payloads[-1]}")
+                    t2_lines = [json.loads(l) for l in pane.transcript_path.read_text().splitlines() if l.strip()]
+                    t2_asst = [x["totalCostUsd"] for x in t2_lines if x.get("type") == "assistant"]
+                    check(len(t2_asst) == 1 and abs(t2_asst[0] - 0.012) < 1e-9, f"turn2 transcript cost wrong: {t2_asst}")
+
+                    # Background turn while idle (cumulative 0.021 -> delta 0.003)
+                    clients[-1].reported = 0.021
+                    await clients[-1].stream.put(_FakeAssistantMessage("bg", session_id=pane.session_id))
+                    await clients[-1].stream.put(ResultMessage(session_id=pane.session_id, total_cost_usd=0.021))
+                    await asyncio.sleep(0.05)
+                    check(abs(pane.totals.total_cost_usd - 0.021) < 1e-9,
+                          f"bg turn session total wrong: {pane.totals.total_cost_usd}")
+                    check(abs(stop_payloads[-1]["total_cost_usd"] - 0.003) < 1e-9,
+                          f"bg turn Stop delta wrong: {stop_payloads[-1]}")
+
+                    # Round 5 Finding 2: crash (no cost-state in transcript -> replacement restarts at 0) + TWO turns
+                    await clients[-1].stream.put(None)
+                    await asyncio.sleep(0.02)
+                    rc1 = await pane.handle_prompt("c1")
+                    check(abs(rc1.cost_usd - 0.006) < 1e-9 and abs(pane.totals.total_cost_usd - 0.027) < 1e-9,
+                          f"post-crash turn1 wrong: rc1={rc1.cost_usd} tot={pane.totals.total_cost_usd}")
+                    rc2 = await pane.handle_prompt("c2")
+                    check(abs(rc2.cost_usd - 0.006) < 1e-9 and abs(pane.totals.total_cost_usd - 0.033) < 1e-9,
+                          f"post-crash turn2 wrong (must NOT re-add running total): rc2={rc2.cost_usd} tot={pane.totals.total_cost_usd}")
+
+                    # Crash followed by a big turn (0.202) -> total must be 0.033 + 0.202 = 0.235
+                    await clients[-1].stream.put(None)
+                    await asyncio.sleep(0.02)
+                    rbig = await pane.handle_prompt("c-big")
+                    check(abs(rbig.cost_usd - 0.202) < 1e-9 and abs(pane.totals.total_cost_usd - 0.235) < 1e-9,
+                          f"post-crash big turn wrong: rbig={rbig.cost_usd} tot={pane.totals.total_cost_usd}")
+
+                    # /clear resets total to 0, next turn 0.006 -> delta 0.006, total 0.006
+                    await pane.handle_clear()
+                    check(pane.totals.total_cost_usd == 0.0, f"/clear must zero cost: {pane.totals.total_cost_usd}")
+                    r4 = await pane.handle_prompt("t-after-clear")
+                    check(abs(r4.cost_usd - 0.006) < 1e-9 and abs(pane.totals.total_cost_usd - 0.006) < 1e-9,
+                          f"after-clear cost wrong: r4={r4.cost_usd} tot={pane.totals.total_cost_usd}")
+                finally:
+                    await pane.backend.close()
+
+                # Round 5 Finding 3: clean exit wrote cost-state=0.012; resumed pane first turn must have delta=0.006 (not 0.018!)
+                res_tpath = claude_sdk_pane.transcript_path_for(cwd, "existing-sid", home=home)
+                claude_sdk_pane.append_transcript_entry(res_tpath, {"type": "cost-state", "totalCostUSD": 0.012})
+                pane_res = claude_sdk_pane.ClaudeSdkPane(
+                    model="claude-opus-5-5", effort="high", cwd=str(cwd), yolo=True, resume="existing-sid",
+                    environ=env, hooks=_RecHooks(), out=io.StringIO(), err=io.StringIO(),
+                )
+                try:
+                    rr1 = await pane_res.handle_prompt("res1")
+                    check(abs(rr1.cost_usd - 0.006) < 1e-9 and abs(pane_res.totals.total_cost_usd - 0.018) < 1e-9,
+                          f"resumed turn1 cost wrong: rr1={rr1.cost_usd} tot={pane_res.totals.total_cost_usd}")
+                    check(abs(stop_payloads[-1]["total_cost_usd"] - 0.006) < 1e-9
+                          and abs(stop_payloads[-1]["session_cost_usd"] - 0.018) < 1e-9,
+                          f"resumed turn1 Stop payload wrong: {stop_payloads[-1]}")
+                    # Crash after resumed turn1 (transcript still has cost-state=0.012) + TWO turns -> 0.024 then 0.030
+                    await clients[-1].stream.put(None)
+                    await asyncio.sleep(0.02)
+                    rrc1 = await pane_res.handle_prompt("rc1")
+                    check(abs(rrc1.cost_usd - 0.006) < 1e-9 and abs(pane_res.totals.total_cost_usd - 0.024) < 1e-9,
+                          f"resume+crash turn1 wrong: rrc1={rrc1.cost_usd} tot={pane_res.totals.total_cost_usd}")
+                    rrc2 = await pane_res.handle_prompt("rc2")
+                    check(abs(rrc2.cost_usd - 0.006) < 1e-9 and abs(pane_res.totals.total_cost_usd - 0.030) < 1e-9,
+                          f"resume+crash turn2 wrong: rrc2={rrc2.cost_usd} tot={pane_res.totals.total_cost_usd}")
+                finally:
+                    await pane_res.backend.close()
+            finally:
+                if prev is None:
+                    sys.modules.pop("claude_agent_sdk", None)
+                else:
+                    sys.modules["claude_agent_sdk"] = prev
+
+    asyncio.run(_run_cost())
+
+
 def main() -> int:
     test_auth_and_credential_isolation()
     test_offline_stub_repl_hooks_shell_guard_transcript_clear_resume_and_exhaustion()
@@ -1683,6 +1913,7 @@ def main() -> int:
     test_postgres_claude_sdk_lapsed_hold_and_cross_model_independence()
     test_audit_round1_remediations_and_sdk_backend()
     test_round3_used_session_id_recovery_on_first_turn_crash_error_and_ctrl_c()
+    test_final_signoff_venv_reexec_cost_accounting_and_project_dir_encoding()
     print(f"OK: SYRD-1033 claude-sdk runtime suite ({CHECKS} checks passed)")
     return 0
 

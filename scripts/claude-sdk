@@ -24,7 +24,7 @@ def _preferred_python() -> str:
 
 if os.environ.get(_REEXEC_GUARD) != "1":
     _target_py = _preferred_python()
-    if _target_py and os.path.realpath(_target_py) != os.path.realpath(sys.executable):
+    if _target_py and os.path.abspath(_target_py) != os.path.abspath(sys.executable):
         os.environ[_REEXEC_GUARD] = "1"
         os.execv(_target_py, [_target_py, str(Path(__file__).resolve()), *sys.argv[1:]])
 

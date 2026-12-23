@@ -27,6 +27,7 @@ import asyncio
 import importlib
 import json
 import os
+import re
 import shutil
 import signal
 import sys
@@ -183,7 +184,7 @@ def scrub_bash_tool_input(tool_input: Mapping[str, Any]) -> dict[str, Any]:
 def encode_claude_project_dir(cwd: str | Path) -> str:
     """Encode `cwd` the same way Claude Code maps workspaces under `~/.claude/projects/`."""
     resolved = str(Path(cwd).expanduser().resolve(strict=False))
-    return resolved.replace("/", "-")
+    return re.sub(r"[^A-Za-z0-9-]", "-", resolved)
 
 
 def transcript_path_for(cwd: str | Path, session_id: str, *, home: Path | None = None) -> Path:
@@ -259,13 +260,15 @@ class UsageTotals:
     total_cost_usd: float = 0.0
     turns: int = 0
 
-    def add(self, usage: Mapping[str, Any] | None, cost_usd: float | None = None) -> None:
+    def add(self, usage: Mapping[str, Any] | None, cost_usd: float | None = None, *, session_cost_usd: float | None = None) -> None:
         if isinstance(usage, Mapping):
             self.input_tokens += int(usage.get("input_tokens") or 0)
             self.output_tokens += int(usage.get("output_tokens") or 0)
             self.cache_read_input_tokens += int(usage.get("cache_read_input_tokens") or 0)
             self.cache_creation_input_tokens += int(usage.get("cache_creation_input_tokens") or 0)
-        if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool):
+        if isinstance(session_cost_usd, (int, float)) and not isinstance(session_cost_usd, bool):
+            self.total_cost_usd = float(session_cost_usd)
+        elif isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool):
             self.total_cost_usd += float(cost_usd)
         self.turns += 1
 
@@ -284,6 +287,7 @@ class TurnResult:
     session_id: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
     cost_usd: float = 0.0
+    session_cost_usd: float | None = None
     error_kind: str = ""
     error_message: str = ""
     transcript_written: bool = False
@@ -475,6 +479,25 @@ def _extract_message_text(message: Any) -> list[str]:
     return parts
 
 
+def _transcript_cost_state(path: Path | None) -> float:
+    """Return `totalCostUSD` from the last `cost-state` entry in a Claude transcript, or 0.0."""
+    if path is None or not path.is_file():
+        return 0.0
+    last_cost = 0.0
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"cost-state"' not in line:
+                continue
+            obj = json.loads(line)
+            if isinstance(obj, dict) and obj.get("type") == "cost-state":
+                val = obj.get("totalCostUSD")
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                    last_cost = float(val)
+    except Exception:
+        return last_cost
+    return last_cost
+
+
 def _is_connection_error(exc: BaseException) -> bool:
     name = type(exc).__name__
     if name in {"CLIConnectionError", "ProcessError", "CLIJSONDecodeError"}:
@@ -505,6 +528,18 @@ class ClaudeAgentSdkBackend:
         self._client_dead: bool = False
         self._proxy: Any = None
         self._current_session_id: str = self.resume or (session_id or "").strip()
+        self._session_total_cost: float = 0.0
+        self._client_last_reported_cost: float = 0.0
+
+    def _record_sdk_cost(self, raw_cost: Any) -> tuple[float, float]:
+        """Convert cumulative SDK `total_cost_usd` into `(turn_delta, session_total)`."""
+        if not isinstance(raw_cost, (int, float)) or isinstance(raw_cost, bool):
+            return 0.0, self._session_total_cost
+        val = max(0.0, float(raw_cost))
+        delta = round(max(0.0, val - self._client_last_reported_cost), 10)
+        self._client_last_reported_cost = val
+        self._session_total_cost = round(self._session_total_cost + delta, 10)
+        return delta, self._session_total_cost
 
     def _import_sdk(self) -> Any:
         try:
@@ -560,7 +595,7 @@ class ClaudeAgentSdkBackend:
                     raw_usage = getattr(message, "usage", None)
                     usage = dict(raw_usage) if isinstance(raw_usage, dict) else {}
                     raw_cost = getattr(message, "total_cost_usd", None)
-                    cost_usd = float(raw_cost) if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) else 0.0
+                    turn_cost, sess_cost = self._record_sdk_cost(raw_cost)
                     is_error = bool(getattr(message, "is_error", False))
                     err_text = self._redact_msg(str(getattr(message, "result", "") or "")) if is_error else ""
                     turn = TurnResult(
@@ -568,7 +603,8 @@ class ClaudeAgentSdkBackend:
                         text="\n".join(unsolicited_texts),
                         session_id=unsolicited_sid,
                         usage=usage,
-                        cost_usd=cost_usd,
+                        cost_usd=turn_cost,
+                        session_cost_usd=sess_cost,
                         error_kind=("billing_error" if _is_credits_exhausted(err_text) else "api_error") if is_error else "",
                         error_message=err_text,
                     )
@@ -653,19 +689,15 @@ class ClaudeAgentSdkBackend:
         if self.effort:
             opt_kwargs["effort"] = self.effort
         target_sid = self.resume or (session_id or self._current_session_id).strip()
+        home_ov = self.environ.get("HOME")
+        tpath = transcript_path_for(self.cwd, target_sid, home=Path(home_ov) if home_ov else None) if target_sid else None
         if self.resume:
             opt_kwargs["resume"] = self.resume
         elif target_sid:
-            home_override = self.environ.get("HOME")
-            tpath = transcript_path_for(
-                self.cwd,
-                target_sid,
-                home=Path(home_override) if home_override else None,
-            )
-            if tpath.is_file():
-                opt_kwargs["resume"] = target_sid
-            else:
-                opt_kwargs["session_id"] = target_sid
+            opt_kwargs["resume" if (tpath is not None and tpath.is_file()) else "session_id"] = target_sid
+        start_cost = _transcript_cost_state(tpath) if "resume" in opt_kwargs else 0.0
+        self._client_last_reported_cost = start_cost
+        self._session_total_cost = max(self._session_total_cost, start_cost)
         options = ClaudeAgentOptions(**opt_kwargs)
         client = ClaudeSDKClient(options=options)
         await client.connect()
@@ -712,6 +744,8 @@ class ClaudeAgentSdkBackend:
     async def reset(self, *, session_id: str = "") -> None:
         self.resume = ""
         self._current_session_id = (session_id or "").strip()
+        self._session_total_cost = 0.0
+        self._client_last_reported_cost = 0.0
         await self._disconnect_client()
 
     async def close(self) -> None:
@@ -741,12 +775,14 @@ class ClaudeAgentSdkBackend:
         if resolved_sid and (tpath is None or tpath.stem != resolved_sid):
             home_override = self.environ.get("HOME")
             tpath = transcript_path_for(self.cwd, resolved_sid, home=Path(home_override) if home_override else None)
+        turn_cost, sess_cost = self._record_sdk_cost(cost_usd)
         return TurnResult(
             ok=True,
             text="\n".join(text_parts),
             session_id=resolved_sid,
             usage=usage,
-            cost_usd=cost_usd,
+            cost_usd=turn_cost,
+            session_cost_usd=sess_cost,
             transcript_written=bool(tpath and tpath.is_file()),
         )
 
@@ -907,13 +943,12 @@ class ClaudeSdkPane:
             if result.ok:
                 if result.text:
                     self._println(f"\n[background] {result.text}")
-                self.totals.add(result.usage, result.cost_usd)
+                self.totals.add(result.usage, result.cost_usd, session_cost_usd=result.session_cost_usd)
                 self.hooks.emit(
-                    "idle",
-                    "claude-sdk.Stop",
-                    {"session_id": self.session_id, "cwd": self.cwd, "background_completion": True},
-                    record_session=bool(self.session_id and not self._session_recorded),
-                    session_id=self.session_id,
+                    "idle", "claude-sdk.Stop",
+                    {"session_id": self.session_id, "cwd": self.cwd, "background_completion": True,
+                     "usage": result.usage, "total_cost_usd": result.cost_usd, "session_cost_usd": self.totals.total_cost_usd},
+                    record_session=bool(self.session_id and not self._session_recorded), session_id=self.session_id,
                 )
                 if self.session_id:
                     self._session_recorded = True
@@ -985,62 +1020,34 @@ class ClaudeSdkPane:
             if not result.ok:
                 safe_msg = _redact(result.error_message, self.api_key)
                 if tpath is not None:
-                    append_transcript_entry(
-                        tpath,
-                        {
-                            "type": "assistant",
-                            "sessionId": self.session_id,
-                            "cwd": self.cwd,
-                            "isApiErrorMessage": True,
-                            "error": result.error_kind or "api_error",
-                            "message": {"content": [{"type": "text", "text": safe_msg}]},
-                        },
-                    )
+                    append_transcript_entry(tpath, {
+                        "type": "assistant", "sessionId": self.session_id, "cwd": self.cwd,
+                        "isApiErrorMessage": True, "error": result.error_kind or "api_error",
+                        "message": {"content": [{"type": "text", "text": safe_msg}]},
+                    })
                 fail_payload: dict[str, Any] = {
-                    "session_id": self.session_id,
-                    "cwd": self.cwd,
-                    "error": result.error_kind or "api_error",
-                    "last_assistant_message": safe_msg,
+                    "session_id": self.session_id, "cwd": self.cwd,
+                    "error": result.error_kind or "api_error", "last_assistant_message": safe_msg,
                 }
                 if tpath is not None:
                     fail_payload["transcript_path"] = str(tpath)
-                self.hooks.emit(
-                    "busy",
-                    "claude-sdk.StopFailure",
-                    fail_payload,
-                    session_id=self.session_id,
-                )
+                self.hooks.emit("busy", "claude-sdk.StopFailure", fail_payload, session_id=self.session_id)
                 settled = True
                 self._eprintln(f"claude-sdk error ({result.error_kind or 'api_error'}): {safe_msg}")
                 return result
 
             if tpath is not None and not result.transcript_written:
-                append_transcript_entry(
-                    tpath,
-                    {
-                        "type": "user",
-                        "sessionId": self.session_id,
-                        "cwd": self.cwd,
-                        "message": {"role": "user", "content": prompt},
-                    },
-                )
-                append_transcript_entry(
-                    tpath,
-                    {
-                        "type": "assistant",
-                        "sessionId": self.session_id,
-                        "cwd": self.cwd,
-                        "message": {
-                            "role": "assistant",
-                            "model": self.model,
-                            "content": [{"type": "text", "text": result.text}],
-                            "usage": result.usage,
-                        },
-                        "usage": result.usage,
-                        "totalCostUsd": result.cost_usd,
-                    },
-                )
-            self.totals.add(result.usage, result.cost_usd)
+                append_transcript_entry(tpath, {
+                    "type": "user", "sessionId": self.session_id, "cwd": self.cwd,
+                    "message": {"role": "user", "content": prompt},
+                })
+                append_transcript_entry(tpath, {
+                    "type": "assistant", "sessionId": self.session_id, "cwd": self.cwd,
+                    "message": {"role": "assistant", "model": self.model,
+                                "content": [{"type": "text", "text": result.text}], "usage": result.usage},
+                    "usage": result.usage, "totalCostUsd": result.cost_usd,
+                })
+            self.totals.add(result.usage, result.cost_usd, session_cost_usd=result.session_cost_usd)
             if result.text:
                 self._println(result.text)
             self._println(self.totals.format_line())
@@ -1049,6 +1056,7 @@ class ClaudeSdkPane:
                 "cwd": self.cwd,
                 "usage": result.usage,
                 "total_cost_usd": result.cost_usd,
+                "session_cost_usd": self.totals.total_cost_usd,
             }
             if tpath is not None:
                 stop_payload["transcript_path"] = str(tpath)

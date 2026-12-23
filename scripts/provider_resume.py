@@ -29,6 +29,7 @@ This module never imports `team_launcher` at its top.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import time
@@ -274,7 +275,7 @@ def _session_record_transcript_path(record: dict[str, Any] | None) -> Path | Non
 
 def _claude_project_dir_for_workdir(workdir: str, *, home: Path) -> Path:
     absolute = str(Path(workdir).expanduser().resolve(strict=False))
-    project_key = "-" + absolute.strip("/").replace("/", "-")
+    project_key = re.sub(r"[^A-Za-z0-9-]", "-", absolute)
     return home / CLAUDE_PROJECTS_DIR_NAME / project_key
 
 

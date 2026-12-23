@@ -369,6 +369,9 @@ SELECT coalesce(ticket_board.unassigned_stage_owner('analysis', 'director'), '')
     quiet = board.create("Awaiting the user")
     assert len(board.triage_notices(quiet)) == 1, board.queued(quiet)
     # SYRD-629: what the User is asked to do comes before User Review.
+    # SYRD-662: User Review also requires every owed gate (audit_signoff when needs_audit is true).
+    t.psql(board.admin, f"BEGIN; SELECT set_config('ticket_board.caller_role', 'director', true); "
+                        f"UPDATE ticket_board.tickets SET needs_audit = false WHERE id = '{quiet}'; COMMIT;")
     uat_instructions.perform(board.app, "set_uat_instructions", {"do_this": "Read the ticket.", "you_should_see": "A question."},
                              caller_role="director", ticket_id=quiet)
     board.force_move(quiet, "user_review", "unassigned")
@@ -475,8 +478,13 @@ def case_the_upgrade_carries_it_to_an_existing_board(cluster, tmpdir: Path) -> i
     app = TicketBoardApp(
         frames, assets, project=PROJECT, ticket_prefix="PGU", database_url=service,
     )
-    cfg = validate(json.loads((ROOT / "examples/workflows/inspection.json").read_text()))
-    app.apply_workflow(cfg, expected_revision=0, dry_run=False, caller_role="director")
+    cfg = json.loads(at_release(PREVIOUS, "examples/workflows/inspection.json"))
+    cfg["project"] = PROJECT
+    cfg.setdefault("remove_stages", [])
+    cfg_json = json.dumps(cfg).replace("'", "''")
+    t.psql(service, f"BEGIN; SELECT set_config('ticket_board.caller_role', 'director', true), "
+                    f"set_config('ticket_board.project', '{PROJECT}', true); "
+                    f"SELECT ticket_board.apply_declared_workflow('{cfg_json}'::jsonb, 0); COMMIT;")
     board = Board(app, admin, listener_conninfo)
 
     # The board as it was: three tickets in the Director's stage, owned by

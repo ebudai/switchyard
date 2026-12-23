@@ -121,7 +121,7 @@ def hook_cases(root: Path) -> dict:
                  "turn_started_at": time.time()}))
             payload = dict(FIXTURE["stopfailure_payload"], session_id="s-hook", transcript_path=str(log))
             started = time.monotonic()
-            writer = late_record(log, fresh) if fresh else None
+            writer = late_record(log, fresh, delay=0.5) if fresh else None
             subprocess.run([sys.executable, str(hook), "busy", "--source", "claude.StopFailure", "--target", target,
                             "--state-dir", str(state), "--session-dir", str(sessions)], input=json.dumps(payload),
                            text=True, capture_output=True, check=True, timeout=30,
@@ -264,7 +264,9 @@ def scenario(root: Path) -> dict:
             for role in ("app", "ops", "director"):
                 session_start(role, f"s-{role}")
             rig.start("PGU-1", "app")
-            rig.passes(1.0)  # the hand-over goes first, as the live one had
+            end = time.monotonic() + 30.0
+            while not rig.to("app", 0) and time.monotonic() < end:
+                rig.passes(0.1)  # the hand-over goes first, as the live one had
             turn_end("ops", OTHER)
             turn_end("director", ACCOUNT)  # the Director's pane is on the same account
 

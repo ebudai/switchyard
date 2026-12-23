@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset TICKET_BOARD_PROJECT TICKET_BOARD_DATABASE_URL TICKET_BOARD_NOTIFY_DATABASE_URL TICKET_BOARD_PANE_STATE_DIR
+
 # PGU compatibility is explicit; shared runtime code no longer selects this home.
 export TICKET_BOARD_OWNER_HOME=/home/agent
 
@@ -236,7 +238,7 @@ grep -q 'psql -X -v ON_ERROR_STOP=1 "$BOARD_ADMIN_DATABASE_URL" -f "$RBAC_SQL"' 
     echo "FAIL: listener installer does not apply RBAC SQL with psql" >&2
     exit 1
 }
-grep -q 'must connect as a PostgreSQL role with CREATEROLE' "$REPO_ROOT/scripts/ticket-board-notify-listener-service.sh" || {
+grep -q 'It needs the cluster superuser' "$REPO_ROOT/scripts/ticket-board-notify-listener-service.sh" || {
     echo "FAIL: listener installer lacks a clear RBAC privilege error" >&2
     exit 1
 }

@@ -127,7 +127,7 @@ print("DONE", flush=True)
 
 
 def test_the_real_prompt_on_a_terminal_says_it_once() -> None:
-    lines = "\n\n\n" + "\n" * 15 + "on\n" + "\n" * 3 + "librarian\n" + "\n" * 3
+    lines = "\n\n\n" + "\n" * 15 + "on\n" + "\n" * 3 + "librarian\n" + "\n" * 10
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TICKET_BOARD_", "DIRECTORCTL", "TMUX"))}
     master, slave = pty.openpty()
     proc = subprocess.Popen([sys.executable, "-c", CHILD, str(ROOT)], stdin=slave, stdout=subprocess.PIPE,

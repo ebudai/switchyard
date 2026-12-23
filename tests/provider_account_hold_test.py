@@ -77,6 +77,28 @@ def codex_refusal_screen() -> dict:
 
 
 class Rig(s644.Rig):
+    def pass_once(self) -> None:
+        listener = s644.nl.TicketBoardNotifyListener(
+            conninfo=self.listener_url, project="pgu", sender=self.sender, activity_gate=self.gate.is_working,
+            target_exists=lambda target: target in TARGETS.values() and target not in {TARGETS[r] for r in self.down},
+            poll_seconds=0,
+            submission_confirm_seconds=0.2, submission_poll_seconds=0.05, idle_stall_grace_seconds=1.0)
+        listener.unresolved_turn_grace_seconds = 2
+        listener.delivery_submitter = lambda _target: None
+        listener.listen_once(max_notifications=100)
+
+    def passes_until(self, predicate, *, timeout: float = 30.0) -> None:
+        deadline = time.monotonic() + timeout
+        while True:
+            self.pass_once()
+            if predicate() or time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
+
+    def passes_n(self, count: int = 3) -> None:
+        for _ in range(count):
+            self.pass_once()
+
     def json(self, statement: str):
         return json.loads(self.sql(statement) or "null")
 
@@ -115,14 +137,14 @@ class Rig(s644.Rig):
 
 def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
     rig.start("PGU-1", "main")
-    rig.passes(1.5)
+    rig.passes_until(lambda: any("PGU-1" in m for m in rig.to("main", 0)))
     check(any("PGU-1" in m for m in rig.to("main", 0)), f"main is handed PGU-1 first: {rig.sends}")
     # main's provider refuses its next turn: the turn starts (the real hook, from main's process), and Codex draws
     # its own cybersecurity line and runs no Stop hook.
     rig.turn("main")
     rig.panes["main"].screen = codex_refusal_screen()
     mark = time.monotonic()
-    rig.passes(1.5)
+    rig.passes_until(lambda: len(rig.holds()) == 1 and len(rig.held_notices()) == 1)
     holds = rig.holds()
     check(len(holds) == 1 and holds[0]["runtime"] == "codex" and holds[0]["kind"] == "refusal" and holds[0]["role"] == "main"
           and holds[0]["category"] == "cyber" and holds[0]["source"] == "codex.screen"
@@ -155,7 +177,10 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
     mark = time.monotonic()
     rig.act("PGU-1", "add_comment", text="Director: please try again")
     rig.start("PGU-2", "main")
-    rig.passes(3.0)
+    rig.passes_until(lambda: rig.sql(
+        "SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE target_role = 'main' "
+        "AND last_error LIKE 'provider_account_hold%';") != "0")
+    rig.passes_n(3)
     waiting = rig.sql("SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE target_role = 'main' "
                       "AND last_error LIKE 'provider_account_hold%';")
     check(rig.to("main", mark) == [] and waiting != "0",
@@ -169,13 +194,14 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
     rig.sql("SELECT ticket_board.enqueue_notification('PGU-2', 'escalation', 'director', 'main was reminded about PGU-2 "
             "and still has not advanced it -- may be stuck.', jsonb_build_object('kind', 'escalation', 'id', 'PGU-2', "
             "'state', 'in_progress', 'assignee', 'main', 'target_role', 'director'), 'syrd672-about-main');")
-    rig.passes(1.5)
+    rig.passes_until(lambda: rig.sql(
+        "SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE dedupe_key = 'syrd672-about-main';") == "0")
     check(not any("may be stuck" in m for m in rig.to("director", mark)),
           f"no alert about a held role reaches the Director: {rig.to('director', mark)}")
 
     # A new main process -- a restart, a new registration -- neither ends the hold nor begins another.
     rig.register("main", s644.Provider(rig.root))
-    rig.passes(1.5)
+    rig.passes_n(3)
     check(rig.holds()[0]["cleared_at"] is None and len(rig.holds()) == 1 and rig.to("main", mark) == []
           and len(rig.held_notices()) == 1,
           f"a restart or a new registration does not clear it, and the old screen holds nothing new: {rig.holds()}")
@@ -198,7 +224,7 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
     before = rig.json("SELECT json_build_object('state', state, 'comments', (SELECT count(*) FROM ticket_board.ticket_comments "
                       "WHERE ticket_id = 'PGU-1'))::text FROM ticket_board.tickets WHERE id = 'PGU-1';")
     rig.act("PGU-1", "reassign", assignee="app", reason="main's codex account is held; app is on another account")
-    rig.passes(1.5)
+    rig.passes_until(lambda: any("PGU-1" in m for m in rig.to("app", mark)))
     after = rig.json("SELECT json_build_object('state', state, 'assignee', assignee) ::text FROM ticket_board.tickets "
                      "WHERE id = 'PGU-1';")
     check(after == {"state": before["state"], "assignee": "app"} and any("PGU-1" in m for m in rig.to("app", mark))
@@ -223,14 +249,14 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
           f"the operator's event no longer stands: {events}")
 
     # The refusal still on main's screen, after the clear: never holds the account again.
-    rig.passes(1.0)
+    rig.passes_n(3)
     check(len(rig.holds()) == 1, f"the same refusal seen again after the clear holds nothing: {rig.holds()}")
     # Audit regression 1: nor under a new, harmless turn -- first with the old line still drawn exactly as it was (the
     # turn's hook ran before Codex redrew), then under the new turn's own output.
     rig.turn("main")
-    rig.passes(1.0)
+    rig.passes_n(3)
     rig.panes["main"].screen = codex_screen_of([("say hi", "refused"), ("carry on", "working")])
-    rig.passes(1.0)
+    rig.passes_n(3)
     check(len(rig.holds()) == 1, f"an old refusal line under a new harmless turn, after the clear, holds nothing: {rig.holds()}")
     rig.panes["main"].screen = codex_screen_of([("say hi", "refused"), ("carry on", "ok")])
     rig.store.write(TARGETS["main"], "idle", source="codex.Stop")
@@ -238,7 +264,7 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
     rig.store.write(TARGETS["director"], "busy", source="claude.UserPromptSubmit")
     rig.turn("main")
     rig.panes["main"].screen = codex_screen_of([("say hi", "refused"), ("carry on", "ok"), ("check again", "refused")])
-    rig.passes(1.5)
+    rig.passes_until(lambda: len(rig.holds()) == 2)
     check(len(rig.holds()) == 2 and rig.holds()[1]["cleared_at"] is None and rig.holds()[1]["notified_director"] is True
           and rig.holds()[1]["evidence"] != rig.holds()[0]["evidence"],
           f"a new turn's refusal holds the account again, with its own identity and notice: {rig.holds()}")
@@ -246,7 +272,7 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
     rig.turn("main")
     rig.panes["main"].screen = codex_screen_of([("say hi", "refused"), ("carry on", "ok"), ("check again", "refused"),
                                                 ("once more", "refused")])
-    rig.passes(1.0)
+    rig.passes_until(lambda: rig.sql("SELECT count(*) FROM ticket_board.provider_refusal_evidence;") == "3")
     joined = next(h for h in rig.status()["accounts"]["held"] if h["runtime"] == "codex")
     check(len(rig.holds()) == 2 and joined["refusals"] == 2
           and rig.sql("SELECT count(*) FROM ticket_board.provider_refusal_evidence;") == "3",
@@ -255,7 +281,9 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
     rig.op("clear_provider_account_hold", caller="director", runtime="codex", reason="second test clear")
     rig.store.write(TARGETS["director"], "idle", source="claude.Stop")
     rig.sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() WHERE target_role = 'director';")
-    rig.passes(1.5)
+    rig.passes_until(lambda: rig.sql(
+        "SELECT count(*) FROM ticket_board.notification_trace WHERE event = 'drop' "
+        "AND busy_reason = 'stale_notification' AND detail->'payload'->>'hold' = '2';") == "1")
     dropped = rig.sql("SELECT count(*) FROM ticket_board.notification_trace WHERE event = 'drop' "
                       "AND busy_reason = 'stale_notification' AND detail->'payload'->>'hold' = '2';")
     check(len(rig.held_notices()) == 1 and dropped == "1",
@@ -264,7 +292,7 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
     rig.panes["main"].screen = c594.screens()["recovered"]
     rig.store.write(TARGETS["main"], "idle", source="codex.Stop")
     mark = time.monotonic()
-    rig.passes(2.0)
+    rig.passes_until(lambda: any("PGU-2" in m for m in rig.to("main", mark)))
     check(any("PGU-2" in m for m in rig.to("main", mark)), f"cleared: main's waiting work goes: {rig.to('main', mark)}")
 
     # Audit round 2: a refusal, a clear, then the pane respawned -- a new process, its history gone -- and Codex
@@ -273,13 +301,13 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
     before = len(rig.holds())
     rig.turn("main")
     rig.panes["main"].screen = drawing
-    rig.passes(1.5)
+    rig.passes_until(lambda: len(rig.holds()) == before + 1)
     check(len(rig.holds()) == before + 1, f"the pane's refusal holds the account: {rig.holds()[-1:]}")
     rig.op("clear_provider_account_hold", caller="director", runtime="codex", reason="before the respawn")
     rig.register("main", s644.Provider(rig.root))
     rig.turn("main")
     rig.panes["main"].screen = json.loads(json.dumps(drawing))
-    rig.passes(1.5)
+    rig.passes_until(lambda: len(rig.holds()) == before + 2)
     check(len(rig.holds()) == before + 2 and rig.holds()[-1]["cleared_at"] is None
           and rig.holds()[-1]["evidence"].startswith(f"codex:{rig.providers['main'].pid}:"),
           f"after a respawn, the same prompt refused in the same words holds the account again: {rig.holds()[-2:]}")
@@ -290,11 +318,11 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
 
 def scenario_claude_refusal_holds_the_directors_own_account(rig: Rig) -> None:
     rig.start("PGU-3", "ops")
-    rig.passes(1.5)
+    rig.passes_until(lambda: any("PGU-3" in m for m in rig.to("ops", 0)))
     notices, events, holds = len(rig.held_notices()), len(rig.events()), len(rig.holds()) + 1
     mark = time.monotonic()
     rig.claude_refusal("app", uuid="refusal-app-1")
-    rig.passes(1.5)
+    rig.passes_until(lambda: len(rig.holds()) == holds)
     hold = rig.holds()[-1]
     check(hold["runtime"] == "claude" and hold["kind"] == "refusal" and hold["role"] == "app" and hold["category"] == "cyber"
           and hold["evidence"] == "claude:refusal-app-1" and hold["source"] == "claude.Stop" and hold["cleared_at"] is None,
@@ -311,7 +339,7 @@ def scenario_claude_refusal_holds_the_directors_own_account(rig: Rig) -> None:
     rig.act("PGU-3", "add_comment", text="Director: ops, any news?")
     rig.sql("SELECT ticket_board.enqueue_notification('PGU-3', 'escalation', 'director', 'ops may be stuck on PGU-3.', "
             "jsonb_build_object('kind', 'escalation', 'id', 'PGU-3', 'assignee', 'ops', 'target_role', 'director'), 'syrd672-esc');")
-    rig.passes(2.0)
+    rig.passes_n(4)
     check(rig.to("ops", mark) == [] and rig.to("app", mark) == [] and rig.to("director", mark) == [],
           f"nothing reaches any role on the account, the Director included: {[(r, m[:60]) for _t, r, m in rig.sends if _t >= mark]}")
     # The Director cannot be asked; the operator clears it.
@@ -319,11 +347,11 @@ def scenario_claude_refusal_holds_the_directors_own_account(rig: Rig) -> None:
                       reason="operator reviewed the refused request and the account")
     check(cleared.get("cleared_by") == "user", f"the User's clear is recorded as the User's: {cleared}")
     rig.store.write(TARGETS["ops"], "idle", source="claude.Stop")
-    rig.passes(2.0)
+    rig.passes_until(lambda: any("PGU-3" in m for m in rig.to("ops", mark)))
     check(any("PGU-3" in m for m in rig.to("ops", mark)), f"cleared: ops hears about its comment: {rig.to('ops', mark)}")
     # The same transcript's refusal, seen again by a later turn end (a Stop that carries it forward): held nothing more.
     rig.store.write(TARGETS["app"], "idle", source="claude.Stop")
-    rig.passes(1.0)
+    rig.passes_n(3)
     check(len(rig.holds()) == holds and all(h["cleared_at"] for h in rig.holds()),
           f"a refusal already taken is stale: {rig.holds()}")
 
@@ -335,7 +363,8 @@ def scenario_other_failures_hold_no_account(rig: Rig) -> None:
     rig.claude_failure("director", "authentication_failed", quota=False)
     rig.turn("main")
     rig.panes["main"].screen = c594.screens()["capacity"]          # Codex's capacity error
-    rig.passes(2.0)
+    rig.passes_until(lambda: rig.hold("ops").get("state") == "held")
+    rig.passes_n(2)
     check(len(rig.holds()) == before, f"quota, overload, authentication and capacity are not safety refusals: {rig.holds()}")
     check(rig.hold("ops").get("state") == "held", f"the quota keeps its own policy: {rig.hold('ops')}")
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset TICKET_BOARD_PROJECT TICKET_BOARD_DATABASE_URL TICKET_BOARD_NOTIFY_DATABASE_URL TICKET_BOARD_PANE_STATE_DIR
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMPDIR_T="$(mktemp -d)"
 trap 'if [[ -n "${PGDATA_DIR:-}" && -d "$PGDATA_DIR" ]]; then pg_ctl -D "$PGDATA_DIR" -m fast -w stop >/dev/null 2>&1 || true; fi; rm -rf "$TMPDIR_T"' EXIT
@@ -341,7 +343,7 @@ FROM ticket_board.tickets t
 WHERE t.id IN ('PGU-58401', 'PGU-58402', 'PGU-58403', 'PGU-58801', 'PGU-58802');
 SQL
 )"
-expected_stage_handoff_result='{"PGU-58401": {"state": "audit", "assignee": "audit", "queue_target": "audit"}, "PGU-58402": {"state": "audit", "assignee": "audit", "queue_target": null}, "PGU-58403": {"state": "audit", "assignee": "ops", "queue_target": "audit"}, "PGU-58801": {"state": "analysis", "assignee": "director", "queue_target": "director"}, "PGU-58802": {"state": "in_progress", "assignee": "research", "queue_target": "research"}}'
+expected_stage_handoff_result='{"PGU-58401": {"state": "audit", "assignee": "audit", "queue_target": "audit"}, "PGU-58402": {"state": "audit", "assignee": "audit", "queue_target": "audit"}, "PGU-58403": {"state": "audit", "assignee": "ops", "queue_target": "audit"}, "PGU-58801": {"state": "analysis", "assignee": "director", "queue_target": "director"}, "PGU-58802": {"state": "in_progress", "assignee": "research", "queue_target": "research"}}'
 [[ "$stage_handoff_result" == "$expected_stage_handoff_result" ]] || {
     echo "FAIL: migrated DB stage assignee handoff produced wrong state or notification target: $stage_handoff_result" >&2
     exit 1
@@ -571,6 +573,7 @@ git -C "$SOURCE_REPO" add scripts/ticket-board-migrate scripts/ticket_board/migr
 git -C "$SOURCE_REPO" commit -m "seed deploy migration" >/dev/null
 
 BOARD_ROOT="$DEPLOY_ROOT" SOURCE_REPO="$SOURCE_REPO" DEPLOY_REF=HEAD TICKET_BOARD_ADMIN_DATABASE_URL="$ADMIN_CONN" \
+    BOARD_CANARY_USER="$(id -un)" \
     "$REPO_ROOT/scripts/ticket-board-service.sh" deploy >/dev/null
 
 deploy_value="$(psql_test -c "SELECT value FROM ticket_board.migration_probe WHERE id = 1;")"

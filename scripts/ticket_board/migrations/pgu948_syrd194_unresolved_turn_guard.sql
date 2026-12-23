@@ -50,8 +50,8 @@ ALTER TABLE ticket_board.ticket_notification_queue
 ALTER TABLE ticket_board.ticket_notification_queue
     ADD CONSTRAINT ticket_notification_queue_kind_check
     CHECK (kind IN ('transition', 'ticket_update', 'nudge', 'escalation',
-                    'idle_reminder', 'awaiting_role', 'unresolved_turn',
-                    'unresolved_turn_repair'));
+                    'idle_reminder', 'awaiting_role', 'publication', 'triage',
+                    'unresolved_turn', 'unresolved_turn_repair'));
 
 -- The identity a repeat is measured against: same ticket, same stage, same
 -- assignee, same completed turn. A fresh turn changes it and re-arms; an

@@ -21,8 +21,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 from standalone_test_runner import run_module_tests
 
 
-def run(args: list[str], *, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, cwd=cwd, check=check, text=True, capture_output=True)
+def run(args: list[str], *, cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, cwd=cwd, check=check, text=True, capture_output=True, env=env)
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -87,8 +87,8 @@ def make_repo(tmp: Path) -> tuple[Path, Path]:
     return origin, repo
 
 
-def run_gate(repo: Path, branch: str) -> tuple[int, dict[str, object]]:
-    proc = run([str(HELPER), "--repo", str(repo), "--json", branch], check=False)
+def run_gate(repo: Path, branch: str, *, env: dict[str, str] | None = None) -> tuple[int, dict[str, object]]:
+    proc = run([str(HELPER), "--repo", str(repo), "--json", branch], check=False, env=env)
     assert proc.stdout.strip(), proc.stderr
     return proc.returncode, json.loads(proc.stdout)
 
@@ -98,8 +98,8 @@ def create_branch(repo: Path, name: str) -> None:
 
 
 def assert_repo_identity_unchanged(repo: Path) -> None:
-    assert git(repo, "config", "--get", "user.name").stdout.strip() == "PGU Test"
-    assert git(repo, "config", "--get", "user.email").stdout.strip() == "pgu-test@example.invalid"
+    assert git(repo, "config", "--local", "--get", "user.name").stdout.strip() == "PGU Test"
+    assert git(repo, "config", "--local", "--get", "user.email").stdout.strip() == "pgu-test@example.invalid"
 
 
 def test_ready_to_push_when_changed_line_is_executed() -> None:
@@ -253,10 +253,18 @@ def test_ready_gate_runs_stale_worktree_cleanup() -> None:
         git(repo, "worktree", "add", str(stale), "feature/stale")
         assert stale.exists()
 
+        fake_bin = tmp / "bin"
+        fake_bin.mkdir()
+        fake_tmux = fake_bin / "tmux"
+        fake_tmux.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_tmux.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+
         create_branch(repo, "feature/ready-with-cleanup")
         write_fixture(repo, value=2)
         commit_all(repo, "covered change")
-        code, payload = run_gate(repo, "feature/ready-with-cleanup")
+        code, payload = run_gate(repo, "feature/ready-with-cleanup", env=env)
 
         assert code == 0, payload
         assert payload["verdict"] == "READY-TO-PUSH", payload

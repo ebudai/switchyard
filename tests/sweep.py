@@ -18,13 +18,20 @@ printed in the summary). Each suite runs:
 
 A suite declared load-sensitive that fails is run once more, alone, and reported as passing on retry if it does.
 Each suite's output goes to DIR/<name>.log; one line per suite is printed, then a summary. Without `--against`, the
-exit status is 1 when any suite failed.
+exit status is 1 when any suite failed. Suites start longest first, by the times earlier sweeps recorded (SYRD-1112).
+
+**One large sweep at a time on the host** (SYRD-1112): a run of TURN_SUITES suites or more takes the host's turn
+(`/tmp/switchyard-sweep.turn`, a lock the kernel drops when its holder dies) and, without `--jobs`, three quarters of
+the cores. A second one waits, says whom for, and keeps its wait off its own lease. Smaller runs do not wait.
 
 With `--against COMMIT` (SYRD-1041), only red suites are rerun on a clean temporary checkout of COMMIT (placed beside
 `--root` when writable so `/tmp`-isolated suites still see the checkout, and always removed when done, including on
-interrupt). When both trees fail with different final output lines (after stripping paths, hashes and numbers), the
-suite is rerun alone on the base and on the candidate; if the failure still differs it is reported as **broken here**
-with both lines printed rather than hidden as **also red there**. Each red suite is reported as one of:
+interrupt). They run side by side with the rest of the first pass, as soon as each turns red. When both trees fail with
+different final output lines (after stripping paths, hashes and numbers), the suite is rerun alone on the base and on
+the candidate; if the failure still differs it is reported as **broken here** with both lines printed rather than hidden
+as **also red there**. No suite is called broken or new here before it has also failed alone. A result saved for an
+earlier commit of the base is reused only when everything changed since is under `tests/` or `docs/` and the suite was
+watched to read none of it. Each red suite is reported as one of:
 - **broken here**: passes there, fails here twice (or fails here twice with a different failure than on the base);
 - **also red there**;
 - **new here**: the suite does not exist there;
@@ -44,7 +51,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
 from dataclasses import dataclass
 import hashlib
@@ -71,18 +77,29 @@ import sweep_requirements  # noqa: E402
 ROOT = HERE.parent
 sys.path.insert(1, str(ROOT))
 from scripts.ticket_board import execution_lease  # noqa: E402
+from sweep_failures import (  # noqa: E402
+    _failure_line, _is_drift_only, _normalize_failure_line, _same_failure,
+)
+import sweep_queue  # noqa: E402
+from sweep_queue import (  # noqa: E402
+    TURN_LEASE_SECONDS, TURN_SUITES, Scheduler, choose_jobs, choose_turn_jobs, host_turn, load_times, save_times,
+    turn_suites, write_atomically,
+)
+from sweep_reads import ReadWatch, unread_change  # noqa: E402
+
+#: The tool's own files: a base result saved by another version of any of them is not trusted.
+TOOL_FILES = ("sweep.py", "sweep_failures.py", "sweep_queue.py", "sweep_reads.py")
 
 PATH = "/usr/local/bin:/usr/bin:/bin"
 LIVE_PANE_STORES = ("TICKET_BOARD_PANE_SESSION_DIR", "TICKET_BOARD_PANE_STATE_DIR")
 VERDICTS = ("broken here", "new here", "also red there", "passed on rerun")
-BASE_CACHE_SCHEMA = 1
+BASE_CACHE_SCHEMA = 2
 MAX_CACHED_BASES = 8
-_ABS_PATH_RE = re.compile(r"(?:(?<=^)|(?<=[\s'\"(\[{=:,]))/[^\s'\"()\[\]{},:;]+")
-_HEX_RE = re.compile(r"\b[0-9a-fA-F]{7,}\b")
-_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+UNTIMED_SECONDS = 60.0  # what a suite with no recorded time is ordered as
 _alone = threading.Lock()  # a retry runs with nothing else running
 _procs_lock = threading.RLock()
 _active_procs: set[subprocess.Popen] = set()
+_active_groups: set[subprocess.Popen] = set()  # those of them that lead a process group of their own
 _cancel = threading.Event()
 
 
@@ -356,6 +373,10 @@ def _drain_active(grace: float = 2.0) -> None:
     with _procs_lock:
         _cancel.set()
         procs = list(_active_procs)
+        groups = list(_active_groups)
+    # A checkout being made on a worker thread is not interrupted there: its whole group is stopped from here.
+    for proc in groups:
+        _stop_process_group(proc.pid, grace=grace, proc=proc)
     for proc in procs:
         if proc.poll() is None:
             try:
@@ -380,7 +401,7 @@ def _drain_active(grace: float = 2.0) -> None:
 
 
 def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
-             reqs: types.ModuleType | None = None) -> str:
+             reqs: types.ModuleType | None = None, watch: "ReadWatch | None" = None) -> str:
     if _cancel.is_set():
         return "INTERRUPTED"
     scratch = _scratch()
@@ -392,6 +413,8 @@ def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
         with log.open("w", encoding="utf-8") as out:
             out.write(f"# {plan_.suite}: {plan_.where}{' (' + plan_.why + ')' if plan_.why else ''}\n")
             out.flush()
+            if watch is not None:
+                watch.start()  # here, so that nothing the sweep itself reads of the checkout counts
             with _procs_lock:
                 if _cancel.is_set():
                     return "INTERRUPTED"
@@ -423,17 +446,18 @@ def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
 
 
 def run_suite(plan_: Plan, *, root: Path, out: Path, timeout: float,
-              reqs: types.ModuleType | None = None, allow_retry: bool = True) -> Result:
+              reqs: types.ModuleType | None = None, allow_retry: bool = True,
+              watch: "ReadWatch | None" = None) -> Result:
     started = time.monotonic()
     active_reqs = sweep_requirements if reqs is None else reqs
     log = out / f"{Path(plan_.suite).stem}.log"
-    status = run_once(plan_, root=root, log=log, timeout=timeout, reqs=active_reqs)
+    status = run_once(plan_, root=root, log=log, timeout=timeout, reqs=active_reqs, watch=watch)
     if allow_retry and status in ("FAIL", "TIMEOUT") and not _cancel.is_set() and _load_sensitive(active_reqs, plan_.suite):
         with _alone:
             if not _cancel.is_set():
                 first = log.read_text(encoding="utf-8", errors="replace")
                 retry = log.with_suffix(".retry.log")
-                retry_status = run_once(plan_, root=root, log=retry, timeout=timeout, reqs=active_reqs)
+                retry_status = run_once(plan_, root=root, log=retry, timeout=timeout, reqs=active_reqs, watch=watch)
                 if retry_status == "PASS":
                     status = "PASS-ON-RETRY"
                     log.write_text(first + "\n# retried alone (load-sensitive): passed; see the .retry.log\n")
@@ -442,76 +466,9 @@ def run_suite(plan_: Plan, *, root: Path, out: Path, timeout: float,
     return Result(plan_, status, time.monotonic() - started, log)
 
 
-def _run_pool(plans: list[Plan], *, root: Path, out: Path, jobs: int, timeout: float,
-              reqs: types.ModuleType, on_result=None) -> list[Result]:
-    results_by_suite: dict[str, Result] = {}
-    pool = ThreadPoolExecutor(max(1, jobs))
-    try:
-        futures = {pool.submit(run_suite, p, root=root, out=out, timeout=timeout, reqs=reqs): p for p in plans}
-        for future in as_completed(futures):
-            result = future.result()
-            results_by_suite[result.plan.suite] = result
-            if on_result is not None and result.status != "INTERRUPTED":
-                on_result(result)
-    except BaseException:
-        _drain_active()
-        pool.shutdown(wait=True, cancel_futures=True)
-        raise
-    else:
-        pool.shutdown(wait=True)
-    return [results_by_suite[p.suite] for p in plans if p.suite in results_by_suite]
-
-
-def _log_without_drift(result: Result) -> tuple[list[str], bool]:
-    """Meaningful log lines excluding any `test boundary: LIVE DRIFT` block, and whether drift occurred."""
-    try:
-        raw_lines = result.log.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return [], False
-    kept: list[str] = []
-    had_drift = False
-    in_drift = False
-    for raw in raw_lines:
-        stripped = raw.strip()
-        if stripped.startswith("test boundary: LIVE DRIFT"):
-            had_drift = True
-            in_drift = True
-            continue
-        if in_drift:
-            if raw.startswith("  ") or not stripped:
-                continue
-            in_drift = False
-        if not stripped or stripped.startswith(f"# {result.plan.suite}:") or stripped.startswith("# retried alone"):
-            continue
-        kept.append(stripped)
-    return kept, had_drift
-
-
-def _is_drift_only(result: Result) -> bool:
-    """True when the suite's own checks printed an ok line and only `LIVE DRIFT` made it exit non-zero."""
-    if result.status != "FAIL":
-        return False
-    lines, had_drift = _log_without_drift(result)
-    if not had_drift or not lines:
-        return False
-    stem = Path(result.plan.suite).stem
-    return bool(re.match(rf"^{re.escape(stem)}:\s+(?:ok\b|\d+\s+checks?\s+ok\b)", lines[-1]))
-
-
-def _failure_line(result: Result) -> str:
-    """Last meaningful output line excluding any `LIVE DRIFT` block, or 'TIMEOUT'."""
-    if result.status == "TIMEOUT":
-        return "TIMEOUT"
-    lines, _had_drift = _log_without_drift(result)
-    return lines[-1] if lines else ""
-
-
-def _normalize_failure_line(line: str) -> str:
-    """Normalize a failure line by stripping absolute paths, hex hashes and numbers."""
-    text = _ABS_PATH_RE.sub("<path>", line)
-    text = _HEX_RE.sub("<hex>", text)
-    text = _NUM_RE.sub("<num>", text)
-    return " ".join(text.split())
+def default_times_path() -> Path:
+    """Where each suite's last time is kept, for starting the longest first."""
+    return default_base_cache_dir().parent / "sweep-times.json"
 
 
 def _git_stdout(root: Path, *args: str) -> str | None:
@@ -610,6 +567,7 @@ def _clean_checkout(root: Path, commit: str) -> Iterator[Path]:
                 start_new_session=True,
             )
             _active_procs.add(proc)
+            _active_groups.add(proc)
         try:
             stdout, stderr = proc.communicate()
         except BaseException:
@@ -622,6 +580,7 @@ def _clean_checkout(root: Path, commit: str) -> Iterator[Path]:
         finally:
             with _procs_lock:
                 _active_procs.discard(proc)
+                _active_groups.discard(proc)
         if _cancel.is_set():
             raise _Interrupted(signal.SIGTERM)
         if proc.returncode != 0:
@@ -634,21 +593,6 @@ def _clean_checkout(root: Path, commit: str) -> Iterator[Path]:
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         _remove_own_worktree_entry(root, parent, checkout)
         shutil.rmtree(parent, ignore_errors=True)
-
-
-def choose_jobs(*, cpus: int | None = None, load: float | None = None) -> int:
-    """Choose a job count from core count and 1-minute load (~16 alone on 32 cores, floor 8 on 32 cores)."""
-    total = max(1, cpus if cpus is not None else (os.cpu_count() or 1))
-    if load is None:
-        try:
-            current = os.getloadavg()[0]
-        except (AttributeError, OSError):
-            current = 0.0
-    else:
-        current = max(0.0, float(load))
-    floor = max(1, total // 4)
-    free = max(0.0, total - current)
-    return max(floor, min(total, int(round(free / 2.0))))
 
 
 def default_base_cache_dir() -> Path:
@@ -670,7 +614,8 @@ def _file_sha256(path: Path) -> str:
 
 
 def _sweep_tool_hash() -> str:
-    return _file_sha256(Path(__file__).resolve())
+    here = Path(__file__).resolve().parent
+    return _bytes_sha256("".join(_file_sha256(here / name) for name in TOOL_FILES).encode("ascii"))
 
 
 def _base_cache_key(*, base_tree: str, suite: str, where: str, sweep_hash: str, reqs_hash: str,
@@ -690,39 +635,69 @@ def _base_cache_key(*, base_tree: str, suite: str, where: str, sweep_hash: str, 
 
 
 def _base_cache_path(cache_dir: Path, base_tree: str, key: dict[str, object]) -> Path:
-    canonical = json.dumps(key, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    # The file's name leaves the tree out, so that the same suite's entry is found under an earlier base.
+    rest = {name: value for name, value in key.items() if name != "base_tree"}
+    canonical = json.dumps(rest, sort_keys=True, separators=(",", ":")).encode("utf-8")
     digest = _bytes_sha256(canonical)[:24]
     stem = Path(str(key["suite"])).stem
     return cache_dir / base_tree / f"{stem}-{digest}.json"
 
 
-def _load_base_cache(cache_dir: Path, base_tree: str, key: dict[str, object], plan_: Plan,
-                     out_log: Path) -> Result | None:
+def _read_base_entry(cache_dir: Path, base_tree: str, key: dict[str, object]) -> dict[str, object] | None:
     path = _base_cache_path(cache_dir, base_tree, key)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or data.get("key") != key:
+    if not isinstance(data, dict) or data.get("key") != {**key, "base_tree": base_tree}:
         return None
-    status = data.get("status")
-    log_text = data.get("log")
-    if status not in ("PASS", "PASS-ON-RETRY", "FAIL", "TIMEOUT") or not isinstance(log_text, str):
+    if data.get("status") not in ("PASS", "PASS-ON-RETRY", "FAIL", "TIMEOUT") or not isinstance(data.get("log"), str):
         return None
+    return data
+
+
+def _entry_result(entry: dict[str, object], plan_: Plan, out_log: Path) -> Result | None:
     try:
         out_log.parent.mkdir(parents=True, exist_ok=True)
-        out_log.write_text(log_text, encoding="utf-8")
+        out_log.write_text(str(entry["log"]), encoding="utf-8")
     except OSError:
         return None
+    seconds = entry.get("seconds")
+    return Result(plan_, str(entry["status"]), float(seconds) if isinstance(seconds, (int, float)) else 0.0, out_log)
+
+
+def _load_base_cache(cache_dir: Path, base_tree: str, key: dict[str, object], plan_: Plan,
+                     out_log: Path) -> Result | None:
+    """The saved result of this very base tree, or None."""
+    entry = _read_base_entry(cache_dir, base_tree, key)
+    if entry is None:
+        return None
+    with contextlib.suppress(OSError):
+        os.utime(_base_cache_path(cache_dir, base_tree, key).parent, None)
+    return _entry_result(entry, plan_, out_log)
+
+
+def _cached_trees(cache_dir: Path) -> list[str]:
+    """The base trees with saved results, the most recently used first."""
     try:
-        os.utime(path.parent, None)
+        return [p.name for p in sorted((p for p in cache_dir.iterdir() if p.is_dir()),
+                                       key=lambda p: p.stat().st_mtime, reverse=True)]
     except OSError:
-        pass
-    seconds = float(data.get("seconds", 0.0)) if isinstance(data.get("seconds"), (int, float)) else 0.0
-    return Result(plan_, status, seconds, out_log)
+        return []
 
 
-def _save_base_cache(cache_dir: Path, base_tree: str, key: dict[str, object], result: Result) -> None:
+def _prior_base(root: Path, cache_dir: Path, base_tree: str, key: dict[str, object]) -> tuple[dict[str, object] | None, str]:
+    """The saved entry to go by and the tree it was measured on: this base's own, or an earlier base's when nothing
+    the run read has changed since."""
+    for tree in [base_tree, *(name for name in _cached_trees(cache_dir) if name != base_tree)]:
+        entry = _read_base_entry(cache_dir, tree, key)
+        if entry is not None and (tree == base_tree or unread_change(root, tree, base_tree, entry.get("reads"))):
+            return entry, tree
+    return None, ""
+
+
+def _save_base_cache(cache_dir: Path, base_tree: str, key: dict[str, object], result: Result, *,
+                     reads: object = None) -> None:
     if result.status not in ("PASS", "PASS-ON-RETRY", "FAIL", "TIMEOUT"):
         return
     if _is_drift_only(result):
@@ -736,24 +711,12 @@ def _save_base_cache(cache_dir: Path, base_tree: str, key: dict[str, object], re
         "status": result.status,
         "seconds": result.seconds,
         "log": log_text,
+        "reads": reads,
     }
     target = _base_cache_path(cache_dir, base_tree, key)
-    tmp_path: Path | None = None
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
-                                         prefix=".tmp.", suffix=".json", delete=False) as handle:
-            tmp_path = Path(handle.name)
-            json.dump(payload, handle, sort_keys=True)
-        os.replace(tmp_path, target)
-        tmp_path = None
+    write_atomically(target, json.dumps(payload, sort_keys=True))
+    with contextlib.suppress(OSError):
         os.utime(target.parent, None)
-    except OSError:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
 
 
 def _prune_base_cache(cache_dir: Path, keep_tree: str, *, max_bases: int = MAX_CACHED_BASES) -> None:
@@ -801,185 +764,228 @@ def _requirements_from_bytes(data: bytes | None, label: str) -> types.ModuleType
     return module
 
 
-def compare_against(failed: list[Result], *, root: Path, base_commit: str, out: Path, jobs: int, timeout: float,
-                    sandbox: bool, reqs: types.ModuleType, use_base_cache: bool = True,
-                    base_cache_dir: Path | None = None) -> tuple[dict[str, list[str]], dict[str, tuple[str, str]], list[str], int]:
-    """Classify every red suite against a clean checkout of `base_commit`, reusing saved base results when safe."""
-    verdicts: dict[str, list[str]] = {label: [] for label in VERDICTS}
-    different_failures: dict[str, tuple[str, str]] = {}
-    drift_only: list[str] = []
-    reused_base = 0
-    if not failed:
-        return verdicts, different_failures, drift_only, reused_base
+class _Comparison:
+    """Classify every red suite against a clean checkout of `base_commit`, reusing saved base results when safe.
 
-    base_tree = _git_stdout(root, "rev-parse", "--verify", f"{base_commit}^{{tree}}") or ""
-    cache_dir = default_base_cache_dir() if base_cache_dir is None else base_cache_dir
-    sweep_hash = _sweep_tool_hash()
-    reqs_bytes = _git_show_bytes(root, f"{base_commit}:tests/sweep_requirements.py")
-    reqs_hash = _bytes_sha256(reqs_bytes) if reqs_bytes is not None else ""
-    preview_reqs = _requirements_from_bytes(reqs_bytes, base_commit)
+    `red` is told of each red suite as the first pass finds it and puts the runs it needs into the same scheduler, so
+    they go on side by side with the rest; `finish`, after the scheduler is done, makes the runs that must be alone."""
 
-    missing_suites: set[str] = set()
-    base_results: dict[str, Result] = {}
-    to_run_suites: list[Result] = []
-    cache_keys: dict[str, dict[str, object]] = {}
-    against_out = out / "against"
+    def __init__(self, scheduler: Scheduler, *, root: Path, base_commit: str, out: Path, timeout: float,
+                 sandbox: bool, reqs: types.ModuleType, use_base_cache: bool = True,
+                 base_cache_dir: Path | None = None) -> None:
+        self.scheduler, self.root, self.base_commit, self.out = scheduler, root, base_commit, out
+        self.timeout, self.sandbox, self.reqs, self.use_cache = timeout, sandbox, reqs, use_base_cache
+        self.cache_dir = default_base_cache_dir() if base_cache_dir is None else base_cache_dir
+        self.base_tree = _git_stdout(root, "rev-parse", "--verify", f"{base_commit}^{{tree}}") or ""
+        self.sweep_hash = _sweep_tool_hash()
+        reqs_bytes = _git_show_bytes(root, f"{base_commit}:tests/sweep_requirements.py")
+        self.reqs_hash = _bytes_sha256(reqs_bytes) if reqs_bytes is not None else ""
+        self.base_reqs = _requirements_from_bytes(reqs_bytes, base_commit)
+        self.verdicts: dict[str, list[str]] = {label: [] for label in VERDICTS}
+        self.different_failures: dict[str, tuple[str, str]] = {}
+        self.drift_only: list[str] = []
+        self.reused_base = 0
+        self.reused_earlier = 0
+        self._alone_reruns: list[tuple[Result, bool]] = []  # (candidate, new here) still failing side by side
+        self._differing: list[tuple[Result, Result, dict[str, object]]] = []  # (candidate, base, cache key)
+        self._checkouts: list[tuple[contextlib.AbstractContextManager, Path]] = []
+        self._free: list[Path] = []
+        self._checkout_lock = threading.Lock()
 
-    for result in failed:
-        if not _git_object_exists(root, f"{base_commit}:{result.plan.suite}"):
-            missing_suites.add(result.plan.suite)
-            continue
-        preview_plan = plan(result.plan.suite, sandbox=sandbox, reqs=preview_reqs)
-        key = _base_cache_key(base_tree=base_tree, suite=preview_plan.suite, where=preview_plan.where,
-                              sweep_hash=sweep_hash, reqs_hash=reqs_hash, timeout=timeout)
-        cache_keys[result.plan.suite] = key
-        if use_base_cache and base_tree:
-            cached_log = against_out / f"{Path(preview_plan.suite).stem}.log"
-            cached = _load_base_cache(cache_dir, base_tree, key, preview_plan, cached_log)
+    # -- base checkouts: one for each base run going at once, so that what each reads can be told apart
+
+    @contextlib.contextmanager
+    def _checkout(self) -> Iterator[Path]:
+        with self._checkout_lock:
+            if self._free:
+                tree = self._free.pop()
+            else:
+                made = _clean_checkout(self.root, self.base_commit)
+                tree = made.__enter__()
+                self._checkouts.append((made, tree))
+        try:
+            yield tree
+        finally:
+            with self._checkout_lock:
+                self._free.append(tree)
+
+    def close(self) -> None:
+        while self._checkouts:
+            made, _tree = self._checkouts.pop()
+            made.__exit__(None, None, None)
+        self._free.clear()
+
+    def _run_base(self, suite: str, out: Path, *, allow_retry: bool = True) -> tuple[Result, object]:
+        with self._checkout() as tree:
+            watch = ReadWatch(tree)
+            try:
+                out.mkdir(parents=True, exist_ok=True)
+                plan_ = plan(suite, sandbox=self.sandbox, reqs=self.base_reqs, root=tree)
+                result = run_suite(plan_, root=tree, out=out, timeout=self.timeout, reqs=self.base_reqs,
+                                   allow_retry=allow_retry, watch=watch)
+                return result, watch.reads()
+            finally:
+                watch.close()
+
+    def _run_candidate(self, result: Result) -> Result:
+        rerun_out = self.out / "rerun"
+        rerun_out.mkdir(parents=True, exist_ok=True)
+        rerun = run_suite(result.plan, root=self.root, out=rerun_out, timeout=self.timeout, reqs=self.reqs,
+                          allow_retry=False)
+        if rerun.status == "INTERRUPTED":
+            raise _Interrupted(signal.SIGTERM)
+        return rerun
+
+    def _key(self, plan_: Plan) -> dict[str, object]:
+        return _base_cache_key(base_tree=self.base_tree, suite=plan_.suite, where=plan_.where,
+                               sweep_hash=self.sweep_hash, reqs_hash=self.reqs_hash, timeout=self.timeout)
+
+    # -- the first pass tells us
+
+    def red(self, result: Result) -> None:
+        suite = result.plan.suite
+        if not _git_object_exists(self.root, f"{self.base_commit}:{suite}"):
+            self._rerun_beside(result, new=True)
+            return
+        base_plan = plan(suite, sandbox=self.sandbox, reqs=self.base_reqs)
+        key = self._key(base_plan)
+        prior, prior_tree = (None, "")
+        if self.use_cache and self.base_tree:
+            prior, prior_tree = _prior_base(self.root, self.cache_dir, self.base_tree, key)
+        if prior is not None:
+            cached = _entry_result(prior, base_plan, self.out / "against" / f"{Path(suite).stem}.log")
             if (cached is not None
                     and cached.status in ("FAIL", "TIMEOUT")
                     and not _is_drift_only(cached)
                     and not _is_drift_only(result)
                     and _normalize_failure_line(_failure_line(result)) == _normalize_failure_line(_failure_line(cached))):
-                base_results[result.plan.suite] = cached
-                reused_base += 1
-                continue
-        to_run_suites.append(result)
-
-    if to_run_suites:
-        with _clean_checkout(root, base_commit) as base_root:
-            base_reqs = _requirements_for(base_root)
-            base_plans: list[Plan] = []
-            base_plan_map: dict[str, Plan] = {}
-            for result in to_run_suites:
-                if (base_root / result.plan.suite).is_file():
-                    base_plan = plan(result.plan.suite, sandbox=sandbox, reqs=base_reqs, root=base_root)
-                    base_plans.append(base_plan)
-                    base_plan_map[result.plan.suite] = base_plan
-                    cache_keys[result.plan.suite] = _base_cache_key(
-                        base_tree=base_tree, suite=base_plan.suite, where=base_plan.where,
-                        sweep_hash=sweep_hash, reqs_hash=reqs_hash, timeout=timeout,
-                    )
+                self.reused_base += 1
+                if prior_tree != self.base_tree:
+                    self.reused_earlier += 1
+                    _save_base_cache(self.cache_dir, self.base_tree, key, cached, reads=prior.get("reads"))
                 else:
-                    missing_suites.add(result.plan.suite)
-            if base_plans:
-                against_out.mkdir(parents=True, exist_ok=True)
-                for base_result in _run_pool(base_plans, root=base_root, out=against_out, jobs=jobs, timeout=timeout,
-                                             reqs=base_reqs):
-                    base_results[base_result.plan.suite] = base_result
-                    # Save PASS immediately; red results (FAIL/TIMEOUT) are only saved after a second base run
-                    # confirms the same failure line so a one-off load flake or timeout is never stored as a fact.
-                    if base_tree and base_result.status in ("PASS", "PASS-ON-RETRY"):
-                        _save_base_cache(cache_dir, base_tree, cache_keys[base_result.plan.suite], base_result)
-                # Confirm red base results with a second run in the pool (for suites whose failure line already
-                # matched the candidate) or alone (for suites with differing failure lines or base drift).
-                confirm_plans: list[Plan] = []
-                rerun_alone_suites: list[Result] = []
-                for result in sorted(to_run_suites, key=lambda r: Path(r.plan.suite).stem):
-                    base_result = base_results.get(result.plan.suite)
-                    if base_result is None or base_result.status not in ("FAIL", "TIMEOUT"):
-                        continue
-                    if (_is_drift_only(base_result)
-                            or _normalize_failure_line(_failure_line(result)) != _normalize_failure_line(_failure_line(base_result))):
-                        rerun_alone_suites.append(result)
-                    else:
-                        confirm_plans.append(base_plan_map[result.plan.suite])
-                if confirm_plans:
-                    confirm_out = out / "against-confirm"
-                    confirm_out.mkdir(parents=True, exist_ok=True)
-                    for confirmed in _run_pool(confirm_plans, root=base_root, out=confirm_out, jobs=jobs,
-                                               timeout=timeout, reqs=base_reqs):
-                        if confirmed.status == "INTERRUPTED":
-                            raise _Interrupted(signal.SIGTERM)
-                        first = base_results[confirmed.plan.suite]
-                        if confirmed.status in ("PASS", "PASS-ON-RETRY"):
-                            # First base run was a flake; do not treat as also red there.
-                            base_results[confirmed.plan.suite] = confirmed
-                            if base_tree:
-                                _save_base_cache(cache_dir, base_tree, cache_keys[confirmed.plan.suite], confirmed)
-                        elif (confirmed.status in ("FAIL", "TIMEOUT")
-                                and not _is_drift_only(confirmed)
-                                and (confirmed.status == "TIMEOUT") == (first.status == "TIMEOUT")
-                                and _normalize_failure_line(_failure_line(confirmed)) == _normalize_failure_line(_failure_line(first))):
-                            base_results[confirmed.plan.suite] = confirmed
-                            if base_tree:
-                                _save_base_cache(cache_dir, base_tree, cache_keys[confirmed.plan.suite], confirmed)
-                base_rerun_out = out / "against-rerun"
-                for result in rerun_alone_suites:
-                    if _cancel.is_set():
-                        raise _Interrupted(signal.SIGTERM)
-                    first = base_results[result.plan.suite]
-                    base_rerun_out.mkdir(parents=True, exist_ok=True)
-                    base_alone = run_suite(base_plan_map[result.plan.suite], root=base_root, out=base_rerun_out,
-                                           timeout=timeout, reqs=base_reqs, allow_retry=False)
-                    if base_alone.status == "INTERRUPTED":
-                        raise _Interrupted(signal.SIGTERM)
-                    base_results[result.plan.suite] = base_alone
-                    if base_tree:
-                        if base_alone.status in ("PASS", "PASS-ON-RETRY"):
-                            _save_base_cache(cache_dir, base_tree, cache_keys[result.plan.suite], base_alone)
-                        elif (base_alone.status in ("FAIL", "TIMEOUT")
-                                and not _is_drift_only(first)
-                                and not _is_drift_only(base_alone)
-                                and (base_alone.status == "TIMEOUT") == (first.status == "TIMEOUT")
-                                and _normalize_failure_line(_failure_line(base_alone)) == _normalize_failure_line(_failure_line(first))):
-                            _save_base_cache(cache_dir, base_tree, cache_keys[result.plan.suite], base_alone)
+                    with contextlib.suppress(OSError):
+                        os.utime(self.cache_dir / self.base_tree, None)
+                self.verdicts["also red there"].append(Path(suite).stem)
+                return
+        self.scheduler.add(result.seconds, lambda: self._run_base(suite, self.out / "against"),
+                           lambda done: self._base_done(result, key, done))
 
-    if base_tree:
-        _prune_base_cache(cache_dir, base_tree)
+    def _base_done(self, result: Result, key: dict[str, object], done: tuple[Result, object]) -> None:
+        base, reads = done
+        if base.status == "INTERRUPTED":
+            raise _Interrupted(signal.SIGTERM)
+        key = self._key(base.plan)
+        if self._base_passes(base):
+            self._save(key, base, reads)
+            self._rerun_beside(result, new=False)
+            return
+        if _is_drift_only(result) or _normalize_failure_line(_failure_line(result)) != _normalize_failure_line(_failure_line(base)):
+            self._differing.append((result, base, key))
+            return
+        if self.use_cache and self._failed_so_before(key, base):
+            self._also_red(result, key, base, reads)
+            return
+        # One failing run of the base may be a flake, and would hide a real break: it runs once more, beside the rest.
+        suite = result.plan.suite
+        self.scheduler.add(base.seconds, lambda: self._run_base(suite, self.out / "against-confirm"),
+                           lambda again: self._confirmed(result, key, base, again))
 
-    rerun_out = out / "rerun"
-    for result in sorted(failed, key=lambda r: Path(r.plan.suite).stem):
-        if _cancel.is_set():
+    def _confirmed(self, result: Result, key: dict[str, object], first: Result, done: tuple[Result, object]) -> None:
+        again, reads = done
+        if again.status == "INTERRUPTED":
             raise _Interrupted(signal.SIGTERM)
-        stem = Path(result.plan.suite).stem
-        if result.plan.suite in missing_suites:
-            rerun_out.mkdir(parents=True, exist_ok=True)
-            rerun = run_suite(result.plan, root=root, out=rerun_out, timeout=timeout, reqs=reqs, allow_retry=False)
-            if rerun.status == "INTERRUPTED":
-                raise _Interrupted(signal.SIGTERM)
-            if rerun.status == "PASS":
-                verdicts["passed on rerun"].append(stem)
-            elif _is_drift_only(rerun):
-                drift_only.append(stem)
-            else:
-                verdicts["new here"].append(stem)
-            continue
-        base_result = base_results[result.plan.suite]
-        if base_result.status in ("PASS", "PASS-ON-RETRY") or _is_drift_only(base_result):
-            rerun_out.mkdir(parents=True, exist_ok=True)
-            rerun = run_suite(result.plan, root=root, out=rerun_out, timeout=timeout, reqs=reqs, allow_retry=False)
-            if rerun.status == "INTERRUPTED":
-                raise _Interrupted(signal.SIGTERM)
-            if rerun.status == "PASS":
-                verdicts["passed on rerun"].append(stem)
-            elif _is_drift_only(rerun):
-                drift_only.append(stem)
-            else:
-                verdicts["broken here"].append(stem)
-            continue
-        cand_line = _failure_line(result)
-        base_line = _failure_line(base_result)
-        if not _is_drift_only(result) and _normalize_failure_line(cand_line) == _normalize_failure_line(base_line):
-            verdicts["also red there"].append(stem)
-            continue
-        rerun_out.mkdir(parents=True, exist_ok=True)
-        rerun = run_suite(result.plan, root=root, out=rerun_out, timeout=timeout, reqs=reqs, allow_retry=False)
-        if rerun.status == "INTERRUPTED":
-            raise _Interrupted(signal.SIGTERM)
-        if rerun.status == "PASS":
-            verdicts["passed on rerun"].append(stem)
-            continue
-        if _is_drift_only(rerun):
-            drift_only.append(stem)
-            continue
-        cand_line2 = _failure_line(rerun)
-        if _normalize_failure_line(cand_line2) == _normalize_failure_line(base_line):
-            verdicts["also red there"].append(stem)
+        if self._base_passes(again):
+            self._save(key, again, reads)
+            self._rerun_beside(result, new=False)
+        elif _same_failure(first, again):
+            self._also_red(result, key, again, reads)
         else:
-            verdicts["broken here"].append(stem)
-            different_failures[stem] = (cand_line2, base_line)
-    return verdicts, different_failures, drift_only, reused_base
+            self.verdicts["also red there"].append(Path(result.plan.suite).stem)  # not saved: the runs disagree
+
+    @staticmethod
+    def _base_passes(base: Result) -> bool:
+        return base.status in ("PASS", "PASS-ON-RETRY") or _is_drift_only(base)
+
+    def _save(self, key: dict[str, object], base: Result, reads: object) -> None:
+        if self.base_tree:
+            _save_base_cache(self.cache_dir, self.base_tree, key, base, reads=reads)
+
+    def _also_red(self, result: Result, key: dict[str, object], base: Result, reads: object) -> None:
+        self.verdicts["also red there"].append(Path(result.plan.suite).stem)
+        self._save(key, base, reads)
+
+    def _failed_so_before(self, key: dict[str, object], base: Result) -> bool:
+        """Whether a saved run of the base suite, on any base tree, failed as `base` did."""
+        log = self.out / "against-prior" / f"{Path(base.plan.suite).stem}.log"
+        for tree in _cached_trees(self.cache_dir):
+            entry = _read_base_entry(self.cache_dir, tree, {**key, "base_tree": tree})
+            earlier = None if entry is None else _entry_result(entry, base.plan, log)
+            if earlier is not None and _same_failure(earlier, base):
+                return True
+        return False
+
+    def _rerun_beside(self, result: Result, *, new: bool) -> None:
+        """A red suite that passes on the base (or is not there) runs again here. A pass settles it; a second failure
+        under this load does not, and waits to be run alone."""
+        if _load_sensitive(self.reqs, result.plan.suite):
+            self._alone_reruns.append((result, new))
+            return
+
+        def settle(rerun: Result) -> None:
+            if not self._passed_or_drifted(result, rerun):
+                self._alone_reruns.append((result, new))
+
+        self.scheduler.add(result.seconds, lambda: self._run_candidate(result), settle)
+
+    def _passed_or_drifted(self, result: Result, rerun: Result) -> bool:
+        stem = Path(result.plan.suite).stem
+        if rerun.status == "PASS":
+            self.verdicts["passed on rerun"].append(stem)
+        elif _is_drift_only(rerun):
+            self.drift_only.append(stem)
+        else:
+            return False
+        return True
+
+    # -- after the scheduler: what needs the machine to itself
+
+    def finish(self) -> None:
+        for result, first, key in sorted(self._differing, key=lambda item: Path(item[0].plan.suite).stem):
+            if _cancel.is_set():
+                raise _Interrupted(signal.SIGTERM)
+            stem = Path(result.plan.suite).stem
+            base, reads = self._run_base(result.plan.suite, self.out / "against-rerun", allow_retry=False)
+            if base.status == "INTERRUPTED":
+                raise _Interrupted(signal.SIGTERM)
+            base_green = self._base_passes(base)
+            if base_green or (not _is_drift_only(first) and _same_failure(first, base)):
+                self._save(key, base, reads)
+            base_line = _failure_line(base)
+            if not base_green and not _is_drift_only(result) \
+                    and _normalize_failure_line(_failure_line(result)) == _normalize_failure_line(base_line):
+                self.verdicts["also red there"].append(stem)
+                continue
+            rerun = self._run_candidate(result)
+            if self._passed_or_drifted(result, rerun):
+                continue
+            here_line = _failure_line(rerun)
+            if base_green:
+                self.verdicts["broken here"].append(stem)
+            elif _normalize_failure_line(here_line) == _normalize_failure_line(base_line):
+                self.verdicts["also red there"].append(stem)
+            else:
+                self.verdicts["broken here"].append(stem)
+                self.different_failures[stem] = (here_line, base_line)
+        for result, new in sorted(self._alone_reruns, key=lambda item: Path(item[0].plan.suite).stem):
+            if _cancel.is_set():
+                raise _Interrupted(signal.SIGTERM)
+            if not self._passed_or_drifted(result, self._run_candidate(result)):
+                self.verdicts["new here" if new else "broken here"].append(Path(result.plan.suite).stem)
+        for names in (*self.verdicts.values(), self.drift_only):
+            names.sort()
+        if self.base_tree:
+            _prune_base_cache(self.cache_dir, self.base_tree)
 
 
 def budget(suites: int, jobs: int, timeout: float, *, against: bool = False) -> float:
@@ -1022,7 +1028,7 @@ def _print_summary(*, results: list[Result], excluded: list[tuple[str, str]], ou
                    different_failures: dict[str, tuple[str, str]] | None = None,
                    drift_only: list[str] | None = None,
                    could_not_run: dict[str, list[str]] | None = None,
-                   reused_base: int = 0) -> None:
+                   reused_base: int = 0, reused_earlier: int = 0, waited: float = 0.0) -> None:
     if commit and tree:
         dirty_tag = " (dirty)" if dirty else ""
         base_part = f" base {base_commit}" if base_commit else ""
@@ -1063,7 +1069,10 @@ def _print_summary(*, results: list[Result], excluded: list[tuple[str, str]], ou
                             print(f"sweep:       there: {there_line}")
         if drifted:
             print(f"sweep:   drift only (checks passed) ({len(drifted)}): {', '.join(drifted)}")
-        print(f"sweep: reused {reused_base} base result{'s' if reused_base != 1 else ''}")
+        earlier = f" ({reused_earlier} measured on an earlier commit of the base)" if reused_earlier else ""
+        print(f"sweep: reused {reused_base} base result{'s' if reused_base != 1 else ''}{earlier}")
+    if waited >= 1:
+        print(f"sweep: waited {waited:.0f}s for its turn before starting")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1089,10 +1098,6 @@ def main(argv: list[str] | None = None) -> int:
     if os.geteuid() == 0:
         raise SystemExit("sweep: refusing to run as root; guard-only suites are never run as root (SYRD-808)")
 
-    jobs = choose_jobs() if args.jobs is None else max(1, args.jobs)
-    if args.jobs is None:
-        print(f"sweep: chose {jobs} jobs", flush=True)
-
     _cancel.clear()
     root = args.root.resolve()
     commit, tree, dirty = _git_info(root)
@@ -1108,6 +1113,13 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     plans = [plan(suite, sandbox=not args.no_sandbox, reqs=reqs, root=root) for suite in suite_names]
 
+    large = len(plans) >= turn_suites()
+    if args.jobs is None:
+        jobs = choose_turn_jobs() if large else choose_jobs()
+        print(f"sweep: chose {jobs} jobs", flush=True)
+    else:
+        jobs = max(1, args.jobs)
+
     interrupted: list[int] = []
     prev_handlers: dict[int, object] = {}
     is_main = threading.current_thread() is threading.main_thread()
@@ -1122,34 +1134,46 @@ def main(argv: list[str] | None = None) -> int:
             prev_handlers[sig] = signal.getsignal(sig)
             signal.signal(sig, _on_signal)
 
-    own = declare(len(plans), jobs, args.timeout, raw_argv, against=base_commit is not None)
-    started = time.monotonic()
+    own = None
+    comparison: _Comparison | None = None
+    results_by_suite: dict[str, Result] = {}
+    could_not_run: dict[str, list[str]] = {}
+    runnable_failed: list[Result] = []
+    times_path = default_times_path()
     try:
-        needed_reqs = {req for p in plans for req in _suite_requirements(reqs, p.suite)}
-        available_reqs = probe_requirements(needed_reqs)
-        results = _run_pool(plans, root=root, out=out, jobs=jobs, timeout=args.timeout, reqs=reqs,
-                            on_result=_print_result)
-        failed = [r for r in results if r.status in ("FAIL", "TIMEOUT")]
-        could_not_run: dict[str, list[str]] = {}
-        runnable_failed: list[Result] = []
-        for result in failed:
-            missing = _missing_requirement(reqs, result.plan.suite, available_reqs)
-            if missing:
-                could_not_run.setdefault(missing, []).append(Path(result.plan.suite).stem)
-            else:
+        with host_turn(len(plans), root, argv=raw_argv) if large else contextlib.nullcontext(0.0) as waited:
+            own = declare(len(plans), jobs, args.timeout, raw_argv, against=base_commit is not None)
+            started = time.monotonic()
+            needed_reqs = {req for p in plans for req in _suite_requirements(reqs, p.suite)}
+            available_reqs = probe_requirements(needed_reqs)
+            scheduler = Scheduler(jobs, drain=_drain_active)
+            if base_commit is not None:
+                comparison = _Comparison(scheduler, root=root, base_commit=base_commit, out=out, timeout=args.timeout,
+                                         sandbox=not args.no_sandbox, reqs=reqs, use_base_cache=not args.no_base_cache)
+
+            def first_pass_done(result: Result) -> None:
+                if result.status == "INTERRUPTED":
+                    return
+                results_by_suite[result.plan.suite] = result
+                _print_result(result)
+                if result.status not in ("FAIL", "TIMEOUT"):
+                    return
+                missing = _missing_requirement(reqs, result.plan.suite, available_reqs)
+                if missing:
+                    could_not_run.setdefault(missing, []).append(Path(result.plan.suite).stem)
+                    return
                 runnable_failed.append(result)
-        for names in could_not_run.values():
-            names.sort()
-        verdicts: dict[str, list[str]] | None = None
-        different_failures: dict[str, tuple[str, str]] = {}
-        drift_only: list[str] = []
-        reused_base = 0
-        if base_commit is not None:
-            verdicts, different_failures, drift_only, reused_base = compare_against(
-                runnable_failed, root=root, base_commit=base_commit, out=out, jobs=jobs,
-                timeout=args.timeout, sandbox=not args.no_sandbox, reqs=reqs,
-                use_base_cache=not args.no_base_cache,
-            )
+                if comparison is not None:
+                    comparison.red(result)
+
+            times = load_times(times_path)
+            for p in plans:  # longest first; one never timed goes after the long ones and before the short
+                scheduler.add(times.get(p.suite, UNTIMED_SECONDS),
+                              lambda p=p: run_suite(p, root=root, out=out, timeout=args.timeout, reqs=reqs),
+                              first_pass_done)
+            scheduler.run()
+            if comparison is not None:
+                comparison.finish()
     except _Interrupted as exc:
         _drain_active()
         return 128 + exc.signum
@@ -1157,17 +1181,26 @@ def main(argv: list[str] | None = None) -> int:
         _drain_active()
         return 130
     finally:
+        if comparison is not None:
+            comparison.close()
+        save_times(times_path, results_by_suite.values())
         if own is not None:
             own.withdraw()
         if is_main:
             for sig, handler in prev_handlers.items():
                 signal.signal(sig, handler)
 
+    results = [results_by_suite[p.suite] for p in plans if p.suite in results_by_suite]
+    for names in could_not_run.values():
+        names.sort()
+    verdicts = comparison.verdicts if comparison is not None else None
     elapsed = time.monotonic() - started
     _print_summary(results=results, excluded=excluded, out=out, jobs=jobs, elapsed=elapsed,
                    commit=commit, tree=tree, dirty=dirty, base_commit=base_commit, verdicts=verdicts,
-                   different_failures=different_failures, drift_only=drift_only, could_not_run=could_not_run,
-                   reused_base=reused_base)
+                   different_failures=comparison.different_failures if comparison else None,
+                   drift_only=comparison.drift_only if comparison else None, could_not_run=could_not_run,
+                   reused_base=comparison.reused_base if comparison else 0,
+                   reused_earlier=comparison.reused_earlier if comparison else 0, waited=waited)
     if verdicts is not None:
         return 1 if (verdicts["broken here"] or verdicts["new here"]) else 0
     return 1 if runnable_failed else 0

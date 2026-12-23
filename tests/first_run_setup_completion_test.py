@@ -1518,6 +1518,7 @@ def drive_through_a_real_terminal(
     has reached the screen, wait `delay` seconds and type `keys` -- a person
     answering the question in front of them (SYRD-221 UAT, test9).
     """
+    import contextlib
     import fcntl
     import struct as _struct
     import termios
@@ -1645,6 +1646,8 @@ def drive_through_a_real_terminal(
                     time.sleep(0.1)
                 captured += f"EXITED={gone}\n".encode()
                 break
+            if pid_alive and os.waitpid(pid, os.WNOHANG)[0]:  # no EOF while the slave is held here (SYRD-1112)
+                pid_alive, deadline = False, time.time() + 2.0
             if not answered:
                 marker, delay, keys = answer
                 if asked_at is None and marker in captured:
@@ -1686,14 +1689,10 @@ def drive_through_a_real_terminal(
                         _struct.pack("HHHH", resize_to[0], resize_to[1], 0, 0),
                     )
                     resize_to = None
-        try:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(pid, 9)
-        except (ProcessLookupError, PermissionError):
-            pass
-        try:
+        with contextlib.suppress(ChildProcessError):
             os.waitpid(pid, 0)
-        except ChildProcessError:
-            pass
         for descriptor in (master, slave):
             try:
                 os.close(descriptor)

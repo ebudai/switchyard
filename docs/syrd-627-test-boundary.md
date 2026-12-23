@@ -341,5 +341,8 @@ environment against a clone of the committed tree.
   runner's server and no other. A privileged pkill loses all three.
 - **Behind `isolate()`:** the bare tmux is the run's own, every broad kill is
   refused, and every sentinel survives.
-- **runtime_switch_stall_test.py behind the boundary:** it passes, and every
-  sentinel survives.
+- **A real suite behind the boundary,** `tmux_isolation_sentinel_test.py`,
+  which starts, drives and kills real tmux servers: it passes, and every
+  sentinel survives. Until SYRD-1112 this was `runtime_switch_stall_test.py`,
+  eleven minutes run a second time inside this suite; it still runs on its own,
+  behind its own `live_boundary.isolate()`, in every sweep.

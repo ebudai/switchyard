@@ -36,10 +36,22 @@ General invocation:
 python3 tests/sweep.py [--root TREE] [--out DIR] [--jobs N] [--against COMMIT] [--no-base-cache] (--all | <suite>...)
 ```
 
-Without `--jobs`, the sweep chooses a job count from the host's core count and
-current 1-minute load (about 16 alone on a 32-core host, flooring at 8 on 32
-cores under load), prints the chosen count, and declares its board budget from
-it. `--jobs N` overrides that choice.
+**One large sweep at a time** (SYRD-1112). A run of 100 suites or more takes the
+host's turn, a lock on `/tmp/switchyard-sweep.turn` that the kernel drops when
+its holder ends or is killed. A second one waits, prints whom it waits for, and
+starts when the turn is free; there is no time limit on the wait. While it waits
+it keeps its own declaration standing, so the wait is not reported as a stuck
+command: do not wrap a sweep in `switchyard-bounded`, whose outer budget would
+then have to cover the wait too. Smaller runs do not wait.
+
+Without `--jobs`, the sweep that holds the turn uses three quarters of the cores
+(24 of 32). A smaller run chooses from the core count and the current 1-minute
+load (about 16 alone on a 32-core host, flooring at 8 under load). Either way the
+count is printed and the board budget declared from it. `--jobs N` overrides it.
+
+Suites start longest first, by the time each took when last run, kept in
+`~/.cache/switchyard/sweep-times.json`. A suite with no recorded time is ordered
+as a 60 s one: after the long suites, before the short ones.
 
 `--all` runs every `tests/*_test.py` and `tests/*_test.sh` in one pool, keeping
 load-sensitive retries. Suites that only make sense when named explicitly (such
@@ -47,14 +59,19 @@ as `vm_kit_test`, which boots a real KVM VM) are excluded by a declared reason
 in `tests/sweep_requirements.py` (`EXPLICIT_ONLY`), and the summary prints each
 exclusion; naming one on the command line still runs it.
 
-`--against <commit>` compares only the red suites against a clean temporary git
-worktree of `<commit>`, then removes that checkout (including after an
-interrupted run). Each red suite is reported as one of:
+`--against <commit>` compares only the red suites against clean temporary git
+worktrees of `<commit>`, then removes them (including after an interrupted run).
+The comparison starts while the first pass is still running: each red suite's
+base run joins the same queue as soon as the suite turns red. A suite that
+passes on `<commit>` is rerun here in that queue too; a pass settles it. Only a
+suite that is still failing then, one whose two failure lines differ, and a
+load-sensitive one are run again alone, at the end. Each red suite is reported as
+one of:
 
 - **broken here**: passes on `<commit>`, fails here twice (a suite is rerun
   alone here to confirm), or fails here twice with a different final output line
   than on `<commit>` (after stripping paths, hashes and numbers, and ignoring
-  trailing `test boundary: LIVE DRIFT` blocks, with both lines printed in the
+  the trailing `test boundary: LIVE DRIFT` report, with both lines printed in the
   summary);
 - **also red there**: fails on `<commit>` with the same normalized final output
   line (note: two distinct failures that both end in a bare generic line such as
@@ -84,15 +101,28 @@ cache directory (`$XDG_CACHE_HOME/switchyard/sweep-base-cache`, defaulting to
 `~/.cache/switchyard/sweep-base-cache`), keyed by the base commit's tree, the
 suite, where it ran (`sandbox` or `host`), `--timeout`, `tests/sweep.py`,
 `tests/sweep_requirements.py`, the Python version, and the account. Interrupted
-and drift-only results are never saved, and a red base result (`FAIL` or
-`TIMEOUT`) is saved only after a second base run confirms the same normalized
-failure line (so a one-off load flake or timeout is never stored as a fact).
+and drift-only results are never saved. A red base result (`FAIL` or `TIMEOUT`)
+is saved, and settles **also red there**, only when two base runs have shown the
+same normalized failure line (so a one-off load flake or timeout is never taken
+for a fact). The second run is left out when an earlier saved result of the
+suite, on this or an earlier base tree, already failed with that line.
 Writes are atomic so concurrent sweeps do not corrupt entries, and old base
 trees are pruned automatically. A saved result settles **also red there** only
 when its normalized failure line matches the candidate's; when the failure line
 differs or a saved result would make a suite **broken here**, the sweep reruns
 that suite on the base checkout first. Pass `--no-base-cache` to ignore saved
 base results and rerun every red suite on the base.
+
+A result saved for an earlier commit of the base is reused for a later one only
+when everything changed between them is under `tests/` or `docs/`, and the run
+that produced it was watched (inotify) to open none of the changed files. An
+added or removed file also rules reuse out when a program the run read names it,
+or lists files and the run listed its folder; a change at all does when the run
+used git on its checkout and a program it read asks git for file contents or
+history. The programs read are those anywhere in the checkout, `scripts/`
+included. In doubt,
+or where the watch is not available, the base runs again. The summary says how
+many reused results came from an earlier commit.
 
 Each suite runs cold, from nothing of your pane: in a bwrap sandbox, with no
 network, a private `/tmp` and `/run`, a disposable HOME and `env -i`. Some suites need what only the host

@@ -80,6 +80,7 @@ class FlakyPanes(Panes):
 @contextlib.contextmanager
 def board(label: str, *, shape: str = "fresh", pull: bool = True, ephemeral: bool = True):
     session_context.BIND_SECONDS = 1.0
+    session_context.CONFIRM_SECONDS = 1.5  # a case below waits it out; production's 120 s proves no more (SYRD-1112)
     with temporary_cluster(prefix="syrd626.", shutdown="immediate") as cluster:
         dbname = f"c626_{label}"
         admin = build(cluster, dbname, shape)

@@ -49,6 +49,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 for extra in (str(ROOT), str(ROOT / "tests")):
@@ -60,6 +61,9 @@ from scripts import release_smoke, tenant_release_deploy  # noqa: E402
 BROKEN = "bceacabfeb57f42d5dd5b5de85daae07d0663952"  # the release that crash-looped syrd's listener
 BASE = "79280dab3b326d41ae1048464516b4fe2b8c35ea"  # the release sapi's preview-upgrade found NOT READY (SYRD-866)
 FIXTURES = ROOT / "tests" / "fixtures" / "syrd866_workflows"
+#: How long the smoke waits on a listener this suite broke, in place of the smoke's own 180 s: such a listener never
+#: does what is awaited, so the whole wait passes, twice (SYRD-1112). The release's own guard is checked below.
+BROKEN_LISTENER_SECONDS = 60.0
 CHECKS = 0
 
 
@@ -185,7 +189,8 @@ def test_releases(tmp: Path) -> Path:
     body = text.index('"""', text.index('"""', start) + 3) + 3  # after the function's docstring
     publisher.write_text(text[:body] + "\n    raise RuntimeError('the smoke test: this Publisher records nothing')\n"
                          + text[body:])
-    problems, said = smoke(unrecorded)
+    with mock.patch.object(release_smoke, "LISTENER_SECONDS", BROKEN_LISTENER_SECONDS):
+        problems, said = smoke(unrecorded)
     joined = "\n".join(problems)
     check("did not establish LISTEN and record a Publisher outcome" in joined and "was not recorded" in joined
           and "No module named" not in joined,
@@ -197,7 +202,8 @@ def test_releases(tmp: Path) -> Path:
          "    def _claim_notification(self, conn: Any) -> tuple[int, str, str, str, str, int] | None:\n",
          "    def _claim_notification(self, conn: Any) -> tuple[int, str, str, str, str, int] | None:\n"
          "        return None  # the smoke test: this listener never claims a notice\n")
-    problems, said = smoke(unclaimed)
+    with mock.patch.object(release_smoke, "LISTENER_SECONDS", BROKEN_LISTENER_SECONDS):
+        problems, said = smoke(unclaimed)
     joined = "\n".join(problems)
     check("its Publisher recorded" in "\n".join(said) and "did not claim and route the notice" in joined,
           f"a Publisher outcome without the notice claimed is NOT READY: {joined[-1500:]}")

@@ -1399,7 +1399,7 @@ def test_base_cache_real_sweep_invalidation_timeout_flake_and_pruning() -> None:
             # 2. A modified copy of sweep.py must NOT reuse the cached red_test result.
             alt_dir = tmp / "alt-sweep"
             alt_dir.mkdir()
-            for fname in ("sweep.py", "sweep_requirements.py", "live_boundary.py"):
+            for fname in (*sweep.TOOL_FILES, "sweep_requirements.py", "live_boundary.py"):
                 shutil.copy2(HERE / fname, alt_dir / fname)
             with (alt_dir / "sweep.py").open("a", encoding="utf-8") as fh:
                 fh.write("\n# modified sweep tool\n")

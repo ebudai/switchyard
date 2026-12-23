@@ -27,9 +27,13 @@ asks whether every sentinel server and session survived:
 * **The same commands behind `live_boundary.isolate()`:** the run's tmux is a
   disposable server of its own, and pkill, `kill -- -1` and tmux on the
   account's own socket are refused. Every sentinel survives.
-* **runtime_switch_stall_test.py,** the suite that was running when the servers
-  exited, behind the boundary: it passes, and every sentinel survives.
-  SYRD627_SKIP_SUITE=1 skips this one (about ten minutes).
+* **A real suite behind the boundary,** tmux_isolation_sentinel_test.py, which
+  starts, drives and kills real tmux servers: it passes, and every sentinel
+  survives. SYRD627_SKIP_SUITE=1 skips this one. It stood for a few seconds in
+  place of runtime_switch_stall_test.py, the suite that was running when the
+  servers exited: that one took eleven minutes here and runs on its own in every
+  sweep, where its `live_boundary.isolate()` puts it behind the same boundary
+  (SYRD-1112).
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER, OTHERS = 1600, (1501, 1502)
+INNER_SUITE = "tests/tmux_isolation_sentinel_test.py"
 CHECKS = 0
 SOURCE: list[tuple[Path, str]] = []  # the run's source repository and commit, made once (SYRD-820)
 
@@ -105,9 +110,9 @@ def source_repository(scratch: Path) -> tuple[Path, str]:
     """This tree's committed HEAD and its whole history, in a bare repository of the run's own (SYRD-820).
 
     Made before the sandbox covers anything, and bound into it read-only, so the checkout may be anywhere: the
-    sandbox's private /tmp hides one under /tmp. A shallow or partial checkout holds less than the inner suite
-    archives (runtime_switch_stall_test's commit from before SYRD-595), so what it cannot give is fetched from its
-    own remotes, and a source that is still incomplete fails here, saying so."""
+    sandbox's private /tmp hides one under /tmp. A shallow or partial checkout holds less than an inner suite may
+    archive, so what it cannot give is fetched from its own remotes, and a source that is still incomplete fails
+    here, saying so."""
     commit = _git("-C", str(ROOT), "rev-parse", "HEAD").stdout.strip()
     source = scratch / "source.git"
     _git("init", "-q", "--bare", str(source))
@@ -191,9 +196,9 @@ def main() -> int:
         check(guarded["fate"] == {uid: True for uid in everyone},
               f"and every account's sentinel server and sessions survive: {guarded['fate']}")
         if not os.environ.get("SYRD627_SKIP_SUITE"):
-            suite = sandboxed(scratch, "suite", ["python3", "tests/runtime_switch_stall_test.py"])
-            check(suite["rc"] == 0 and "checks ok" in suite["out"].strip().splitlines()[-1],
-                  f"runtime_switch_stall_test passes in the sandbox: {suite['out'][-1500:]}")
+            suite = sandboxed(scratch, "suite", ["python3", INNER_SUITE])
+            check(suite["rc"] == 0 and ": ok (" in (suite["out"].strip().splitlines() or [""])[-1],
+                  f"{INNER_SUITE} passes in the sandbox: {suite['out'][-1500:]}")
             check(suite["fate"] == {uid: True for uid in everyone},
                   f"and every account's sentinel server and sessions survive it: {suite['fate']}")
     print(f"live_boundary_sentinel_test: {CHECKS} checks ok")

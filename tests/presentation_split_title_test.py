@@ -191,7 +191,8 @@ def scenario(root: Path, tmux_bin: str) -> dict:
 
     def read(step: str, want: dict[int, str]) -> None:
         """Each split's header once it settles on what is wanted, or what it last said."""
-        deadline = time.monotonic() + 8
+        # The tree before the fix never reaches what is wanted, so every step of its run waits this out (SYRD-1112).
+        deadline = time.monotonic() + (8 if root == ROOT else 3)
         while time.monotonic() < deadline and any(splits[s].header() != w for s, w in want.items()):
             time.sleep(0.05)
         time.sleep(0.3)  # anything sent after it settled

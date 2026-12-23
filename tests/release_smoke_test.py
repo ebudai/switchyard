@@ -141,6 +141,18 @@ def test_releases(tmp: Path) -> Path:
           and not any("configure_workflow" in line for line in said),
           f"a check that cannot reach a stranger is NOT READY here, before any dry run: {joined[:1500]}")
 
+    swallowed = tmp / "swallowed"  # SYRD-1063: `from scripts` inside `except Exception:` was silently skipped
+    shutil.copytree(head, swallowed)
+    edit(swallowed / "scripts/ticket_board/complexity_session.py",
+         "        cfg_path = _project_config_path(project, env)\n",
+         "        from scripts import team_launcher as launcher\n"
+         "        cfg_path = launcher._resolve_switchyard_project(project).config_path\n")
+    problems, said = smoke(swallowed)
+    joined = "\n".join(problems)
+    check("complexity_session.py:" in joined and "imports scripts, and 'scripts' does not import in the release layout"
+          in joined and not said,
+          f"a `from scripts` import hidden inside `except Exception:` is NOT READY in step 1: {joined[:1500]}")
+
     reraised = tmp / "reraised"
     shutil.copytree(head, reraised)
     edit(reraised / "scripts/ticket_board/publisher_stage.py",
@@ -149,9 +161,20 @@ def test_releases(tmp: Path) -> Path:
          "        except ImportError:\n            raise\n")
     problems, said = smoke(reraised)
     joined = "\n".join(problems)
+    check("publisher_stage.py:" in joined and "imports scripts.ticket_board.research_stage" in joined and not said,
+          f"a `from scripts` import with no fallback in `except ImportError:` is NOT READY in step 1: {joined[:1500]}")
+
+    dynamic = tmp / "dynamic"
+    shutil.copytree(head, dynamic)
+    edit(dynamic / "scripts/ticket_board/publisher_stage.py",
+         "        from .research_stage import PUBLISHER_FINDING_ACTIONS\n",
+         "        import importlib\n"
+         "        PUBLISHER_FINDING_ACTIONS = importlib.import_module('scripts.ticket_board.research_stage').PUBLISHER_FINDING_ACTIONS\n")
+    problems, said = smoke(dynamic)
+    joined = "\n".join(problems)
     check("configure_workflow's dry run of the declared workflow with the Publisher failed" in joined
           and "No module named 'scripts'" in joined and "imports from the release layout" in said[0],
-          f"an import the check leaves to its handler fails the served board's dry run instead: {joined[:1500]}")
+          f"an import the static check cannot see fails the served board's dry run instead: {joined[:1500]}")
 
     unrecorded = tmp / "unrecorded"
     shutil.copytree(head, unrecorded)

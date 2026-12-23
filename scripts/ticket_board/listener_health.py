@@ -100,13 +100,16 @@ def hermes_effort_of(pid: int, *, proc: Path = Path("/proc")) -> str | None:
         return None
     try:
         import yaml
-
-        doc = yaml.safe_load(text)
-        if isinstance(doc, dict) and isinstance(doc.get("agent"), dict):
-            val = doc["agent"].get("reasoning_effort")
-            return str(val).strip() or None if val is not None else None
-    except Exception:
-        pass
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        try:
+            doc = yaml.safe_load(text)
+            if isinstance(doc, dict) and isinstance(doc.get("agent"), dict):
+                val = doc["agent"].get("reasoning_effort")
+                return str(val).strip() or None if val is not None else None
+        except Exception:
+            pass
     in_agent = False
     for line in text.splitlines():
         stripped = line.strip()

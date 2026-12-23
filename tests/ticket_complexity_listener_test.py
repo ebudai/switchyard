@@ -852,35 +852,36 @@ def test_real_listener_non_pull_f3b_f4_f7() -> None:
             _record_session_clear=lambda *_a: True,
             refresh_workflow=lambda _c: None,
         )
-        # Monkey-patch team_launcher._resolve_switchyard_project via a tiny fake spawn test.
-        from scripts import team_launcher as launcher
-        orig_resolve = launcher._resolve_switchyard_project
-        try:
-            launcher._resolve_switchyard_project = lambda _p: SimpleNamespace(config_path=w.tmp / "cfg.json")
-            meta = {
-                "ticket_id": t_fail, "target_role": AUTHOR, "notification_id": 999,
-                "kind": "transition", "target": TARGETS[AUTHOR], "attempts": 1, "first_handoff": True,
-                "base_rt": "claude", "target_model": "claude-haiku-5-5", "target_effort": "high",
-                "cur_model": "claude-opus-5-6", "cur_effort": "high", "level": 1,
-                "res": tc.ComplexityResolution(True, False, "claude", "claude-haiku-5-5", "high", 1, "claude"),
-                "primary_family": "claude", "started_at": datetime.now(timezone.utc), "started_epoch": time.time(),
-            }
-            with psycopg.connect(w.listener_url, autocommit=True) as lconn:
-                r_async = complexity_session._launch_switch(
-                    sc_stub, lconn, meta,
-                    environ={"TICKET_BOARD_PROCESS_AUTHORITY": "1", "TICKET_BOARD_PROJECT": "pgu"},
-                    spawn=lambda *_a, **_kw: fake_proc,
-                )
-                check(r_async is False and requeued_reasons == ["complexity_switch_in_flight"],
-                      f"F7 async helper returns immediately without blocking listener: {r_async}, {requeued_reasons}")
-                # Simulate helper completing with applied status and reap!
-                fake_proc.outputs[0].write(json.dumps({"status": "applied", "model": "claude-haiku-5-5"}) + "\n")
-                fake_proc.outputs[0].flush()
-                fake_proc._done = True
-                still, fin = complexity_session._reap_child(sc_stub, lconn, AUTHOR, from_background=True)
-                check(not still and fin is True, f"F7 background reap finalized switch cleanly: still={still}, fin={fin}")
-        finally:
-            launcher._resolve_switchyard_project = orig_resolve
+        # Real registry entry pointing to cfg.json (no team_launcher import needed).
+        reg_dir = w.tmp / "registry"
+        reg_dir.mkdir(exist_ok=True)
+        (reg_dir / "pgu.json").write_text(json.dumps({"config_path": str(w.tmp / "cfg.json")}), encoding="utf-8")
+        meta = {
+            "ticket_id": t_fail, "target_role": AUTHOR, "notification_id": 999,
+            "kind": "transition", "target": TARGETS[AUTHOR], "attempts": 1, "first_handoff": True,
+            "base_rt": "claude", "target_model": "claude-haiku-5-5", "target_effort": "high",
+            "cur_model": "claude-opus-5-6", "cur_effort": "high", "level": 1,
+            "res": tc.ComplexityResolution(True, False, "claude", "claude-haiku-5-5", "high", 1, "claude"),
+            "primary_family": "claude", "started_at": datetime.now(timezone.utc), "started_epoch": time.time(),
+        }
+        with psycopg.connect(w.listener_url, autocommit=True) as lconn:
+            r_async = complexity_session._launch_switch(
+                sc_stub, lconn, meta,
+                environ={
+                    "TICKET_BOARD_PROCESS_AUTHORITY": "1",
+                    "TICKET_BOARD_PROJECT": "pgu",
+                    "SWITCHYARD_PROJECT_REGISTRY_DIR": str(reg_dir),
+                },
+                spawn=lambda *_a, **_kw: fake_proc,
+            )
+            check(r_async is False and requeued_reasons == ["complexity_switch_in_flight"],
+                  f"F7 async helper returns immediately without blocking listener: {r_async}, {requeued_reasons}")
+            # Simulate helper completing with applied status and reap!
+            fake_proc.outputs[0].write(json.dumps({"status": "applied", "model": "claude-haiku-5-5"}) + "\n")
+            fake_proc.outputs[0].flush()
+            fake_proc._done = True
+            still, fin = complexity_session._reap_child(sc_stub, lconn, AUTHOR, from_background=True)
+            check(not still and fin is True, f"F7 background reap finalized switch cleanly: still={still}, fin={fin}")
 
 
 def main() -> int:

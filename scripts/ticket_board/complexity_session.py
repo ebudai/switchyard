@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import complexity_recovery as _rec, listener_health, provider_fallback, role_kinds, session_context, ticket_complexity as tc
+from . import complexity_recovery as _rec, demand_start, listener_health, provider_fallback, role_kinds, session_context, ticket_complexity as tc
 
 SWITCH_SCRIPT = Path(__file__).resolve().parents[1] / "provider_fallback_switch.py"
 USAGE_INTERVAL_SECONDS = 15.0
@@ -139,21 +139,44 @@ def _active_fallback_for(conn: Any, role: str) -> dict[str, Any] | None:
     return {k: _text(v or "") for k, v in zip(keys, row)}
 
 
-def _configured_primary_model_effort(role_name: str, environ: Mapping[str, str] | None = None) -> tuple[str, str] | None:
-    project = _rec.project_name(None, environ)
-    if not project:
-        return None
-    try:
-        from scripts import team_launcher as launcher
+def _project_config_path(project: str, environ: Mapping[str, str] | None = None) -> Path:
+    env = os.environ if environ is None else environ
+    return demand_start._config_path(project, env)
 
-        entry = launcher._resolve_switchyard_project(project)
-        cfg = launcher.load_project_config(entry.slug, entry.config_path)
-        for role in cfg.roles:
-            if role.role == role_name:
-                return str(role.model or "").strip(), str(role.effort or "").strip()
-    except Exception:
-        pass
-    return None
+
+def _configured_primary_model_effort_with_reason(
+    role_name: str,
+    *,
+    session_clear: Any = None,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[tuple[str, str] | None, str]:
+    project = _rec.project_name(session_clear, environ)
+    if not project:
+        return None, "TICKET_BOARD_PROJECT is unset"
+    try:
+        cfg_path = _project_config_path(project, environ)
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return None, f"cannot read project config for {project}: {exc}"
+    roles = raw.get("roles") if isinstance(raw, Mapping) else None
+    if not isinstance(roles, list):
+        return None, f"project config {cfg_path} has no roles list"
+    for role in roles:
+        if isinstance(role, Mapping) and str(role.get("role") or "").strip() == role_name:
+            return (str(role.get("model") or "").strip(), str(role.get("effort") or "").strip()), ""
+    return None, f"role {role_name!r} not found in {cfg_path}"
+
+
+def _configured_primary_model_effort(
+    role_name: str,
+    environ: Mapping[str, str] | None = None,
+    *,
+    session_clear: Any = None,
+) -> tuple[str, str] | None:
+    configured, _reason = _configured_primary_model_effort_with_reason(
+        role_name, session_clear=session_clear, environ=environ,
+    )
+    return configured
 
 
 def _health_model_for(conn: Any, role: str) -> str | None:
@@ -248,34 +271,43 @@ def _baseline_for_role(
     role_name: str,
     role_def: Mapping[str, Any] | None,
     active_fb: Mapping[str, Any] | None,
-    running_model: str | None,
-    running_effort: str | None,
     configured_lookup: Callable[[str], tuple[str, str] | None] | None,
-) -> tuple[str, str, str, str]:
-    """Return `(base_rt, base_model, base_effort, primary_family)` for an ephemeral implementer."""
-    lookup = configured_lookup or getattr(session_clear, "complexity_configured_lookup", None) or _configured_primary_model_effort
+) -> tuple[str, str, str, str, str]:
+    """Return `(base_rt, base_model, base_effort, primary_family, read_error)` for an ephemeral implementer.
+
+    When no active fallback is in effect and the role's saved `(model, effort)` cannot be read,
+    returns a non-empty `read_error` instead of substituting a remembered or running model.
+    """
+    custom_lookup = configured_lookup or getattr(session_clear, "complexity_configured_lookup", None)
     primary_rt = str((role_def or {}).get("runtime") or "")
-    configured = lookup(role_name)
-    cache: dict[str, tuple[str, str]] = session_clear.__dict__.setdefault("_complexity_primary_baseline", {})
     if active_fb is not None:
         base_rt = str(active_fb["fallback_runtime"] or "")
         base_model = str(active_fb["fallback_model"] or "")
         base_effort = str(active_fb["fallback_effort"] or "")
         prim_rt = str(active_fb.get("primary_runtime") or primary_rt or base_rt)
-        prim_model = str(active_fb.get("primary_model") or (configured[0] if configured else ""))
-        return base_rt, base_model, base_effort, provider_fallback.model_family(prim_rt, prim_model)
+        prim_model = str(active_fb.get("primary_model") or "")
+        if not prim_model:
+            if callable(custom_lookup):
+                cfg = custom_lookup(role_name)
+            else:
+                cfg, _ = _configured_primary_model_effort_with_reason(role_name, session_clear=session_clear)
+            if cfg is not None:
+                prim_model = cfg[0]
+        return base_rt, base_model, base_effort, provider_fallback.model_family(prim_rt, prim_model), ""
 
     base_rt = session_clear.role_runtimes().get(role_name, "") or primary_rt
-    if configured is not None:
-        base_model, base_effort = configured
-    elif role_name in cache:
-        base_model, base_effort = cache[role_name]
+    if callable(custom_lookup):
+        configured = custom_lookup(role_name)
+        read_error = "" if configured is not None else f"saved model for {role_name} could not be read"
     else:
-        base_model, base_effort = (running_model or ""), (running_effort or "")
-        if base_model:
-            cache[role_name] = (base_model, base_effort)
+        configured, read_error = _configured_primary_model_effort_with_reason(role_name, session_clear=session_clear)
+    if configured is None:
+        return base_rt, "", "", provider_fallback.model_family(primary_rt or base_rt, ""), (
+            read_error or f"saved model for {role_name} could not be read"
+        )
+    base_model, base_effort = configured
     primary_family = provider_fallback.model_family(primary_rt or base_rt, base_model)
-    return base_rt, base_model, base_effort, primary_family
+    return base_rt, base_model, base_effort, primary_family, ""
 
 
 def _resolve_plan(
@@ -313,11 +345,22 @@ def _resolve_plan(
         }
 
     active_fb = _active_fallback_for(conn, target_role)
-    base_rt, base_model, base_effort, primary_family = _baseline_for_role(
-        session_clear, target_role, role_def, active_fb, running_model, running_effort, configured_lookup,
+    base_rt, base_model, base_effort, primary_family, read_error = _baseline_for_role(
+        session_clear, target_role, role_def, active_fb, configured_lookup,
     )
     if not base_rt:
         return None
+    if read_error:
+        return {
+            "error": f"cannot read saved model for {target_role}: {read_error}",
+            "config_read_error": True,
+            "level": level,
+            "base_rt": base_rt,
+            "base_model": "",
+            "cur_model": (running_model or "").strip(),
+            "cur_effort": (running_effort or "").strip(),
+            "primary_family": primary_family,
+        }
     mappings, proj_fable = _project_complexity_config(conn)
     pool = available_models if available_models is not None else getattr(session_clear, "complexity_available_models", None)
     try:
@@ -706,10 +749,7 @@ def _launch_switch(
             {"status": "refused", "transient": False, "pane_killed": False, "detail": "TICKET_BOARD_PROJECT is unset"},
         )
     try:
-        from scripts import team_launcher as launcher
-
-        entry = launcher._resolve_switchyard_project(project)
-        cfg_path = entry.config_path
+        cfg_path = _project_config_path(project, env)
     except Exception as exc:
         return _finalize_switch(
             session_clear, conn, meta,
@@ -860,11 +900,17 @@ def before_clear(
             )
         return None
     if plan.get("error"):
-        _note_applied(
-            conn, ticket_id=ticket_id, role=target_role, runtime=plan["base_rt"],
-            model=plan["cur_model"], effort=plan["cur_effort"], complexity=plan["level"],
-            applied=False, ignored_reason=plan["error"], primary_family=plan["primary_family"],
-        )
+        if plan.get("config_read_error"):
+            session_clear.logger.warning(
+                "Complexity check for %s (%s) left pane as it is: %s",
+                ticket_id, target_role, plan["error"],
+            )
+        if plan["level"] is not None or not plan.get("config_read_error"):
+            _note_applied(
+                conn, ticket_id=ticket_id, role=target_role, runtime=plan["base_rt"],
+                model=plan["cur_model"], effort=plan["cur_effort"], complexity=plan["level"],
+                applied=False, ignored_reason=plan["error"], primary_family=plan["primary_family"],
+            )
         return None
 
     res = plan["res"]
@@ -941,6 +987,11 @@ def before_subsequent_handoff(
     """
     plan = _resolve_plan(session_clear, conn, ticket_id, target_role)
     if not plan or plan.get("non_ephemeral") or plan.get("error"):
+        if plan and plan.get("config_read_error"):
+            session_clear.logger.warning(
+                "Complexity check for %s (%s) left pane as it is: %s",
+                ticket_id, target_role, plan["error"],
+            )
         return None
 
     res = plan["res"]

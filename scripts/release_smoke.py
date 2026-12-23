@@ -82,18 +82,59 @@ class NotReady(Exception):
 # -- 1. imports ---------------------------------------------------------------------------------------------------
 
 
+def _import_top_names(node: ast.AST) -> set[str]:
+    names: set[str] = set()
+    for inner in ast.walk(node):
+        if isinstance(inner, ast.ImportFrom):
+            if inner.level == 0 and inner.module:
+                names.add(inner.module.split(".")[0])
+        elif isinstance(inner, ast.Import):
+            for alias in inner.names:
+                names.add(alias.name.split(".")[0])
+    return names
+
+
 def _guarded(tree: ast.Module) -> set[int]:
-    """Line numbers of imports in a `try` that handles ImportError, and of the fallbacks in its handlers: either one
-    is reached only when the other did not import."""
-    lines = set()
+    """Line numbers of imports in a `try` that explicitly handles ImportError/ModuleNotFoundError.
+
+    A broad `except Exception:` (or bare `except:`) does NOT guard an import: it silently swallows
+    `ModuleNotFoundError` at runtime in the release layout (SYRD-1063). Even under `except ImportError`,
+    an import from `scripts` (which never resolves in the release layout) is only guarded when the handler
+    provides a fallback import, and that fallback import itself stays unchecked only when the `try` body
+    was a relative/package import rather than a `scripts.*` import.
+    """
+    lines: set[int] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Try) and any(
-                handler.type is None or re.search(r"\b(ImportError|ModuleNotFoundError|Exception)\b",
-                                                  ast.unparse(handler.type)) for handler in node.handlers):
-            for statement in [*node.body, *(line for handler in node.handlers for line in handler.body)]:
-                for inner in ast.walk(statement):
-                    if isinstance(inner, (ast.Import, ast.ImportFrom)):
-                        lines.add(inner.lineno)
+        if not isinstance(node, ast.Try):
+            continue
+        import_handlers = [
+            handler for handler in node.handlers
+            if handler.type is not None
+            and re.search(r"\b(ImportError|ModuleNotFoundError)\b", ast.unparse(handler.type))
+        ]
+        if not import_handlers:
+            continue
+        handler_imports = [
+            inner
+            for handler in import_handlers
+            for stmt in handler.body
+            for inner in ast.walk(stmt)
+            if isinstance(inner, (ast.Import, ast.ImportFrom))
+        ]
+        body_imports = [
+            inner
+            for stmt in node.body
+            for inner in ast.walk(stmt)
+            if isinstance(inner, (ast.Import, ast.ImportFrom))
+        ]
+        body_has_scripts = any("scripts" in _import_top_names(inner) for inner in body_imports)
+        for inner in body_imports:
+            if "scripts" in _import_top_names(inner) and not handler_imports:
+                continue  # `from scripts ...` with no fallback import always fails in the release layout
+            lines.add(inner.lineno)
+        if not body_has_scripts:
+            for inner in handler_imports:
+                lines.add(inner.lineno)
     return lines
 
 

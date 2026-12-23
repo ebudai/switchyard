@@ -153,9 +153,9 @@ def _bg_live_board(
         base = f"http://127.0.0.1:{server.server_port}"
 
         orig_switch_script = complexity_session.SWITCH_SCRIPT
-        orig_resolve_proj = team_launcher._resolve_switchyard_project
         orig_session_is_live = nl_mod.session_is_live
         orig_env = {k: os.environ.get(k) for k in ("TICKET_BOARD_PROCESS_AUTHORITY", "TICKET_BOARD_PROJECT",
+                                                   "SWITCHYARD_PROJECT_REGISTRY_DIR",
                                                    "SYRD_STANDIN_LOG", "SYRD_STANDIN_CTL")}
         try:
             cfg = pull_document()
@@ -217,12 +217,21 @@ def _bg_live_board(
             ctl_file = tmp / "ctl.json"
             ctl_file.write_text(json.dumps({"delay": 0.1, "answer": {"status": "applied"}}), encoding="utf-8")
             cfg_file = tmp / "pgu.json"
-            cfg_file.write_text("{}", encoding="utf-8")
+            cfg_file.write_text(
+                json.dumps({
+                    "project": "pgu",
+                    "roles": [{"role": AUTHOR, "cli": [app_runtime], "model": app_model, "effort": app_effort}],
+                }),
+                encoding="utf-8",
+            )
+            reg_dir = tmp / "registry"
+            reg_dir.mkdir(exist_ok=True)
+            (reg_dir / "pgu.json").write_text(json.dumps({"config_path": str(cfg_file)}), encoding="utf-8")
 
             complexity_session.SWITCH_SCRIPT = helper_path
-            team_launcher._resolve_switchyard_project = lambda _p: SimpleNamespace(slug="pgu", config_path=cfg_file)
             os.environ["TICKET_BOARD_PROCESS_AUTHORITY"] = "1"
             os.environ["TICKET_BOARD_PROJECT"] = "pgu"
+            os.environ["SWITCHYARD_PROJECT_REGISTRY_DIR"] = str(reg_dir)
             os.environ["SYRD_STANDIN_LOG"] = str(log_file)
             os.environ["SYRD_STANDIN_CTL"] = str(ctl_file)
 
@@ -290,7 +299,6 @@ def _bg_live_board(
             )
         finally:
             complexity_session.SWITCH_SCRIPT = orig_switch_script
-            team_launcher._resolve_switchyard_project = orig_resolve_proj
             nl_mod.session_is_live = orig_session_is_live
             for k, v in orig_env.items():
                 if v is None:

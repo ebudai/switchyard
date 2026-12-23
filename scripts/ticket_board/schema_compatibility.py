@@ -207,6 +207,15 @@ DECLARED: dict[str, OlderCode] = {
         "model_family, 2-arg provider_allowance, validate_role_fallbacks, provider_target_hold_until, "
         "record_role_fallback_switch, and provider_fallback_status with the same signatures; roles without "
         "api_credits billing behave identically under older boards and listeners"),
+    "pgu1091_syrd1037_complexity_catalog_core.sql": OlderCode(
+        True, "adds verdict_reason, past_cases_enabled, shown_cases, router_handoff_cases, "
+        "ticket_usage_is_implementer, and complexity_catalog/router_similar_cases/record_router_handoff_cases; "
+        "older boards and listeners never call them"),
+    "pgu1092_syrd1037_complexity_catalog_ops.sql": OlderCode(
+        True, "updates router_assign, router_return, ticket_routing, ticket_complexity_status, and complexity_report "
+        "with the same signatures, and adds 6-arg record_audit_complexity and 4-arg set_project_complexity_config "
+        "while keeping existing 5-arg and 3-arg wrappers intact; older boards and listeners call existing functions "
+        "identically"),
 }
 
 

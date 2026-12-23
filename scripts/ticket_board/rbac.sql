@@ -936,4 +936,27 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.extend_provider_hold(bigint, timestamptz, timestamptz, timestamptz, text),
     ticket_board.note_agy_menu_recovery(text, text, text) TO ticket_board_listener;
 
+-- SYRD-1037 (pgu1091): Router complexity catalog, FTS similar cases, handoff snapshot, and past-cases config.
+REVOKE ALL ON ticket_board.router_handoff_cases FROM PUBLIC;
+REVOKE ALL ON FUNCTION
+    ticket_board.ticket_usage_is_implementer(text, text),
+    ticket_board.complexity_fts_query(text, text),
+    ticket_board.complexity_case_line(text, integer, text, boolean, text),
+    ticket_board.complexity_catalog_entries(),
+    ticket_board.router_similar_cases(text, integer, boolean),
+    ticket_board.record_router_handoff_cases(text),
+    ticket_board.complexity_catalog(text, text, integer),
+    ticket_board.record_audit_complexity(text, text, integer, boolean, text, text),
+    ticket_board.set_project_complexity_config(jsonb, boolean, text, boolean) FROM PUBLIC;
+GRANT SELECT ON ticket_board.router_handoff_cases TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.complexity_catalog(text, text, integer),
+    ticket_board.router_similar_cases(text, integer, boolean),
+    ticket_board.record_audit_complexity(text, text, integer, boolean, text, text),
+    ticket_board.set_project_complexity_config(jsonb, boolean, text, boolean) TO ticket_board_service;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.record_router_handoff_cases(text),
+    ticket_board.router_similar_cases(text, integer, boolean),
+    ticket_board.complexity_catalog(text, text, integer) TO ticket_board_listener;
+
 COMMIT;

@@ -1033,20 +1033,11 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
     def clear_awaiting_role(self, ticket_id: str, *, caller_role: str | None = None) -> dict[str, Any]:
         return self._ticket_action(ticket_id, "clear_awaiting_role", caller_role=caller_role)
 
-    def audit_sign_off(self, ticket_id: str, *, text: str, needed_complexity: int | None = None, caller_role: str | None = None) -> dict[str, Any]:
-        return self._ticket_action(ticket_id, "audit_sign_off", {"text": text, **({"needed_complexity": needed_complexity} if needed_complexity is not None else {})}, caller_role=caller_role)
+    def audit_sign_off(self, ticket_id: str, *, text: str, needed_complexity: int | None = None, needed_complexity_reason: str = "", caller_role: str | None = None) -> dict[str, Any]:
+        return self._ticket_action(ticket_id, "audit_sign_off", {"text": text, **({"needed_complexity": needed_complexity} if needed_complexity is not None else {}), **({"needed_complexity_reason": needed_complexity_reason} if needed_complexity_reason else {})}, caller_role=caller_role)
 
-    def audit_kick_back(
-        self,
-        ticket_id: str,
-        *,
-        reason: str,
-        target_assignee: str = "",
-        needed_complexity: int | None = None, raise_complexity: bool = False, raise_complexity_reason: str = "",
-        caller_role: str | None = None,
-        action: str = "audit_kick_back",  # or audit_documentation_kick_back, the documentation-only return (SYRD-719)
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"reason": reason, **({"target_assignee": target_assignee} if target_assignee else {}), **({"needed_complexity": needed_complexity} if needed_complexity is not None else {}), **({"raise_complexity": True, "raise_complexity_reason": raise_complexity_reason} if raise_complexity else {})}
+    def audit_kick_back(self, ticket_id: str, *, reason: str, target_assignee: str = "", needed_complexity: int | None = None, needed_complexity_reason: str = "", raise_complexity: bool = False, raise_complexity_reason: str = "", caller_role: str | None = None, action: str = "audit_kick_back") -> dict[str, Any]:
+        payload: dict[str, Any] = {"reason": reason, **({"target_assignee": target_assignee} if target_assignee else {}), **({"needed_complexity": needed_complexity} if needed_complexity is not None else {}), **({"needed_complexity_reason": needed_complexity_reason} if needed_complexity_reason else {}), **({"raise_complexity": True, "raise_complexity_reason": raise_complexity_reason} if raise_complexity else {})}
         return self._ticket_action(ticket_id, action, payload, caller_role=caller_role)
 
     def director_dat_sign_off(self, ticket_id: str, *, text: str = "", caller_role: str | None = None) -> dict[str, Any]:

@@ -1180,10 +1180,9 @@ def main(argv: list[str] | None = None) -> int:
         elif command == "clear_awaiting_role":
             response = client.clear_awaiting_role(args.ticket_id)
         elif command == "audit_sign_off":
-            response = client.audit_sign_off(args.ticket_id, text=args.text, needed_complexity=args.needed_complexity)
+            response = client.audit_sign_off(args.ticket_id, text=args.text, needed_complexity=args.needed_complexity, needed_complexity_reason=str(getattr(args, "needed_complexity_reason", "") or ""))
         elif command in {"audit_kick_back", "audit_documentation_kick_back"}:
-            response = client.audit_kick_back(args.ticket_id, reason=args.reason, target_assignee=args.target_assignee, needed_complexity=getattr(args, "needed_complexity", None), raise_complexity=bool(getattr(args, "raise_complexity", False)), raise_complexity_reason=str(getattr(args, "raise_complexity_reason", "") or ""),
-                                              action=command)
+            response = client.audit_kick_back(args.ticket_id, reason=args.reason, target_assignee=args.target_assignee, needed_complexity=getattr(args, "needed_complexity", None), needed_complexity_reason=str(getattr(args, "needed_complexity_reason", "") or ""), raise_complexity=bool(getattr(args, "raise_complexity", False)), raise_complexity_reason=str(getattr(args, "raise_complexity_reason", "") or ""), action=command)
         elif command == "director_dat_sign_off":
             response = client.director_dat_sign_off(args.ticket_id, text=args.text)
         elif command == "director_dat_kick_back":

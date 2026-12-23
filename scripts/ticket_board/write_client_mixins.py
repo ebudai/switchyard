@@ -100,13 +100,16 @@ class TicketRepairWrites:
         *,
         mappings: dict[str, Any] | None = None,
         fable_enabled: bool | None = None,
+        past_cases_enabled: bool | None = None,
         reason: str = "",
         caller_role: str | None = None,
     ) -> dict[str, Any]:
-        """Director or User: update project complexity mappings; User alone may enable Fable (SYRD-1036)."""
+        """Director or User: update project complexity mappings or past-cases toggle; User alone may enable Fable (SYRD-1036, SYRD-1037)."""
         payload: dict[str, Any] = {"reason": reason}
         if mappings is not None:
             payload["mappings"] = mappings
         if fable_enabled is not None:
             payload["fable_enabled"] = bool(fable_enabled)
+        if past_cases_enabled is not None:
+            payload["past_cases_enabled"] = bool(past_cases_enabled)
         return self._post("/actions/set_complexity_config", payload, caller_role=caller_role)

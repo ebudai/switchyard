@@ -207,6 +207,7 @@ READ_ROUTES = {
     board_diagnostics.PATH: board_diagnostics.serve,  # SYRD-904: roles, listener, pending deliveries; nothing secret
     project_completion.PATH: project_completion.status,  # SYRD-924: the completed flag and the empty spell, read-only
     complexity_ops.PATH: complexity_ops.report,  # SYRD-1036: per-level complexity & token usage report, read-only
+    complexity_ops.CATALOG_PATH: complexity_ops.catalog,  # SYRD-1037: searchable complexity catalog, read-only
 }
 
 

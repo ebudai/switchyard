@@ -359,11 +359,14 @@ pass" with no commit, commands or output is a claim, not evidence.
 ### Complexity calibration on Audit verdicts
 
 When Audit signs off (`audit-sign-off`) or kicks back (`audit-kick-back`), pass
-`--needed-complexity 1|2|3` to record the reasoning level the ticket actually
-needed (1 = straightforward/mechanical, 2 = moderate design/cross-module,
+`--needed-complexity 1|2|3` (and optionally `--needed-complexity-reason-file PATH`
+for a concise one-line calibration reason) to record the reasoning level the ticket
+actually needed (1 = straightforward/mechanical, 2 = moderate design/cross-module,
 3 = hard/subtle reasoning; based on reasoning demand, not diff size). Record it
 for unrated tickets too, so complexity calibrates both ways rather than only
-ratcheting up.
+ratcheting up. That verdict and one-line reason feed the searchable complexity
+catalog (`ticket-board-read complexity-catalog`), from which the board attaches
+up to 5 similar past cases to Router's hand-off.
 
 On `audit-kick-back` only, when the kick-back is due to insufficient reasoning
 (not missing tests or scope), you may also raise the ticket's complexity by +1

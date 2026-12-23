@@ -6,7 +6,7 @@ import logging
 import subprocess
 from typing import Any, Callable
 
-from . import complexity_session, context_continuation, hermes_ticket_boundary, research_finding, session_context, test_tier
+from . import complexity_session, context_continuation, hermes_ticket_boundary, research_finding, session_context, test_tier, ticket_complexity
 from .notification_ledger import NotificationLedger
 
 #: What each supported CLI is told, in its own composer, to start the next
@@ -59,6 +59,38 @@ ROLE_SKILLS = {"router": "switchyard-router", "librarian": "switchyard-librarian
 #: implementer's notice is its assignment, so it still arrives verbatim (SYRD-106).
 CLEARED_PREFACE = ("You are the {role} role, and your session was just cleared for this ticket. Before anything else, "
                    "load the {skill} skill and follow it, and your role's onboarding: act on this ticket only as {role}.")
+
+
+def _router_similar_cases_block(conn: Any, ticket_id: str, target_role: str, kind: str) -> str:
+    """Record and format up to 5 similar past complexity cases for Router's hand-off (SYRD-1037)."""
+    if target_role != "router" or kind not in SESSION_CLEAR_KINDS or conn is None:
+        return ""
+    try:
+        present = conn.execute(
+            "SELECT to_regprocedure('ticket_board.record_router_handoff_cases(text)') IS NOT NULL AS p"
+        ).fetchone()
+        if not (present and (present["p"] if isinstance(present, dict) else present[0])):
+            return ""
+        row = conn.execute(
+            "SELECT ticket_board.record_router_handoff_cases(%s::text) AS snap",
+            (ticket_id,),
+        ).fetchone()
+    except Exception:
+        return ""
+    if not row:
+        return ""
+    raw = row["snap"] if isinstance(row, dict) else row[0]
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        raw = raw.decode("utf-8", errors="replace")
+    if isinstance(raw, str):
+        import json
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return ""
+    if not isinstance(raw, dict) or not raw.get("enabled"):
+        return ""
+    return ticket_complexity.format_router_handoff_cases(raw.get("cases") or [])
 
 
 def cleared_preface(role: str) -> str:
@@ -165,8 +197,12 @@ class NotificationSessionClear:
     def announced(self, conn: Any, ticket_id: str, target_role: str, kind: str, message: str) -> str:
         """The notice as it is delivered: a cleared session is told its role first (SYRD-788), and a continued
         ticket's hand-off says so first (SYRD-626). A hand-off says the ticket's test tier after it (SYRD-836), and a
-        research ticket's brief or finding (SYRD-842)."""
+        research ticket's brief or finding (SYRD-842). Router hand-offs also include up to 5 similar past complexity
+        cases when enabled (SYRD-1037)."""
         message = research_finding.handoff(conn, ticket_id, kind, test_tier.handoff(conn, ticket_id, kind, message))
+        cases_block = _router_similar_cases_block(conn, ticket_id, target_role, kind)
+        if cases_block:
+            message = f"{message}\n\n{cases_block}"
         if (ticket_id, target_role) in self.cleared:
             self.cleared.discard((ticket_id, target_role))
             if cleared_preface(target_role):

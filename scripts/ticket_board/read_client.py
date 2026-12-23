@@ -506,6 +506,12 @@ def _build_parser() -> argparse.ArgumentParser:
     notices.add_argument("--json", action="store_true", help="print JSON")
     cx = subparsers.add_parser("complexity", help="show per-level complexity calibration, anti-anchoring pattern, and token usage report (SYRD-1036)")
     cx.add_argument("--json", action="store_true", help="print JSON")
+    cx_cat = subparsers.add_parser("complexity-catalog", help="search the catalog of past complexity decisions and surprises (SYRD-1037)")
+    cx_cat.add_argument("--query", "-q", default="", help="full-text search query over ticket title and body")
+    cx_cat.add_argument("--kind", choices=("all", "surprises", "too_low", "too_high", "fit", "unrated"), default="all",
+                        help="filter by outcome kind (default: all)")
+    cx_cat.add_argument("--limit", type=int, default=50, help="maximum cases to return (1-200; default 50)")
+    cx_cat.add_argument("--json", action="store_true", help="print JSON")
     ancestors = subparsers.add_parser(
         "report-ancestors", help="list where this project can file reports: its report parent and every ancestor, "
                                  "nearest first, with identity, reachability and credential (SYRD-721)")
@@ -669,6 +675,15 @@ def main(argv: list[str] | None = None) -> int:
 
             payload = client._get_json(client.root_url + tc.PATH)
             print_json(payload) if command_wants_json(args) else print(tc.format_complexity_report(payload))
+        elif command == "complexity-catalog":
+            import urllib.parse
+
+            from . import ticket_complexity as tc
+
+            params = {k: v for k, v in (("q", args.query.strip()), ("kind", args.kind), ("limit", str(args.limit))) if v}
+            qs = urllib.parse.urlencode(params)
+            payload = client._get_json(client.root_url + tc.CATALOG_PATH + (f"?{qs}" if qs else ""))
+            print_json(payload) if command_wants_json(args) else print(tc.format_complexity_catalog(payload))
         else:
             raise TicketBoardReadError(f"unknown command: {command}")
         return 0

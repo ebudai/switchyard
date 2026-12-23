@@ -53,6 +53,7 @@ def _model_family(runtime: str, model: str = "") -> str:
 LEVELS = (1, 2, 3)
 MAX_REASON = 300
 PATH = "/api/complexity-report"
+CATALOG_PATH = "/api/complexity-catalog"
 CLI_COMMANDS = frozenset({"set_complexity", "set_complexity_config"})
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _VERSION_RE = re.compile(r"(\d+(?:\.\d+)*)")
@@ -442,12 +443,14 @@ def add_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
 
     cfg = subparsers.add_parser(
         "set-complexity-config",
-        help="Director or User: set project complexity model/effort overrides; User alone may enable Fable (SYRD-1036)",
+        help="Director or User: set project complexity mappings or past-cases toggle; User alone may enable Fable (SYRD-1036, SYRD-1037)",
     )
     free_text(cfg, "--mappings-json", default="", help="JSON object of per-runtime/family overrides")
     cfg.add_argument("--enable-fable", action=argparse.BooleanOptionalAction, default=None,
                      help="User only: allow or disallow Fable in project complexity mappings")
-    free_text(cfg, "--reason", default="", help="one-line reason for the mapping change")
+    cfg.add_argument("--past-cases", action=argparse.BooleanOptionalAction, default=None,
+                     help="Director or User: attach similar past complexity cases to Router hand-offs (SYRD-1037)")
+    free_text(cfg, "--reason", default="", help="one-line reason for the mapping/config change")
 
 
 def add_create_arguments(create: argparse.ArgumentParser, free_text: Callable[..., Any]) -> None:
@@ -467,6 +470,8 @@ def add_router_arguments(router_assign: argparse.ArgumentParser, free_text: Call
 def add_audit_arguments(parser: argparse.ArgumentParser, free_text: Callable[..., Any], *, allow_raise: bool) -> None:
     parser.add_argument("--needed-complexity", type=int, choices=LEVELS, default=None,
                         help="Audit calibration: complexity level (1, 2, or 3) the ticket actually needed")
+    free_text(parser, "--needed-complexity-reason", default="",
+              help="optional one-line reason for the needed complexity (recorded in the complexity catalog)")
     if allow_raise:
         parser.add_argument("--raise-complexity", action="store_true",
                             help="Audit kick-back: raise ticket complexity by +1 (max 3) with --raise-complexity-reason")
@@ -516,9 +521,15 @@ def run_cli_command(client: Any, args: argparse.Namespace, command: str) -> dict
                 mappings = json.loads(raw)
             except ValueError as exc:
                 raise _refused(ValueError(f"invalid --mappings-json: {exc}")) from None
-        if mappings is None and args.enable_fable is None:
-            raise _refused(ValueError("set-complexity-config requires --mappings-json and/or --enable-fable"))
-        return client.set_complexity_config(mappings=mappings, fable_enabled=args.enable_fable, reason=reason)
+        past_cases = getattr(args, "past_cases", None)
+        if mappings is None and args.enable_fable is None and past_cases is None:
+            raise _refused(ValueError("set-complexity-config requires --mappings-json, --enable-fable, and/or --past-cases"))
+        return client.set_complexity_config(
+            mappings=mappings,
+            fable_enabled=args.enable_fable,
+            past_cases_enabled=past_cases,
+            reason=reason,
+        )
     raise _refused(ValueError(f"unknown complexity command: {command}"))
 
 
@@ -604,5 +615,63 @@ def format_complexity_report(report: Mapping[str, Any]) -> str:
         f"{totals.get('director_corrections', 0)} director corrections."
     )
     cfg = report.get("config") or {}
-    lines.append(f"Fable enabled: {'yes (User)' if cfg.get('fable_enabled') else 'no'}")
+    lines.append(
+        f"Fable enabled: {'yes (User)' if cfg.get('fable_enabled') else 'no'}; "
+        f"Past cases for Router: {'enabled' if cfg.get('past_cases_enabled', True) else 'disabled'}"
+    )
+    cat = report.get("catalog") or {}
+    if cat.get("total"):
+        lines.append(
+            f"Catalog: {cat.get('total', 0)} cases ({cat.get('surprises', 0)} surprises: "
+            f"{cat.get('too_low', 0)} too low, {cat.get('too_high', 0)} too high; "
+            f"{cat.get('fit', 0)} fit, {cat.get('unrated', 0)} unrated)"
+        )
+    past = report.get("past_cases") or {}
+    wc = past.get("with_cases") or {}
+    woc = past.get("without_cases") or {}
+    if wc.get("tickets") or woc.get("tickets"):
+        def _fmt_cohort(label: str, c: Mapping[str, Any]) -> str:
+            fpr = "-" if c.get("first_pass_rate") is None else f"{float(c['first_pass_rate']) * 100:.0f}%"
+            avg = "-" if c.get("avg_total_tokens_per_ticket") is None else f"{float(c['avg_total_tokens_per_ticket']):,.0f}"
+            return f"{label}: tickets={c.get('tickets', 0)} done={c.get('completed', 0)} 1st-pass={fpr} avg_tok={avg}"
+        lines.append(f"Past-cases impact: {_fmt_cohort('with', wc)} | {_fmt_cohort('without', woc)}")
+    return "\n".join(lines)
+
+
+def format_router_handoff_cases(cases: Sequence[Mapping[str, Any]] | None) -> str:
+    """Format at most 5 similar past cases as one-liners for Router's hand-off (SYRD-1037)."""
+    if not cases:
+        return ""
+    lines = ["Similar past complexity cases (outcome labels only):"]
+    for item in list(cases)[:5]:
+        line = str(item.get("line") or "").strip()
+        if line:
+            lines.append(f"- {line}")
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def format_complexity_catalog(payload: Mapping[str, Any]) -> str:
+    """Human-readable rendering of `ticket-board-read complexity-catalog` (SYRD-1037)."""
+    q = str(payload.get("query") or "").strip()
+    kind = str(payload.get("kind") or "all")
+    header = (
+        f"Complexity catalog ({payload.get('total', 0)} total: {payload.get('surprises', 0)} surprises "
+        f"[{payload.get('too_low', 0)} too low, {payload.get('too_high', 0)} too high], "
+        f"{payload.get('fit', 0)} fit, {payload.get('unrated', 0)} unrated)"
+    )
+    if q:
+        header += f" | query={q!r}"
+    if kind != "all":
+        header += f" | kind={kind}"
+    lines = [header]
+    cases = payload.get("cases") or []
+    if not cases:
+        lines.append("  (no matching cases)")
+        return "\n".join(lines)
+    for item in cases:
+        tid = item.get("ticket_id", "")
+        line = item.get("line", "")
+        shown = int(item.get("shown_count") or 0)
+        extra = f" [shown {shown}x]" if shown else ""
+        lines.append(f"  {tid}: {line}{extra}")
     return "\n".join(lines)

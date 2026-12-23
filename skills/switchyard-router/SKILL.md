@@ -65,6 +65,13 @@ Its `routing` field is the routing question:
 - `scopes` lists owners limited to certain tickets. One marked
   `eligible: false` cannot take this one, and `assignable` already leaves it
   out.
+- `similar_cases` (when present) lists up to 5 past complexity cases chosen by
+  PostgreSQL full-text similarity to this ticket (never by recency), preferring
+  surprises (`set too low`, `set too high`) over confirmed fits. Each line shows
+  only the level the case actually needed (ground truth, never an earlier guess)
+  and Audit's one-line reason (or a low-token estimate). Use them as calibration
+  evidence alongside the ticket itself; you still read one ticket, have no
+  search tool, and make one write.
 
 Choose from `assignable` using the ticket's content, its origin, the components
 and paths it names, and what your project's prompt says each owner owns.

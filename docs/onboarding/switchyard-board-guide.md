@@ -199,14 +199,18 @@ system working, not a bug to route around.
 - Audit verifies the implementer's recorded test evidence and runs focused checks of its
   own; it reruns the complete suite only for a reason it records first. See **Test
   evidence** below.
-- **Complexity calibration (SYRD-1036)**: on both `audit-sign-off` and `audit-kick-back`,
-  pass `--needed-complexity 1|2|3` to record the complexity level the ticket actually
-  needed (1 = straightforward/mechanical, 2 = moderate design/cross-module, 3 = hard/subtle
-  reasoning; based on reasoning demand, not diff size), including for unrated tickets so
-  the project calibrates both ways (fit, too high, too low, and unrated). On
-  `audit-kick-back` only, when insufficient reasoning caused the kick-back (rather than
-  missing tests or scope), also pass `--raise-complexity --raise-complexity-reason-file PATH`
-  to raise the ticket's complexity by +1 (maximum 3; refused if already at 3 or on
+- **Complexity calibration (SYRD-1036, SYRD-1037)**: on both `audit-sign-off` and
+  `audit-kick-back`, pass `--needed-complexity 1|2|3` (and optionally
+  `--needed-complexity-reason-file PATH` for a one-line calibration reason) to record
+  the complexity level the ticket actually needed (1 = straightforward/mechanical,
+  2 = moderate design/cross-module, 3 = hard/subtle reasoning; based on reasoning
+  demand, not diff size), including for unrated tickets so the project calibrates both
+  ways (fit, too high, too low, and unrated). These verdicts feed the searchable
+  complexity catalog (`ticket-board-read complexity-catalog`), from which the board
+  attaches up to 5 similar past cases to Router's hand-off. On `audit-kick-back` only,
+  when insufficient reasoning caused the kick-back (rather than missing tests or
+  scope), also pass `--raise-complexity --raise-complexity-reason-file PATH` to raise
+  the ticket's complexity by +1 (maximum 3; refused if already at 3 or on
   `audit-sign-off`). The Director can adjust or undo the raise. Reviewers themselves are
   never driven by complexity.
 

@@ -179,6 +179,10 @@ REQUIRES: dict[str, tuple[str, ...]] = {
     "root": (
         "repository_hooks_foreign_owner_test",
     ),
+    # It runs a pane on the pinned claude-agent-sdk, which root installs (docs/anthropic-api-credits.md, SYRD-1110).
+    "the claude-sdk package": (
+        "claude_sdk_real_package_test",
+    ),
 }
 
 #: Suites that call `live_boundary.isolate()` at the top of main() rather than at module level, each for a measured

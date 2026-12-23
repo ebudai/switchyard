@@ -102,6 +102,11 @@ def _dec_json(val: Any) -> Any:
     return json.loads(val) if isinstance(val, str) else val
 
 
+async def _sent_text(sent: Any) -> str:
+    """The prompt's text, from the message the pane sends with a uuid of its own (SYRD-1110)."""
+    return "".join([message["message"]["content"] async for message in sent])
+
+
 class _StubServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1141,7 +1146,7 @@ def test_audit_round1_remediations_and_sdk_backend() -> None:
         def __init__(self, text: str) -> None:
             self.text = text
 
-    class _FakeAssistantMessage:
+    class AssistantMessage:
         def __init__(self, text: str, session_id: str = "") -> None:
             self.content = [_FakeBlock(text)]
             self.session_id = session_id
@@ -1196,13 +1201,14 @@ def test_audit_round1_remediations_and_sdk_backend() -> None:
         async def interrupt(self) -> None:
             self.interrupted = True
 
-        async def query(self, prompt: str) -> None:
+        async def query(self, sent: Any) -> None:
+            prompt = await _sent_text(sent)
             if self.fail_next_query:
                 self.fail_next_query = False
                 raise CLIConnectionError("process exited unexpectedly")
             self.queries.append(prompt)
             if prompt == "turn1":
-                await self.stream.put(_FakeAssistantMessage("answer1", session_id="sdk-real-001"))
+                await self.stream.put(AssistantMessage("answer1", session_id="sdk-real-001"))
                 await self.stream.put(
                     ResultMessage(
                         session_id="sdk-real-001",
@@ -1211,7 +1217,7 @@ def test_audit_round1_remediations_and_sdk_backend() -> None:
                     )
                 )
             elif prompt == "after-bg":
-                await self.stream.put(_FakeAssistantMessage("real-after-bg", session_id="sdk-real-001"))
+                await self.stream.put(AssistantMessage("real-after-bg", session_id="sdk-real-001"))
                 await self.stream.put(
                     ResultMessage(
                         session_id="sdk-real-001",
@@ -1220,7 +1226,7 @@ def test_audit_round1_remediations_and_sdk_backend() -> None:
                     )
                 )
             elif prompt == "after-reconnect":
-                await self.stream.put(_FakeAssistantMessage("reconnected-ok", session_id="sdk-real-001"))
+                await self.stream.put(AssistantMessage("reconnected-ok", session_id="sdk-real-001"))
                 await self.stream.put(
                     ResultMessage(
                         session_id="sdk-real-001",
@@ -1389,7 +1395,7 @@ def test_audit_round1_remediations_and_sdk_backend() -> None:
                 )
 
                 # Finding 7: unsolicited background command completion while idle is drained and does NOT shift next reply
-                await c0.stream.put(_FakeAssistantMessage("bg-command-done", session_id="sdk-real-001"))
+                await c0.stream.put(AssistantMessage("bg-command-done", session_id="sdk-real-001"))
                 await c0.stream.put(ResultMessage(session_id="sdk-real-001", usage={"input_tokens": 5, "output_tokens": 2}))
                 await asyncio.sleep(0.05)
                 check("[background] bg-command-done" in out_buf.getvalue(), f"unsolicited bg turn not drained: {out_buf.getvalue()!r}")
@@ -1500,7 +1506,7 @@ def test_round3_used_session_id_recovery_on_first_turn_crash_error_and_ctrl_c() 
         def __init__(self, text: str) -> None:
             self.text = text
 
-    class _FakeAssistantMessage:
+    class AssistantMessage:
         def __init__(self, text: str, session_id: str) -> None:
             self.content = [_FakeTextBlock(text)]
             self.session_id = session_id
@@ -1556,7 +1562,8 @@ def test_round3_used_session_id_recovery_on_first_turn_crash_error_and_ctrl_c() 
                     self.interrupted = True
                     await self.stream.put(None)
 
-                async def query(self, prompt: str) -> None:
+                async def query(self, sent: Any) -> None:
+                    prompt = await _sent_text(sent)
                     tpath = claude_sdk_pane.transcript_path_for(cwd, self.sid, home=home)
                     if prompt == "crash-first-turn":
                         # Real claude creates the transcript file before crashing mid-turn
@@ -1571,7 +1578,7 @@ def test_round3_used_session_id_recovery_on_first_turn_crash_error_and_ctrl_c() 
                         claude_sdk_pane.append_transcript_entry(tpath, {"type": "user", "sessionId": self.sid})
                         # Do not push a result; caller cancels the turn
                     elif prompt.startswith("recover"):
-                        await self.stream.put(_FakeAssistantMessage(f"ok:{prompt}", session_id=self.sid))
+                        await self.stream.put(AssistantMessage(f"ok:{prompt}", session_id=self.sid))
                         await self.stream.put(
                             ResultMessage(session_id=self.sid, usage={"input_tokens": 10, "output_tokens": 5}, total_cost_usd=0.001)
                         )
@@ -1742,7 +1749,7 @@ def test_final_signoff_venv_reexec_cost_accounting_and_project_dir_encoding() ->
         def __init__(self, text: str) -> None:
             self.text = text
 
-    class _FakeAssistantMessage:
+    class AssistantMessage:
         def __init__(self, text: str, session_id: str) -> None:
             self.content = [_FakeTextBlock(text)]
             self.session_id = session_id
@@ -1785,7 +1792,8 @@ def test_final_signoff_venv_reexec_cost_accounting_and_project_dir_encoding() ->
                 async def disconnect(self) -> None:
                     await self.stream.put(None)
 
-                async def query(self, prompt: str) -> None:
+                async def query(self, sent: Any) -> None:
+                    prompt = await _sent_text(sent)
                     deltas = {
                         "t1": 0.006, "t2": 0.012,
                         "c1": 0.006, "c2": 0.006, "c-big": 0.202,
@@ -1794,7 +1802,7 @@ def test_final_signoff_venv_reexec_cost_accounting_and_project_dir_encoding() ->
                         "rc1": 0.006, "rc2": 0.006,
                     }
                     self.reported = round(self.reported + deltas[prompt], 10)
-                    await self.stream.put(_FakeAssistantMessage(prompt, session_id=self.sid))
+                    await self.stream.put(AssistantMessage(prompt, session_id=self.sid))
                     await self.stream.put(ResultMessage(session_id=self.sid, total_cost_usd=self.reported))
 
                 async def receive_messages(self) -> Any:
@@ -1836,7 +1844,7 @@ def test_final_signoff_venv_reexec_cost_accounting_and_project_dir_encoding() ->
 
                     # Background turn while idle (cumulative 0.021 -> delta 0.003)
                     clients[-1].reported = 0.021
-                    await clients[-1].stream.put(_FakeAssistantMessage("bg", session_id=pane.session_id))
+                    await clients[-1].stream.put(AssistantMessage("bg", session_id=pane.session_id))
                     await clients[-1].stream.put(ResultMessage(session_id=pane.session_id, total_cost_usd=0.021))
                     await asyncio.sleep(0.05)
                     check(abs(pane.totals.total_cost_usd - 0.021) < 1e-9,

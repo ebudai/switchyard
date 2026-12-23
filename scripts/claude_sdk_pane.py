@@ -75,6 +75,9 @@ def _import_tb(module_name: str) -> Any:
     return None
 
 
+_turns, _prompt_input = _import_tb("claude_sdk_turns"), _import_tb("claude_sdk_input")
+
+
 def _redact(text: str, api_key: str = "", *extra: str) -> str:
     secrets_tuple = tuple(s for s in (api_key, *extra) if s)
     api_credits = _import_tb("api_credits")
@@ -267,7 +270,7 @@ class UsageTotals:
             self.cache_read_input_tokens += int(usage.get("cache_read_input_tokens") or 0)
             self.cache_creation_input_tokens += int(usage.get("cache_creation_input_tokens") or 0)
         if isinstance(session_cost_usd, (int, float)) and not isinstance(session_cost_usd, bool):
-            self.total_cost_usd = float(session_cost_usd)
+            self.total_cost_usd = max(self.total_cost_usd, float(session_cost_usd))
         elif isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool):
             self.total_cost_usd += float(cost_usd)
         self.turns += 1
@@ -464,10 +467,6 @@ class StubHttpBackend:
         )
 
 
-def _is_result_message(message: Any) -> bool:
-    return type(message).__name__ == "ResultMessage" or hasattr(message, "total_cost_usd")
-
-
 def _extract_message_text(message: Any) -> list[str]:
     parts: list[str] = []
     content = getattr(message, "content", None)
@@ -524,7 +523,7 @@ class ClaudeAgentSdkBackend:
         self.hooks, self.on_unsolicited_turn = hooks, on_unsolicited_turn
         self._client: Any = None
         self._reader_task: asyncio.Task[Any] | None = None
-        self._active_turn_queue: asyncio.Queue[tuple[str, Any]] | None = None
+        self._prompt: Any = None  # claude_sdk_turns.Prompt: sent, and its turn not ended
         self._client_dead: bool = False
         self._proxy: Any = None
         self._current_session_id: str = self.resume or (session_id or "").strip()
@@ -570,67 +569,77 @@ class ClaudeAgentSdkBackend:
         return _redact(text, self.api_key, proxy_tok)
 
     async def _read_loop(self, client: Any) -> None:
-        """Continuously drain `client.receive_messages()` so unsolicited background turns never shift replies."""
-        unsolicited_active = False
-        unsolicited_texts: list[str] = []
-        unsolicited_sid = self._current_session_id
+        """Drain `client.receive_messages()` and tell each turn's end to whoever is waiting for it.
+
+        A message that begins no turn, while none runs, changes nothing (SYRD-1110). A turn that began always ends
+        here: by its result, an error, the end of the stream, or this reader being stopped.
+        """
+        turn: Any = None
+        ending: BaseException | None = None
         try:
             async for message in client.receive_messages():
                 msg_sid = getattr(message, "session_id", None)
                 if isinstance(msg_sid, str) and msg_sid.strip():
                     self._current_session_id = msg_sid.strip()
-                    unsolicited_sid = self._current_session_id
-                queue = self._active_turn_queue
-                if queue is not None:
-                    await queue.put(("msg", message))
+                if _turns.is_result(message):
+                    ended, turn = turn, None
+                    prompt = self._prompt
+                    if prompt is not None and prompt.answered_by(message):
+                        self._prompt = None
+                        if ended is not None and ended.announced:
+                            self._end_background(None)
+                        prompt.settle(self._turn_result(ended.texts if ended else [], message))
+                    elif ended is not None and (ended.announced or not _turns.was_aborted(message)):
+                        self._end_background(self._turn_result(ended.texts, message))
                     continue
-                # Unsolicited message while idle (e.g. a background Bash command finished).
-                if not unsolicited_active:
-                    unsolicited_active = True
-                    unsolicited_texts = []
+                begins = _turns.starts_turn(message)
+                if turn is None:
+                    if not begins:
+                        continue
+                    turn = _turns.OpenTurn()
+                turn.texts.extend(_extract_message_text(message))
+                # Its owner is known from its result; with no prompt outstanding it can only be Claude Code's own.
+                if begins and self._prompt is None and not turn.announced:
+                    turn.announced = True
                     if self.on_unsolicited_turn is not None:
                         self.on_unsolicited_turn("start", None)
-                unsolicited_texts.extend(_extract_message_text(message))
-                if _is_result_message(message):
-                    raw_usage = getattr(message, "usage", None)
-                    usage = dict(raw_usage) if isinstance(raw_usage, dict) else {}
-                    raw_cost = getattr(message, "total_cost_usd", None)
-                    turn_cost, sess_cost = self._record_sdk_cost(raw_cost)
-                    is_error = bool(getattr(message, "is_error", False))
-                    err_text = self._redact_msg(str(getattr(message, "result", "") or "")) if is_error else ""
-                    turn = TurnResult(
-                        ok=not is_error,
-                        text="\n".join(unsolicited_texts),
-                        session_id=unsolicited_sid,
-                        usage=usage,
-                        cost_usd=turn_cost,
-                        session_cost_usd=sess_cost,
-                        error_kind=("billing_error" if _is_credits_exhausted(err_text) else "api_error") if is_error else "",
-                        error_message=err_text,
-                    )
-                    unsolicited_active = False
-                    unsolicited_texts = []
-                    if self.on_unsolicited_turn is not None:
-                        self.on_unsolicited_turn("end", turn)
         except asyncio.CancelledError:
+            if turn is not None and turn.announced:
+                self._end_background(TurnResult(ok=False, interrupted=True))
             raise
         except Exception as exc:
-            self._client_dead = True
-            queue = self._active_turn_queue
-            if queue is not None:
-                await queue.put(("error", exc))
-            if unsolicited_active and self.on_unsolicited_turn is not None:
-                self.on_unsolicited_turn(
-                    "end",
-                    TurnResult(ok=False, session_id=unsolicited_sid, error_kind="api_error", error_message=self._redact_msg(str(exc))),
-                )
-            return
+            ending = exc
         self._client_dead = True
-        queue = self._active_turn_queue
-        if queue is not None:
-            await queue.put(("eof", None))
-        if unsolicited_active and self.on_unsolicited_turn is not None:
-            self.on_unsolicited_turn("end", TurnResult(ok=True, text="\n".join(unsolicited_texts), session_id=unsolicited_sid))
+        sid = self._current_session_id
+        cut_off = turn.texts if turn is not None else []
+        prompt, self._prompt = self._prompt, None
+        if turn is not None and turn.announced:
+            self._end_background(
+                TurnResult(ok=True, text="\n".join(cut_off), session_id=sid) if ending is None else
+                TurnResult(ok=False, session_id=sid, error_kind="api_error", error_message=self._redact_msg(str(ending)))
+            )
+            cut_off = []
+        if prompt is not None:
+            prompt.settle(ending or (TurnResult(ok=True, text="\n".join(cut_off), session_id=sid) if cut_off else
+                                     EOFError("claude-sdk subprocess exited before completing turn")))
+
+    def _end_background(self, result: TurnResult | None) -> None:
+        if self.on_unsolicited_turn is not None:
+            self.on_unsolicited_turn("end", result)
+
+    def _turn_result(self, texts: list[str], message: Any) -> TurnResult:
+        """The outcome a result message gives its turn. Costs are read here, in the order results arrive: each is
+        the connection's running total."""
+        text, sid, usage = "\n".join(texts), self._current_session_id, getattr(message, "usage", None)
+        if getattr(message, "is_error", False):
+            safe_msg = self._redact_msg(str(getattr(message, "result", "") or "") or text)
+            return TurnResult(
+                ok=False, session_id=sid, interrupted=_turns.was_aborted(message), error_message=safe_msg,
+                error_kind="billing_error" if _is_credits_exhausted(safe_msg) else "api_error",
+            )
+        turn_cost, sess_cost = self._record_sdk_cost(getattr(message, "total_cost_usd", None))
+        return TurnResult(ok=True, text=text, session_id=sid, usage=dict(usage) if isinstance(usage, dict) else {},
+                          cost_usd=turn_cost, session_cost_usd=sess_cost, interrupted=_turns.was_aborted(message))
 
     async def _ensure_client(self, session_id: str) -> Any:
         if self._client is not None and not self._client_dead:
@@ -703,8 +712,7 @@ class ClaudeAgentSdkBackend:
         await client.connect()
         self._client = client
         self._client_dead = False
-        if hasattr(client, "receive_messages"):
-            self._reader_task = asyncio.create_task(self._read_loop(client))
+        self._reader_task = asyncio.create_task(self._read_loop(client))
         return client
 
     async def _disconnect_client(self) -> None:
@@ -754,124 +762,29 @@ class ClaudeAgentSdkBackend:
             self._proxy.close()
             self._proxy = None
 
-    def _build_turn_result(
-        self,
-        *,
-        text_parts: list[str],
-        resolved_sid: str,
-        usage: dict[str, Any],
-        cost_usd: float,
-        is_error: bool,
-        error_msg: str,
-        transcript_path: Path | None,
-    ) -> TurnResult:
-        if is_error:
-            safe_msg = self._redact_msg(error_msg or "\n".join(text_parts))
-            kind = "billing_error" if _is_credits_exhausted(safe_msg) else "api_error"
-            return TurnResult(ok=False, session_id=resolved_sid, error_kind=kind, error_message=safe_msg)
-        if resolved_sid:
-            self.resume = resolved_sid
+    def _settled(self, result: TurnResult, transcript_path: Path | None) -> TurnResult:
+        """A prompt's finished turn: the session to resume from now on, and whether Claude Code wrote its transcript."""
+        if result.ok and result.session_id:
+            self.resume = result.session_id
         tpath = transcript_path
-        if resolved_sid and (tpath is None or tpath.stem != resolved_sid):
+        if result.session_id and (tpath is None or tpath.stem != result.session_id):
             home_override = self.environ.get("HOME")
-            tpath = transcript_path_for(self.cwd, resolved_sid, home=Path(home_override) if home_override else None)
-        turn_cost, sess_cost = self._record_sdk_cost(cost_usd)
-        return TurnResult(
-            ok=True,
-            text="\n".join(text_parts),
-            session_id=resolved_sid,
-            usage=usage,
-            cost_usd=turn_cost,
-            session_cost_usd=sess_cost,
-            transcript_written=bool(tpath and tpath.is_file()),
-        )
-
-    def _consume_message(
-        self, message: Any, text_parts: list[str], state: dict[str, Any]
-    ) -> bool:
-        msg_sid = getattr(message, "session_id", None)
-        if isinstance(msg_sid, str) and msg_sid.strip():
-            state["sid"] = msg_sid.strip()
-            self._current_session_id = state["sid"]
-        text_parts.extend(_extract_message_text(message))
-        if _is_result_message(message):
-            raw_usage = getattr(message, "usage", None)
-            if isinstance(raw_usage, dict):
-                state["usage"] = dict(raw_usage)
-            raw_cost = getattr(message, "total_cost_usd", None)
-            if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool):
-                state["cost"] = float(raw_cost)
-            if getattr(message, "is_error", False):
-                state["is_error"] = True
-                state["error_msg"] = str(getattr(message, "result", "") or "")
-            return True
-        return False
-
-    async def _collect_turn_from_queue(
-        self, queue: asyncio.Queue[tuple[str, Any]], session_id: str, transcript_path: Path | None
-    ) -> TurnResult:
-        text_parts: list[str] = []
-        state: dict[str, Any] = {
-            "sid": session_id or self._current_session_id,
-            "usage": {},
-            "cost": 0.0,
-            "is_error": False,
-            "error_msg": "",
-        }
-        while True:
-            kind, item = await queue.get()
-            if kind == "eof":
-                self._client_dead = True
-                if text_parts:
-                    break
-                raise EOFError("claude-sdk subprocess exited before completing turn")
-            if kind == "error":
-                self._client_dead = True
-                raise item
-            if self._consume_message(item, text_parts, state):
-                break
-        return self._build_turn_result(
-            text_parts=text_parts,
-            resolved_sid=state["sid"],
-            usage=state["usage"],
-            cost_usd=state["cost"],
-            is_error=state["is_error"],
-            error_msg=state["error_msg"],
-            transcript_path=transcript_path,
-        )
+            tpath = transcript_path_for(self.cwd, result.session_id, home=Path(home_override) if home_override else None)
+        result.transcript_written = bool(tpath and tpath.is_file())
+        return result
 
     async def run_turn(self, prompt: str, *, session_id: str, transcript_path: Path | None) -> TurnResult:
         try:
             client = await self._ensure_client(session_id)
-            if self._reader_task is not None:
-                queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
-                self._active_turn_queue = queue
-                try:
-                    await client.query(prompt)
-                    return await self._collect_turn_from_queue(queue, session_id, transcript_path)
-                finally:
-                    self._active_turn_queue = None
-
-            await client.query(prompt)
-            text_parts: list[str] = []
-            state: dict[str, Any] = {
-                "sid": session_id or self._current_session_id,
-                "usage": {},
-                "cost": 0.0,
-                "is_error": False,
-                "error_msg": "",
-            }
-            async for message in client.receive_response():
-                self._consume_message(message, text_parts, state)
-            return self._build_turn_result(
-                text_parts=text_parts,
-                resolved_sid=state["sid"],
-                usage=state["usage"],
-                cost_usd=state["cost"],
-                is_error=state["is_error"],
-                error_msg=state["error_msg"],
-                transcript_path=transcript_path,
-            )
+            sent = self._prompt = _turns.Prompt(prompt, asyncio.get_running_loop().create_future())
+            try:
+                await client.query(sent.messages())
+                outcome = await sent.outcome
+            finally:
+                self._prompt = None
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return self._settled(outcome, transcript_path)
         except asyncio.CancelledError:
             await self.interrupt()
             return TurnResult(ok=False, session_id=self._current_session_id or session_id, interrupted=True)
@@ -905,6 +818,10 @@ class ClaudeSdkPane:
         self.totals = UsageTotals()
         self._active_turn_task: asyncio.Task[Any] | None = None
         self._turn_interrupted: bool = False
+        self._prompt_open = False  # a prompt's turn says busy and idle itself
+        self._background_open = False
+        self._lines: Any = None  # claude_sdk_input.PromptInput
+        self._at_prompt = False
         if backend is not None:
             self.backend = backend
         elif str(self.environ.get(STUB_URL_ENV) or "").strip():
@@ -928,44 +845,50 @@ class ClaudeSdkPane:
         return transcript_path_for(self.cwd, self.session_id, home=Path(home_override) if home_override else None)
 
     def _handle_unsolicited_turn(self, phase: str, result: TurnResult | None) -> None:
-        """Handle unsolicited background-command completion turns emitted while idle."""
+        """A turn Claude Code started itself, such as a background command that finished, began or ended.
+
+        While a prompt's turn is open its outcome is what the board is told: this one is only printed.
+        """
         if phase == "start":
-            self.hooks.emit(
-                "busy",
-                "claude-sdk.UserPromptSubmit",
-                {"session_id": self.session_id, "cwd": self.cwd, "background_completion": True},
-                session_id=self.session_id,
-            )
+            self._background_open = True
+            if not self._prompt_open:
+                self._emit_background_start()
             return
-        if result is not None:
-            if result.session_id and result.session_id != self.session_id:
-                self.session_id = result.session_id
-            if result.ok:
-                if result.text:
-                    self._println(f"\n[background] {result.text}")
-                self.totals.add(result.usage, result.cost_usd, session_cost_usd=result.session_cost_usd)
-                self.hooks.emit(
-                    "idle", "claude-sdk.Stop",
-                    {"session_id": self.session_id, "cwd": self.cwd, "background_completion": True,
-                     "usage": result.usage, "total_cost_usd": result.cost_usd, "session_cost_usd": self.totals.total_cost_usd},
-                    record_session=bool(self.session_id and not self._session_recorded), session_id=self.session_id,
-                )
-                if self.session_id:
-                    self._session_recorded = True
-            else:
-                safe_msg = _redact(result.error_message, self.api_key)
-                self._eprintln(f"\nclaude-sdk background error ({result.error_kind or 'api_error'}): {safe_msg}")
-                self.hooks.emit(
-                    "busy",
-                    "claude-sdk.StopFailure",
-                    {
-                        "session_id": self.session_id,
-                        "cwd": self.cwd,
-                        "error": result.error_kind or "api_error",
-                        "last_assistant_message": safe_msg,
-                    },
-                    session_id=self.session_id,
-                )
+        self._background_open = False
+        if result is None:  # it took in the open prompt, whose turn it became
+            return
+        if result.session_id and result.session_id != self.session_id:
+            self.session_id = result.session_id
+        payload: dict[str, Any] = {"session_id": self.session_id, "cwd": self.cwd}
+        state, source, record, shown = "idle", "claude-sdk.Stop", False, True
+        if result.interrupted:
+            self._println("\n" + INTERRUPTED_BANNER)
+            payload["interrupted"] = True
+        elif result.ok:
+            shown = bool(result.text)
+            if shown:
+                self._println(f"\n[background] {result.text}")
+            self.totals.add(result.usage, result.cost_usd, session_cost_usd=result.session_cost_usd)
+            payload.update(background_completion=True, usage=result.usage, total_cost_usd=result.cost_usd,
+                           session_cost_usd=self.totals.total_cost_usd)
+            record = bool(self.session_id and not self._session_recorded)
+        else:
+            safe_msg = _redact(result.error_message, self.api_key)
+            self._eprintln(f"\nclaude-sdk background error ({result.error_kind or 'api_error'}): {safe_msg}")
+            state, source = "busy", "claude-sdk.StopFailure"
+            payload.update(error=result.error_kind or "api_error", last_assistant_message=safe_msg)
+        if shown and self._at_prompt:
+            self._lines.show(PROMPT_TEXT)  # before idle: the board may type as soon as it reads that
+        if not self._prompt_open:
+            self.hooks.emit(state, source, payload, record_session=record, session_id=self.session_id)
+            self._session_recorded = self._session_recorded or record
+
+    def _emit_background_start(self) -> None:
+        self.hooks.emit(
+            "busy", "claude-sdk.UserPromptSubmit",
+            {"session_id": self.session_id, "cwd": self.cwd, "background_completion": True},
+            session_id=self.session_id,
+        )
 
     def emit_session_start(self, *, source: str) -> None:
         payload: dict[str, Any] = {
@@ -992,7 +915,7 @@ class ClaudeSdkPane:
         self._println(f"Session cleared. New session: {self.session_id}")
 
     async def handle_prompt(self, prompt: str) -> TurnResult:
-        self._turn_interrupted = False
+        self._turn_interrupted, self._prompt_open = False, True
         tpath = self.transcript_path
         busy_payload: dict[str, Any] = {"session_id": self.session_id, "cwd": self.cwd}
         if tpath is not None:
@@ -1083,6 +1006,7 @@ class ClaudeSdkPane:
             settled = True
             return TurnResult(ok=False, session_id=self.session_id, interrupted=True)
         finally:
+            self._prompt_open = False
             if not settled:
                 self.hooks.emit(
                     "busy",
@@ -1095,6 +1019,8 @@ class ClaudeSdkPane:
                     },
                     session_id=self.session_id,
                 )
+            if self._background_open:  # it began as this one ended
+                self._emit_background_start()
 
     def _println(self, text: str) -> None:
         self.out.write(text + "\n")
@@ -1112,13 +1038,14 @@ class ClaudeSdkPane:
         )
 
     def _on_sigint(self) -> None:
+        self._lines.discard()
         task = self._active_turn_task
         if task is not None and not task.done():
             self._turn_interrupted = True
             asyncio.create_task(self._interrupt_active_turn(task))
         else:
-            self.out.write("\n" + PROMPT_TEXT)
-            self.out.flush()
+            self.out.write("\n")
+            self._lines.show(PROMPT_TEXT)
 
     async def _interrupt_active_turn(self, task: asyncio.Task[Any]) -> None:
         try:
@@ -1130,7 +1057,7 @@ class ClaudeSdkPane:
             task.cancel()
 
     async def run_repl(self, inp: Any = None) -> int:
-        stream = inp or sys.stdin
+        self._lines = lines = _prompt_input.PromptInput(inp or sys.stdin, self.out)
         self.print_banner()
         self.emit_session_start(source="resume" if self.resumed else "startup")
         loop = asyncio.get_running_loop()
@@ -1142,9 +1069,10 @@ class ClaudeSdkPane:
             pass
         try:
             while True:
-                self.out.write(PROMPT_TEXT)
-                self.out.flush()
-                line = await loop.run_in_executor(None, stream.readline)
+                lines.show(PROMPT_TEXT)
+                self._at_prompt = True
+                line = await lines.readline()
+                self._at_prompt = False
                 if line == "":
                     break
                 text = line.strip()
@@ -1170,6 +1098,8 @@ class ClaudeSdkPane:
                 finally:
                     self._active_turn_task = None
         finally:
+            self._at_prompt = False
+            lines.close()
             if sigint_registered:
                 try:
                     loop.remove_signal_handler(signal.SIGINT)

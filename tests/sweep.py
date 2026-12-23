@@ -198,9 +198,14 @@ def _probe_root() -> bool:
     return os.geteuid() == 0
 
 
+def _probe_claude_sdk() -> bool:
+    return os.access("/opt/switchyard/claude-sdk-venv/bin/python3", os.X_OK)
+
+
 REQUIREMENT_PROBES: dict[str, Callable[[], bool]] = {
     "a second uid in a user namespace": _probe_second_uid_userns,
     "root": _probe_root,
+    "the claude-sdk package": _probe_claude_sdk,
 }
 
 

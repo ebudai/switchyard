@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""SYRD-1110: in a `claude-sdk` pane, only a turn makes the pane busy, and every turn ends.
+
+Seen live (2026-12-23): a message that belonged to no turn left `main` marked busy, and a background turn left the pane
+without its prompt. Offline, against a scripted stand-in for the SDK's client whose messages carry the real type names
+and fields, with the real pane hook writing the record the board reads, and with a real terminal pair for the input
+line. `claude_sdk_real_package_test` runs the same pane with the real SDK.
+
+* every message that begins no turn leaves an idle pane's record untouched, byte for byte;
+* a turn Claude Code starts itself is busy until its result, an error, the end of the stream, or `/clear`;
+* a prompt sent while such a turn runs gets its own reply, whether it waits for the next turn or is taken in;
+* an interrupted turn's late result is not the next prompt's;
+* an empty line entered during a turn, as `directorctl`'s second Enter is, leaves one prompt on the row, not two;
+* the prompt is back before the board is told the pane is idle;
+* text being typed when a background turn prints is on the prompt's row again, can be edited, and is sent once, whole.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import pty
+import signal
+import sys
+import tempfile
+import termios
+import time
+import types
+from pathlib import Path
+from typing import Any, Callable
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts import claude_sdk_pane  # noqa: E402
+from scripts.ticket_board import claude_sdk_input, claude_sdk_turns  # noqa: E402
+
+CHECKS = 0
+TARGET = "syrd-impl-1:0.0"
+SID = "session-1"
+WOKEN = {"kind": "task-notification"}
+
+
+def check(condition: object, detail: str) -> None:
+    global CHECKS
+    CHECKS += 1
+    if not condition:
+        raise AssertionError(f"FAILED CHECK: {detail}")
+
+
+def message(kind: str, **fields: Any) -> Any:
+    """An SDK message: the pane knows it by its type's name and its fields."""
+    return type(kind, (), {"session_id": SID, **fields})()
+
+
+def init() -> Any:
+    return message("SystemMessage", subtype="init", data={})
+
+
+def said(text: str, **fields: Any) -> Any:
+    return message("AssistantMessage", content=[types.SimpleNamespace(text=text)], parent_tool_use_id=None, **fields)
+
+
+def result(**fields: Any) -> Any:
+    return message("ResultMessage", **{"usage": {"input_tokens": 1, "output_tokens": 1}, "total_cost_usd": None,
+                                       "is_error": False, "result": "", "origin": None, "terminal_reason": "completed",
+                                       "user_message_uuid": None, "user_message_uuids": None, **fields})
+
+
+#: What begins no turn. `commands_changed` comes when a skill file changes, which other sessions of the account do; the
+#: next three are what a stopped background command sends, in order.
+STRAY: dict[str, Callable[[], Any]] = {
+    "commands_changed": lambda: message("SystemMessage", subtype="commands_changed", data={}),
+    "task_updated": lambda: message("TaskUpdatedMessage", subtype="task_updated", status="killed", data={}),
+    "task_notification": lambda: message("TaskNotificationMessage", subtype="task_notification", status="stopped", data={}),
+    "background_tasks_changed": lambda: message("SystemMessage", subtype="background_tasks_changed", data={}),
+    "task_started": lambda: message("TaskStartedMessage", subtype="task_started", data={}),
+    "task_progress": lambda: message("TaskProgressMessage", subtype="task_progress", data={}),
+    "session_state_changed": lambda: message("SystemMessage", subtype="session_state_changed", data={}),
+    "a later system message": lambda: message("SystemMessage", subtype="not_known_yet", data={}),
+    "hook event": lambda: message("HookEventMessage", subtype="hook_started", data={}),
+    "rate limit": lambda: message("RateLimitEvent", rate_limit_info=None),
+    "conversation reset": lambda: message("ConversationResetMessage", new_conversation_id="x"),
+    "user message": lambda: message("UserMessage", content="replayed", parent_tool_use_id=None),
+    "sub-agent output": lambda: message("AssistantMessage", content=[types.SimpleNamespace(text="SUBAGENT")],
+                                        parent_tool_use_id="toolu_1"),
+    "sub-agent stream": lambda: message("StreamEvent", event={}, parent_tool_use_id="toolu_1"),
+    "a result with no turn": lambda: result(),
+    "a failed result with no turn": lambda: result(is_error=True, result="late"),
+}
+
+
+class Client:
+    """The SDK's client: what it is told to say, in one stream; prompts are recorded with their uuids."""
+
+    latest: "Client"
+
+    def __init__(self, *, options: Any) -> None:
+        self.stream: asyncio.Queue[Any] = asyncio.Queue()
+        self.sent: list[dict[str, Any]] = []
+        self.interrupts = 0
+        Client.latest = self
+
+    async def connect(self) -> None: ...
+    async def disconnect(self) -> None: ...
+
+    async def interrupt(self) -> None:
+        self.interrupts += 1
+
+    async def query(self, prompt: Any) -> None:
+        self.sent += [m async for m in prompt]
+
+    async def say(self, *messages: Any) -> None:
+        for item in messages:
+            await self.stream.put(item)
+        await settle()
+
+    async def receive_messages(self) -> Any:
+        while (item := await self.stream.get()) is not None:
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
+
+async def settle() -> None:
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+async def until(condition: Callable[[], object], what: str, wait: float = 20.0) -> None:
+    deadline = time.monotonic() + wait
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"FAILED CHECK: {what}")
+        await asyncio.sleep(0.01)
+
+
+class Rig:
+    """A pane with the scripted client, the real hook and the record it writes."""
+
+    def __init__(self, tmp: Path, out: Any = None) -> None:
+        for name in ("home", "work", "state", "sessions"):
+            (tmp / name).mkdir(exist_ok=True)
+        self.state_dir, self.out = tmp / "state", out or io.StringIO()
+        env = {"PATH": f"{ROOT / 'scripts'}:{os.environ.get('PATH', '')}", "HOME": str(tmp / "home"),
+               "ANTHROPIC_API_KEY": "sk-ant-api03-FAKE", "TICKET_BOARD_PANE_TARGET": TARGET,
+               "TICKET_BOARD_PANE_STATE_DIR": str(self.state_dir), "TICKET_BOARD_PANE_SESSION_DIR": str(tmp / "sessions")}
+        self.pane = claude_sdk_pane.ClaudeSdkPane(model="claude-opus-5-5", effort="", cwd=str(tmp / "work"), yolo=True,
+                                                  resume="", environ=env, out=self.out, err=self.out)
+        self.told: list[str] = []
+        emit = self.pane.hooks.emit
+
+        def recording(state: str, source: str, *args: Any, **kwargs: Any) -> Any:
+            self.told.append(source.rsplit(".", 1)[-1])
+            return emit(state, source, *args, **kwargs)
+        self.pane.hooks.emit = recording  # type: ignore[method-assign]
+
+    def record(self) -> bytes:
+        return next(p for p in self.state_dir.glob("*.json") if "activity" not in p.name).read_bytes()
+
+    def state(self) -> str:
+        return json.loads(self.record())["state"]
+
+    async def first_turn(self) -> Client:
+        turn = asyncio.create_task(self.pane.handle_prompt("first"))
+        await until(lambda: self.pane.backend._prompt and Client.latest.sent, "the first prompt was sent")
+        await Client.latest.say(init(), said("FIRST"), result(origin=None))
+        outcome = await turn
+        check(outcome.ok and outcome.text == "FIRST" and self.state() == "idle", f"a prompt's turn ends idle: {outcome}")
+        return Client.latest
+
+    async def prompt(self, text: str) -> "asyncio.Task[Any]":
+        before = len(Client.latest.sent)
+        turn = asyncio.create_task(self.pane.handle_prompt(text))
+        await until(lambda: len(Client.latest.sent) > before, f"{text!r} was sent")
+        return turn
+
+
+def with_rig(scenario: Callable[[Rig], Any]) -> None:
+    async def run() -> None:
+        with tempfile.TemporaryDirectory(prefix="s1110.") as raw:
+            rig = Rig(Path(raw))
+            try:
+                rig.pane.emit_session_start(source="startup")
+                await scenario(rig)
+            finally:
+                await rig.pane.backend.close()
+    asyncio.run(run())
+
+
+async def strays_change_nothing(rig: Rig) -> None:
+    client = await rig.first_turn()
+    before, told, printed = rig.record(), list(rig.told), rig.out.getvalue()
+    for name, build in STRAY.items():
+        await client.say(build())
+        check(rig.told == told and rig.record() == before, f"{name} outside a turn leaves the idle record alone: {rig.told}")
+    check(rig.out.getvalue() == printed, f"nothing of theirs is printed: {rig.out.getvalue()[len(printed):]!r}")
+    turn = await rig.prompt("next")
+    await client.say(init(), said("NEXT"), result())
+    check((await turn).text == "NEXT", "and the next prompt gets its own reply")
+
+
+async def a_woken_turn_is_busy_until_its_result(rig: Rig) -> None:
+    client = await rig.first_turn()
+    for opening in (init(), said("WOKEN"), message("StreamEvent", event={}, parent_tool_use_id=None)):
+        await client.say(opening)
+        check(rig.state() == "busy", f"{type(opening).__name__} of the main conversation begins a turn")
+        await client.say(STRAY["task_updated"](), result(origin=WOKEN))
+        check(rig.state() == "idle" and rig.told[-2:] == ["UserPromptSubmit", "Stop"], f"its result ends it: {rig.told}")
+    check(rig.out.getvalue().count("[background] WOKEN") == 1, f"what it said is shown: {rig.out.getvalue()!r}")
+
+
+async def a_woken_turn_ends_by_error(rig: Rig) -> None:
+    client = await rig.first_turn()
+    await client.say(init(), result(is_error=True, result="Your credit balance is too low", origin=WOKEN))
+    record = json.loads(rig.record())
+    check(record["state"] == "idle" and record["provider_error"]["error"] == "billing_error",
+          f"a failed result ends it, with the provider's error for the board: {record}")
+    await client.say(init(), result(is_error=True, terminal_reason="aborted_streaming", origin=WOKEN))
+    check(rig.state() == "idle" and rig.told[-1] == "Stop" and claude_sdk_pane.INTERRUPTED_BANNER in rig.out.getvalue(),
+          f"an interrupted one ends as interrupted, not as a provider's error: {rig.told}")
+    await client.say(init(), said("PART"), None)
+    check(rig.state() == "idle" and "[background] PART" in rig.out.getvalue(), f"the end of the stream ends it: {rig.told}")
+
+
+async def a_woken_turn_ends_when_the_reader_fails_or_stops(rig: Rig) -> None:
+    client = await rig.first_turn()
+    await client.say(init(), RuntimeError("process exited"))
+    check(rig.state() == "idle" and rig.told[-1] == "StopFailure", f"a broken stream ends it: {rig.told}")
+    turn = asyncio.create_task(rig.pane.handle_prompt("again"))
+    await until(lambda: Client.latest is not client and Client.latest.sent, "a new client takes the next prompt")
+    await Client.latest.say(init(), said("AGAIN"), result())
+    check((await turn).text == "AGAIN", "the next prompt is answered on a new connection")
+    await Client.latest.say(init())
+    check(rig.state() == "busy", "a woken turn runs")
+    await rig.pane.handle_clear()
+    check(rig.state() == "idle" and rig.pane._background_open is False and rig.pane.session_id != SID,
+          f"/clear ends it and keeps the new session: {rig.told}")
+
+
+async def a_prompt_behind_a_woken_turn(rig: Rig) -> None:
+    client = await rig.first_turn()
+    await client.say(init())
+    turn = await rig.prompt("mine")
+    sent = client.sent[-1]
+    check(sent["message"]["content"] == "mine" and len(sent["uuid"]) == 36, f"a prompt carries a uuid: {sent}")
+    await client.say(said("WOKEN"), result(origin=WOKEN))
+    check(not turn.done() and rig.state() == "busy", f"the woken turn's result is not the prompt's: {rig.told}")
+    check("[background] WOKEN" in rig.out.getvalue(), "the woken turn is shown as what it is")
+    await client.say(init(), said("MINE"), result(user_message_uuid=sent["uuid"], user_message_uuids=[sent["uuid"]]))
+    outcome = await turn
+    check(outcome.text == "MINE" and rig.state() == "idle" and rig.told[-1] == "Stop", f"its own reply: {outcome} {rig.told}")
+
+
+async def a_prompt_taken_in_by_a_woken_turn(rig: Rig) -> None:
+    client = await rig.first_turn()
+    await client.say(init())
+    turn = await rig.prompt("mine")
+    await client.say(said("BOTH"), result(origin=WOKEN, user_message_uuids=[client.sent[-1]["uuid"]]))
+    await until(turn.done, "a woken turn that took the prompt in answers it")
+    check(turn.result().text == "BOTH" and rig.state() == "idle" and rig.told[-1] == "Stop",
+          f"and the pane is idle after it: {turn.result()} {rig.told}")
+
+
+async def a_turn_that_begins_as_another_ends(rig: Rig) -> None:
+    client = await rig.first_turn()
+    turn = await rig.prompt("mine")
+    for item in (init(), said("MINE"), result(), init()):  # all there before the prompt's turn is settled
+        client.stream.put_nowait(item)
+    check((await turn).text == "MINE" and rig.state() == "busy", f"the pane says the next turn runs: {rig.told}")
+    await client.say(result(origin=WOKEN))
+    check(rig.state() == "idle", f"until it ends: {rig.told}")
+
+
+async def an_interrupted_turns_late_result(rig: Rig) -> None:
+    client = await rig.first_turn()
+    turn = await rig.prompt("one")
+    old = client.sent[-1]["uuid"]
+    await client.say(init())
+    turn.cancel()
+    check((await turn).interrupted and client.interrupts == 1 and rig.state() == "idle", "an interrupted prompt is idle")
+    turn = await rig.prompt("two")
+    await client.say(result(is_error=True, terminal_reason="aborted_streaming", user_message_uuid=old))
+    check(not turn.done() and rig.state() == "busy", "its late result does not end the next prompt's turn")
+    await client.say(init(), said("TWO"), result(user_message_uuid=client.sent[-1]["uuid"]))
+    check((await turn).text == "TWO", "which gets its own")
+    turn = await rig.prompt("given up")
+    await client.say(init())
+    turn.cancel()
+    await turn
+    told, printed = list(rig.told), rig.out.getvalue()
+    await client.say(result(is_error=True, terminal_reason="aborted_tools", user_message_uuid=client.sent[-1]["uuid"]))
+    check(rig.told == told and rig.out.getvalue() == printed, f"with nobody waiting, a late one says nothing: {rig.told}")
+    turn = await rig.prompt("three")
+    await client.say(init())
+    turn.cancel()
+    await turn
+    await client.say(said("STILL GOING"))
+    check(rig.state() == "busy", f"a turn that goes on after its prompt was given up is still busy: {rig.told}")
+    await client.say(result())
+    check(rig.state() == "idle", f"and ends: {rig.told}")
+
+
+async def costs_follow_the_order_of_results(rig: Rig) -> None:
+    client = await rig.first_turn()
+    turn = await rig.prompt("mine")
+    for item in (init(), result(total_cost_usd=0.25), init(), result(total_cost_usd=0.75, origin=WOKEN)):
+        client.stream.put_nowait(item)
+    outcome = await turn
+    await settle()
+    check(outcome.cost_usd == 0.25 and rig.pane.totals.total_cost_usd == 0.75,
+          f"each result's cost is what it added, and the total is the last: {outcome} {rig.pane.totals}")
+
+
+class Terminal:
+    """The pane's REPL on a real terminal pair; `screen` is all it was sent."""
+
+    def __init__(self, rig: Rig) -> None:
+        self.rig, (self.master, slave) = rig, pty.openpty()
+        self.tty = os.fdopen(slave, "r+b", buffering=0)
+        self.text = io.TextIOWrapper(self.tty, encoding="utf-8", write_through=True)
+        self.screen = self.written = ""
+        os.set_blocking(self.master, False)
+        rig.out = rig.pane.out = rig.pane.err = self
+        self.settings = termios.tcgetattr(self.tty.fileno())
+
+    # what the pane writes to and reads from
+    def write(self, text: str) -> None:
+        self.written += text
+        os.write(self.tty.fileno(), text.encode())
+
+    def flush(self) -> None: ...
+    def isatty(self) -> bool: return True
+    def fileno(self) -> int: return self.tty.fileno()
+
+    def type(self, text: str) -> None:
+        os.write(self.master, text.encode())
+
+    def seen(self) -> str:
+        try:
+            while data := os.read(self.master, 65536):
+                self.screen += data.decode(errors="replace").replace("\r\n", "\n")
+        except (BlockingIOError, OSError):
+            pass
+        return self.screen
+
+    def last_row(self) -> str:
+        row = ""
+        for ch in self.seen().rsplit("\n", 1)[-1]:
+            row = "" if ch == "\r" else row[:-1] if ch == "\b" else row + ch  # each erase is "\b \b"
+        return row.replace("\x1b[K", "")
+
+    async def shows(self, row: str, what: str) -> None:
+        await until(lambda: self.last_row().rstrip(" ") == row.rstrip(" "), f"{what}: last row {row!r}, got {self.last_row()!r}")
+
+
+async def the_prompt_comes_back(rig: Rig) -> None:
+    terminal = Terminal(rig)
+    repl = asyncio.create_task(rig.pane.run_repl(terminal))
+    await terminal.shows("> ", "a prompt at the start")
+    terminal.type("first\n")
+    await until(lambda: rig.pane.backend._prompt and Client.latest.sent, "a typed line is sent")
+    client = Client.latest
+    await client.say(init(), said("FIRST"), result())
+    await terminal.shows("> ", "a prompt after a prompt's turn")
+
+    # What the pane had written when it told the board a turn was over: the board may type at once.
+    at_idle: list[str] = []
+    emit = rig.pane.hooks.emit
+
+    def noting(state: str, source: str, *args: Any, **kwargs: Any) -> Any:
+        if "Stop" in source:
+            at_idle.append(terminal.written.rsplit("\n", 1)[-1].replace("\r\x1b[K", ""))
+        return emit(state, source, *args, **kwargs)
+    rig.pane.hooks.emit = noting  # type: ignore[method-assign]
+
+    async def woken(text: str = "WOKEN", **fields: Any) -> None:
+        await client.say(init(), said(text), result(origin=WOKEN, **fields))
+        await until(lambda: rig.state() == "idle", f"idle after {text}")
+
+    for text, fields in (("WOKEN", {}), ("FAILED", {"is_error": True, "result": "FAILED"})):
+        await woken(text, **fields)
+        check(at_idle[-1] == "> ", f"the prompt is back before the board hears of idle: {at_idle}")
+        await terminal.shows("> ", "a prompt after a background turn or its error")
+        check(text in terminal.seen(), f"{text} is shown above it")
+
+    # Half a message typed when a background turn prints.
+    terminal.type("half a mess")
+    await terminal.shows("> half a mess", "what is typed is on the prompt's row")
+    await woken("DURING")
+    check(at_idle[-1] == "> half a mess", f"and what is typed with it: {at_idle}")
+    await terminal.shows("> half a mess", "and is there again below what was printed")
+    check(len(client.sent) == 1, f"nothing of it was sent: {client.sent[1:]}")
+    terminal.type("\x7f\x7f")
+    await terminal.shows("> half a me", "it can still be erased")
+    await woken("AGAIN")
+    terminal.type("al é\n")
+    await until(lambda: len(client.sent) == 2, "Enter sends it")
+    check(client.sent[1]["message"]["content"] == "half a meal é", f"once, whole: {client.sent[1:]}")
+    check(termios.tcgetattr(terminal.fileno()) == terminal.settings, "the terminal edits lines again during the turn")
+    terminal.type("typed ahead")  # while the prompt's turn runs
+    await until(lambda: "typed ahead" in terminal.seen(), "typing during a turn is echoed")
+    await client.say(init(), said("SECOND"), result())
+    await terminal.shows("> typed ahead", "typed during a turn, it is on the next prompt's row")
+    terminal.type("\x15")
+    await terminal.shows("> ", "Ctrl-U clears it")
+    terminal.type("new")
+    await terminal.shows("> new", "typing goes on")
+    await woken("THIRD")
+    os.kill(os.getpid(), signal.SIGINT)
+    await until(lambda: terminal.seen().endswith("\n\r\x1b[K> "), "Ctrl-C drops it")
+    before = terminal.written.count("> ")
+    terminal.type("last one\n")
+    await until(lambda: len(client.sent) == 3, "the next line is sent")
+    check(client.sent[2]["message"]["content"] == "last one", f"without what was dropped: {client.sent[2]}")
+    terminal.type("\n\n")  # a second Enter while the pane shows nothing yet, and a third
+    await until(lambda: terminal.seen().endswith("last one\n\n\n"), "empty lines are entered during the turn")
+    await client.say(init(), said("DONE"), result())
+    await until(lambda: terminal.written.count("> ") >= before + 3, "each empty line is read")
+    await terminal.shows("> ", "and one prompt is on the row")
+    terminal.type("held")
+    await terminal.shows("> held", "a line is begun")
+    terminal.type("\x1b[D")
+    await woken("FOURTH")
+    await terminal.shows("> held^[[D", "a control character is shown, never sent to the terminal")
+    terminal.type("\x15/quit\n")
+    check(await asyncio.wait_for(repl, 20) == 0, "the pane exits")
+    check(termios.tcgetattr(terminal.fileno()) == terminal.settings, "and leaves the terminal as it found it")
+
+
+async def a_line_that_ends_as_the_prompt_is_redrawn(rig: Rig) -> None:
+    terminal = Terminal(rig)
+    lines = claude_sdk_input.PromptInput(terminal, terminal)
+    lines.show("> ")
+    waiting = asyncio.create_task(lines.readline())
+    await settle()
+    terminal.type("whole line\nand a half")
+    time.sleep(0.05)  # there, and the event loop has not looked yet
+    terminal.write("\n[background] WOKEN\n")
+    lines.show("> ")
+    check(await asyncio.wait_for(waiting, 5) == "whole line\n", "a finished line is not left waiting")
+    check(termios.tcgetattr(terminal.fileno()) == terminal.settings, "the terminal edits again while that line's turn runs")
+    await terminal.shows("> and a half", "and the unfinished one is shown")
+    lines.close()
+
+
+def test_the_rule_names_the_sdks_own_types() -> None:
+    check(not any(claude_sdk_turns.starts_turn(build()) for build in STRAY.values()), "nothing else begins a turn")
+
+
+def main() -> int:
+    fake = types.ModuleType("claude_agent_sdk")
+    fake.ClaudeAgentOptions = lambda **kwargs: types.SimpleNamespace(**kwargs)  # type: ignore[attr-defined]
+    fake.ClaudeSDKClient = Client  # type: ignore[attr-defined]
+    fake.HookMatcher = lambda **kwargs: types.SimpleNamespace(**kwargs)  # type: ignore[attr-defined]
+    sys.modules["claude_agent_sdk"] = fake
+    test_the_rule_names_the_sdks_own_types()
+    for scenario in (
+        strays_change_nothing, a_woken_turn_is_busy_until_its_result, a_woken_turn_ends_by_error,
+        a_woken_turn_ends_when_the_reader_fails_or_stops, a_prompt_behind_a_woken_turn, a_prompt_taken_in_by_a_woken_turn,
+        a_turn_that_begins_as_another_ends, an_interrupted_turns_late_result, costs_follow_the_order_of_results,
+        the_prompt_comes_back, a_line_that_ends_as_the_prompt_is_redrawn,
+    ):
+        with_rig(scenario)
+        print("ok", scenario.__name__)
+    print(f"OK: {CHECKS} checks")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

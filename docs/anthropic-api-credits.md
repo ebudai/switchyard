@@ -144,7 +144,14 @@ Check live status via `GET /api/provider-fallbacks`, which reports
 * **Hooks & activity gate**: emits `SessionStart`, `UserPromptSubmit`,
   `PreToolUse`, `PostToolUse`, `Stop`, and `StopFailure` through
   `ticket-board-pane-idle-hook`, giving accurate mid-turn `busy` detection and
-  idle settling.
+  idle settling. Only a turn makes the pane busy. Claude Code also sends
+  messages between turns, such as when a background command is stopped or a
+  skill file changes, and those leave the pane idle.
+* **Background commands**: one that finishes while the pane is idle wakes the
+  role. Its reply is shown as `[background] ...`, and the prompt is printed
+  again below it. A prompt sent meanwhile gets its own reply. Text you were
+  typing is put back behind the prompt, where you can go on editing it; the
+  board does not type a notice until you send or clear it.
 * **Shell guard**: enforces `ticket-board-shell-guard --runtime claude-sdk` on
   every `Bash` and `Monitor` tool call before execution.
 * **Skills**: loads `~/.claude/skills/` and project `.claude/skills/` via the

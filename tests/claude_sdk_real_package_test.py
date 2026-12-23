@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""SYRD-1110: a `claude-sdk` pane with the real SDK, between turns.
+
+The pinned claude-agent-sdk and its bundled Claude Code, in a private tmux pane, against a loopback stand-in for the
+Messages API: no network and no account. The real pane hook writes the record the board reads, and the real
+`directorctl` types the notices, as the listener has it do. `claude_sdk_turn_boundary_test` covers the same rules
+without the package.
+
+* a skill file that changes, as when another session of the account syncs them, sends a message of its own (what marked
+  `main` busy on 2026-12-23), and starts no turn;
+* a background command that is stopped sends three, and starts no turn either: the pane stays idle, a notice is delivered;
+* so does everything a background sub-agent sends while it works;
+* a background command that finishes wakes the role: busy, shown, idle again with the prompt on the last row;
+* a prompt sent while such a turn runs gets its own reply;
+* half a message typed when a background turn prints stays on the prompt's row: the board types nothing into it, and
+  Enter sends it whole.
+
+Needs the package where a host has it (docs/anthropic-api-credits.md), or `SWITCHYARD_CLAUDE_SDK_PYTHON`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import http.server
+import json
+import os
+import shlex
+import signal
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+ROOT = Path(__file__).resolve().parents[1]
+for extra in (str(ROOT / "scripts"), str(ROOT), str(ROOT / "tests")):
+    if extra not in sys.path:
+        sys.path.insert(0, extra)
+
+PYTHON = os.environ.get("SWITCHYARD_CLAUDE_SDK_PYTHON") or "/opt/switchyard/claude-sdk-venv/bin/python3"
+TARGET = "pgu-main:0.0"
+CHECKS = 0
+
+
+def check(condition: object, detail: str) -> None:
+    global CHECKS
+    CHECKS += 1
+    if not condition:
+        raise AssertionError(f"FAILED CHECK: {detail}")
+
+
+def pane_process(tasks: Path, heard: Path) -> int:
+    """The pane itself, run by the package's interpreter, noting each message's subtype in `heard`. SIGUSR1 stops the background task named in `tasks`, as
+    Claude Code's own task list does: no turn is running, so the model cannot."""
+    import claude_agent_sdk
+    import claude_sdk_pane
+
+    receive = claude_agent_sdk.ClaudeSDKClient.receive_messages
+
+    async def noting(client: Any) -> Any:
+        async for message in receive(client):
+            with heard.open("a", encoding="utf-8") as notes:
+                notes.write(f"{getattr(message, 'subtype', None) or type(message).__name__}\n")
+            yield message
+    claude_agent_sdk.ClaudeSDKClient.receive_messages = noting  # type: ignore[method-assign]
+    pane = claude_sdk_pane.ClaudeSdkPane(model="claude-opus-5-5", effort="", cwd=os.getcwd(), yolo=True, resume="",
+                                         environ=dict(os.environ))
+
+    async def run() -> int:
+        def stop() -> None:
+            running.add(asyncio.ensure_future(pane.backend._client.stop_task(tasks.read_text(encoding="utf-8"))))
+        running: set[Any] = set()
+        asyncio.get_running_loop().add_signal_handler(signal.SIGUSR1, stop)
+        return await pane.run_repl()
+    return asyncio.run(run())
+
+
+class Api(http.server.ThreadingHTTPServer):
+    """The Messages API, answering by what the last user message says."""
+
+    daemon_threads = True
+
+    def __init__(self, tasks: Path, files: Path) -> None:
+        self.tasks, self.files, self.asked, self.calls = tasks, files, [], 0
+        self.hold = threading.Event()  # set: a woken turn may answer
+        self.hold.set()
+        super().__init__(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def reply(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        self.calls += 1
+        last = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
+        said = json.dumps(messages[last + 1:])
+
+        def text(words: str) -> list[dict[str, Any]]:
+            return [{"type": "text", "text": words}]
+
+        def use(name: str, **given: Any) -> list[dict[str, Any]]:
+            return [{"type": "tool_use", "id": f"toolu_{self.calls}", "name": name, "input": given}]
+
+        if "SUBAGENT-WORK" in json.dumps(messages[:1]) and "RUN-AGENT" not in json.dumps(messages):
+            step = (len(messages) + 1) // 2
+            wait = f"until [ -e {self.files / f'step-{step}'} ]; do sleep 0.05; done"
+            return text("SUBTEXT") + use("Bash", command=wait, description="x") if step < 4 else text("SUBAGENT-DONE")
+        asked = next((w for w in ("NOTICE-1", "NOTICE-2", "NOTICE-3", "QUESTION", "half a message") if w in said), "")
+        if asked:  # with it can come the news of a stopped command, which waited for a turn
+            self.asked.append(said)
+            if "NOTICE" in asked:  # as a real reply does, it outlasts directorctl's look at the screen (250 ms),
+                time.sleep(1.0)  # which then presses Enter again
+            return text(f"REPLY-TO-{asked.replace(' ', '-')}")
+        if "<task-notification>" in said:
+            self.hold.wait(60)
+            return text("WOKEN")
+        if "tool_result" in said:
+            if "with ID: " in said:
+                self.tasks.write_text(said.split("with ID: ")[1].split(".")[0], encoding="utf-8")
+            return text("STARTED")
+        for word, wait in (("RUN-FOREVER", "sleep 600"), ("RUN-UNTIL", f"until [ -e {self.files / 'go'} ]; do sleep 0.05; done")):
+            if word in said:
+                return use("Bash", command=wait, description="x", run_in_background=True)
+        if "RUN-AGENT" in said:
+            return use("Task", description="d", prompt="SUBAGENT-WORK", subagent_type="general-purpose", run_in_background=True)
+        return text("REPLY")
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server: Api
+
+    def log_message(self, *_args: Any) -> None: ...
+
+    def do_GET(self) -> None:
+        self.send_response(404)
+        self.send_header("content-length", "0")
+        self.end_headers()
+    do_HEAD = do_GET
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+        blocks = self.server.reply(body.get("messages") or [])
+        try:
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            self.event("message_start", message={
+                "id": f"msg_{self.server.calls}", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [],
+                "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 1}})
+            for index, block in enumerate(blocks):
+                tool = block["type"] == "tool_use"
+                self.event("content_block_start", index=index, content_block={**block, **({"input": {}} if tool else {"text": ""})})
+                self.event("content_block_delta", index=index, delta=(
+                    {"type": "input_json_delta", "partial_json": json.dumps(block["input"])} if tool else
+                    {"type": "text_delta", "text": block["text"]}))
+                self.event("content_block_stop", index=index)
+            self.event("message_delta", delta={"stop_reason": "tool_use" if blocks[-1]["type"] == "tool_use" else "end_turn",
+                                               "stop_sequence": None}, usage={"output_tokens": 5})
+            self.event("message_stop")
+        except OSError:
+            pass  # the pane went away
+
+    def event(self, name: str, **data: Any) -> None:
+        self.wfile.write(f"event: {name}\ndata: {json.dumps({'type': name, **data})}\n\n".encode())
+        self.wfile.flush()
+
+
+def until(condition: Callable[[], object], what: Callable[[], str], wait: float = 60.0) -> None:
+    deadline = time.monotonic() + wait
+    while not (met := condition()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    check(met, what())
+
+
+def main() -> int:
+    if not os.access(PYTHON, os.X_OK):
+        print(f"cannot run: the claude-sdk package is not installed ({PYTHON})", file=sys.stderr)
+        return 1
+    from draft_splice_test import Pane
+
+    with tempfile.TemporaryDirectory(prefix="s1110r.", dir="/tmp") as raw:
+        scratch = Path(raw)
+        for name in ("home", "work", "state", "sessions", "files"):
+            (scratch / name).mkdir()
+        skill = scratch / "home" / ".claude" / "skills" / "one" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: one\ndescription: before\n---\nx\n", encoding="utf-8")
+        tasks, files, heard = scratch / "task", scratch / "files", scratch / "heard"
+        heard.touch()
+        api = Api(tasks, files)
+        env = {"PATH": f"{ROOT / 'scripts'}:/usr/bin:/bin", "HOME": str(scratch / "home"), "LANG": "C.UTF-8",
+               "TERM": "screen-256color", "SHELL": "/bin/bash", "ANTHROPIC_API_KEY": "sk-ant-api03-FAKE",
+               "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server_address[1]}", "TICKET_BOARD_PANE_TARGET": TARGET,
+               "TICKET_BOARD_PANE_STATE_DIR": str(scratch / "state"),
+               "TICKET_BOARD_PANE_SESSION_DIR": str(scratch / "sessions")}
+        # exec: the pane's process is the pane itself, which SIGUSR1 is for, whatever shell tmux starts it with.
+        command = "exec " + shlex.join(["env", "-i", "-C", str(scratch / "work"), *(f"{k}={v}" for k, v in env.items()),
+                                        PYTHON, "-B", str(Path(__file__).resolve()), "--pane", str(tasks), str(heard)])
+
+        def record() -> dict[str, Any]:
+            found = [p for p in (scratch / "state").glob("*.json") if "activity" not in p.name]
+            return json.loads(found[0].read_text(encoding="utf-8")) if found else {}
+
+        with Pane(scratch, command=command, session="pgu-main", width=200) as pane:
+            def last_row() -> str:
+                return (pane.screen().rstrip("\n").splitlines() or [""])[-1]
+
+            def settled(shown: str, row: str = ">") -> None:
+                """`shown` is on the screen, the record says idle, and the prompt is the last row."""
+                until(lambda: shown in pane.screen() and record().get("state") == "idle" and last_row().rstrip() == row,
+                      lambda: f"{shown!r}, idle, last row {row!r}: {record()} {pane.screen()!r}")
+
+            def ask(text: str, shown: str) -> None:
+                pane.tmux("send-keys", "-t", pane.pane, "-l", text)
+                pane.tmux("send-keys", "-t", pane.pane, "Enter")
+                settled(shown)
+
+            def notice(number: int) -> None:
+                sent = pane.send(target=TARGET, notice=f"NOTICE-{number} is waiting")
+                check(sent.returncode == 0, f"the notice is typed: {sent.returncode} {sent.stderr[-300:]}")
+                settled(f"REPLY-TO-NOTICE-{number}")
+
+            def stays_idle(before: dict[str, Any], what: str) -> None:
+                time.sleep(1.5)  # long enough for the hook of a wrong turn
+                check(record() == before, f"{what} leaves the idle record alone: {record()}, was {before}")
+
+            settled("claude-sdk")
+            ask("HELLO", "REPLY")
+            before = record()
+            skill.write_text("---\nname: one\ndescription: after\n---\nx\n", encoding="utf-8")
+            until(lambda: "commands_changed" in heard.read_text(encoding="utf-8").split(),
+                  lambda: f"Claude Code says the skill changed: {heard.read_text(encoding='utf-8')}")
+            stays_idle(before, "a changed skill file")
+            ask("RUN-FOREVER", "STARTED")
+            before, calls = record(), api.calls
+            pid = int(pane.tmux("display-message", "-p", "-t", pane.pane, "#{pane_pid}").stdout)
+            os.kill(pid, signal.SIGUSR1)
+            output = tasks.read_text(encoding="utf-8")
+            until(lambda: heard.read_text(encoding="utf-8").split()[-3:] == [
+                "task_updated", "task_notification", "background_tasks_changed"],
+                  lambda: f"Claude Code says it stopped: {heard.read_text(encoding='utf-8')} {pane.screen()!r}")
+            stays_idle(before, f"a stopped background command ({output})")
+            check(api.calls == calls, "and no turn followed it")
+            notice(1)
+
+            pane.tmux("send-keys", "-t", pane.pane, "-l", "RUN-AGENT")
+            pane.tmux("send-keys", "-t", pane.pane, "Enter")
+            settled("STARTED")
+            before = record()
+            calls = api.calls
+            (files / "step-1").touch()
+            until(lambda: api.calls > calls, lambda: "the sub-agent goes on")
+            stays_idle(before, "a background sub-agent's work")
+            notice(2)
+            (files / "step-2").touch()
+            (files / "step-3").touch()
+            settled("[background] WOKEN")
+
+            pane.tmux("clear-history", "-t", pane.pane)
+            ask("RUN-UNTIL", "STARTED")
+            api.hold.clear()
+            (files / "go").touch()
+            until(lambda: record().get("state") == "busy", lambda: f"a finished background command wakes the role: {record()}")
+            # A prompt sent while that turn runs.
+            pane.tmux("send-keys", "-t", pane.pane, "-l", "QUESTION")
+            pane.tmux("send-keys", "-t", pane.pane, "Enter")
+            time.sleep(0.5)
+            api.hold.set()
+            settled("REPLY-TO-QUESTION")
+            screen = pane.screen()
+            check("[background] WOKEN" in screen and "[background] REPLY-TO-QUESTION" not in screen
+                  and screen.rindex("[background] WOKEN") < screen.rindex("REPLY-TO-QUESTION"),
+                  f"the woken turn is shown as such, and the prompt has its own reply: {screen!r}")
+
+            # Half a message, typed when the next one prints.
+            (files / "go").unlink()
+            pane.tmux("send-keys", "-t", pane.pane, "-R")
+            ask("RUN-UNTIL", "STARTED")
+            pane.tmux("send-keys", "-t", pane.pane, "-l", "half a mes")
+            until(lambda: last_row() == "> half a mes", lambda: f"typed: {pane.screen()!r}")
+            (files / "go").touch()
+            settled("[background] WOKEN", "> half a mes")
+            refused = pane.send(target=TARGET, notice="NOTICE-3 is waiting")
+            check(refused.returncode == 75 and last_row() == "> half a mes",
+                  f"the board sees somebody typing and types nothing: {refused.returncode} {pane.screen()!r}")
+            pane.tmux("send-keys", "-t", pane.pane, "-l", "sage")
+            pane.tmux("send-keys", "-t", pane.pane, "Enter")
+            settled("REPLY-TO-half-a-message")
+            check(sum("half a mes" in asked for asked in api.asked) == 1, f"it was sent once: {api.asked[-2:]}")
+            notice(3)
+            pane.tmux("send-keys", "-t", pane.pane, "-l", "/quit")
+            pane.tmux("send-keys", "-t", pane.pane, "Enter")
+            time.sleep(1)
+    print(f"OK: {CHECKS} checks")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(pane_process(Path(sys.argv[2]), Path(sys.argv[3])) if sys.argv[1:2] == ["--pane"] else main())

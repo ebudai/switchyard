@@ -29,6 +29,8 @@ from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 from scripts import hermes_role_config  # noqa: E402
 from scripts.ticket_board import hermes_ticket_boundary as boundary  # noqa: E402
 
+isolate_tmux_bus()  # SYRD-1087: before any test here starts tmux, whichever runs first
+
 CHECKS = 0
 #: The real binary, resolved before the socket-pinning wrapper is put first on PATH.
 REAL_TMUX = shutil.which("tmux") or "tmux"

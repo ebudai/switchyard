@@ -12,7 +12,8 @@ Rules:
   however private its socket is. `bus_isolation_violations` is that rule; it is
   asserted repository-wide from tmux_user_bus_isolation_test rather than folded
   into `lint_tmux_sources`, whose own aggregate is red on main for unrelated
-  reasons (SYRD-55).
+  reasons (SYRD-55). Importing the isolation applies nothing: it has to be
+  called, and called before the suite first starts tmux (SYRD-1087).
 - tests/ and scripts/ must never invoke the tmux server-shutdown command
   *unqualified*. Killing a server you named explicitly is how a private
   fixture tears itself down; killing whichever server happens to answer is
@@ -48,10 +49,9 @@ FORBIDDEN_TMUX_COMMAND = "kill-server"
 #: The module that puts a process on a bus reaching no user manager.
 BUS_ISOLATION_MODULE = "tmux_bus_isolation"
 BUS_ISOLATION_CALL = "isolate_tmux_bus"
-#: Modules that apply it on import, so importing one of them is enough.
-BUS_ISOLATING_MODULES = frozenset(
-    {BUS_ISOLATION_MODULE, "standalone_test_runner", "team_launcher_test_helpers", "tmux_socket_cleanup"}
-)
+#: Modules that apply it on import, so importing one of them is enough. `tmux_bus_isolation` itself is not one: it
+#: only defines the call (SYRD-1087).
+BUS_ISOLATING_MODULES = frozenset({"standalone_test_runner", "team_launcher_test_helpers", "tmux_socket_cleanup"})
 
 
 @dataclass(frozen=True)
@@ -271,30 +271,84 @@ def _invokes_tmux(tree: ast.AST) -> bool:
     return bool(imported & {"tmux_socket_cleanup"}) or "run_isolated_tmux" in imported
 
 
-def _isolates_the_user_bus(tree: ast.AST) -> bool:
-    if _imported_module_names(tree) & BUS_ISOLATING_MODULES:
-        return True
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = node.func
-            called = getattr(func, "id", None) or getattr(func, "attr", None)
-            if called == BUS_ISOLATION_CALL:
-                return True
-    return False
+def _called_name(node: ast.Call) -> str:
+    return getattr(node.func, "id", None) or getattr(node.func, "attr", None) or ""
+
+
+def _applies_bus_isolation(statement: ast.stmt) -> bool:
+    """The call itself, as a statement of its own, or an import of a module that makes it on import."""
+    if isinstance(statement, (ast.Import, ast.ImportFrom)):
+        return bool(_imported_module_names(statement) & BUS_ISOLATING_MODULES)
+    value = statement.value if isinstance(statement, (ast.Expr, ast.Assign, ast.AnnAssign)) else None
+    return isinstance(value, ast.Call) and _called_name(value) == BUS_ISOLATION_CALL
+
+
+def _nodes_run_by(statement: ast.AST) -> list[ast.AST]:
+    """The statement's own nodes, in source order: a `def`, `class` or `lambda` body does not run with it."""
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        return []
+    return [statement, *(node for child in ast.iter_child_nodes(statement) for node in _nodes_run_by(child))]
+
+
+def _starts_tmux(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    if isinstance(node, ast.Call):
+        if _called_name(node) == "run_isolated_tmux":
+            return True
+        if not node.args or not _subprocess_call_name(node.func):
+            return False
+        shape = _tmux_argv_shape(node.args[0])
+    elif isinstance(node, (ast.List, ast.Tuple, ast.BinOp)) and _is_tmux_argv_builder(node, parents):
+        shape = _tmux_argv_shape(node)
+    else:
+        return False
+    # `tmux -V` starts no server.
+    return shape is not None and shape.starts_with_tmux and shape.literal_args[-1:] != ("-V",)
+
+
+def _first_reached(tree: ast.Module) -> tuple[bool, int] | None:
+    """Which the module reaches first as it runs: the isolation (True) or a tmux start (False), with its line.
+
+    Follows the top-level statements and, where one calls a function of this module by name, that function's body,
+    so `main()` and the helpers it calls are read in the order they run. None when neither is reached: a call that
+    sits in a function nothing calls by name isolates nothing.
+    """
+    parents = _parent_map(tree)
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    entered: set[str] = set()
+
+    def walk(statements: list[ast.stmt]) -> tuple[bool, int] | None:
+        for statement in statements:
+            if _applies_bus_isolation(statement):
+                return True, statement.lineno
+            for node in _nodes_run_by(statement):
+                if _starts_tmux(node, parents):
+                    return False, node.lineno
+                name = node.func.id if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) else ""
+                if name in functions and name not in entered:
+                    entered.add(name)
+                    found = walk(functions[name].body)
+                    if found:
+                        return found
+        return None
+
+    return walk(tree.body)
 
 
 def bus_isolation_violations(source: str, path: Path) -> list[TmuxLintViolation]:
     """A module that starts tmux panes must not be able to reach a user bus."""
     tree = ast.parse(source, filename=str(path))
-    if not _invokes_tmux(tree) or _isolates_the_user_bus(tree):
+    if not _invokes_tmux(tree):
+        return []
+    reached = _first_reached(tree)
+    if reached is not None and reached[0]:
         return []
     return [
         TmuxLintViolation(
             path=path,
-            line=1,
+            line=reached[1] if reached else 1,
             detail=(
-                f"invokes tmux without isolating the user bus; import {BUS_ISOLATION_MODULE} "
-                f"and call {BUS_ISOLATION_CALL}(), or import a module that does"
+                f"invokes tmux without isolating the user bus first; import {BUS_ISOLATION_MODULE} "
+                f"and call {BUS_ISOLATION_CALL}() before the first tmux start, or import a module that does"
             ),
         )
     ]
@@ -434,6 +488,58 @@ def test_tmux_through_an_isolating_helper_is_allowed() -> None:
         "subprocess.run(['tmux', '-L', 's', 'new-session', '-d'])\n"
     )
     assert bus_isolation_violations(source, Path("good_test.py")) == []
+
+
+_IMPORT_ISOLATION = "from tmux_bus_isolation import isolate_tmux_bus\n"
+_START_TMUX = "subprocess.run(['tmux', '-L', 's', 'new-session', '-d'])\n"
+
+
+def _bus_findings(body: str) -> list[int]:
+    return [violation.line for violation in bus_isolation_violations("import subprocess\n" + body, Path("x_test.py"))]
+
+
+def test_importing_the_isolation_without_calling_it_is_reported() -> None:
+    assert _bus_findings(_IMPORT_ISOLATION + _START_TMUX) == [3]
+    assert _bus_findings("import tmux_bus_isolation\n" + _START_TMUX) == [3]
+
+
+def test_bus_isolation_after_the_first_tmux_start_is_reported() -> None:
+    assert _bus_findings(_IMPORT_ISOLATION + _START_TMUX + "isolate_tmux_bus()\n") == [3]
+    late_in_main = (_IMPORT_ISOLATION + "def start():\n    " + _START_TMUX
+                    + "def main():\n    start()\n    isolate_tmux_bus()\nraise SystemExit(main())\n")
+    assert _bus_findings(late_in_main) == [4]
+    late_helper = _START_TMUX + "import tmux_socket_cleanup\n"
+    assert _bus_findings(late_helper) == [2]
+
+
+def test_bus_isolation_in_a_function_nothing_runs_is_reported() -> None:
+    uncalled = _IMPORT_ISOLATION + "def setup():\n    isolate_tmux_bus()\n" + _START_TMUX
+    assert _bus_findings(uncalled) == [5]
+    never_run = _IMPORT_ISOLATION + "def test_x():\n    " + _START_TMUX + "def setup():\n    isolate_tmux_bus()\n"
+    assert _bus_findings(never_run) == [1]
+
+
+def test_bus_isolation_reached_through_main_is_allowed() -> None:
+    in_main = ("def child():\n    pass\n"
+               "def start():\n    " + _START_TMUX
+               + "def main():\n    child()\n    from tmux_bus_isolation import isolate_tmux_bus\n"
+               "    isolate_tmux_bus()\n    start()\n"
+               "if __name__ == '__main__':\n    raise SystemExit(main())\n")
+    assert _bus_findings(in_main) == []
+    through_setup = (_IMPORT_ISOLATION + "def setup():\n    isolate_tmux_bus()\n"
+                     "def main():\n    setup()\n    " + _START_TMUX + "main()\n")
+    assert _bus_findings(through_setup) == []
+
+
+def test_a_version_probe_before_isolation_is_allowed() -> None:
+    probe = "subprocess.run(['tmux', '-L', 's', '-V'])\n"
+    assert _bus_findings(_IMPORT_ISOLATION + probe + "isolate_tmux_bus()\n" + _START_TMUX) == []
+
+
+def test_every_module_trusted_to_isolate_on_import_does() -> None:
+    for name in sorted(BUS_ISOLATING_MODULES):
+        reached = _first_reached(ast.parse((TESTS_DIR / f"{name}.py").read_text(encoding="utf-8")))
+        assert reached is not None and reached[0], (name, reached)
 
 
 def test_a_module_that_only_names_tmux_needs_no_isolation() -> None:

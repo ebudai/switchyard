@@ -36,7 +36,10 @@ import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
 
+from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 from tmux_target_fakes import plain_tmux_target  # SYRD-832: fake panes keyed by plain target
+
+isolate_tmux_bus()  # SYRD-1087: before any child mode here starts tmux
 
 ROOT = Path(__file__).resolve().parents[1]
 BEFORE = "774d365fd99998359a55c81136b6b12b9b17c2b3"  # main before SYRD-566
@@ -163,9 +166,6 @@ def listener_scenario(root: Path) -> dict:
     for extra in (str(root), str(root / "tests"), str(ROOT / "tests")):
         if extra not in sys.path:
             sys.path.insert(0, extra)
-    from tmux_bus_isolation import isolate_tmux_bus
-
-    isolate_tmux_bus()
     import ticket_board_write_api_test as fixture
     from assigned_implementation_queue_test import build_board, workflow
     from scripts.ticket_board import notify_listener as nl

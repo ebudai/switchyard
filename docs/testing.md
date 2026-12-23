@@ -17,8 +17,10 @@ python3 tests/<name>_test.py
 
 Direct runs get the same bus isolation, because the shared test modules apply it
 when they are imported. A module that reaches tmux without importing one of them
-must call it itself; `tests/tmux_user_bus_isolation_test.py` enforces that
-across the repository.
+must call it itself, before its first tmux start: importing
+`tmux_bus_isolation` applies nothing. `tests/tmux_user_bus_isolation_test.py`
+enforces that across the repository, reading the module's top-level statements
+and the functions of its own that they call, in the order they run.
 
 ## A cold sweep
 

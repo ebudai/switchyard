@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # SYRD-627: no live home, pane store or runtime directory, here or in any child.
-if [ -z "${SWITCHYARD_TEST_DISPOSABLE_ROOT:-}" ]; then
+if [ -z "${SWITCHYARD_TEST_BOUNDARY_WRAPPED:-}" ]; then
   exec python3 "$(dirname "${BASH_SOURCE[0]}")/live_boundary.py" --run -- bash "${BASH_SOURCE[0]}" "$@"
 fi
 

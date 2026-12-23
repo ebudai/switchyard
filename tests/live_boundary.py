@@ -67,6 +67,7 @@ ALLOW_ENV = "SWITCHYARD_TEST_WRITABLE"
 DISPOSABLE_ENV = "SWITCHYARD_TEST_DISPOSABLE_ROOT"
 LOG_ENV = "SWITCHYARD_TEST_BOUNDARY_LOG"
 INVOKER_UID_ENV = "SWITCHYARD_TEST_INVOKER_UID"
+WRAPPED_ENV = "SWITCHYARD_TEST_BOUNDARY_WRAPPED"
 SITE_DIR = Path(__file__).resolve().parent / "boundary_site"
 SHIM_SOURCE = Path(__file__).resolve().with_name("live_boundary_shim.c")
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -1131,7 +1132,14 @@ def main(argv: list[str]) -> int:
     if len(argv) < 3 or argv[0] != "--run" or argv[1] != "--":
         sys.stderr.write("usage: live_boundary.py --run -- <command> [args...]\n")
         return 2
+    if os.environ.get(WRAPPED_ENV):
+        sys.stderr.write(
+            f"test boundary: refusing to wrap command again ({WRAPPED_ENV} is already set): "
+            f"{shlex.join(argv[2:])}\n"
+        )
+        return 2
     isolate()
+    os.environ[WRAPPED_ENV] = "1"
     return subprocess.run(argv[2:], check=False).returncode
 
 

@@ -885,6 +885,104 @@ def test_interrupt_during_worktree_add_leaves_no_checkout_dir() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_shell_suite_wraps_once_with_prepared_home_and_refuses_rewrap() -> None:
+    """SYRD-1068: `live_boundary.py --run` wraps a shell suite once even with a prepared HOME, never sets
+    SWITCHYARD_TEST_DISPOSABLE_ROOT for a prepared environment, and fails immediately on a second wrap."""
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-syrd1068."))
+    try:
+        prepared_home = tmp / "home"
+        prepared_home.mkdir()
+        live_boundary_py = HERE / "live_boundary.py"
+        clean_env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "LANG": "C.UTF-8",
+            "HOME": str(prepared_home),
+            "TMPDIR": str(tmp),
+        }
+
+        # 1. Stand-in shell suite matching the real shell suites' guard, with its own count limit so today's
+        #    unpatched code fails fast instead of looping until timeout.
+        entries_file = tmp / "entries"
+        body_file = tmp / "body"
+        standin = tmp / "standin_test.sh"
+        standin.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "entries=$(( $(cat \"$1\" 2>/dev/null || echo 0) + 1 ))\n"
+            "printf '%s\\n' \"$entries\" > \"$1\"\n"
+            "if [ \"$entries\" -gt 3 ]; then\n"
+            "  echo \"FAIL: relaunched $entries times without stopping\" >&2\n"
+            "  exit 99\n"
+            "fi\n"
+            "if [ -z \"${SWITCHYARD_TEST_BOUNDARY_WRAPPED:-}\" ]; then\n"
+            f"  exec {sys.executable!r} {str(live_boundary_py)!r} --run -- bash \"${{BASH_SOURCE[0]}}\" \"$@\"\n"
+            "fi\n"
+            "body=$(( $(cat \"$2\" 2>/dev/null || echo 0) + 1 ))\n"
+            "printf '%s\\n' \"$body\" > \"$2\"\n"
+            "printf 'disposable=%s\\nwrapped=%s\\nlive_roots=%s\\n' "
+            "\"${SWITCHYARD_TEST_DISPOSABLE_ROOT:-}\" "
+            "\"${SWITCHYARD_TEST_BOUNDARY_WRAPPED:-}\" "
+            "\"${SWITCHYARD_TEST_LIVE_ROOTS:-}\"\n",
+            encoding="utf-8",
+        )
+        standin.chmod(0o755)
+        done = subprocess.run(
+            ["bash", str(standin), str(entries_file), str(body_file)],
+            env=clean_env, capture_output=True, text=True, timeout=30,
+        )
+        lines = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+        check(done.returncode == 0
+              and entries_file.read_text(encoding="utf-8").strip() == "2"
+              and body_file.read_text(encoding="utf-8").strip() == "1",
+              f"stand-in shell suite with prepared HOME wraps once and runs its body once: "
+              f"rc={done.returncode} entries={entries_file.read_text(encoding='utf-8').strip()!r} "
+              f"body={body_file.read_text(encoding='utf-8').strip() if body_file.exists() else None!r} "
+              f"stderr={done.stderr!r}")
+        check(lines.get("disposable") == "" and lines.get("wrapped") == "1" and bool(lines.get("live_roots")),
+              f"prepared HOME is not disguised as a disposable root, while the wrap marker and guard are set: {lines}")
+
+        # 2. A wrapped command that tries to wrap itself again (e.g. checking SWITCHYARD_TEST_DISPOSABLE_ROOT)
+        #    fails immediately with a clear message instead of looping to its count limit.
+        rewrap_entries = tmp / "rewrap_entries"
+        rewrap = tmp / "rewrap_test.sh"
+        rewrap.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "entries=$(( $(cat \"$1\" 2>/dev/null || echo 0) + 1 ))\n"
+            "printf '%s\\n' \"$entries\" > \"$1\"\n"
+            "if [ \"$entries\" -gt 3 ]; then\n"
+            "  echo \"FAIL: relaunched $entries times without stopping\" >&2\n"
+            "  exit 99\n"
+            "fi\n"
+            "if [ -z \"${SWITCHYARD_TEST_DISPOSABLE_ROOT:-}\" ]; then\n"
+            f"  exec {sys.executable!r} {str(live_boundary_py)!r} --run -- bash \"${{BASH_SOURCE[0]}}\" \"$@\"\n"
+            "fi\n"
+            "echo unexpected-body\n",
+            encoding="utf-8",
+        )
+        rewrap.chmod(0o755)
+        bad = subprocess.run(
+            ["bash", str(rewrap), str(rewrap_entries)],
+            env=clean_env, capture_output=True, text=True, timeout=30,
+        )
+        check(bad.returncode != 0 and bad.returncode != 99
+              and rewrap_entries.read_text(encoding="utf-8").strip() == "2"
+              and "refusing to wrap command again" in bad.stderr
+              and "SWITCHYARD_TEST_BOUNDARY_WRAPPED" in bad.stderr,
+              f"a second live_boundary.py --run fails at once with a clear message: "
+              f"rc={bad.returncode} entries={rewrap_entries.read_text(encoding='utf-8').strip()!r} "
+              f"stderr={bad.stderr!r}")
+
+        # 3. Both real shell suites are declared as needing user namespaces so a sweep runs them on the host.
+        for suite in ("tests/syrd_85_activation_cache_safe_directory_test.sh",
+                      "tests/ticket_board_release_mode_test.sh"):
+            planned = sweep.plan(suite, bwrap="/usr/bin/bwrap")
+            check((planned.where, planned.why) == ("host", "needs user namespaces"),
+                  f"{suite} needs user namespaces in a sweep: {planned}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> int:
     for name, value in list(globals().items()):
         if name.startswith("test_") and callable(value):

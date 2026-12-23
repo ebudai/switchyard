@@ -22,6 +22,8 @@ meet across the VM boundary, and nothing of the tenant is on the host:
 host runs that verb there, through the same rule (`sudo -n -u <VM account> switchyard-project-vm pane <slug> <verb>`),
 by the tenant's own control helper in the guest (`lifecycle`); nothing runs on the copy archived here. As a host
 tenant's do for its User, a start opens the window (`open_windows`, whose launch is the start) and a stop closes it.
+`switchyard recover-display <slug>` goes the same way (SYRD-1085): the helper there brings the Director back, and the
+tab already attached to its display shows it.
 
 **A shell in the VM** (`switchyard vm <slug> [-- COMMAND...]`, SYRD-1005, `shell_command`): the User's shell in
 the slug's VM as its admin, or the one command after `--`, through the same rule
@@ -140,8 +142,8 @@ def showing(slug: str, uid: int, proc: Path = Path("/proc")) -> int:
 def lifecycle(slug: str, verb: str, *, discard: list[str] | tuple = (), power_vm: bool = True,
               run: Callable = subprocess.run, process_launcher: Callable | None = None,
               print_func: Callable[[str], None] = print) -> int:
-    """`switchyard start|stop|restart <slug>` for a tenant moved into its VM: the verb run there, its output passed on,
-    its status returned. As the User through root's panes rule, or as root (`pkexec`), which needs no rule.
+    """`switchyard start|stop|restart|recover-display <slug>` for a tenant moved into its VM: the verb run there, its
+    output passed on, its status returned. As the User through root's panes rule, or as root (`pkexec`), which needs no rule.
 
     SYRD-1028: `stop` (when `power_vm` is True) stops the tenant's panes and then powers the VM off (taking its board,
     UI, report relay and lanes offline, and disabling the VM unit at boot); `start` boots a stopped VM and waits for
@@ -174,6 +176,10 @@ def lifecycle(slug: str, verb: str, *, discard: list[str] | tuple = (), power_vm
     code = _in_vm(slug, account, pane_verb, run=run, print_func=print_func)
     if code == 0 and user and verb == "stop":
         return launcher.close_desktop_presentation(slug, caller=launcher.current_user_name(), print_func=print_func)
+    if code == 0 and verb == "recover-display":
+        print_func(f"switchyard: {slug}'s Director display was recovered"
+                   + ("" if not user or showing(slug, os.getuid()) else
+                      f"; no window of {slug} is open here: `switchyard {slug}` opens it"))
     return code
 
 

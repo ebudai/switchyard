@@ -7,7 +7,7 @@ root's host setup installs (`switchyard-project-vm-host-setup --desktop-user ACC
     ACCOUNT ALL=(<VM account>) NOPASSWD: /opt/switchyard/current/scripts/switchyard-project-vm pane *
 
 and this verb takes nothing else: `pane SLUG present`, `pane SLUG attach SLOT` (0-5 or viewer), `pane SLUG image EXT
-[ROLE]`, `pane SLUG start|stop|restart` (SYRD-999, below) or `pane SLUG shell [-- COMMAND...]` (SYRD-1005), from a
+[ROLE]`, `pane SLUG start|stop|restart|recover-display` (SYRD-999, below) or `pane SLUG shell [-- COMMAND...]` (SYRD-1005), from a
 caller (SUDO_UID) this VM records as its User (`board_ui_users`, SYRD-907). So root's rule says who may become the VM
 account for this verb, and the VM's own record says whose panes these are.
 
@@ -33,6 +33,9 @@ account for this verb, and the VM's own record says whose panes these are.
   0, `pkexec switchyard start <slug>` on the host), for these words only: root is everything already. A guest that
   does not answer runs nothing, here or for `present`, and names the command that starts the VM (status `VM_DOWN`):
   a VM down was stopped on purpose or failed, and a tenant's start does not undo that by itself.
+- **recover-display** (SYRD-1085): the host's `switchyard recover-display <slug>`, by the same helper in the guest,
+  under the same lock: it brings the Director back on its recorded conversation and reattaches its display, which the
+  tab on it then shows. It is no launch, so it leaves the tabs' stamp alone.
 - **shell** (SYRD-1005): the host's `switchyard vm SLUG [-- COMMAND...]`, the User's shell in the guest as its admin
   -- root there (decision 6) -- or the one command after `--`, through the runner's own `ssh` verb, its terminal and
   its exit status the caller's. Root may ask too, as for the lifecycle words. A guest that does not answer runs
@@ -87,8 +90,9 @@ import vm_placement
 
 SLOT = re.compile(r"[0-5]|viewer")
 #: The tenant's lifecycle verbs a pane takes (SYRD-999, SYRD-1028): `stop` powers the VM off after stopping panes;
-#: `stop-panes` stops only the panes inside a running VM (for `restart`, `vm-upgrade`, `vm-restart`).
-LIFECYCLE = ("start", "stop", "stop-panes", "restart")
+#: `stop-panes` stops only the panes inside a running VM (for `restart`, `vm-upgrade`, `vm-restart`);
+#: `recover-display` brings the Director back and starts nothing else (SYRD-1085).
+LIFECYCLE = ("start", "stop", "stop-panes", "restart", "recover-display")
 RUNNER_COMMAND = "/opt/switchyard/current/scripts/switchyard-project-vm"
 HELPERS = "/usr/local/lib/switchyard"
 HANDOFF_LIMIT = 8192
@@ -137,7 +141,7 @@ def check_words(words: list[str]) -> tuple[str, str]:
     if len(words) == 1 and words[0] in LIFECYCLE:
         return words[0], ""
     raise PaneRefusal("a pane is `pane SLUG present`, `pane SLUG attach SLOT` (SLOT 0-5 or viewer), `pane SLUG "
-                      "start|stop|restart`, `pane SLUG upgrade|reboot`, `pane SLUG install-release COMMIT` or "
+                      "start|stop|restart|recover-display`, `pane SLUG upgrade|reboot`, `pane SLUG install-release COMMIT` or "
                       "`pane SLUG shell [-- COMMAND...]`, nothing else")
 
 
@@ -403,7 +407,7 @@ def lifecycle(
 ) -> int:
     """`verb` for the tenant (and VM power for `start`/`stop`, SYRD-1028), under the tabs' lock."""
     slug = info["slug"]
-    if verb in ("restart", "stop-panes") or (verb == "stop" and stop_vm is None):
+    if verb in ("restart", "stop-panes", "recover-display") or (verb == "stop" and stop_vm is None):
         if vm_down(directory, info, run=run):
             return VM_DOWN
         guest_verb = "stop" if verb == "stop-panes" else verb
@@ -416,7 +420,7 @@ def lifecycle(
                           "so none starts it again", file=sys.stderr)
             code = run(ssh_argv(directory, info, lifecycle_script(slug, guest_verb), tty=False),
                        stdin=subprocess.DEVNULL).returncode
-            if code == 0 and guest_verb != "stop":
+            if code == 0 and guest_verb == "restart":  # a launch of the whole tenant, as a tab's own is
                 (directory / "pane-present.at").write_text(str(now()))
         return code
     if verb == "stop":

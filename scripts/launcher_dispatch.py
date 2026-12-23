@@ -112,6 +112,11 @@ def main(argv: list[str] | None = None) -> int:
         resolved = launcher._resolve_launcher_project_config(args.project, explicit_config=args.config)
         config_path = resolved.config_path
         config_project = resolved.slug
+    from scripts import archived_copy
+
+    archived = archived_copy.launcher_refusal(config_project)  # SYRD-1085: never the copy a move left behind
+    if archived:
+        raise SystemExit(archived)
     if os.geteuid() == 0 and (args.command != "provision-runtime" or config_path.exists()):
         # Before the configuration is read, as `switchyard`'s own entry points ask (SYRD-663): root acts only for a
         # project its own records name an owner for. The loader alone passes a configuration root's records say

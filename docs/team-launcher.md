@@ -703,8 +703,10 @@ for the role's tmux session to be gone, since a start while its server is still
 exiting fails. A failed start is tried again after 3 seconds, then after 10, and
 the record keeps each failed start's exit and the end of what it said
 (`starts`). A role still not back after three starts is recorded stopped. Both
-records name the one action that recovers the role,
-`switchyard recover-display <project>`. A stopped Director is told to the User
+records name the one action that recovers the role: `switchyard recover-display
+<project>` for the Director, `sudo switchyard restart-role <project> <role>` for
+any other. For a project in its own VM both are run on the host, the second as
+`switchyard vm <project> -- sudo switchyard restart-role ...`. A stopped Director is told to the User
 by the host's phone bridge (`director_stopped`, docs/user-notifications.md),
 since the pane that would have said so is the one gone (SYRD-981). A reload does the same. A stop ends
 the caller's own session last. The identity cutover, which stops every role

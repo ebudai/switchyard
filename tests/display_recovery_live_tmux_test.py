@@ -333,6 +333,17 @@ def test_attached_but_on_no_screen_is_not_a_recovery(h: Harness) -> None:
         raise AssertionError("a display on no screen was reported as recovered")
     check("attached to its worker again in display slot(s) 0" in message, f"what did happen: {message}")
     check("no window is showing it" in message, f"what did not: {message}")
+    from scripts import vm_placement
+    here, vm_placement.vm_placed = vm_placement.vm_placed, lambda project: project == PROJECT
+    try:
+        recover(config, config_path, state_path)
+    except SystemExit as exc:
+        check(str(exc).endswith(f"switchyard-project-vm pane {PROJECT} attach 0"),
+              f"in the project's own VM, the host's way to that slot (SYRD-1085): {exc}")
+    else:
+        raise AssertionError("a display on no screen was reported as recovered")
+    finally:
+        vm_placement.vm_placed = here
     check("not reported as a recovery" in message, f"and so what is not claimed: {message}")
     check(nested_attached(0, "director"), "the proxy itself is reattached")
     check(pc._read_state(state_path, config=config, config_path=config_path)["history"] == history_before,

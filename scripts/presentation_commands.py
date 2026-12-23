@@ -98,6 +98,9 @@ def switchyard_recover_display_command(
     live MEFP UAT got `unknown project 'recover-display mefp'` and nothing was
     recovered (SYRD-239).
 
+    A project moved into its VM, or created in one, is recovered there: its copy here is archived, and loading that
+    compared an old configuration with the live board (SYRD-1085).
+
     For the desktop operator the work happens on the far side. Loading the
     configuration crosses to the owner the same way `stop` and `status` do: the
     bridge maps this verb to `present <slug> recover director` from root-owned
@@ -115,7 +118,21 @@ def switchyard_recover_display_command(
     from scripts import presentation_controller
 
     args = launcher._build_switchyard_recover_display_parser().parse_args(list(argv[1:]))
-    entry = launcher._resolve_switchyard_project(" ".join(args.project))
+    selection = " ".join(args.project)
+    from scripts import project_vm_panes, tenant_placement
+
+    try:
+        entry = launcher._resolve_switchyard_project(selection)
+    except SystemExit as unknown:  # no tenant of that name here, but a project created in its own VM (SYRD-908)
+        if str(unknown.code).startswith("switchyard: unknown project") and project_vm_panes.vm_project(selection):
+            return project_vm_panes.lifecycle(selection, "recover-display")
+        raise
+    moved = tenant_placement.moved_to(entry.slug)
+    if moved == "vm":  # SYRD-1085: the copy that runs is in its VM; its Director is brought back there
+        return project_vm_panes.lifecycle(entry.slug, "recover-display")
+    if moved:
+        raise SystemExit(f"switchyard: {tenant_placement.archived_refusal(entry.slug)}. Recover it on the host: "
+                         f"`switchyard recover-display {entry.slug}`")
     # The slug, not what was typed: the bridge only serves `<verb> <slug>`, so
     # a display name here would silently fall back to sudo.
     config = launcher._load_switchyard_project_config_for_command(entry, ["recover-display", entry.slug])
@@ -124,6 +141,11 @@ def switchyard_recover_display_command(
     if actor != presentation_controller.DIRECTOR_ROLE and not presentation_controller.operator_recovery_caller(
         config, env
     ):
+        from scripts import vm_placement
+
+        if vm_placement.vm_placed(config.project):
+            raise SystemExit(f"switchyard: {config.project} runs in this VM, and its User is on the host: run "
+                             f"`{vm_placement.recovery_command(config.project, presentation_controller.DIRECTOR_ROLE)}` there")
         grant = launcher._tenant_control_grant(config.project)
         registered = grant.get("authorized_user", "")
         route = (

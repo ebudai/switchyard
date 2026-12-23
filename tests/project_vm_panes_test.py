@@ -80,10 +80,10 @@ def test_a_pane_is_present_or_attach_slot_and_nothing_else() -> None:
     check(attach.check_words(["present"]) == ("present", ""), "present")
     for slot in ("0", "5", "viewer"):
         check(attach.check_words(["attach", slot]) == ("attach", slot), f"attach {slot}")
-    for verb in ("start", "stop", "restart"):  # SYRD-999: the tenant's lifecycle, run in the guest
+    for verb in ("start", "stop", "restart", "recover-display"):  # SYRD-999, SYRD-1085: run in the guest
         check(attach.check_words([verb]) == (verb, ""), verb)
     for words in ([], ["attach"], ["attach", "6"], ["attach", "-1"], ["attach", "00"], ["attach", "0", "x"],
-                  ["present", "x"], ["start", "x"], ["stop", "now"], ["status"], ["recover-display"], ["attach", "0;id"],
+                  ["present", "x"], ["start", "x"], ["stop", "now"], ["status"], ["recover-display", "x"], ["attach", "0;id"],
                   ["ssh"]):
         try:
             attach.check_words(words)

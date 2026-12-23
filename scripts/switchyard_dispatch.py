@@ -48,6 +48,12 @@ def switchyard_main(argv: list[str] | None = None) -> int:
     if argv[0] in {"--version", "version"}:
         print(launcher.switchyard_version_text())
         return 0
+    from scripts import archived_copy
+
+    archived = archived_copy.refusal(argv)  # SYRD-1085: one check, for every verb, before any of them loads a project
+    if archived:
+        print(archived)
+        return 1
     if argv[0].casefold() == "new":
         args = launcher._build_switchyard_new_parser().parse_args(argv[1:])
         from scripts import benches_onboarding  # SYRD-915: --ephemeral [--concurrency N]

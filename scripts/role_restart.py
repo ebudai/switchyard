@@ -539,7 +539,7 @@ def restart_role_command(
     print_func: Callable[[str], None] = print,
 ) -> int:
     """Restart one role's pane; 0 when it is back, registered and current, or handed to its successor."""
-    from scripts import role_runtime, role_self_restart
+    from scripts import role_runtime, role_self_restart, vm_placement
     from scripts import team_launcher as launcher
     from scripts.ticket_board import peer_identity
 
@@ -613,7 +613,8 @@ def restart_role_command(
                 print_func(f"switchyard: {problem}")
                 print_func(f"switchyard: {role.role} is this command's own pane and no successor could be armed, so "
                            f"nothing was ended. The operator restarts it from outside the pane: "
-                           f"`sudo switchyard restart-role {config.project} {role.role}`")
+                           f"`{vm_placement.operator_restart_command(config.project, role.role)}`"
+                           f"{vm_placement.on_the_host(config.project)}")
                 return 1
             problem = role_self_restart.release_armed(config, role, print_func=print_func)
             if problem:

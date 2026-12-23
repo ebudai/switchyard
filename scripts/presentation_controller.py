@@ -12,7 +12,6 @@ import copy
 import json
 import os
 import re
-import shlex
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -87,6 +86,7 @@ from scripts.presentation_window_launch import (
     _launch_separate,
     display_attach_args,
     display_attach_args_for,
+    display_reopen_command,
     presentation_layout_payload,
 )
 from scripts.presentation_window_visibility import (
@@ -525,9 +525,9 @@ def _recover_role_display(
         if unseen:
             gui_user = team_launcher.presentation_gui_user(config)
             reopen = "; ".join(
-                shlex.join(display_attach_args_for(
+                display_reopen_command(
                     config.project, slot, owner=config.run_as_user or "", gui_user=gui_user,
-                ))
+                )
                 for slot in unseen
             )
             raise SystemExit(
@@ -664,7 +664,7 @@ def reconnect_role_slots(
     parks it again for the same reason.
     """
     # Only this role has to be live: a stopped one elsewhere left every restarted role's slots unshown (SYRD-767).
-    config, absent = assignment_config_with_absent(config)
+    config, absent = assignment_config_with_absent(config, only={role_name})
     if role_name in absent:
         raise SystemExit(f"switchyard: no live runtime assignment for configured role(s): {role_name}")
     _validate_role_namespace(config)
@@ -700,8 +700,8 @@ def presentation_report(
         # A role with no live assignment is reported as one, not by a name the
         # projection would guess, and does not stop the rest being reported:
         # this is what `present recover` prints after starting one role while
-        # another is still gone (SYRD-580). Any other refusal is made again.
-        config, absent = assignment_config_with_absent(config)
+        # another is still gone (SYRD-580). A record that differs from the configuration is warned about (SYRD-1085).
+        config, absent = assignment_config_with_absent(config, only=())
     _validate_role_namespace(config)
     state_path = state_path or presentation_state_path(config, config_path=config_path)
     owner_runner = _tmux_runner(config, runner)
@@ -931,10 +931,10 @@ def presentation_action(
             raise
         # Recovery starts a role that is gone, so it cannot require every role
         # to be live: a missing role refused its own recovery, and two could not
-        # be recovered in either order (SYRD-580). Every live assignment is
-        # still checked; only the requested role is held to anything more,
-        # below.
-        config, absent = assignment_config_with_absent(config, opener=assignment_opener)
+        # be recovered in either order (SYRD-580). Only the requested role is
+        # held to its record and to anything more, below (SYRD-1085).
+        config, absent = assignment_config_with_absent(
+            config, opener=assignment_opener, only={role_name or ""})
     _validate_role_namespace(config)
     actor = _require_director(config, environ, operator_recovery=operator_recovery)
     owner_runner = _tmux_runner(config, runner)
@@ -1168,7 +1168,7 @@ def attach_role_command(
     and a slot number, Unix account or internal session name is never something
     the operator has to supply or see (SYRD-76).
     """
-    config = runtime_assignment_config(config)
+    config = runtime_assignment_config(config, only={role_name.strip()} if role_name else ())
     _validate_role_namespace(config)
     owner_runner = _tmux_runner(config, runner)
     if not role_name:

@@ -72,13 +72,14 @@ READERS = {}
 #: that cannot be used, or a registry that cannot be read. Every other refusal falls back as before.
 BRANCHES = ["args.command == 'design'", "args.command == 'new'", "args.command == 'provision-runtime' and args.config is None",
             "' is registered, but ' in str(exc) or str(exc).startswith('switchyard: cannot resolve ')",
+            "archived",  # SYRD-1085: the copy a move left behind, refused before its configuration is read
             # SYRD-759: as root, root's records are asked who owns the project before the configuration is read.
             "os.geteuid() == 0 and (args.command != 'provision-runtime' or config_path.exists())", 'recorded is None or problem',
             "args.command == 'provision-runtime'", "args.command == 'upgrade'", "args.command == 'add-role'", 'not args.pane_mode or args.role', "args.command == 'set-vcs-close-role'", 'not args.pane_mode or args.role', "args.command == 'stop'", "args.command == 'teardown'", "args.command == 'deploy-launcher'", "args.command != 'pane' and (args.pane_mode or args.role)", "args.command == 'pane'", 'not args.pane_mode or not args.role', "args.pane_mode not in {'start', 'attach', 'attach-or-start', 'reload', 'attach-role', 'detach-role'}",
             # SYRD-767: a dry run of a pane mode is refused before anything is prepared, started or attached.
             'args.dry_run', "args.pane_mode not in {'attach', 'detach-role'}", 'pane_user and current_user_name() != pane_user', 'not args.skip_launcher_check', "args.pane_mode == 'attach-role'", 'args.slot is None', "args.pane_mode == 'detach-role'", 'args.no_attach and (not role.detached)', 'role.detached',
             "launched == 0 and args.command in ('start', 'attach-or-start') and (not args.dry_run)"]
-SHAPE = [16, 9, 1, 29]  # SYRD-680: one more branch, the start's board tab; SYRD-709: one more branch, and the refusal it re-raises; SYRD-759: two more branches and a refusal, root's records asked first; SYRD-767: a pane mode's dry run refused
+SHAPE = [16, 10, 1, 30]  # SYRD-1085: one more branch and its refusal, an archived copy; SYRD-680: one more branch, the start's board tab; SYRD-709: one more branch, and the refusal it re-raises; SYRD-759: two more branches and a refusal, root's records asked first; SYRD-767: a pane mode's dry run refused
 #: The BASELINE's own behaviour for the cases below (`gold452.py`, run on the baseline launcher under the guard).
 #: SYRD-842 regenerated the entries its four design flags add; each differs only by them.
 #: SYRD-843 regenerated (or, where an entry is environment-dependent, patched by the measured delta) the entries its plan-gate command, flag, record and menu question add; each differs only by them.
@@ -485,7 +486,9 @@ def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
         check(through == expected, f"{name}: each launcher name, its sibling included, read through it exactly as often as before: {through}")
         imports = [ast.unparse(x) for x in ast.walk(node) if isinstance(x, (ast.Import, ast.ImportFrom))]
         first = 1 if ast.get_docstring(node) is not None else 0
-        check(imports == ["from scripts import team_launcher as launcher"] and ast.unparse(node.body[first]) == imports[0],
+        # SYRD-1085: main asks the one shared check whether the project's copy here is archived.
+        nested = ["from scripts import archived_copy"] if name == "main" else []
+        check(imports == ["from scripts import team_launcher as launcher", *nested] and ast.unparse(node.body[first]) == imports[0],
               f"{name}: the launcher imported first thing, and nothing else imported: {imports}")
         skip = {id(y) for part in [node.returns, *(a.annotation for a in node.args.args + node.args.kwonlyargs), *node.args.defaults]
                 if part is not None for y in ast.walk(part)}

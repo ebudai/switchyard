@@ -343,7 +343,10 @@ def test_the_seams_read_through_the_launcher_and_the_controller_imported_inside(
         imports = [ast.unparse(x) for x in ast.walk(node) if isinstance(x, (ast.Import, ast.ImportFrom))]
         first = 1 if ast.get_docstring(node) is not None else 0
         wanted = (["from scripts import team_launcher as launcher"] if expected else []) + ["from scripts import presentation_controller"]
-        check(imports == wanted and [ast.unparse(s) for s in node.body[first:first + len(wanted)]] == wanted,
+        # SYRD-1085: a project moved into its VM is recovered there, and a refusal inside the VM names the host.
+        placed = ["from scripts import project_vm_panes, tenant_placement", "from scripts import vm_placement"] \
+            if name == "switchyard_recover_display_command" else []
+        check(imports == wanted + placed and [ast.unparse(s) for s in node.body[first:first + len(wanted)]] == wanted,
               f"{name}: the launcher (where it reads one), then the controller, first thing when it runs: {imports}")
         bare = sorted({x.id for x in ast.walk(node) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load) and x.id in expected})
         check(bare == [], f"{name}: none of them read past it: {bare}")

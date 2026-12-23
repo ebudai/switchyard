@@ -378,8 +378,8 @@ def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
     # SYRD-671 adds the classification of `release-status`'s own parse, defined just before the classifier that asks
     # it; it reads the command's parser through the launcher, and nothing else of the launcher's.
     expected = list(MOVED)
-    # SYRD-999 adds the quiet question whether root's registry marks a slug moved into its VM, before both.
-    expected.insert(expected.index("switchyard_invocation_requires_root"), "_moved_into_vm")
+    # SYRD-1085 adds the quiet question whether the command is aimed at a project moved off this machine, before both.
+    expected.insert(expected.index("switchyard_invocation_requires_root"), "_runs_elsewhere")
     expected.insert(expected.index("switchyard_invocation_requires_root"), "release_status_invocation_closes")
     check(names == expected, f"the five in the launcher's order, the release-status parse before its classifier, "
                              f"and nothing else: {names}")

@@ -14,6 +14,7 @@ from __future__ import annotations
 import http.client
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Collection
@@ -41,6 +42,7 @@ def runtime_assignment_config(
     monotonic: Callable[[], float] = time.monotonic,
     print_func: Callable[[str], None] | None = None,
     unstarted: Collection[str] = (),
+    only: Collection[str] | None = None,
 ) -> team_launcher.ProjectConfig:
     """Resolve every shared-account worker from the board's current assignment.
 
@@ -56,13 +58,16 @@ def runtime_assignment_config(
     announced, and every refusal below -- a foreign target, a runtime that does
     not match the projection -- still happens on the first reading, because
     those are not races (SYRD-162).
+
+    `only` names the roles the caller acts on: another role's record that differs from its configuration is then
+    warned about and does not refuse this one (SYRD-1085).
     """
     if not config.role_state_isolation:
         return config
     deadline = monotonic() + max(0.0, wait_seconds)
     announced = False
     while True:
-        resolved, missing = _resolved_runtime_assignments(config, opener=opener)
+        resolved, missing = _resolved_runtime_assignments(config, opener=opener, only=only)
         if not missing:
             return team_launcher.replace(config, roles=resolved)
         # A role whose pane never started cannot register, so waiting for it
@@ -90,8 +95,15 @@ def _resolved_runtime_assignments(
     config: team_launcher.ProjectConfig,
     *,
     opener: Callable[[str], Any] | None = None,
+    only: Collection[str] | None = None,
 ) -> tuple[list[team_launcher.RoleConfig], list[str]]:
-    """One reading: the roles resolved from it, and the ones it does not name."""
+    """One reading: the roles resolved from it, and the ones it does not name.
+
+    A record that differs from the role's configuration refuses, whichever role it is -- unless `only` names the roles
+    the caller acts on, and this is another one: that is warned about, once, and passed over (SYRD-1085). A role on
+    its declared provider fallback does not differ: it runs another CLI than its configuration on purpose, and its
+    configuration is never rewritten for it (SYRD-1025).
+    """
     url = f"{config.board_url.rstrip('/')}/api/runtime-assignments"
     open_url = _board_opener(config, opener)
     try:
@@ -110,7 +122,9 @@ def _resolved_runtime_assignments(
         raise SystemExit("switchyard: runtime assignment response has no assignments object")
     resolved: list[team_launcher.RoleConfig] = []
     missing: list[str] = []
+    declared: dict[str, str] | None = None
     for role in config.roles:
+        held = only is None or role.role in only
         assignment = assignments.get(role.role)
         if not isinstance(assignment, dict):
             if role.detached:
@@ -121,20 +135,57 @@ def _resolved_runtime_assignments(
         target = str(assignment.get("actual_target") or "").strip()
         runtime = str(assignment.get("runtime") or "").strip()
         if not target.split(":", 1)[0].startswith(f"{config.project}-"):
-            raise SystemExit(
-                f"switchyard: refusing foreign runtime assignment for {role.role}: {target!r}"
-            )
-        if not role.cli or team_launcher._command_name(role.cli[0]) != runtime:
-            raise SystemExit(
-                f"switchyard: runtime assignment for {role.role} is {runtime!r}, "
-                "which differs from the launcher projection"
-            )
+            problem = f"switchyard: refusing foreign runtime assignment for {role.role}: {target!r}"
+            if held:
+                raise SystemExit(problem)
+            _warn_once(f"{problem}; that role is left as configured")
+            resolved.append(role)
+            continue
+        configured = team_launcher._command_name(role.cli[0]) if role.cli else ""
+        if configured != runtime:
+            if declared is None:
+                declared = _declared_runtimes(config, open_url)
+            if not configured or declared.get(role.role) != configured:
+                problem = (
+                    f"switchyard: runtime assignment for {role.role} is {runtime!r}, "
+                    "which differs from the launcher projection"
+                )
+                if held:
+                    raise SystemExit(problem)
+                _warn_once(f"{problem} ({configured or 'no CLI'}); going on without it")
         resolved.append(
             team_launcher.replace(
                 role, target=target, tmux_session=target.split(":", 1)[0]
             )
         )
     return resolved, missing
+
+def _declared_runtimes(config: team_launcher.ProjectConfig, open_url: Callable[[str], Any]) -> dict[str, str]:
+    """The runtime the board's workflow declares for each role as its own; {} when that cannot be read.
+
+    Read only to judge a record that differs from the configuration. The board shows a role's record only while it is
+    the declared runtime or one of the role's declared fallbacks (`role_allows_runtime`). So where the declared one IS
+    the configured one, a record of another is that role on a fallback; where it is not, the two really disagree.
+    """
+    try:
+        with open_url(f"{config.board_url.rstrip('/')}/api/workflow") as response:
+            document = json.load(response).get("document") or {}
+        return {str(spec.get("name") or ""): str(spec.get("runtime") or "").strip()
+                for spec in document.get("roles") or [] if isinstance(spec, dict)}
+    except (OSError, ValueError, AttributeError, urllib_error.URLError, http.client.HTTPException):
+        return {}
+
+
+#: What this process has warned about already: a command reads the assignments more than once.
+_WARNED: set[str] = set()
+
+
+def _warn_once(text: str) -> None:
+    """On stderr, so a `--json` answer stays one."""
+    if text not in _WARNED:
+        _WARNED.add(text)
+        print(text, file=sys.stderr, flush=True)
+
 
 def runtime_divergence_refusal(
     config: team_launcher.ProjectConfig,

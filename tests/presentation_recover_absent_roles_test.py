@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import io
 import json
 import os
 import pwd
@@ -47,6 +48,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -56,6 +58,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import presentation_commands  # noqa: E402
 from scripts import presentation_controller as pc  # noqa: E402
+from scripts import presentation_runtime_assignments as owner  # noqa: E402
 from scripts import team_launcher as tl  # noqa: E402
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 isolate_tmux_bus()  # SYRD-814: the tmux servers it starts get a user bus of their own, never the invoker's
@@ -181,7 +184,8 @@ class Board:
                         visible = {
                             name: dict(row) for name, row in board.rows.items()
                             if board.declared.get(name, {}).get("active")
-                            and board.declared[name]["runtime"] == row["runtime"]
+                            and row["runtime"] in {board.declared[name]["runtime"], *(
+                                f["runtime"] for f in board.declared[name].get("fallbacks", []))}
                             and board.declared[name]["target"] == row["actual_target"]
                         }
                     body = {"project": PROJECT, "authority_mode": "process", "assignments": visible}
@@ -611,16 +615,66 @@ def test_a_caller_who_could_not_act_gets_the_old_refusal(h: Harness) -> None:
     check("runtime presentation changes require TICKET_BOARD_CALLER_ROLE=director" in message, message)
 
 
-def test_a_live_assignment_the_projection_does_not_run_is_still_refused(h: Harness) -> None:
+def test_another_roles_mismatch_warns_and_does_not_block(h: Harness) -> None:
+    """SYRD-1085: main's record once refused the Director's recovery. The requested role's own still refuses."""
     config, path, state = h.tenant()
     # Ops is declared, and registered, as Codex; the saved configuration runs Claude.
     with h.board.lock:
         h.board.declared["ops"]["runtime"] = "codex"
         h.board.rows["ops"]["runtime"] = "codex"
     before = frozen(h, state)
-    message = refused(lambda: recover(config, path, state, "audit"))
+    message = refused(lambda: recover(config, path, state, "ops"))
     check("runtime assignment for ops is 'codex', which differs from the launcher projection" in message, message)
-    check(frozen(h, state) == before, "nothing was started")
+    check(frozen(h, state) == before, "nothing was started for the role that differs itself")
+    ops_pid = pane_pid(f"{PROJECT}-ops:0.0")
+    getattr(owner, "_WARNED", set()).clear()
+    said = io.StringIO()
+    with redirect_stderr(said):
+        recover(config, path, state, "audit")
+    check("audit" in h.board.snapshot()[0] and nested_attached("audit"), "Audit was recovered")
+    check(pane_pid(f"{PROJECT}-ops:0.0") == ops_pid and h.board.snapshot()[0]["ops"]["runtime"] == "codex",
+          "Ops's pane and record were left alone")
+    check(said.getvalue().count("runtime assignment for ops is 'codex'") == 1
+          and "going on without it" in said.getvalue(), f"and Ops is warned about, once: {said.getvalue()}")
+    # The other commands that act on one role, and the report on all of them.
+    h.start(config, "main")
+    attached: list = []
+    with redirect_stderr(said):
+        report = pc.presentation_report(config, config_path=path, state_path=state, runner=subprocess.run)
+        pc.attach_role_command(config, role_name="audit", attacher=lambda argv: attached.append(argv) or 0,
+                               print_func=lambda _line: None)
+        pc.attach_role_command(config, role_name=None, print_func=lambda _line: None)
+        pc.reconnect_role_slots(config, config_path=path, role_name="audit", state_path=state, runner=subprocess.run)
+    check(bool(report) and len(attached) == 1, "the report, attach and a slot reconnect go on for the others too")
+    check(said.getvalue().count("runtime assignment for ops is 'codex'") == 1, f"still said once: {said.getvalue()}")
+    for act in (lambda: pc.attach_role_command(config, role_name="ops", attacher=lambda argv: attached.append(argv) or 0),
+                lambda: pc.reconnect_role_slots(config, config_path=path, role_name="ops", state_path=state,
+                                                runner=subprocess.run),
+                lambda: pc.presentation_action(config, config_path=path, action="swap", slot=2, other_slot=0,
+                                               state_path=state, environ=DIRECTOR, runner=subprocess.run)):
+        message = refused(act)
+        check("ops" in message, f"the role itself, and a change to the whole window, are still held to it: {message}")
+    check(len(attached) == 1, "and nothing was attached for them")
+
+
+def test_another_role_on_its_fallback_is_no_mismatch(h: Harness) -> None:
+    """A provider fallback runs another CLI than the saved configuration on purpose: nothing is said of it, and every
+    presentation command that reads the whole project works (SYRD-1085)."""
+    config, path, state = h.tenant()
+    with h.board.lock:
+        h.board.declared["ops"]["fallbacks"] = [{"runtime": "codex"}]
+        h.board.rows["ops"]["runtime"] = "codex"
+    getattr(owner, "_WARNED", set()).clear()
+    said = io.StringIO()
+    with redirect_stderr(said):
+        recover(config, path, state, "audit")
+        recover(config, path, state, "main")
+        check({"audit", "main"} <= set(h.board.snapshot()[0]) and nested_attached("audit"), "both were recovered")
+        report = pc.presentation_report(config, config_path=path, state_path=state, runner=subprocess.run)
+        swapped = pc.presentation_action(config, config_path=path, action="swap", slot=2, other_slot=3, state_path=state,
+                                         environ=DIRECTOR, runner=subprocess.run)
+    check("differs" not in said.getvalue(), f"a declared fallback is not a mismatch: {said.getvalue()}")
+    check(bool(report) and bool(swapped), "and `present list`, and one that is held to every role's record, work")
 
 
 def install_tmux_wrapper(bindir: Path, real: str) -> None:
@@ -688,7 +742,8 @@ def main() -> int:
             test_a_running_unregistered_pane_is_not_replaced,
             test_a_start_that_never_registers_is_not_reported_as_recovered,
             test_a_caller_who_could_not_act_gets_the_old_refusal,
-            test_a_live_assignment_the_projection_does_not_run_is_still_refused,
+            test_another_roles_mismatch_warns_and_does_not_block,
+            test_another_role_on_its_fallback_is_no_mismatch,
         ):
             case(h)
             print(f"  {case.__name__}: ok", flush=True)

@@ -153,7 +153,11 @@ for holder in (tl, command_crossing):
                  "_switchyard_exec_with_root", "load_project_config"):
         if hasattr(holder, name):
             setattr(holder, name, forbidden(name))
-tl._resolve_switchyard_project = lambda project: SimpleNamespace(slug=project, config_path=tmp / "nowhere.toml")
+def resolve(project):
+    if os.environ.get("LIFE_UNKNOWN"):
+        raise SystemExit("switchyard: unknown project '" + project + "'")
+    return SimpleNamespace(slug=project, config_path=tmp / "nowhere.toml")
+tl._resolve_switchyard_project = resolve
 if os.environ.get("LIFE_ROOT_CALLER"):
     os.geteuid = lambda: 0
 panes.showing = lambda slug, uid: int(os.environ["LIFE_SHOWING"])
@@ -226,6 +230,9 @@ def test_each_verb_reaches_the_tenants_own_helper_in_its_vm_and_nothing_here() -
                 (["stop", SLUG], "1", [pane("stop")], [f"{SLUG} stop"], f"CLOSED {SLUG} {ME}"),
                 (["restart", SLUG], "1", [pane("restart")], [f"{SLUG} stop", f"{SLUG} start"],
                  f"guest: {SLUG} start done"),
+                # SYRD-1085: it loaded the archived configuration, and refused over a role the VM had changed since
+                (["recover-display", SLUG], "1", [pane("recover-display")], [f"{SLUG} recover-display"],
+                 f"{SLUG}'s Director display was recovered"),
                 (["START", SLUG], "1", [pane("start")], [f"{SLUG} start"], "")):
             r = switchyard(tmp, env, *argv, LIFE_SHOWING=showing)
             check(r.exit == ["EXIT 0 []"] and r.sudo == sudo and r.helper == helper and said in r.out,
@@ -264,6 +271,30 @@ def test_a_start_with_no_window_opens_it_as_a_host_tenants_start_does() -> None:
         check(r.exit == ["EXIT 4 []"] and "CLOSED" not in r.out, f"a stop that failed leaves the window: {r.out}")
 
 
+def test_the_directors_recovery_says_where_its_window_is_and_what_failed() -> None:
+    """SYRD-1085, points past the crossing itself, which the table above holds."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as name:
+        tmp = Path(name)
+        env = stage(tmp)
+        r = switchyard(tmp, env, "recover-display", SLUG, LIFE_SHOWING="0")
+        check(r.exit == ["EXIT 0 []"] and r.helper == [f"{SLUG} recover-display"] and "WINDOW" not in r.out
+              and f"no window of {SLUG} is open here: `switchyard {SLUG}` opens it" in r.out,
+              f"recovered with no window open: it says how to open one, and starts nothing else: {r.helper} {r.out}")
+        r = switchyard(tmp, env, "recover-display", SLUG, LIFE_SHOWING="1", LIFE_HELPER_EXIT="4")
+        check(r.exit == ["EXIT 4 []"] and "was recovered" not in r.out, f"a recovery that failed says so: {r.out}")
+        check(not (tmp / "vmstate" / "vms" / SLUG / "pane-present.at").exists(),
+              "a recovery is not a launch, so no tab takes it for one")
+        r = switchyard(tmp, env, "recover-display", SLUG, LIFE_SHOWING="1", LIFE_UNKNOWN="1")
+        check(r.exit == ["EXIT 0 []"] and r.helper == [f"{SLUG} recover-display"],
+              f"a project created in its own VM, with no copy here at all, is recovered the same way: {r.out} {r.err[-500:]}")
+        registry = tmp / "registry" / f"{SLUG}.json"
+        registry.write_text(json.dumps({"schema": "switchyard.project-registry.v1", "slug": SLUG, "placement": {
+            "state": "archived", "moved_to": "host", "at": "2026-12-07T00:00:00Z", "by": "test"}}))
+        r = switchyard(tmp, env, "recover-display", SLUG)
+        check(r.sudo == [] and "AssertionError" not in r.err and "Recover it on the host" in r.err,
+              f"in a VM the project left, the archived copy is not recovered either: {r.out} {r.err[-500:]}")
+
+
 def test_root_runs_the_verb_alone() -> None:
     with tempfile.TemporaryDirectory(dir="/tmp") as name:
         tmp = Path(name)
@@ -285,7 +316,8 @@ def test_a_vm_that_does_not_answer_runs_nothing_and_names_its_start() -> None:
         env = stage(tmp)
         (tmp / "down").write_text("")
         for argv, showing in ((["start", SLUG], "1"), (["start", SLUG], "0"), (["stop", SLUG], "1"),
-                              (["restart", SLUG], "1"), (["restart", SLUG], "0")):
+                              (["restart", SLUG], "1"), (["restart", SLUG], "0"),
+                              (["recover-display", SLUG], "1")):
             r = switchyard(tmp, env, *argv, LIFE_SHOWING=showing)
             check(r.exit == [f"EXIT {attach.VM_DOWN} []"] and r.ssh == ["bash -c true"] and r.helper == []
                   and f"{SLUG}'s VM does not answer" in r.err
@@ -317,7 +349,7 @@ def test_a_host_tenant_is_left_to_its_own_route() -> None:
         env = stage(tmp)
         (tmp / "registry" / f"{SLUG}.json").write_text(json.dumps({"schema": "switchyard.project-registry.v1",
                                                                   "slug": SLUG}))
-        for verb in ("start", "stop"):
+        for verb in ("start", "stop", "recover-display"):
             r = switchyard(tmp, env, verb, SLUG)
             check(r.sudo == [] and "_load_switchyard_project_config_for_command" in r.err,
                   f"{verb} of a tenant that runs here loads its configuration as before, and never asks a VM: "
@@ -431,18 +463,18 @@ def test_present_asks_the_guest_first() -> None:
 def test_the_wrapper_asks_no_root_for_a_moved_slug() -> None:
     served = []
     with Patched(team_launcher, _tenant_control_can_serve=lambda argv: served.append(list(argv)) or False):
-        with Patched(switchyard_commands, _moved_into_vm=lambda project: project == SLUG):
+        with Patched(switchyard_commands, _runs_elsewhere=lambda argv: argv[1:] == [SLUG]):
             for verb in ("start", "stop", "restart"):
                 check(team_launcher.switchyard_invocation_requires_root([verb, SLUG]) is False,
                       f"{verb} {SLUG}: through root's panes rule as this User, no root here")
             check(served == [], f"and the tenant's bridge is not asked: {served}")
             for argv, wanted in ((["start", "host"], True), (["stop", "host"], True), (["restart", "host"], True),
-                                 (["start", SLUG, "x"], True), (["upgrade", SLUG], True)):
+                                 (["start", SLUG, "x"], True), (["upgrade", "host"], True)):
                 check(team_launcher.switchyard_invocation_requires_root(argv) is wanted, f"{argv}: as before")
             check(served == [["start", "host"], ["stop", "host"], ["start", "host"], ["start", SLUG, "x"],
-                             ["upgrade", SLUG]],
+                             ["upgrade", "host"]],
                   f"a host tenant's restart is asked of its bridge as its start: {served}")
-    with Patched(switchyard_commands, _moved_into_vm=lambda project: False), \
+    with Patched(switchyard_commands, _runs_elsewhere=lambda argv: False), \
             Patched(team_launcher, _tenant_control_can_serve=lambda argv: True):
         check(team_launcher.switchyard_invocation_requires_root(["restart", "host"]) is False,
               "a restart its bridge serves, as a start it serves, needs no root")
@@ -453,9 +485,15 @@ def test_the_wrapper_asks_no_root_for_a_moved_slug() -> None:
             write(Path(name) / f"{SLUG}.json", json.dumps({"schema": "switchyard.project-registry.v1", "placement": {
                 "state": "archived", "moved_to": "vm"}}))
             write(Path(name) / "host.json", json.dumps({"schema": "switchyard.project-registry.v1"}))
-            check(switchyard_commands._moved_into_vm(SLUG) and not switchyard_commands._moved_into_vm("host")
-                  and not switchyard_commands._moved_into_vm("../x") and not switchyard_commands._moved_into_vm(""),
+            elsewhere = switchyard_commands._runs_elsewhere
+            check(elsewhere(["start", SLUG]) and not elsewhere(["start", "host"])
+                  and not elsewhere(["start", "../x"]) and not elsewhere(["start", ""]),
                   "root's registry decides, and nothing else")
+            with Patched(panes, vm_project=lambda slug: ME if slug in ("native", "host") else ""):
+                check(elsewhere(["recover-display", "native"]) and not elsewhere(["recover-display", "host"])
+                      and not elsewhere(["recover-display", "nosuch"]) and not elsewhere(["upgrade", "native"]),
+                      "SYRD-1085: a project created in its own VM is recovered there without root; one with a copy here "
+                      "that runs here is not taken for one, whatever VM record is left")
         finally:
             if old is None:
                 os.environ.pop("SWITCHYARD_PROJECT_REGISTRY_DIR", None)

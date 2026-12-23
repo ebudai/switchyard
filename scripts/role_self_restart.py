@@ -29,8 +29,8 @@ registered as the Director, and the one process ordinarily allowed to recover th
   Only then is the transaction complete. The first start waits for the role's tmux session to be gone (a start while
   its server is still exiting fails, "server exited unexpectedly"), and a failed start is tried again after a pause,
   three times in all, each one's own words kept in the record (SYRD-981: ocstab's two starts exited 1 and said
-  nothing anyone kept). A role still not back is reported stopped, with the one action that recovers it,
-  `switchyard recover-display <project>`, said once; the host's phone bridge tells the User of a stopped Director
+  nothing anyone kept). A role still not back is reported stopped, with the one action that recovers it
+  (`vm_placement.recovery_command`), said once; the host's phone bridge tells the User of a stopped Director
   (`user_notify.director_stopped`).
 """
 
@@ -408,7 +408,7 @@ def run_successor(
     next line: `release <transaction>` once every other role is handled, `cancel <transaction>` when the launch did
     not need the restart after all, and anything else -- the caller gone without either -- ends nothing.
     """
-    from scripts import team_launcher as launcher
+    from scripts import team_launcher as launcher, vm_placement
     from scripts.role_command import _resume_args_for_role
     from scripts.ticket_board import peer_identity
 
@@ -455,6 +455,8 @@ def run_successor(
         temporary.write_text(json.dumps(body, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         temporary.replace(record)
 
+    recover = vm_placement.recovery_command(handoff.project, handoff.role)
+    where = vm_placement.on_the_host(handoff.project)
     write("armed")
     armed()
     word = released()
@@ -482,9 +484,9 @@ def run_successor(
     while peer_identity.session_is_live(predecessor, proc_root=root) and monotonic() < deadline:
         sleep(0.2)
     if peer_identity.session_is_live(predecessor, proc_root=root):
-        write("stopped", reason="the predecessor's process did not end", recover=f"switchyard recover-display {handoff.project}")
+        write("stopped", reason="the predecessor's process did not end", recover=recover)
         print_func(f"switchyard: {handoff.role} is stopped: its predecessor did not end. "
-                   f"Recover it with `switchyard recover-display {handoff.project}`")
+                   f"Recover it with `{recover}`{where}")
         return 1
     deadline = monotonic() + SESSION_GONE_TIMEOUT_SECONDS
     while (role_runner(launcher.tmux_has_session_args(role), stdout=subprocess.DEVNULL,
@@ -539,14 +541,14 @@ def run_successor(
         why = (f"its successor, process {successor.pid}, records conversation {recorded or 'none'} and "
                f"{'resumes' if resumed else 'does not resume'} {handoff.provider_session}")
         write("failed", reason=why, successor=[successor.pid, successor.start_time],
-              recover=f"switchyard recover-display {handoff.project}")
+              recover=recover)
         print_func(f"switchyard: {handoff.role} did not come back on its own conversation: {why}. "
-                   f"Recover it with `switchyard recover-display {handoff.project}`")
+                   f"Recover it with `{recover}`{where}")
         return 1
-    write("stopped", reason="; ".join(reasons), recover=f"switchyard recover-display {handoff.project}",
+    write("stopped", reason="; ".join(reasons), recover=recover,
           **({"starts": starts} if starts else {}))
     print_func(f"switchyard: {handoff.role} is stopped ({'; '.join(reasons)}). "
-               f"Recover it with `switchyard recover-display {handoff.project}`")
+               f"Recover it with `{recover}`{where}")
     return 1
 
 

@@ -50,6 +50,7 @@ from tmux_target_fakes import plain_tmux_target  # noqa: E402 - SYRD-832: the st
 host_state_guard.install()
 # A role's git template comes from the tenant-control tree: the run's own, never this host's (SYRD-818).
 os.environ.setdefault("SWITCHYARD_TENANT_CONTROL_ROOT", tempfile.mkdtemp(prefix="syrd818-tenant-control."))
+os.environ["SWITCHYARD_PROJECT_REGISTRY_DIR"] = tempfile.mkdtemp(prefix="syrd1085-registry.")  # every command asks it
 CHECKS = 0
 LEGACY = "019944aa-1111-7000-8000-000000000694"
 OWN = "019944aa-2222-7000-8000-000000000694"

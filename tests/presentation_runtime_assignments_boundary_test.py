@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -109,7 +111,22 @@ def test_assignment_refusals_do_not_retry() -> None:
                     sleep=lambda _seconds: (_ for _ in ()).throw(AssertionError("unexpected wait")),
                 ), expected,
             )
-            assert calls == ["http://127.0.0.1:1/api/runtime-assignments"]
+            # SYRD-1085: a runtime that differs is asked of the declared workflow once, a foreign target of nobody.
+            assert calls == ["http://127.0.0.1:1/api/runtime-assignments"] + (
+                ["http://127.0.0.1:1/api/workflow"] if "differs" in expected else [])
+
+
+def test_another_roles_foreign_target_is_never_followed() -> None:
+    """SYRD-1085: for a caller acting on another role it is warned about, and the saved target kept."""
+    with tempfile.TemporaryDirectory(prefix="syrd1085-config.") as directory:
+        config = project_config(Path(directory))
+        owner._WARNED.clear()
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            resolved = owner.runtime_assignment_config(
+                config, opener=lambda _url: Response(assignment(target="other-director:0.0")), only={"main"})
+        assert resolved.roles == config.roles
+        assert "refusing foreign runtime assignment for director: 'other-director:0.0'" in said.getvalue()
 
 
 def test_divergence_reads_only_declared_exact_target() -> None:

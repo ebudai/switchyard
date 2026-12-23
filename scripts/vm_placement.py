@@ -93,6 +93,23 @@ def declared_project(*, marker: Path | None = None, cpuinfo: Path | None = None)
     return slug if slug and hypervisor_present(cpuinfo or CPUINFO) else ""
 
 
+def operator_restart_command(project: str, role: str) -> str:
+    """What a person types to restart one role from outside its pane. That person is on the host: for a project in its
+    own VM the command crosses into it (SYRD-1085)."""
+    through = f"switchyard vm {project} -- " if vm_placed(project) else ""
+    return f"{through}sudo switchyard restart-role {project} {role}"
+
+
+def recovery_command(project: str, role: str) -> str:
+    """What a person types to start a stopped role again: `recover-display` for the Director, which starts no other."""
+    return f"switchyard recover-display {project}" if role == "director" else operator_restart_command(project, role)
+
+
+def on_the_host(project: str) -> str:
+    """Where a command said to a person is typed, when that is not the machine that says it."""
+    return " on the host" if vm_placed(project) else ""
+
+
 def vm_placed(slug: str, *, marker: Path | None = None, cpuinfo: Path | None = None) -> bool:
     """True only on the named project's own VM, by the declaration above; False everywhere else, a host included.
     The paths are read when it is asked, as `declared_project` reads them, so a suite's redirect holds (SYRD-1002)."""

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -71,6 +72,17 @@ def display_attach_args_for(
         project,
         str(slot),
     ]
+
+
+def display_reopen_command(project: str, slot: int | str, *, owner: str, gui_user: str) -> str:
+    """What the person at the desktop types to show one display slot in a terminal: this machine's attach, or, in the
+    project's own VM, whose desktop is the host's, the host's way into it (SYRD-1085)."""
+    from scripts import vm_placement
+
+    if vm_placement.vm_placed(project):
+        return shlex.join(["sudo", "-n", "-u", vm_placement.GUEST_ADMIN,
+                           "/opt/switchyard/current/scripts/switchyard-project-vm", "pane", project, "attach", str(slot)])
+    return shlex.join(display_attach_args_for(project, slot, owner=owner, gui_user=gui_user))
 
 
 def presentation_layout_payload(

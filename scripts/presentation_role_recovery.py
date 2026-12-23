@@ -12,8 +12,10 @@ all live is resolved exactly as before. Only when that refuses -- and only for
 a caller who could have acted -- does it read the board again, holding just the
 requested role to it:
 
-* every live assignment is still resolved and checked exactly as before -- a
-  foreign target or a runtime the projection does not run is refused;
+* every live assignment is still resolved and checked. A foreign target or a
+  runtime the projection does not run is refused for the requested role; on
+  another role it is a warning, since one role's record never decides whether
+  another can come back (SYRD-1085);
 * a role with no assignment keeps its saved projection, and is not required to
   be live unless it is the one being recovered;
 * the requested role, when it has no assignment, is started only if nothing
@@ -34,7 +36,7 @@ import json
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 from urllib import error as urllib_error
 
 from scripts import team_launcher
@@ -53,17 +55,19 @@ def assignment_config_with_absent(
     config: team_launcher.ProjectConfig,
     *,
     opener: Callable[[str], Any] | None = None,
+    only: Collection[str] | None = None,
 ) -> tuple[team_launcher.ProjectConfig, list[str]]:
     """Every live assignment resolved as always, and the roles that have none.
 
     A role the board holds no assignment for keeps its saved projection, in
     configuration order, and is named in the second value. Nothing is waited
     for, and every refusal `runtime_assignment_config` makes about a role that
-    IS assigned is made here too, by the same reading.
+    IS assigned is made here too, by the same reading -- about the roles in `only`,
+    when the caller names the ones it acts on; another's is a warning (SYRD-1085).
     """
     if not config.role_state_isolation:
         return config, []
-    resolved, missing = _resolved_runtime_assignments(config, opener=opener)
+    resolved, missing = _resolved_runtime_assignments(config, opener=opener, only=only)
     by_name = {role.role: role for role in resolved}
     roles = [by_name.get(role.role, role) for role in config.roles]
     return team_launcher.replace(config, roles=roles), sorted(missing)

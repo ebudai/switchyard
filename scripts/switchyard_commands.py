@@ -288,12 +288,21 @@ Bare project names start or attach the project. Recognized commands: {commands}.
 """
 
 
-def _moved_into_vm(project: str) -> bool:
-    """Whether root's registry here marks `project` moved into its VM; quiet, and no on any doubt."""
-    from scripts import tenant_placement
+def _runs_elsewhere(argv: Sequence[str]) -> bool:
+    """Whether `argv` is aimed at a project moved off this machine, for a verb that then needs no root here: it
+    crosses into the VM as this User (SYRD-999), or is refused before it does anything (SYRD-1085). Quiet, and no on
+    any doubt."""
+    from scripts import archived_copy
 
     try:
-        return tenant_placement.moved_to(project) == "vm"
+        if archived_copy.refusal(argv):
+            return True
+        if argv[0].casefold() not in archived_copy.IN_THE_VM:
+            return False
+        project = archived_copy.named(argv)
+        if project is not None:
+            return project.moved_to == "vm"
+        return argv[0].casefold() == "recover-display" and archived_copy.only_in_a_vm(" ".join(argv[1:]))
     except Exception:  # pragma: no cover - classification must never raise
         return False
 
@@ -329,15 +338,14 @@ def switchyard_invocation_requires_root(argv: Sequence[str]) -> bool:
         return False
     if len(argv) >= 2 and argv[1] in {"-h", "--help"}:
         return False
+    if _runs_elsewhere(argv):
+        return False
     if command == "release-status":
         # Root's only to close the phase. The read runs as the caller, as `status` does: the tenant's owner sees the
         # whole comparison and anybody else what root's own records show -- and the remedy it prints, "as <owner>",
         # runs as printed (SYRD-671).
         return release_status_invocation_closes(argv[1:])
     if command not in launcher.SWITCHYARD_PRIVILEGED_COMMANDS:
-        return False
-    if command in {"start", "stop", "restart"} and len(argv) == 2 and _moved_into_vm(argv[1]):
-        # SYRD-999: run in its VM, through root's panes rule as this User, which wants no root here.
         return False
     if command == "restart":
         argv = ["start", *argv[1:]]  # needs root exactly when `start` does

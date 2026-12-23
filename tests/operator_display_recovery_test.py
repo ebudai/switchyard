@@ -491,6 +491,14 @@ def test_without_the_bridge_the_refusal_does_not_send_them_back_to_it() -> None:
             check("Run `switchyard recover-display" not in message,
                   f"and does not send them back to the command they ran: {message}")
             check(presented == [], "nothing was recovered")
+            # In the project's own VM its User is on the host, and no grant here names them (SYRD-1085).
+            from scripts import vm_placement
+            with patched(vm_placement, vm_placed=lambda project: project == PROJECT):
+                message = refused(lambda: tl.switchyard_recover_display_command(["recover-display", PROJECT], environ={}),
+                                  "its User is on the host")
+            check(f"run `switchyard recover-display {PROJECT}` there" in message and "bridge" not in message
+                  and presented == [], f"it names the host's command: {message}")
+            del loaded[1:]
             # The slug crosses, not what was typed: the bridge serves only
             # `<verb> <slug>`, so a display name would silently fall to sudo.
             check(loaded == [["recover-display", PROJECT]], f"the crossing argv: {loaded}")

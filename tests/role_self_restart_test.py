@@ -307,6 +307,24 @@ def main() -> int:
     check(calls.count(start) == 3, "after two bounded retries")
     check(sum("recover-display" in line for line in out) == 1, f"the recovery action is said once: {out}")
 
+    # SYRD-1085: the action names a command that works -- for a project in its own VM, on the host, where the User is.
+    from scripts import vm_placement
+    restart_main = "sudo switchyard restart-role p713 main"
+    for in_vm, role, wanted in ((True, "director", "switchyard recover-display p713"), (False, "main", restart_main),
+                                (True, "main", f"switchyard vm p713 -- {restart_main}")):
+        with mock.patch.object(vm_placement, "vm_placed", lambda project: in_vm and project == "p713"):
+            said = (vm_placement.recovery_command("p713", role) + vm_placement.on_the_host("p713")
+                    if hasattr(vm_placement, "recovery_command") else "no such command is worked out")
+            check(said == wanted + (" on the host" if in_vm else ""), f"{role}, in a VM {in_vm}: {said}")
+            if role == "director":
+                rc, out, record = run(handoff(), [{"process_pid": 200, "process_start_time": 5000}])
+                check(record.get("recover") == wanted and sum(f"`{wanted}` on the host" in line for line in out) == 1,
+                      f"the pane's own words and the record: {record} {out}")
+                rc, out, record = run(handoff(), [successor], gone_after_kill=False)
+                check(record.get("recover") == wanted and "did not end" in record.get("reason", "")
+                      and sum(f"`{wanted}` on the host" in line for line in out) == 1,
+                      f"and where the predecessor did not end: {record} {out}")
+
     rc, out, record = run(handoff(), [successor], start_rc=1)
     check(rc == 1 and record.get("state") == "stopped" and "start 3 exited 1" in record.get("reason", "")
           and calls.count(start) == 3, f"a start that fails three times is stopped, with why: {record}")

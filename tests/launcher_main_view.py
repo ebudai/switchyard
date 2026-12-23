@@ -24,9 +24,11 @@ from pathlib import Path
 IMPORT = "from scripts import team_launcher as launcher"
 #: name -> (module file, module, the names the launcher re-exports from it, the nested imports it keeps, in order)
 DISPATCHERS = {
-    "main": ("scripts/launcher_dispatch.py", "scripts.launcher_dispatch", [("_reject_removed_commands", None), ("main", None)], []),
+    "main": ("scripts/launcher_dispatch.py", "scripts.launcher_dispatch", [("_reject_removed_commands", None), ("main", None)],
+             ["from scripts import archived_copy"]),  # SYRD-1085: the copy a move left behind, refused
     "switchyard_main": ("scripts/switchyard_dispatch.py", "scripts.switchyard_dispatch", [("switchyard_main", None)],
-                        ["from scripts import benches_onboarding", "from scripts.ticket_board import privileged_front_door",
+                        ["from scripts import archived_copy",  # SYRD-1085: every verb, before any loads a project
+                         "from scripts import benches_onboarding", "from scripts.ticket_board import privileged_front_door",
                          "from scripts import ephemeral_command", "from scripts import board_skill_cli",
                          "from scripts import onboarding_readiness", "from scripts import paste_image",
                          "from scripts import workflow_manage",

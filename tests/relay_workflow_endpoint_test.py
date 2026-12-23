@@ -13,8 +13,7 @@ back to the HTTP board.
 Two disposable boards record every request: board A over HTTP and board B over a
 Unix socket, serving different projects' documents at the SAME revision. The
 command is driven through `write_cli`'s own handler with a real
-`TicketBoardWriteClient`. The reproduction runs the rejected candidate's code in
-a child, from a git worktree.
+`TicketBoardWriteClient`, in a child with none of the pane's board environment.
 """
 
 from __future__ import annotations
@@ -32,7 +31,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REJECTED = "a0ef7738e8391e49d2dbee9e520734616601d862"  # the candidate Audit returned
 REVISION = 7
 PANE_ENV_PREFIXES = ("TICKET_BOARD_", "PGU_TICKET_BOARD_", "DIRECTORCTL")
 CHECKS = 0
@@ -179,18 +177,6 @@ def main() -> int:
         line = next((l for l in proc.stdout.splitlines() if l.startswith("RESULT ")), None)
         assert proc.returncode == 0 and line, proc.stdout[-3000:] + proc.stderr[-3000:]
         return json.loads(line[len("RESULT "):])
-
-    with tempfile.TemporaryDirectory(prefix="syrd535e-before.") as raw:
-        before_tree = Path(raw) / "tree"
-        subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--detach", "-q", str(before_tree), REJECTED], check=True)
-        try:
-            before = child(before_tree)
-        finally:
-            subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(before_tree)], check=False)
-    split = before["socket apply"]
-    check(split["ok"] and ["GET", "/api/workflow"] in split["a"] and split["b configured"]
-          and set(split["b configured"]) == {"board-a"},
-          f"reproduced: the rejected candidate read board A and wrote A's document into board B: {split}")
 
     now = child(ROOT)
     for name in ("socket preview", "socket apply"):

@@ -625,9 +625,14 @@ def test_the_screen_probe_against_a_stand_in_copilot() -> None:
         check(results == {"unauthenticated": (1, "login"), "ready": (0, "ready"), "resume-unknown-id": (1, "fatal"),
                           "trust": (1, "trust"), "quits": (1, "exited"), "late": (1, "login")}, results)
         lines = seen.read_text().splitlines()
-        check(len(lines) == 5 and all(line.startswith("true /tmp/copilot-status-cwd-") for line in lines),
+        runs = [line.split(" ", 1) for line in lines]
+        folders = [Path(where) for _trusted, where in runs]
+        # In the system's temporary directory, wherever TMPDIR puts that (tests/sweep.py gives each run its own).
+        check(len(runs) == 5 and len(set(folders)) == 5 and all(trusted == "true" for trusted, _where in runs)
+              and all(folder.parent == Path(tempfile.gettempdir()) and folder.name.startswith("copilot-status-cwd-")
+                      for folder in folders),
               f"each probe ran in an empty folder of its own, trusted for that run only: {lines}")
-        check(not any(Path(line.split(" ", 1)[1]).exists() for line in lines), "and the folder is gone afterwards")
+        check(not any(folder.exists() for folder in folders), "and the folder is gone afterwards")
 
 
 def test_promotion_takes_the_native_executable_or_refuses() -> None:

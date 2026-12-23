@@ -116,10 +116,11 @@ def codex_header(args: list[str], home: Path, *, deadline: float = 45.0) -> str:
     """What Codex says it is running with -- read, then Codex is stopped.
 
     Run in a user and NETWORK namespace: Codex prints its session header
-    (model, reasoning effort) before it tries to reach any provider, and in
-    there it cannot reach one -- nothing leaves this machine, credentials or
-    not. It then retries forever, so the probe stops it once the header's
-    settings are out.
+    (model, reasoning effort) before its turn reaches any provider, and in
+    there it cannot reach one -- nothing leaves this machine. It then retries,
+    so the probe stops it once the header's settings are out. It will not
+    start a turn with no login (0.180.0: "Not logged in"), so it is given an
+    API key that is not one: a test needs nobody's account.
     """
     import os
     import select
@@ -130,7 +131,8 @@ def codex_header(args: list[str], home: Path, *, deadline: float = 45.0) -> str:
     process = subprocess.Popen(
         ["unshare", "--user", "--map-root-user", "--net",
          "codex", "exec", "--skip-git-repo-check", *session, "probe"],
-        cwd=home, env={"PATH": "/usr/bin:/bin", "HOME": str(home), "CODEX_HOME": str(home)},
+        cwd=home, env={"PATH": "/usr/bin:/bin", "HOME": str(home), "CODEX_HOME": str(home),
+                       "CODEX_API_KEY": "sk-offline-probe-not-a-key"},
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     said = ""

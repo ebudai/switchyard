@@ -165,6 +165,18 @@ def probe_leftovers() -> set[str]:
     return found
 
 
+def still_using(home: Path) -> set[str]:
+    """Processes still running with a probe's HOME: they can write under it while it is being removed."""
+    found = set()
+    for environ in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if f"HOME={home}".encode() in environ.read_bytes().split(b"\0"):
+                found.add(f"process {environ.parent.name}")
+        except OSError:  # gone, or another account's
+            pass
+    return found
+
+
 def test_a_real_claude_session_hears_the_prompt_after_clear() -> None:
     missing = [name for name, ok in (("Claude Code", CLAUDE.exists()), ("tmux", shutil.which("tmux")),
                                      ("unshare", shutil.which("unshare"))) if not ok]
@@ -178,18 +190,24 @@ def test_a_real_claude_session_hears_the_prompt_after_clear() -> None:
         out = Path(raw) / "out"
         env = {"PATH": "/usr/bin:/bin", "HOME": raw, "LANG": "C.UTF-8"}
         subprocess.run(["bash", str(PROBE), str(out), str(ROOT)], env=env, capture_output=True, text=True, timeout=200)
-        left = probe_leftovers() - leftovers
-        check(not left, f"the probe leaves nothing behind: no socket directory, tmux server or stand-in API: {left}")
+        left = (probe_leftovers() - leftovers) | still_using(out / "home")
+        check(not left, f"the probe leaves nothing behind: no socket directory, tmux server, stand-in API or process "
+                        f"using its home: {left}")
         # SYRD-800: cut off by its timeout mid-run, before inner.sh's own kill-server, it still cleans up after itself.
         subprocess.run(["bash", str(PROBE), str(Path(raw) / "cut"), str(ROOT)], env={**env, "SYRD788_PROBE_TIMEOUT": "4"},
                        capture_output=True, text=True, timeout=200)
-        left = probe_leftovers() - leftovers
+        left = (probe_leftovers() - leftovers) | still_using(Path(raw) / "cut" / "home")
         check(not left, f"and so does a run its timeout cuts off: {left}")
         requests = []
         for line in (out / "api.jsonl").read_text().splitlines() if (out / "api.jsonl").exists() else []:
             row = json.loads(line)
             if "count_tokens" not in row["p"]:
-                requests.append(json.loads(row["body"]))
+                body = json.loads(row["body"])
+                # A turn of the session's own carries the agent's tools. Claude Code also asks the model things on
+                # the side -- 2.1.354 names each session with requests of its own, without tools -- and no role
+                # reads those.
+                if body.get("tools"):
+                    requests.append(body)
 
     def texts(body: dict) -> list[tuple[str, str]]:
         found = []

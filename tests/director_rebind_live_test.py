@@ -234,10 +234,13 @@ def scenario_no_eligible_alternate(rig: Rig, tmp: Path, hold: int) -> None:
 
 
 def scenario_apply(rig: Rig, tmp: Path, hold: int) -> None:
-    # Work that waited on the held Director: an escalation about unheld work, requeued while the hold stands.
-    rig.sql("SELECT ticket_board.enqueue_notification('PGU-1', 'escalation', 'director', 'main may be stuck on PGU-1.', "
-            "jsonb_build_object('kind', 'escalation', 'id', 'PGU-1', 'assignee', 'main', 'target_role', 'director'), "
-            "'syrd738-waiting');")
+    # Work that waited on the held Director: an escalation about unheld work, requeued while the hold stands. About a
+    # permission prompt: a "may be stuck" one is dropped while the board is itself prompting main about PGU-1 (one
+    # recipient per stall, SYRD-595), and whether it is by now depends on how fast this machine is.
+    rig.sql("SELECT ticket_board.enqueue_notification('PGU-1', 'escalation', 'director', "
+            "'main is waiting at a permission prompt on PGU-1.', "
+            "jsonb_build_object('kind', 'escalation', 'id', 'PGU-1', 'assignee', 'main', 'target_role', 'director', "
+            "'reason', 'permission_prompt'), 'syrd738-waiting');")
     rig.passes(1.0)
     old = dict(rig.providers["director"].__dict__)
     mark = time.monotonic()
@@ -281,7 +284,7 @@ def scenario_apply(rig: Rig, tmp: Path, hold: int) -> None:
           and f"safety hold {hold}" in notice[0] and "send nothing to the claude account" in notice[0]
           and s672.SECRET not in notice[0],
           f"the replacement is told once, in fixed words, where its validated packet is: {told}")
-    check(any("main may be stuck on PGU-1" in m for m in told),
+    check(any("main is waiting at a permission prompt on PGU-1" in m for m in told),
           f"what waited on the held Director now reaches its replacement: coordination resumes: {told}")
     check(all(r == "director" or r == "main" for _at, r, _m in rig.sends if _at >= mark)
           and not rig.to("app", mark) and not rig.to("ops", mark),

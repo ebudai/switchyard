@@ -24,10 +24,12 @@ which is what makes it different from the probe SYRD-246 removed.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -240,6 +242,12 @@ def test_the_launch_refuses_the_role_and_changes_nothing() -> None:
                   f"project first, then role, as the parser requires: {args}")
 
 
+def number_of(label: str, shown: list[str]) -> str:
+    """The number the last menu printed for `label`: a runtime added to the menu moves every number after it."""
+    menu = "\n".join(shown)
+    return re.findall(rf"^\s*(\d+)\) {re.escape(label)}\b", menu, re.MULTILINE)[-1]
+
+
 def test_provisioning_offers_the_owners_models_not_the_operators() -> None:
     """The other half: the list an operator picks from during `switchyard new`.
 
@@ -257,18 +265,20 @@ def test_provisioning_offers_the_owners_models_not_the_operators() -> None:
         if "implementer" in prompt:
             return "1"
         if "runtime" in prompt:
-            return "3"  # agy
+            return number_of("Antigravity", shown)
         if "model" in prompt:
             return "1"  # whatever the owner's list offers first
         return ""
 
-    plan = team_launcher._prompt_switchyard_role_plan(
-        runner=runner,
-        owner_user="test2-agent",
-        owner_home=Path("/home/test2-agent"),
-        input_func=answer,
-        print_func=shown.append,
-    )
+    # The owner is a rig account: say it exists, or the answer depends on who has an account on this host.
+    with mock.patch.object(team_launcher, "_owner_account_exists", lambda user: user == "test2-agent"):
+        plan = team_launcher._prompt_switchyard_role_plan(
+            runner=runner,
+            owner_user="test2-agent",
+            owner_home=Path("/home/test2-agent"),
+            input_func=answer,
+            print_func=shown.append,
+        )
 
     offered = "\n".join(shown)
     check("test2-agent" in runner.asked_as,
@@ -279,7 +289,7 @@ def test_provisioning_offers_the_owners_models_not_the_operators() -> None:
           "so the slug the owner does not have is never offered")
     check("gemini-3.7-pro" in offered, f"and the owner's own models are: {offered}")
     check(plan[0].model in OWNER_LISTS, f"and what was chosen is one of them: {plan[0].model}")
-    check(plan[0].effort == "", "agy is asked for no separate effort level")
+    check(plan[0].cli == "agy" and plan[0].effort == "", f"agy is asked for no separate effort level: {plan[0]}")
 
 
 def test_a_report_with_no_mismatch_stops_nothing() -> None:
@@ -495,7 +505,7 @@ def test_provisioning_says_the_account_is_not_there_rather_than_pretending() -> 
         if "implementer" in prompt:
             return "1"
         if "runtime" in prompt:
-            return "3"  # agy
+            return number_of("Antigravity", shown)
         if "model" in prompt:
             return "1"
         return ""
@@ -515,7 +525,8 @@ def test_provisioning_says_the_account_is_not_there_rather_than_pretending() -> 
           f"and that the choice gets confirmed later: {offered}")
     check(runner.catalog_reads == [],
           f"and no list was claimed to have been read: {runner.catalog_reads}")
-    check(plan[0].model != "", "a model is still chosen, from the recorded table")
+    check(plan[0].cli == "agy" and plan[0].model != "",
+          f"a model is still chosen for agy, from the recorded table: {plan[0]}")
 
 
 def test_the_recorded_fallback_still_contains_the_bad_slug() -> None:

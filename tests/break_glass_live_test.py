@@ -211,9 +211,13 @@ class RoleTmux(RuntimeRunner):
         if command[:2] == ["tmux", "kill-session"]:
             self.calls.append(command)
             if self.proc is not None:
-                if self.proc.poll() is None:
+                # Root ends the session the moment the one operation completes, which can be before the stand-in has
+                # tried a second and written its report. Let it finish first (it exits by itself), then stop it.
+                try:
+                    self.proc.wait(timeout=30)
+                except sp.TimeoutExpired:  # a hang guard: stopped as a real kill-session would
                     self.proc.terminate()
-                self.proc.wait(timeout=30)
+                    self.proc.wait(timeout=30)
                 report = self.home / "report.json"
                 if report.exists():
                     (self.keep / "report.json").write_text(report.read_text())

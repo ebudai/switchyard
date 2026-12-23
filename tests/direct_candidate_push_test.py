@@ -35,6 +35,7 @@ from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 isolate_tmux_bus()
 
 import ticket_board_write_api_test as t  # noqa: E402
+from commit_refresh_test import answer_asks  # noqa: E402 - SYRD-872's listener, in process
 from scripts.ticket_board.app import TicketBoardApp  # noqa: E402
 from scripts.ticket_board.workflow_config import validate  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
@@ -120,8 +121,9 @@ def main() -> int:
             git("push", "-q", str(remote), "HEAD:refs/heads/main", cwd=seed)
 
             # The board's own copy, which starts knowing nothing about any
-            # candidate: it learns them by fetching the project's remote, which
-            # is what makes a submitted commit a public commit.
+            # candidate: it learns them when the project's listener fetches the
+            # project's remote into it, which is what makes a submitted commit a
+            # public commit. The service asks; it never fetches (SYRD-872).
             cache = root / "board-cache.git"
             git("init", "--bare", "-q", str(cache))
             git("--git-dir", str(cache), "remote", "add", "origin", str(remote))
@@ -148,6 +150,7 @@ def main() -> int:
             )
             cfg = validate(json.loads((ROOT / "examples/workflows/inspection.json").read_text()))
             app.apply_workflow(cfg, expected_revision=0, dry_run=False, caller_role="director")
+            asked = answer_asks(app)
 
             import threading
             server = t.TicketBoardServer(("127.0.0.1", 0), app, director_notifier=t.QuietNotifier())
@@ -190,7 +193,8 @@ def main() -> int:
 
                     # THE SUBMISSION: the exact public commit, through the real
                     # client, from the role's own worktree. The board has never
-                    # seen this commit and fetches its own copy to check it.
+                    # seen this commit and asks the project's listener for it.
+                    asks_before = len(asked)
                     submitted = subprocess.run(
                         [sys.executable, write_client, "--board-url", base,
                          "submit-to-audit", ticket, "--commit", commit],
@@ -198,6 +202,7 @@ def main() -> int:
                         env={**board_env, "TICKET_BOARD_CALLER_ROLE": role},
                     )
                     assert submitted.returncode == 0, submitted.stdout + submitted.stderr
+                    assert len(asked) > asks_before, (role, asked)  # the board did not have it, so it asked
                     after = app.get_ticket(ticket)
                     assert after["commit_hash"] == commit, after
                     assert after["state"] != "in_progress", after

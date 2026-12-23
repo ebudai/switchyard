@@ -29,8 +29,10 @@ with both lines printed rather than hidden as **also red there**. Each red suite
 - **also red there**;
 - **new here**: the suite does not exist there;
 - **passed on rerun**.
-The exit status is non-zero only when something is broken here, or a new suite is red. It never runs as root:
-guard-only suites (SYRD-808) are not for a sweep that does.
+A red suite whose declared requirement in `tests/sweep_requirements.py` (`REQUIRES`) is missing according to a
+once-per-run probe is reported in its own **could not run here** list with that requirement, never as **also red
+there**, and does not change the exit status (SYRD-1064). The exit status is non-zero only when something is broken
+here, or a new suite is red. It never runs as root: guard-only suites (SYRD-808) are not for a sweep that does.
 
 The sweep tells the board how long its own guards let it run (SYRD-882): ceil(suites / jobs) x timeout, twice for a
 retry, plus one more timeout, declared for its session as `switchyard-bounded --expect` declares one, and withdrawn
@@ -41,7 +43,7 @@ one. A declaration already standing for the session (an outer `switchyard-bounde
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
 from dataclasses import dataclass
@@ -131,6 +133,87 @@ def _explicit_only_reason(reqs: types.ModuleType, suite: str) -> str:
     if hasattr(reqs, "explicit_only_reason"):
         return str(reqs.explicit_only_reason(suite))
     return sweep_requirements.explicit_only_reason(suite)
+
+
+def _suite_requirements(reqs: types.ModuleType, suite: str) -> tuple[str, ...]:
+    if hasattr(reqs, "requirements"):
+        return tuple(reqs.requirements(suite))
+    return ()
+
+
+def _stop_proc(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    except OSError:
+        pass
+
+
+def _probe_second_uid_userns() -> bool:
+    unshare = shutil.which("unshare")
+    if not unshare:
+        return False
+    with _procs_lock:
+        if _cancel.is_set():
+            raise _Interrupted(signal.SIGTERM)
+        try:
+            proc = subprocess.Popen(
+                [unshare, "--user", "--map-auto", "true"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return False
+        _active_procs.add(proc)
+    try:
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            _stop_proc(proc)
+            return False
+        except BaseException:
+            _stop_proc(proc)
+            raise
+        return proc.returncode == 0
+    finally:
+        with _procs_lock:
+            _active_procs.discard(proc)
+
+
+def _probe_root() -> bool:
+    return os.geteuid() == 0
+
+
+REQUIREMENT_PROBES: dict[str, Callable[[], bool]] = {
+    "a second uid in a user namespace": _probe_second_uid_userns,
+    "root": _probe_root,
+}
+
+
+def probe_requirements(needed: Iterable[str]) -> dict[str, bool]:
+    """Probe each declared requirement at most once per sweep; unknown names default to True (never hide a failure)."""
+    probed: dict[str, bool] = {}
+    for req in sorted(set(needed)):
+        probe = REQUIREMENT_PROBES.get(req)
+        probed[req] = True if probe is None else bool(probe())
+    return probed
+
+
+def _missing_requirement(reqs: types.ModuleType, suite: str, available: dict[str, bool]) -> str:
+    for req in _suite_requirements(reqs, suite):
+        if not available.get(req, True):
+            return req
+    return ""
 
 
 def normalise(suite: str, *, root: Path | None = None) -> str:
@@ -466,7 +549,7 @@ def _remove_own_worktree_entry(root: Path, parent: Path, checkout: Path) -> None
             shutil.rmtree(entry, ignore_errors=True)
 
 
-def _stop_process_group(pgid: int, grace: float = 2.0) -> None:
+def _stop_process_group(pgid: int, grace: float = 2.0, proc: subprocess.Popen | None = None) -> None:
     """Terminate a process group and wait until every member (e.g. git reset --hard) has exited."""
     try:
         os.killpg(pgid, signal.SIGTERM)
@@ -474,6 +557,8 @@ def _stop_process_group(pgid: int, grace: float = 2.0) -> None:
         return
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
+        if proc is not None:
+            proc.poll()
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
@@ -487,6 +572,8 @@ def _stop_process_group(pgid: int, grace: float = 2.0) -> None:
         return
     kill_deadline = time.monotonic() + 5.0
     while time.monotonic() < kill_deadline:
+        if proc is not None:
+            proc.poll()
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
@@ -517,7 +604,7 @@ def _clean_checkout(root: Path, commit: str) -> Iterator[Path]:
         try:
             stdout, stderr = proc.communicate()
         except BaseException:
-            _stop_process_group(proc.pid)
+            _stop_process_group(proc.pid, proc=proc)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -677,7 +764,8 @@ def _print_summary(*, results: list[Result], excluded: list[tuple[str, str]], ou
                    commit: str | None, tree: str | None, dirty: bool, base_commit: str | None,
                    verdicts: dict[str, list[str]] | None,
                    different_failures: dict[str, tuple[str, str]] | None = None,
-                   drift_only: list[str] | None = None) -> None:
+                   drift_only: list[str] | None = None,
+                   could_not_run: dict[str, list[str]] | None = None) -> None:
     if commit and tree:
         dirty_tag = " (dirty)" if dirty else ""
         base_part = f" base {base_commit}" if base_commit else ""
@@ -689,12 +777,20 @@ def _print_summary(*, results: list[Result], excluded: list[tuple[str, str]], ou
         print(f"sweep: excluded ({len(excluded)}):")
         for name, reason in excluded:
             print(f"sweep:   {name}: {reason}")
+    unrunnable = {req: sorted(names) for req, names in (could_not_run or {}).items() if names}
+    total_unrunnable = sum(len(names) for names in unrunnable.values())
+    if unrunnable:
+        print(f"sweep: could not run here ({total_unrunnable}):")
+        for req, names in unrunnable.items():
+            print(f"sweep:   {req} ({len(names)}): {', '.join(names)}")
     if verdicts is not None and base_commit is not None:
         drifted = drift_only or []
-        total_red = sum(len(names) for names in verdicts.values()) + len(drifted)
+        total_red = sum(len(names) for names in verdicts.values()) + len(drifted) + total_unrunnable
         headline = ", ".join(f"{len(verdicts[label])} {label}" for label in VERDICTS)
         if drifted:
             headline += f", {len(drifted)} drift only"
+        if total_unrunnable:
+            headline += f", {total_unrunnable} could not run here"
         print(f"sweep: against {base_commit[:12]} ({total_red} red): {headline}")
         diffs = different_failures or {}
         for label in VERDICTS:
@@ -764,15 +860,27 @@ def main(argv: list[str] | None = None) -> int:
     own = declare(len(plans), args.jobs, args.timeout, raw_argv, against=base_commit is not None)
     started = time.monotonic()
     try:
+        needed_reqs = {req for p in plans for req in _suite_requirements(reqs, p.suite)}
+        available_reqs = probe_requirements(needed_reqs)
         results = _run_pool(plans, root=root, out=out, jobs=args.jobs, timeout=args.timeout, reqs=reqs,
                             on_result=_print_result)
         failed = [r for r in results if r.status in ("FAIL", "TIMEOUT")]
+        could_not_run: dict[str, list[str]] = {}
+        runnable_failed: list[Result] = []
+        for result in failed:
+            missing = _missing_requirement(reqs, result.plan.suite, available_reqs)
+            if missing:
+                could_not_run.setdefault(missing, []).append(Path(result.plan.suite).stem)
+            else:
+                runnable_failed.append(result)
+        for names in could_not_run.values():
+            names.sort()
         verdicts: dict[str, list[str]] | None = None
         different_failures: dict[str, tuple[str, str]] = {}
         drift_only: list[str] = []
         if base_commit is not None:
             verdicts, different_failures, drift_only = compare_against(
-                failed, root=root, base_commit=base_commit, out=out, jobs=args.jobs,
+                runnable_failed, root=root, base_commit=base_commit, out=out, jobs=args.jobs,
                 timeout=args.timeout, sandbox=not args.no_sandbox, reqs=reqs,
             )
     except _Interrupted as exc:
@@ -791,10 +899,10 @@ def main(argv: list[str] | None = None) -> int:
     elapsed = time.monotonic() - started
     _print_summary(results=results, excluded=excluded, out=out, jobs=max(1, args.jobs), elapsed=elapsed,
                    commit=commit, tree=tree, dirty=dirty, base_commit=base_commit, verdicts=verdicts,
-                   different_failures=different_failures, drift_only=drift_only)
+                   different_failures=different_failures, drift_only=drift_only, could_not_run=could_not_run)
     if verdicts is not None:
         return 1 if (verdicts["broken here"] or verdicts["new here"]) else 0
-    return 1 if failed else 0
+    return 1 if runnable_failed else 0
 
 
 if __name__ == "__main__":

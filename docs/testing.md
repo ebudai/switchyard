@@ -57,7 +57,15 @@ interrupted run). Each red suite is reported as one of:
   here. If a suite's own checks pass and only a `LIVE DRIFT` block makes it red
   even on rerun, the summary lists it as **drift only (checks passed)** instead
   of calling it broken; check the suite's log to confirm the drift came from
-  another pane rather than the suite itself.
+  another pane rather than the suite itself;
+- **could not run here**: fails and declares a host/pane capability in
+  `tests/sweep_requirements.py` (`REQUIRES`) whose once-per-run probe in
+  `tests/sweep.py` (`REQUIREMENT_PROBES`, e.g. `a second uid in a user
+  namespace` or `root`) reported that capability missing in this pane. Listed
+  with its requirement in its own `sweep: could not run here (N):` block, never
+  counted as **also red there**, and does not change the exit status (so Audit
+  knows what to run itself). Decided strictly from the declared requirement and
+  the probe, never by matching failure text.
 
 With `--against`, the command exits non-zero only when at least one suite is
 **broken here** or **new here**. The summary at the end is compact enough to
@@ -67,9 +75,13 @@ exclusions and classified red suites.
 Each suite runs cold, from nothing of your pane: in a bwrap sandbox, with no
 network, a private `/tmp` and `/run`, a disposable HOME and `env -i`. Some suites need what only the host
 gives: user namespaces of their own, ids outside a sandbox's map, root-owned
-host files, the system bus, a browser, or KVM and the network (`vm_kit_test`,
+host files, the system bus, a browser, writable git worktree metadata, or KVM and the network (`vm_kit_test`,
 which boots a real VM). `tests/sweep_requirements.py` declares
-those, with the reason, and the sweep runs them on the host instead, still cold.
+those in `HOST_ONLY`, with the reason, and the sweep runs them on the host instead, still cold.
+Capabilities that even the host/pane running the sweep may lack (such as
+mapping a second uid into a user namespace, or running as root) are declared in
+`REQUIRES` in `tests/sweep_requirements.py` and probed once per run by
+`tests/sweep.py`.
 It gives a suite that calls `live_boundary.isolate()` first no HOME, so the
 suite builds its own disposable root, and the live pane's two store names, so
 its sentinel tolerates that pane's own hooks. Run the sweep from the pane with

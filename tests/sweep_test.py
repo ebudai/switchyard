@@ -38,16 +38,29 @@ def test_every_declared_suite_exists() -> None:
     host = [s for suites in sweep_requirements.HOST_ONLY.values() for s in suites]
     load = list(sweep_requirements.LOAD_SENSITIVE)
     explicit = list(sweep_requirements.EXPLICIT_ONLY)
-    declared = [*host, *load, *explicit]
+    required = [s for suites in sweep_requirements.REQUIRES.values() for s in suites]
+    declared = [*host, *load, *explicit, *required]
     missing = [s for s in declared if not (HERE / f"{s}.py").exists() and not (HERE / f"{s}.sh").exists()]
     empty_reasons = [s for s, reason in sweep_requirements.EXPLICIT_ONLY.items() if not reason.strip()]
+    dup_req = {req: len(suites) - len(set(suites)) for req, suites in sweep_requirements.REQUIRES.items()
+               if len(suites) != len(set(suites))}
+    unprobed = sorted(set(sweep_requirements.REQUIRES) - set(sweep.REQUIREMENT_PROBES))
     # Once in each list: a suite may need the host and be load-sensitive there too (uat_panel_browser_test, SYRD-976),
     # or need the host when named explicitly while excluded from --all (vm_kit_test, SYRD-1041).
-    check(not missing and not empty_reasons and len(host) == len(set(host)) and len(load) == len(set(load)),
-          f"every declared suite is a suite of this tree, declared once, with non-empty exclusion reasons: "
-          f"missing {missing}, empty {empty_reasons}")
+    check(not missing and not empty_reasons and not dup_req and not unprobed
+          and len(host) == len(set(host)) and len(load) == len(set(load)),
+          f"every declared suite is a suite of this tree, declared once, with non-empty exclusion reasons and "
+          f"probed requirements: missing={missing} empty={empty_reasons} dup_req={dup_req} unprobed={unprobed}")
     check("vm_kit_test" in sweep_requirements.EXPLICIT_ONLY,
           "vm_kit_test is excluded from --all with a declared reason")
+    map_auto_suites = {
+        p.stem for p in HERE.iterdir()
+        if p.is_file() and p.name.endswith(("_test.py", "_test.sh"))
+        and p.stem != "sweep_test" and "--map-auto" in p.read_text(encoding="utf-8", errors="replace")
+    }
+    declared_ns = set(sweep_requirements.REQUIRES["a second uid in a user namespace"])
+    check(map_auto_suites <= declared_ns and map_auto_suites <= set(sweep_requirements.HOST_ONLY["user namespaces"]),
+          f"every suite using --map-auto is declared in REQUIRES and HOST_ONLY: missing {sorted(map_auto_suites - declared_ns)}")
 
 
 def test_a_suite_isolating_in_main_imports_only_the_standard_library_first() -> None:
@@ -868,8 +881,10 @@ def test_interrupt_during_worktree_add_leaves_no_checkout_dir() -> None:
                 time.sleep(0.05)
             check(marker.is_file(), f"git worktree add started before SIGTERM: rc={proc.poll()}")
             time.sleep(0.1)
+            sent_at = time.monotonic()
             proc.send_signal(signal.SIGTERM)
             rc = proc.wait(timeout=15)
+            stop_elapsed = time.monotonic() - sent_at
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -879,6 +894,8 @@ def test_interrupt_during_worktree_add_leaves_no_checkout_dir() -> None:
         check(rc == 128 + signal.SIGTERM and not leftover_dirs,
               f"SIGTERM during git worktree add stops git's whole process group and leaves no .sweep-against.* dir: "
               f"rc={rc} dirs={leftover_dirs}")
+        check(stop_elapsed < 2.0,
+              f"SIGTERM during git worktree add reaps git promptly instead of waiting 7s: {stop_elapsed:.2f}s")
         worktrees = _git(repo, "worktree", "list", "--porcelain")
         check(worktrees.count("worktree ") == 1, f"no leftover worktree metadata: {worktrees}")
     finally:
@@ -979,6 +996,225 @@ def test_shell_suite_wraps_once_with_prepared_home_and_refuses_rewrap() -> None:
             planned = sweep.plan(suite, bwrap="/usr/bin/bwrap")
             check((planned.where, planned.why) == ("host", "needs user namespaces"),
                   f"{suite} needs user namespaces in a sweep: {planned}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_declared_requirements_missing_vs_present() -> None:
+    """SYRD-1064: red suites with a missing probed requirement are reported as 'could not run here' (never
+    'also red there') without changing exit status; when the requirement is present, failures compare normally."""
+    reqs_py = (
+        "HOST_ONLY = {}\n"
+        "ISOLATES_IN_MAIN = {}\n"
+        "LOAD_SENSITIVE = ()\n"
+        "EXPLICIT_ONLY = {}\n"
+        "REQUIRES = {\n"
+        "    'a second uid in a user namespace': (\n"
+        "        'ns_red_both_test',\n"
+        "        'ns_green_test',\n"
+        "        'ns_broken_here_test',\n"
+        "        'ns_timeout_test',\n"
+        "        'ns_and_root_test',\n"
+        "    ),\n"
+        "    'root': ('root_only_test', 'ns_and_root_test'),\n"
+        "    'unprobed capability': ('unprobed_req_test',),\n"
+        "}\n"
+        "def host_reason(s): return ''\n"
+        "def load_sensitive(s): return False\n"
+        "def isolates_in_main(s): return False\n"
+        "def explicit_only_reason(s): return ''\n"
+        "def requirements(s):\n"
+        "    stem = s.rsplit('/', 1)[-1].removesuffix('.py').removesuffix('.sh')\n"
+        "    return tuple(req for req, suites in REQUIRES.items() if stem in suites)\n"
+    )
+    repo, base_sha = _init_git_repo({
+        "tests/sweep_requirements.py": reqs_py,
+        "tests/ns_red_both_test.py": "import sys; print('ns fail', file=sys.stderr); raise SystemExit(1)\n",
+        "tests/ns_green_test.py": "print('ok')\n",
+        "tests/ns_broken_here_test.py": "print('ok')\n",
+        "tests/ns_timeout_test.py": "import time; time.sleep(10)\n",
+        "tests/ns_and_root_test.py": "import sys; print('need root too', file=sys.stderr); raise SystemExit(1)\n",
+        "tests/unprobed_req_test.py": "print('ok')\n",
+        "tests/root_only_test.py": "import sys; print('need root', file=sys.stderr); raise SystemExit(1)\n",
+    })
+    _commit_files(repo, {
+        "tests/ns_broken_here_test.py": "import sys; print('candidate broke it', file=sys.stderr); raise SystemExit(1)\n",
+        "tests/unprobed_req_test.py": "import sys; print('candidate broke unprobed', file=sys.stderr); raise SystemExit(1)\n",
+    }, "candidate")
+    logs = Path(tempfile.mkdtemp(prefix="sweep-reqs."))
+    try:
+        # 1. Requirement missing: red suites with missing requirement -> could not run here, never also red there,
+        #    probed once per run, exit 0; passing suite stays PASS.
+        probe_calls = {"ns": 0, "root": 0}
+
+        def fake_ns_missing() -> bool:
+            probe_calls["ns"] += 1
+            return False
+
+        def fake_root_missing() -> bool:
+            probe_calls["root"] += 1
+            return False
+
+        out1 = logs / "missing-against"
+        p1 = io.StringIO()
+        with mock.patch.dict(sweep.REQUIREMENT_PROBES, {
+            "a second uid in a user namespace": fake_ns_missing,
+            "root": fake_root_missing,
+        }), contextlib.redirect_stdout(p1):
+            c1 = sweep.main(["--root", str(repo), "--out", str(out1), "--jobs", "2", "--no-sandbox",
+                             "--against", base_sha,
+                             "ns_red_both_test", "ns_green_test", "ns_broken_here_test", "root_only_test"])
+        t1 = p1.getvalue()
+        check(c1 == 0, f"missing requirement alone does not fail exit status: rc={c1}\n{t1}")
+        check(probe_calls == {"ns": 1, "root": 1}, f"each requirement is probed once per run: {probe_calls}")
+        check("sweep: could not run here (3):" in t1
+              and "sweep:   a second uid in a user namespace (2): ns_broken_here_test, ns_red_both_test" in t1
+              and "sweep:   root (1): root_only_test" in t1,
+              f"missing-requirement reds are listed by requirement: {t1}")
+        check("0 also red there" in t1 and "3 could not run here" in t1
+              and "ns_green_test PASS" in t1
+              and not (out1 / "against" / "ns_red_both_test.log").exists(),
+              f"never counted as also red there or rerun on base, and green suite stays PASS: {t1}")
+
+        # 2. Without --against, missing-requirement red also exits 0 and reports could not run here.
+        out2 = logs / "missing-plain"
+        p2 = io.StringIO()
+        with mock.patch.dict(sweep.REQUIREMENT_PROBES, {"root": lambda: False}), \
+                contextlib.redirect_stdout(p2):
+            c2 = sweep.main(["--root", str(repo), "--out", str(out2), "--jobs", "1", "--no-sandbox",
+                             "root_only_test"])
+        t2 = p2.getvalue()
+        check(c2 == 0 and "sweep: could not run here (1):" in t2 and "sweep:   root (1): root_only_test" in t2,
+              f"without --against, missing requirement exits 0 and prints could not run here: rc={c2}\n{t2}")
+
+        # 3. Requirement present: real failures compare as today (broken here -> rc 1, also red there -> rc 0).
+        out3 = logs / "present-against"
+        p3 = io.StringIO()
+        with mock.patch.dict(sweep.REQUIREMENT_PROBES, {"a second uid in a user namespace": lambda: True}), \
+                contextlib.redirect_stdout(p3):
+            c3 = sweep.main(["--root", str(repo), "--out", str(out3), "--jobs", "2", "--no-sandbox",
+                             "--against", base_sha, "ns_broken_here_test", "ns_red_both_test"])
+        t3 = p3.getvalue()
+        check(c3 == 1 and "could not run here" not in t3
+              and "sweep:   broken here (1): ns_broken_here_test" in t3
+              and "sweep:   also red there (1): ns_red_both_test" in t3,
+              f"when requirement is present, failures are compared normally: rc={c3}\n{t3}")
+
+        # 4. TIMEOUT with missing requirement -> could not run here, exit 0; two requirements (first present,
+        #    second missing) -> could not run here under the second; unprobed requirement -> treated as present.
+        out4 = logs / "timeout-multi-unprobed"
+        p4 = io.StringIO()
+        with mock.patch.dict(sweep.REQUIREMENT_PROBES, {
+            "a second uid in a user namespace": lambda: False,
+            "root": lambda: False,
+        }), contextlib.redirect_stdout(p4):
+            c4 = sweep.main(["--root", str(repo), "--out", str(out4), "--jobs", "1", "--timeout", "0.3",
+                             "--no-sandbox", "--against", base_sha, "ns_timeout_test"])
+        t4 = p4.getvalue()
+        check(c4 == 0 and "ns_timeout_test TIMEOUT" in t4
+              and "sweep: could not run here (1):" in t4
+              and "sweep:   a second uid in a user namespace (1): ns_timeout_test" in t4
+              and "0 also red there" in t4,
+              f"TIMEOUT with missing requirement is reported as could not run here with exit 0: rc={c4}\n{t4}")
+
+        out5 = logs / "two-reqs"
+        p5 = io.StringIO()
+        with mock.patch.dict(sweep.REQUIREMENT_PROBES, {
+            "a second uid in a user namespace": lambda: True,
+            "root": lambda: False,
+        }), contextlib.redirect_stdout(p5):
+            c5 = sweep.main(["--root", str(repo), "--out", str(out5), "--jobs", "1", "--no-sandbox",
+                             "--against", base_sha, "ns_and_root_test"])
+        t5 = p5.getvalue()
+        check(c5 == 0 and "sweep: could not run here (1):" in t5
+              and "sweep:   root (1): ns_and_root_test" in t5,
+              f"suite with two requirements checks both (first present, second missing): rc={c5}\n{t5}")
+
+        out6 = logs / "unprobed"
+        p6 = io.StringIO()
+        with contextlib.redirect_stdout(p6):
+            c6 = sweep.main(["--root", str(repo), "--out", str(out6), "--jobs", "1", "--no-sandbox",
+                             "--against", base_sha, "unprobed_req_test"])
+        t6 = p6.getvalue()
+        check(c6 == 1 and "could not run here" not in t6
+              and "sweep:   broken here (1): unprobed_req_test" in t6
+              and sweep.probe_requirements(["unprobed capability"]) == {"unprobed capability": True},
+              f"requirement with no probe counts as present and never hides a failure: rc={c6}\n{t6}")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+        shutil.rmtree(logs, ignore_errors=True)
+
+
+def test_real_second_uid_probe_and_interrupt_during_probe() -> None:
+    """SYRD-1064: test real _probe_second_uid_userns via stand-in unshare on PATH, and verify SIGTERM during a
+    slow probe exits 143 cleanly and withdraws the board budget declaration."""
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-probe."))
+    try:
+        fake_bin = tmp / "bin"
+        fake_bin.mkdir()
+        argv_log = tmp / "argv.txt"
+        unshare = fake_bin / "unshare"
+
+        # 1. Real probe: exit 0 -> True with --map-auto; exit 1 -> False; missing unshare -> False.
+        for rc, expected in ((0, True), (1, False)):
+            argv_log.unlink(missing_ok=True)
+            unshare.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {str(argv_log)!r}\nexit {rc}\n",
+                               encoding="utf-8")
+            unshare.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:/usr/bin:/bin"}):
+                got = sweep._probe_second_uid_userns()
+            args = argv_log.read_text(encoding="utf-8").splitlines()
+            check(got is expected and "--map-auto" in args and "--user" in args,
+                  f"real probe with unshare rc={rc}: got={got} expected={expected} args={args}")
+        with mock.patch.dict(os.environ, {"PATH": str(tmp / "empty-path")}):
+            check(sweep._probe_second_uid_userns() is False, "missing unshare on PATH returns False")
+
+        # 2. SIGTERM while probing withdraws the board lease and exits 143 with no traceback.
+        repo, _ = _init_git_repo({
+            "tests/sweep_requirements.py": (
+                "HOST_ONLY = {}\nISOLATES_IN_MAIN = {}\nLOAD_SENSITIVE = ()\nEXPLICIT_ONLY = {}\n"
+                "REQUIRES = {'a second uid in a user namespace': ('ns_test',)}\n"
+                "def host_reason(s): return ''\n"
+                "def load_sensitive(s): return False\n"
+                "def isolates_in_main(s): return False\n"
+                "def explicit_only_reason(s): return ''\n"
+                "def requirements(s): return ('a second uid in a user namespace',)\n"
+            ),
+            "tests/ns_test.py": "print('ok')\n",
+        })
+        state_dir = tmp / "pane-state"
+        state_dir.mkdir()
+        marker = tmp / "probe-started"
+        unshare.write_text(f"#!/bin/sh\necho $$ > {str(marker)!r}\nsleep 30\n", encoding="utf-8")
+        unshare.chmod(0o755)
+        env = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+               "TICKET_BOARD_PANE_STATE_DIR": str(state_dir)}
+        proc = subprocess.Popen(
+            [sys.executable, "-B", str(HERE / "sweep.py"), "--root", str(repo), "--out", str(tmp / "logs"),
+             "--jobs", "1", "--no-sandbox", "ns_test"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 15.0
+            while not marker.is_file() and time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+            check(marker.is_file(), f"slow unshare probe started before SIGTERM: rc={proc.poll()}")
+            leases_before = list((state_dir / "leases").glob("*.json")) if (state_dir / "leases").is_dir() else []
+            check(len(leases_before) == 1, f"budget lease declared before interrupt: {leases_before}")
+            proc.send_signal(signal.SIGTERM)
+            _, stderr = proc.communicate(timeout=15)
+            rc = proc.returncode
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            shutil.rmtree(repo, ignore_errors=True)
+        leases_after = list((state_dir / "leases").glob("*.json")) if (state_dir / "leases").is_dir() else []
+        check(rc == 128 + signal.SIGTERM and "Traceback" not in stderr and not leases_after,
+              f"SIGTERM during probe exits 143 cleanly and withdraws lease: rc={rc} leases={leases_after} stderr={stderr!r}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

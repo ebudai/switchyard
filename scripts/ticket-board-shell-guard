@@ -54,7 +54,7 @@ DIRECTORCTL_MESSAGE_FROM = {"send": 2, "callback": 1}
 BOARD_COMMANDS = FLAG_COMMANDS | {"directorctl"}
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "busybox"})
 EXECUTING = ("backticks", "command substitution", "arithmetic expansion", "process substitution")
-RUNTIMES = ("claude", "codex", "copilot", "agy", "hermes")
+RUNTIMES = ("claude", "claude-sdk", "codex", "copilot", "agy", "hermes")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -1197,7 +1197,7 @@ def _sh_quote(part: str) -> str:
 
 
 def answer(runtime: str, reason: str) -> dict:
-    if runtime in ("claude", "codex"):
+    if runtime in ("claude", "claude-sdk", "codex"):
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": reason}}
     if runtime == "copilot":

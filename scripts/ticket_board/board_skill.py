@@ -86,6 +86,12 @@ SKILL_ADAPTERS: tuple[tuple[str, Path], ...] = (
     ("copilot", Path(".copilot") / "skills"),
 )
 
+#: Runtimes that load skills from another adapter's directory rather than their own (SYRD-1033).
+#: `claude-sdk` loads ~/.claude/skills via setting_sources=["user", "project"].
+SHARED_SKILL_ADAPTERS: dict[str, str] = {
+    "claude-sdk": "claude",
+}
+
 # "board skill" is the wording the first release shipped. Copies installed by
 # it are still ours, so they are still recognised -- and refreshed to the
 # skill-neutral wording -- rather than being mistaken for somebody's own file.

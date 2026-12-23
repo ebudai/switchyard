@@ -124,7 +124,7 @@ def test_canonical_skill_hardcodes_no_tenant_detail() -> None:
 def test_every_supported_cli_has_a_skill_adapter() -> None:
     from scripts import team_launcher
 
-    covered = {runtime for runtime, _root in board_skill.SKILL_ADAPTERS}
+    covered = {runtime for runtime, _root in board_skill.SKILL_ADAPTERS} | set(board_skill.SHARED_SKILL_ADAPTERS)
     assert covered == set(team_launcher.SUPPORTED_CONFIG_CLI_NAMES)
     assert covered == set(team_launcher.SUPPORTED_NEW_PROJECT_CLIS)
 

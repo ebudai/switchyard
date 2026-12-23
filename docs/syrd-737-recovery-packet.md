@@ -56,7 +56,7 @@ Which rows a cap keeps:
 - **notifications:** those waiting on a held account first, then the oldest;
 - **events:** the newest.
 
-The whole packet is at most 192 KiB (196,608 bytes). The fullest possible packet is 194,307 bytes:
+The whole packet is at most 192 KiB (196,608 bytes). The fullest possible packet is 194,623 bytes:
 - every list is at its cap, and every value is at its pattern's longest;
 - every role is on the held account, so each is named three times (`hold`, `affected`, `move_work`) and every ticket
   is affected;

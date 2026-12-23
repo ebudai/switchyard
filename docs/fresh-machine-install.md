@@ -169,7 +169,7 @@ venv when it exists, `/usr/bin/python3` otherwise:
 
 ## Agent CLI
 
-Switchyard supports five agent CLIs and installs none of them. Install at
+Switchyard supports six agent runtimes and installs none of them. Install at
 least one yourself before creating a project, and install it **for the user
 that will own the project** -- a CLI installed only for the human who runs
 `switchyard` will not be found.
@@ -177,7 +177,7 @@ that will own the project** -- a CLI installed only for the human who runs
 Switchyard never runs the commands below. They are recorded here as the
 vendor-documented Linux methods observed when this file was written; check
 each against the vendor's own documentation, which is authoritative and moves
-without telling us. The same five commands are printed by Switchyard when a
+without telling us. The same six commands are printed by Switchyard when a
 project's role needs a CLI that is not installed, from
 `AGENT_CLI_INSTALL_COMMANDS` in `scripts/team_launcher.py` -- update both
 together. A test asserts this table and that one agree, so they cannot drift
@@ -188,6 +188,7 @@ first.
 | CLI | Vendor-documented Linux install | Vendor documentation |
 | --- | --- | --- |
 | `claude` | `curl -fsSL https://claude.ai/install.sh \| bash`; Anthropic also documents a signed apt repository whose Debian/Ubuntu package is `claude-code`, not `claude`. No official pacman package is documented. | <https://code.claude.com/docs/en/setup> |
+| `claude-sdk` | `sudo python3 -m venv /opt/switchyard/claude-sdk-venv && sudo /opt/switchyard/claude-sdk-venv/bin/pip install 'claude-agent-sdk==0.2.204'`; requires an Anthropic API key in `~/.config/switchyard/anthropic-api-credits.key` (see [Anthropic monthly API credits](anthropic-api-credits.md)). | <https://docs.anthropic.com/en/docs/claude-code/sdk> |
 | `codex` | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | <https://learn.chatgpt.com/docs/codex/cli> |
 | `agy` | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | <https://antigravity.google/docs/cli/install/> |
 | `hermes` | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` | <https://hermes-agent.nousresearch.com/docs/getting-started/installation> |

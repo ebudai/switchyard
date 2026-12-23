@@ -167,6 +167,12 @@ def _normalize_catalog(case: dict) -> dict:
             line = line.replace("  4) Haiku 5.5 -- Router's default",
                                 "  3) Haiku 5.5 -- Router's default")
             line = line.replace("model [Opus 5.6]: ", "model [Opus 5.5]: ")
+            if line == "  2) Claude Agent SDK -- API-key-only pane runtime for monthly API credits; takes an --effort flag":
+                continue
+            line = line.replace("  3) Codex -- ", "  2) Codex -- ")
+            line = line.replace("  4) Antigravity -- ", "  3) Antigravity -- ")
+            line = line.replace("  5) Hermes -- ", "  4) Hermes -- ")
+            line = line.replace("  6) GitHub Copilot CLI -- ", "  5) GitHub Copilot CLI -- ")
             line = line.replace(
                 "A dedicated Planner runs as one more model session (additional cost) and works with ephemeral benches; an existing role uses no extra session.",
                 "No extra session: the owner is a role the project already has.",

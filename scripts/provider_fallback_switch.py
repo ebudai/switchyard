@@ -75,7 +75,7 @@ def override_role_config(
     resolved_effort = effort if runtime_catalog.runtime_takes_effort(runtime) else ""
     extra = _strip_model_effort_args(list(role.extra_args), strip_resume=bool(resume_session_id)) if same_runtime else []
     sid = str(resume_session_id or "").strip()
-    if sid and resume_mode == "flag" and resume_flag and runtime in {"claude", "copilot"}:
+    if sid and resume_mode == "flag" and resume_flag and runtime in {"claude", "claude-sdk", "copilot"}:
         extra = [resume_flag, sid, *extra]
     clean_env = dict(role.env)
     unset = tuple(role.unset_env)

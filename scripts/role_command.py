@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 YOLO_ARGS_BY_CLI = {
     "agy": ["--dangerously-skip-permissions"],
     "claude": ["--dangerously-skip-permissions"],
+    "claude-sdk": ["--dangerously-skip-permissions"],
     "codex": ["--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust"],
     "hermes": ["--yolo"],
     # Copilot 1.0.101: "--allow-all  Enable all permissions (equivalent to
@@ -52,6 +53,7 @@ STARTUP_ARGS_BY_CLI = {
 EFFORT_STYLE_BY_CLI = {
     "agy": None,
     "claude": "flag",
+    "claude-sdk": "flag",
     "codex": "config",
     # Hermes has no effort flag; its effort is `agent.reasoning_effort` in the
     # role's own HERMES_HOME (`scripts/hermes_role_config.py`, SYRD-546).
@@ -70,6 +72,7 @@ DEFAULT_MODEL_ARG_BY_CLI = {
 DEFAULT_RESUME_MODE_BY_CLI = {
     "agy": "flag",
     "claude": "flag",
+    "claude-sdk": "flag",
     "codex": "subcommand",
     "hermes": "flag",
     "copilot": "flag",
@@ -79,6 +82,7 @@ DEFAULT_RESUME_MODE_BY_CLI = {
 DEFAULT_RESUME_FLAG_BY_CLI = {
     "agy": "--conversation",
     "claude": "--resume",
+    "claude-sdk": "--resume",
     "hermes": "--resume",
     # `copilot --resume <id>` reopens that session and exits with "Error: No
     # session, task, or name matched" when it has none (measured, 1.0.101).

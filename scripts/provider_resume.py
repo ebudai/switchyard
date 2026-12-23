@@ -117,6 +117,13 @@ def _uses_claude_resume(role: RoleConfig) -> bool:
     return cli_name == "claude" and role.resume_mode == "flag" and role.resume_flag == "--resume"
 
 
+def _uses_claude_sdk_resume(role: RoleConfig) -> bool:
+    from scripts import team_launcher as launcher
+
+    cli_name = launcher._command_name(role.cli[0]) if role.cli else ""
+    return cli_name == "claude-sdk" and role.resume_mode == "flag" and role.resume_flag == "--resume"
+
+
 def _uses_codex_resume(role: RoleConfig) -> bool:
     from scripts import team_launcher as launcher
 
@@ -315,7 +322,7 @@ def _resume_preflight_allows_attempt(role: RoleConfig, session_id: str, *, sessi
     verdict = session_provenance.judge(role, session_id, record, session_dir=session_dir)
     if not verdict.ok:
         return False, session_provenance.refusal(role, session_id, verdict)
-    if _uses_claude_resume(role):
+    if _uses_claude_resume(role) or _uses_claude_sdk_resume(role):
         found, location = claude_session_store_exists(role, session_id, session_dir=session_dir, record=record)
         if found:
             return True, ""

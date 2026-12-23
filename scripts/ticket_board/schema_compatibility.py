@@ -221,6 +221,16 @@ DECLARED: dict[str, OlderCode] = {
         "14-arg record_role_fallback_switch while keeping 12-arg record_role_fallback_switch, role_allows_runtime, "
         "validate_role_fallbacks, check_ticket_review_independence, and provider_fallback_status with the same "
         "signatures; roles with model-form fallbacks behave identically under older boards and listeners"),
+    "pgu1094_syrd1033_claude_sdk_runtime.sql": OlderCode(
+        True, "widens runtime CHECK constraints and runtime validators to allow 'claude-sdk', and widens "
+        "resolve_api_credits_hold and defer_api_credits_hold with the same signatures to match lapsed holds "
+        "referenced by an active role_provider_fallbacks row",
+        "NOT EXISTS (SELECT 1 FROM ticket_board.workflow_roles r "
+        "WHERE r.definition->>'runtime' = 'claude-sdk' "
+        "OR (jsonb_typeof(r.definition->'fallbacks') = 'array' "
+        "AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.definition->'fallbacks') fb "
+        "WHERE fb->>'runtime' = 'claude-sdk')))",
+        "no role declares the claude-sdk runtime"),
 }
 
 

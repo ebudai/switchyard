@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
 KEPT_SUFFIX = ".runtime-"
 #: The runtimes whose conversations a launch resumes by id, and so are worth keeping.
-KEPT_RUNTIMES = frozenset({"agy", "claude", "codex", "copilot"})
+KEPT_RUNTIMES = frozenset({"agy", "claude", "claude-sdk", "codex", "copilot"})
 
 
 def kept_path(role: RoleConfig, session_dir: Path, runtime: str) -> Path:

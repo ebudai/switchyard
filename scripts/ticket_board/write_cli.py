@@ -699,7 +699,7 @@ def _build_parser() -> argparse.ArgumentParser:
                             ("clear-provider-account-hold", "end a provider account's safety hold, once it is confirmed safe",
                              "who confirmed the account is safe, and how")):
         account = subparsers.add_parser(name, help=f"{verb} (SYRD-672; the Director or the User)")
-        account.add_argument("runtime", choices=("claude", "codex", "agy", "hermes", "copilot"), help="the account's CLI")
+        account.add_argument("runtime", choices=("claude", "claude-sdk", "codex", "agy", "hermes", "copilot"), help="the account's CLI")
         add_free_text_argument(account, "--reason", required=True, help=why)
     pause_help = ("pause all work in this project, or change the pause's mode (the Director or the User): drain -- "
                   "nothing is typed into any role pane but the Director's, and a turn already running finishes; stop "

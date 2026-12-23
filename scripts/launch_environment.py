@@ -33,6 +33,7 @@ from collections.abc import Iterator, Mapping
 #: is set by its pane command, and an operator's is not the caller's identity.
 RUNTIME_NESTING_ENV: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "claude": (("CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"), ("CLAUDE_CODE_",)),
+    "claude-sdk": (("CLAUDE_SDK_SESSION_ID",), ("CLAUDE_SDK_",)),
     "codex": (("CODEX_THREAD_ID", "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"), ()),
     "hermes": (("HERMES_SESSION_ID", "HERMES_SESSION_SOURCE", "HERMES_YOLO_MODE", "HERMES_ACCEPT_HOOKS",
                 "HERMES_KANBAN_BOARD"), ("HERMES_TUI_",)),

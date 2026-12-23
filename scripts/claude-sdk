@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Executable entry point for Switchyard's `claude-sdk` pane runtime (SYRD-1033)."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+_VENV_PYTHON = "/opt/switchyard/claude-sdk-venv/bin/python3"
+_REEXEC_GUARD = "_SWITCHYARD_CLAUDE_SDK_REEXEC"
+
+
+def _preferred_python() -> str:
+    override = str(os.environ.get("SWITCHYARD_CLAUDE_SDK_PYTHON") or "").strip()
+    if override and os.access(override, os.X_OK):
+        return override
+    if os.access(_VENV_PYTHON, os.X_OK):
+        return _VENV_PYTHON
+    return ""
+
+
+if os.environ.get(_REEXEC_GUARD) != "1":
+    _target_py = _preferred_python()
+    if _target_py and os.path.realpath(_target_py) != os.path.realpath(sys.executable):
+        os.environ[_REEXEC_GUARD] = "1"
+        os.execv(_target_py, [_target_py, str(Path(__file__).resolve()), *sys.argv[1:]])
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+if str(_HERE.parent) not in sys.path:
+    sys.path.insert(0, str(_HERE.parent))
+
+import claude_sdk_pane
+
+if __name__ == "__main__":
+    raise SystemExit(claude_sdk_pane.main())

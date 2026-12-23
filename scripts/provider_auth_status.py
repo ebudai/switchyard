@@ -41,6 +41,7 @@ from typing import Any, Callable, Sequence
 FIRST_RUN_AUTH_STATUS_COMMANDS: dict[str, list[str]] = {
     "agy": ["agy", "models"],
     "claude": ["claude", "auth", "status", "--json"],
+    "claude-sdk": ["claude-sdk", "--check-auth"],
     "codex": ["codex", "login", "status"],
     "hermes": ["hermes", "config", "check"],
     # Copilot has no sign-in check that asks nothing of a model: its screen is
@@ -114,6 +115,13 @@ def auth_blocker_text(cli: str, status: str, owner_user: str, login: str = "") -
         return (f"{cli} could not confirm that {owner_user} may use Copilot's models: its model picker did not open "
                 "before the probe gave up, so the account is not taken as ready; check that account's Copilot access "
                 "and the network, then try again")
+    if cli == "claude-sdk":
+        return (
+            f"{cli} is not ready for {owner_user}; store an Anthropic API key in "
+            f"~/.config/switchyard/anthropic-api-credits.key (chmod 600) and ensure "
+            f"claude-agent-sdk==0.2.204 is installed in /opt/switchyard/claude-sdk-venv "
+            f"(then verify with: {login or 'claude-sdk --check-auth'})"
+        )
     return f"{cli} is not logged in for {owner_user}" + (f"; run: {login}" if login else "")
 
 

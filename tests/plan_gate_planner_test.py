@@ -229,7 +229,7 @@ def test_switchyard_new_onboarding_preview_and_projection() -> None:
     check(picked == RoleSelection("planner", "claude", "claude-opus-5-6", "medium"),
           f"prompt_plan picks Planner with runtime/model/effort: {picked}")
 
-    answers_agy = iter(["4", "3", "1"])  # 4=planner, 3=agy, 1=first model, no effort asked
+    answers_agy = iter(["4", "4", "1"])  # 4=planner, 4=agy, 1=first model, no effort asked
     picked_agy = onboarding.prompt_plan(["main", "ops"], input_func=lambda _p: next(answers_agy), print_func=out.append)
     check(picked_agy == RoleSelection("planner", "agy", "gemini-4-neon-medium", ""),
           f"prompt_plan skips effort on agy and takes Neon Medium: {picked_agy}")

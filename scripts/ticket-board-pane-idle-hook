@@ -59,7 +59,7 @@ TURN_START_EVENTS = frozenset({"UserPromptSubmit", "PreInvocation", "pre_llm_cal
 #: Claude Code's Stop carries `background_tasks` (2.1.284), and agy's Stop
 #: carries `fullyIdle: false` while a background command, subagent or timer is
 #: in flight for reactive wakeup (1.5.27, SYRD-1016). No other runtime is assumed to.
-BACKGROUND_WORK_SOURCES = frozenset({"claude.Stop", "gemini.Stop"})
+BACKGROUND_WORK_SOURCES = frozenset({"claude.Stop", "claude-sdk.Stop", "gemini.Stop"})
 #: Hermes runs a background memory/skill review after a turn, in the same session
 #: (SYRD-556): a forked agent with the parent's session id whose own
 #: pre_llm_call, post_llm_call and on_session_end reach these hooks exactly as the
@@ -91,7 +91,11 @@ HOOK_SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
 RESUME_HISTORY_SUFFIX = ".resume.log"
 RESUME_HISTORY_MAX_BYTES = 256 * 1024
 #: A tool call of the turn in flight (SYRD-695): recorded beside the pane's state, never in it.
-TOOL_ACTIVITY_SOURCES = frozenset({"claude.PreToolUse", "claude.PostToolUse", "codex.PreToolUse", "codex.PostToolUse"})
+TOOL_ACTIVITY_SOURCES = frozenset({
+    "claude.PreToolUse", "claude.PostToolUse",
+    "claude-sdk.PreToolUse", "claude-sdk.PostToolUse",
+    "codex.PreToolUse", "codex.PostToolUse",
+})
 
 
 def _default_board_url(environ: dict[str, str]) -> str:
@@ -346,7 +350,7 @@ def _session_start_record(payload: object, *, pid: int | None = None, proc_root:
 
 
 #: Claude Code's turn ended by an API error (SYRD-644): it runs this instead of Stop.
-PROVIDER_FAILURE_SOURCES = frozenset({"claude.StopFailure"})
+PROVIDER_FAILURE_SOURCES = frozenset({"claude.StopFailure", "claude-sdk.StopFailure"})
 PROVIDER_MESSAGE_CHARS = 240
 TRANSCRIPT_TAIL_BYTES = 256 * 1024
 API_ERROR_WAIT_SECONDS = 2.0
@@ -447,7 +451,9 @@ def _record_provider_failure(state_dir: str | Path, target: str, source: str, pa
     # idle, from a source no turn-end reminder trusts, so the hold's one fresh
     # attempt can reach it. Any other API error leaves the state as it was, and
     # keeps the handling it had.
-    if payload.get("error") == "rate_limit" and quota.get("status") == "rejected":
+    if (payload.get("error") == "rate_limit" and quota.get("status") == "rejected") or (
+        source == "claude-sdk.StopFailure"
+    ):
         record.update({"state": "idle", "source": source, "updated_at": time.time()})
     refusal = _last_refusal(payload.get("transcript_path"))
     if refusal.get("evidence"):
@@ -1184,6 +1190,12 @@ def _record_hermes_run(state_dir: str | Path, target: str, state: str, source: s
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    # SYRD-1033: the Claude Agent SDK subprocess loads ~/.claude/settings.json
+    # (for skills and CLAUDE.md) which also installs Switchyard's `claude.*` hooks.
+    # Inside a `claude-sdk` pane, `claude_sdk_pane.py` owns pane state via
+    # `claude-sdk.*` hooks, so ignore nested `claude.*` hooks completely.
+    if os.environ.get("SWITCHYARD_CLAUDE_SDK_PANE") == "1" and args.source.startswith("claude."):
+        return 0
     target = _resolve_target(args.target.strip(), os.environ)
     state_dir = _resolve_pane_state_dir(args.state_dir, target, os.environ) if target is not None else None
     session_dir = _resolve_pane_session_dir(args.session_dir, target, os.environ) if target is not None else None

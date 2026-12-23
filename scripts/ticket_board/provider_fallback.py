@@ -44,7 +44,7 @@ from .provider_fallback_ranked import (
 
 PATH = "/api/provider-fallbacks"
 MAX_FALLBACKS = 8
-RUNTIMES = frozenset({"claude", "codex", "agy", "hermes", "copilot"})
+RUNTIMES = frozenset({"claude", "claude-sdk", "codex", "agy", "hermes", "copilot"})
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,79}$")
 EFFORT_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 _OPENAI_RE = re.compile(r"(?:^|[^a-z0-9])(gpt|codex|o1|o3|o4)(?:[^a-z0-9]|$)")
@@ -480,73 +480,17 @@ def _maybe_probe_api_credits(
     *,
     environ: Mapping[str, str],
     clock: Callable[[], float],
+    force_lapsed: bool = False,
 ) -> bool:
-    """Bounded refill probe while an `anthropic_api_credits` hold is active (SYRD-1032).
-
-    Driven by the hold's stored Postgres deadline with a lead margin (`probe_lead_seconds`),
-    so the probe ALWAYS runs before the hold can lapse and survives listener restarts
-    without losing its schedule:
-
-    * **Not yet due** (`deadline - now > lead`): does nothing (zero polling).
-    * **Available (200 OK)**: calls `resolve_api_credits_hold('credits_refilled')` so
-      primary restores at the next fresh-session boundary.
-    * **Exhausted (400 credit balance too low)**: calls `defer_api_credits_hold(now + interval + lead)`
-      so the hold stays active for another full interval plus lead margin with zero flapping.
-    * **Unanswered / inconclusive (`auth_error`, `error`, network down, missing key)**:
-      fails closed (never clears the hold) and defers the deadline by a bounded retry window
-      (`interval + lead` for `auth_error`; `min(interval, 1800s) + lead` for transient errors)
-      so the role does not flap back to broken credits and the probe does not tight-loop.
-    """
-    del clock  # Schedule is anchored to Postgres's stored deadline so restarts never reset it.
-    if not _api_credits_ops_present(listener, conn):
-        return False
-    row = conn.execute(
-        "SELECT ticket_board.provider_target_hold_until('', %s, clock_timestamp()) AS h, clock_timestamp() AS now",
-        (api_credits.API_CREDITS_ALLOWANCE,),
-    ).fetchone()
-    if not row:
-        return False
-    raw_h = row["h"] if isinstance(row, dict) else row[0]
-    db_now = _parse_ts(row["now"] if isinstance(row, dict) else row[1]) or datetime.now(timezone.utc)
-    hold = _json(raw_h) or {"held": False}
-    if not hold.get("held"):
-        return False
-    deadline_dt = _parse_ts(hold.get("until"))
-    if deadline_dt is None:
-        return False
-    prober = getattr(listener, "api_credits_prober", None)
-    interval = api_credits.probe_interval_seconds(environ, enforce_floor=not callable(prober))
-    lead = api_credits.probe_lead_seconds(interval)
-    remaining = (deadline_dt - db_now).total_seconds()
-    if remaining > lead:
-        return False
-    result = prober() if callable(prober) else api_credits.probe_api_credits(environ=environ)
-    status_val = str((result or {}).get("status") or "")
-    if status_val == "available":
-        conn.execute("SELECT ticket_board.resolve_api_credits_hold(%s)", ("credits_refilled",))
-        listener.logger.info("Anthropic API credits refill probe succeeded; cleared credits hold for primary restore")
-        return True
-    detail = api_credits.redact_secrets(str((result or {}).get("message") or ""))
-    if status_val == "exhausted":
-        next_check = db_now + timedelta(seconds=interval + lead)
-        conn.execute("SELECT ticket_board.defer_api_credits_hold(%s, %s)", (next_check, detail or "credit balance too low"))
-        listener.logger.info("Anthropic API credits refill probe confirmed credits still exhausted; next check in %.0fs", interval)
-        return False
-    # Unanswered/inconclusive probe (auth_error, network down, missing key, 5xx):
-    # fail closed (keep hold standing) and defer deadline by a bounded retry window.
-    retry_wait = interval if status_val == "auth_error" else min(interval, api_credits.PROBE_ERROR_RETRY_SECONDS)
-    next_check = db_now + timedelta(seconds=retry_wait + lead)
-    conn.execute(
-        "SELECT ticket_board.defer_api_credits_hold(%s, %s)",
-        (next_check, f"probe {status_val or 'error'}: {detail}"[:240]),
+    """Bounded, non-blocking refill probe while an `anthropic_api_credits` hold is active or lapsed unchecked."""
+    return api_credits.maybe_probe_credits(
+        listener,
+        conn,
+        environ=environ,
+        clock=clock,
+        ops_present=_api_credits_ops_present(listener, conn),
+        force_lapsed=force_lapsed,
     )
-    listener.logger.warning(
-        "Anthropic API credits refill probe inconclusive (status=%s); keeping hold and retrying in %.0fs: %s",
-        status_val or "unknown",
-        retry_wait,
-        detail[:200],
-    )
-    return False
 
 
 def _active_fallback_map(conn: Any) -> dict[str, dict[str, Any]]:
@@ -949,8 +893,7 @@ def _start_switch(
         cmd.extend(["--runtime", meta["fallback_runtime"], "--model", meta["fallback_model"]])
         if meta.get("fallback_effort"):
             cmd.extend(["--effort", meta["fallback_effort"]])
-        if meta.get("fallback_billing"):
-            cmd.extend(["--billing", meta["fallback_billing"]])
+        cmd.extend(["--billing", meta.get("fallback_billing") or api_credits.PLAN_BILLING])
     out, err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
     try:
         proc = spawn(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, text=True, start_new_session=True)
@@ -1199,6 +1142,9 @@ def run(
                 )
                 if primary_hold.get("held"):
                     continue
+                if api_credits.lapsed_unchecked_hold(conn, active_fb):
+                    if not _maybe_probe_api_credits(listener, conn, environ=environ, clock=clock, force_lapsed=True):
+                        continue
                 if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold=False):
                     continue
                 in_flight = _in_flight_tickets_for_role(conn, role)

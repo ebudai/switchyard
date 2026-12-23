@@ -69,6 +69,8 @@ ROLE_STAGED_EXECUTABLES: tuple[str, ...] = (
     "switchyard-request-publication",
     # SYRD-616: every role bounds its tests and long commands the board can see.
     "switchyard-bounded",
+    # SYRD-1033: API-key-only Claude Agent SDK pane runtime for monthly API credits.
+    "claude-sdk",
     "ticket-board-register-runtime",
     # Root-owned and reached only through this tenant's sudo grant.
     "switchyard-tenant-control",

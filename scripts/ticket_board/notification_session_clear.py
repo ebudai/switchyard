@@ -22,6 +22,7 @@ from .notification_ledger import NotificationLedger
 #: which is why nothing here depends on the hook.
 SESSION_CLEAR_COMMANDS = {
     "claude": "/clear",
+    "claude-sdk": "/clear",
     "codex": "/clear",
     "agy": "/clear",
     # Hermes 0.15.2 asks before /new or /clear ("destroys conversation state",

@@ -110,11 +110,11 @@ def test_the_first_option_is_the_default_and_enter_takes_it() -> None:
 
 def test_a_choice_can_be_made_by_number_or_by_name() -> None:
     by_number = Terminal("2")
-    by_name = Terminal("codex")
+    by_name = Terminal("claude-sdk")
     check(
         select.select_one(RUNTIME, input_func=by_number.input, print_func=by_number.print)
         == select.select_one(RUNTIME, input_func=by_name.input, print_func=by_name.print)
-        == "codex",
+        == "claude-sdk",
         "the second option is reachable as '2' and as its own name",
     )
 

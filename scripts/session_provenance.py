@@ -51,8 +51,8 @@ if TYPE_CHECKING:
     from scripts.team_launcher import RoleConfig
 
 #: What each runtime's hooks put before the event in a record's `source`.
-SOURCE_RUNTIMES = {"gemini": "agy", "agy": "agy", "claude": "claude", "codex": "codex", "copilot": "copilot",
-                   "hermes": "hermes"}
+SOURCE_RUNTIMES = {"gemini": "agy", "agy": "agy", "claude": "claude", "claude-sdk": "claude-sdk",
+                   "codex": "codex", "copilot": "copilot", "hermes": "hermes"}
 AGY_METADATA = Path("cache") / "conversation_metadata.json"
 #: How much of a provider file is read for its workspace.
 MAX_BYTES = 8 << 20
@@ -353,6 +353,8 @@ def role_runtime(role: RoleConfig) -> str:
         return "codex"
     if resume._uses_copilot_resume(role):
         return "copilot"
+    if resume._uses_claude_sdk_resume(role):
+        return "claude-sdk"
     if resume._uses_claude_resume(role):
         return "claude"
     return ""

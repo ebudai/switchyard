@@ -311,6 +311,7 @@ ROLE_CREDENTIAL_ARTIFACTS: dict[str, tuple[RoleCredentialArtifact, ...]] = {
     # serves roles that run as the owner, and a role with its own account signs
     # in there itself.
     "copilot": (),
+    "claude-sdk": (),
 }
 
 

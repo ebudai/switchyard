@@ -17,7 +17,7 @@ import ast
 from team_launcher_test_helpers import *
 
 
-CLIS = ("agy", "claude", "codex", "hermes", "copilot")
+CLIS = ("agy", "claude", "claude-sdk", "codex", "hermes", "copilot")
 # The only functions allowed to touch the vendor command table. Both format
 # text; neither can execute anything. Adding a name here is a deliberate act.
 # Every function allowed to read the vendor install strings. The set is exact so
@@ -53,6 +53,9 @@ def test_every_supported_cli_has_a_verified_install_command() -> None:
     # Every CLI Switchyard probes for must have something to say when missing.
     assert set(team_launcher.FIRST_RUN_AUTH_STATUS_COMMANDS) <= set(table)
     for cli, command in table.items():
+        if cli == "claude-sdk":
+            assert "/opt/switchyard/claude-sdk-venv" in command and "pip install 'claude-agent-sdk==" in command, (cli, command)
+            continue
         assert command.startswith("curl -fsSL https://"), (cli, command)
         # codex ships a POSIX sh installer; the others are bash. Piping a bash
         # script to sh is the kind of quiet breakage a reader would not spot.

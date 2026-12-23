@@ -165,6 +165,12 @@ def _normalize_catalog(case: dict) -> dict:
         if isinstance(line, str):
             if line == "  2) Opus 5.5 -- the previous default, still chosen explicitly":
                 continue
+            if line == "  2) Claude Agent SDK -- API-key-only pane runtime for monthly API credits; takes an --effort flag":
+                continue
+            line = line.replace("  3) Codex -- ", "  2) Codex -- ")
+            line = line.replace("  4) Antigravity -- ", "  3) Antigravity -- ")
+            line = line.replace("  5) Hermes -- ", "  4) Hermes -- ")
+            line = line.replace("  6) GitHub Copilot CLI -- ", "  5) GitHub Copilot CLI -- ")
             line = line.replace(current_note, "recorded 2026-11-27 (catalog v5)")
             line = line.replace("it starts on agy with Gemini Neon (Low)",
                                 "it starts on agy with Gemini 4 Hydrogen (High)")

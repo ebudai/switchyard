@@ -1,0 +1,181 @@
+# Anthropic Monthly API Credits and the `claude-sdk` Runtime
+
+Switchyard can spend a User's monthly Anthropic API credits before falling back
+to Claude plan quota or other providers, using the `claude-sdk` pane runtime
+backed by Anthropic's Python `claude-agent-sdk` (SYRD-1032, SYRD-1033).
+
+## Why `claude-sdk` is separate from `claude`
+
+The `claude` CLI runs against a Claude subscription plan (`claude.ai` OAuth).
+Exporting `ANTHROPIC_API_KEY` to `claude` breaks plan billing, so Switchyard
+forbids `billing: "api_credits"` on `claude` and strips `ANTHROPIC_API_KEY` /
+`ANTHROPIC_AUTH_TOKEN` from every `claude` pane.
+
+The `claude-sdk` runtime is the inverse:
+
+* It is **API-key-only** and refuses to start without `ANTHROPIC_API_KEY`.
+* It strips Claude OAuth tokens directly from `os.environ` at startup so neither
+  the wrapper nor the SDK subprocess can ever silently bill a `claude.ai`
+  subscription.
+* Switchyard injects `ANTHROPIC_API_KEY` at process start via
+  `api_credits.py exec` only for the `claude-sdk` pane process—never in shell
+  profiles, tmux global env, workflow JSON, git, or argv.
+* Inside `claude-sdk`, the real `ANTHROPIC_API_KEY` stays in Python memory
+  behind an in-process loopback HTTP reverse proxy (`127.0.0.1:0`) and is
+  removed from `os.environ`. The SDK subprocess receives only an ephemeral
+  per-pane proxy token and loopback URL, and the `PreToolUse` hook prepends an
+  `unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ...` via `updatedInput` to every
+  `Bash` and `Monitor` tool call (without overriding permission decisions) so
+  neither `env` in a tool command nor a model-started `claude` subprocess can
+  read credentials or spend credits.
+
+## 1. Install `claude-agent-sdk` (User-owned host install)
+
+Switchyard does not install Python packages automatically. Install the pinned
+SDK package into the dedicated host-wide venv that `claude-sdk` automatically
+execs (`/opt/switchyard/claude-sdk-venv`):
+
+```bash
+sudo python3 -m venv /opt/switchyard/claude-sdk-venv && sudo /opt/switchyard/claude-sdk-venv/bin/pip install 'claude-agent-sdk==0.2.204'
+```
+
+Verify that `claude-sdk` is on `PATH` (staged into `/usr/local/lib/switchyard/<project>`
+during project provisioning) and that its auth check validates both the SDK
+install and `~/.config/switchyard/anthropic-api-credits.key`:
+
+```bash
+claude-sdk --version
+claude-sdk --check-auth   # exits 0 once the key file and SDK venv are present
+```
+
+## 2. Store the API key outside the repo
+
+Store the Anthropic API key in a tenant-uid-only file outside every repository
+and workflow document:
+
+* **Path**: `~/.config/switchyard/anthropic-api-credits.key` (override with
+  `SWITCHYARD_ANTHROPIC_API_CREDITS_KEY_FILE` if needed)
+* **Permissions**: mode `0600` (readable only by the tenant account), regular
+  file (never a symlink), parent directory not group- or world-writable
+* **Format**: single non-empty line containing the key and no whitespace
+
+Create it without putting the key into shell history:
+
+```bash
+umask 077
+mkdir -p ~/.config/switchyard
+chmod 700 ~/.config/switchyard
+read -rsp 'Anthropic API key: ' key && printf '\n'
+printf '%s\n' "$key" > ~/.config/switchyard/anthropic-api-credits.key
+unset key
+chmod 600 ~/.config/switchyard/anthropic-api-credits.key
+```
+
+Switchyard refuses to read the key file if it is a symlink, owned by another
+uid, group/world-readable, under a group/world-writable directory, or contains
+multiple lines. The key value is never logged, written to the board, or placed
+in process arguments.
+
+## 3. Declare one credit-first implementer
+
+Attach `claude-sdk` (with `billing: "api_credits"`) as the primary runtime on
+**one** ephemeral implementer, with `claude` (plan quota) and another provider
+as ordered fallbacks:
+
+```json
+{
+  "name": "impl-1",
+  "kind": "implementer",
+  "active": true,
+  "ephemeral": true,
+  "runtime": "claude-sdk",
+  "billing": "api_credits",
+  "target": "syrd-impl-1:0.0",
+  "fallbacks": [
+    {"runtime": "claude", "model": "claude-opus-5-5", "effort": "high"},
+    {"runtime": "agy", "model": "gemini-4-neon-medium"}
+  ]
+}
+```
+
+Notes:
+
+* `billing` is optional and defaults to `"plan"` for all runtimes except
+  `claude-sdk`, which always bills against the `anthropic_api_credits`
+  allowance.
+* Never put `api_key` or `anthropic_api_key` in workflow JSON—validation
+  rejects it.
+* **Cross-model review independence**: `claude-sdk` and `claude` both belong to
+  the `claude` model family. A ticket implemented on `claude-sdk` cannot be
+  audited by a `claude` reviewer under cross-model review rules.
+
+## 4. Exhaustion, fallback, refill probe, and restore
+
+When Anthropic returns a credit-exhaustion error (`credit balance is too low` /
+`billing_error`):
+
+1. `claude-sdk` emits a `claude-sdk.StopFailure` hook and settles to `idle` so
+   the pane is at a safe boundary.
+2. The board records a quota hold on the `anthropic_api_credits` allowance
+   alone—Claude plan panes (`claude`) and `agy` panes are unaffected.
+3. The notify listener switches the held implementer at a safe boundary to its
+   first unheld fallback (e.g. `claude` plan quota).
+4. While the `anthropic_api_credits` hold stands, the listener runs a bounded,
+   non-blocking child-process refill probe (`api_credits.py probe`, sending one
+   `claude-haiku-5-5` request with `max_tokens=1`) every 4 hours
+   (`TICKET_BOARD_API_CREDITS_PROBE_INTERVAL_SECONDS`, default `14400`).
+   * While exhausted, the call costs **$0** and defers the hold for another
+     interval.
+   * On network/auth/key errors, the probe **fails closed** (never clears the
+     hold) and retries after a bounded backoff.
+   * If the listener was down when the hold deadline passed, it still runs the
+     refill probe before restoring primary rather than restoring unchecked.
+5. Once the probe receives HTTP 200 (<$0.0001 once per refill), the hold is
+   resolved (`credits_refilled`) and the implementer restores to `claude-sdk`
+   at its next fresh-session boundary.
+
+Check live status via `GET /api/provider-fallbacks`, which reports
+`primary_billing`, `active_billing`, and `credits_allowance` per role.
+
+## 5. Parity with `claude` CLI panes (and known gaps)
+
+### Supported parity
+
+* **Hooks & activity gate**: emits `SessionStart`, `UserPromptSubmit`,
+  `PreToolUse`, `PostToolUse`, `Stop`, and `StopFailure` through
+  `ticket-board-pane-idle-hook`, giving accurate mid-turn `busy` detection and
+  idle settling.
+* **Shell guard**: enforces `ticket-board-shell-guard --runtime claude-sdk` on
+  every `Bash` and `Monitor` tool call before execution.
+* **Skills**: loads `~/.claude/skills/` and project `.claude/skills/` via the
+  SDK's `setting_sources=["user", "project"]`.
+* **Git identity & bounded background work**: inherits `GIT_CONFIG_PARAMETERS`
+  for per-role commit authorship and `switchyard-bounded` on `PATH`.
+* **Transcripts & session provenance**: writes Claude-compatible JSONL
+  transcripts under `~/.claude/projects/<encoded-cwd>/<session_id>.jsonl`,
+  including usage and cost totals, and supports `--resume <session_id>`.
+
+### Known parity gaps
+
+* **Terminal UI**: `claude-sdk` is a line-oriented interactive REPL rather than
+  Claude Code's full-screen Ink TUI (no vim mode or interactive slash-command
+  picker).
+* **Single-line input / multi-line paste**: each newline in stdin submits one
+  prompt, so pasting a multi-line message manually into the pane sends each
+  line as a separate turn. Board notices are unaffected because `directorctl`
+  delivers long or multi-line notices via a file reference on a single line.
+* **Built-in slash commands**: only `/clear`, `/status`, `/usage`, and `/quit`
+  are handled inside the pane. Model and effort changes happen at session
+  boundaries via `--model` and `--effort`, not mid-session `/model`.
+* **Interactive permission menus**: `claude-sdk` runs non-interactively in
+  Switchyard panes (enforced by `ticket-board-shell-guard` and permission
+  mode); there is no interactive per-tool approval prompt.
+* **OAuth / `claude.ai` login**: intentionally unsupported; use the `claude`
+  runtime for subscription-billed panes.
+* **Desktop IDE plugins**: not loaded; only Switchyard hooks and file-based
+  skills are active.
+* **Restoring a returned ticket's conversation**: a returned ticket's prior
+  conversation cannot be restored inside a running `claude-sdk` pane
+  (`session_context.RESUME_COMMANDS` supports `claude` and `copilot` only), so
+  the board parks the ticket and notifies the Director, as it does for `codex`
+  and `agy`.

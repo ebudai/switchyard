@@ -23,7 +23,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 # Kept self-contained so `python3 scripts/ticket_board/write_client.py` works without a parent package
 # and without importing `runtime_catalog` into server/listener release layouts.
-_EFFORT_RUNTIMES = frozenset({"claude", "codex", "hermes", "copilot"})
+_EFFORT_RUNTIMES = frozenset({"claude", "claude-sdk", "codex", "hermes", "copilot"})
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,79}$")
 _EFFORT_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 _CLAUDE_FALLBACK_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6")
@@ -47,7 +47,7 @@ def _model_family(runtime: str, model: str = "") -> str:
         if any(tok in low_m for tok in ("gemini", "orchestrator")):
             return "gemini"
         low_r = (runtime or "").strip().lower()
-        return {"claude": "claude", "codex": "openai", "agy": "gemini"}.get(low_r, "")
+        return {"claude": "claude", "claude-sdk": "claude", "codex": "openai", "agy": "gemini"}.get(low_r, "")
 
 
 LEVELS = (1, 2, 3)
@@ -238,6 +238,8 @@ def mapping_key_for(runtime: str, configured_model: str = "") -> str:
     if rt == "agy":
         fam = _model_family("agy", configured_model)
         return "agy:claude" if fam == "claude" else "agy:gemini"
+    if rt == "claude-sdk":
+        return "claude"
     return rt
 
 
@@ -271,10 +273,11 @@ def resolve_for_role(
     if complexity is not None and complexity not in LEVELS:
         raise ValueError(f"complexity must be 1, 2, or 3, not {complexity!r}")
 
-    # 1. Check project-level override first (by specific key e.g. agy:claude, then by runtime).
+    # 1. Check project-level override first (most specific key first, then family/runtime).
     override = None
     if complexity is not None and isinstance(project_mappings, Mapping):
-        for candidate_key in (key, rt):
+        lookup_keys = (rt, key) if rt == "claude-sdk" else (key, rt)
+        for candidate_key in lookup_keys:
             group = project_mappings.get(candidate_key)
             if isinstance(group, Mapping) and str(complexity) in group:
                 override = group[str(complexity)]
@@ -303,7 +306,7 @@ def resolve_for_role(
     # 2. Per-ticket User Fable opt-in (`allow_fable=True`): selects latest available Fable on Claude.
     claude_aliases: dict[str, str] = {}
     claude_pool: list[str] | None = None
-    if allow_fable and rt == "claude":
+    if allow_fable and rt in ("claude", "claude-sdk"):
         if available_models is not None:
             pool_f = list(available_models)
         else:
@@ -350,14 +353,14 @@ def resolve_for_role(
         pool = list((agy_models_reader or read_agy_available_models)())
     elif rt == "codex":
         pool = read_codex_available_models(codex_cache_path)
-    elif rt == "claude":
+    elif rt in ("claude", "claude-sdk"):
         if claude_pool is None:
             claude_pool, claude_aliases = read_claude_available_models(claude_cache_dir)
         pool = claude_pool
     else:
         pool = []
 
-    alias_pick = claude_aliases.get(tier, "") if (rt == "claude" and available_models is None) else ""
+    alias_pick = claude_aliases.get(tier, "") if (rt in ("claude", "claude-sdk") and available_models is None) else ""
     if alias_pick and not is_fable_model(alias_pick):
         chosen_model = alias_pick
     else:
@@ -393,7 +396,7 @@ def validate_level(level: Any, *, allow_none: bool = False) -> int | None:
 def validate_mappings(mappings: Any, *, allow_fable: bool = False) -> dict[str, Any]:
     if not isinstance(mappings, dict):
         raise ValueError("complexity mappings must be a JSON object")
-    valid_keys = frozenset({"claude", "codex", "agy", "agy:gemini", "agy:claude", "hermes", "copilot"})
+    valid_keys = frozenset({"claude", "claude-sdk", "codex", "agy", "agy:gemini", "agy:claude", "hermes", "copilot"})
     for key, entries in mappings.items():
         if key not in valid_keys or not isinstance(entries, dict):
             raise ValueError(f"invalid complexity mapping key {key!r}")

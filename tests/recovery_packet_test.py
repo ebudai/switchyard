@@ -29,7 +29,7 @@ TOKEN = "sk-ant-api03-SECRETTOKENxyz"
 PANE = "╭─ pane text: $ cat ~/.claude/.credentials.json"
 SENSITIVE = (SECRET, TOKEN, "credentials", "pane text")
 #: The fullest packet's size, measured below; the design doc states it.
-FULLEST = 194_307
+FULLEST = 194_623
 DOC = ROOT / "docs" / "syrd-737-recovery-packet.md"
 
 
@@ -439,7 +439,7 @@ def test_the_largest_possible_packet_is_within_its_bound() -> None:
         sizes[kind] = len(rp.canonical(packet))
     check(len(packet["tickets"]) == rp.MAX_TICKETS and len(packet["roles"]) == rp.MAX_ROLES
           and len(packet["events"]) == rp.MAX_EVENTS and len(packet["notifications"]) == rp.MAX_NOTIFICATIONS
-          and all(len(t["blockers"]) == rp.MAX_BLOCKERS for t in packet["tickets"]) and len(packet["other_holds"]) == 4
+          and all(len(t["blockers"]) == rp.MAX_BLOCKERS for t in packet["tickets"]) and len(packet["other_holds"]) == len(rp.RUNTIMES) - 1
           and packet["hold"]["roles"] == [role(i) for i in range(rp.MAX_ROLES)]
           and packet["affected"]["tickets"] == [t["id"] for t in packet["tickets"]],
           "every list is full, every role is held and every ticket is affected")

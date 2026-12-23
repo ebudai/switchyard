@@ -98,6 +98,7 @@ class Catalog:
 #: operator choosing a runtime is told what choosing it means.
 RUNTIMES: tuple[Choice, ...] = (
     Choice("claude", "Claude Code", "takes an --effort flag"),
+    Choice("claude-sdk", "Claude Agent SDK", "API-key-only pane runtime for monthly API credits; takes an --effort flag"),
     Choice("codex", "Codex", "takes model_reasoning_effort as config"),
     Choice("agy", "Antigravity", "can list its own models; takes no effort level"),
     Choice("hermes", "Hermes", "chooses its model in its own picker"),
@@ -153,6 +154,12 @@ RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
         Choice("claude-opus-5", "Opus 5", "an earlier default, still chosen explicitly"),
         Choice("claude-haiku-5-5", "Haiku 5.5", "Router's default"),
     ),
+    "claude-sdk": (
+        Choice("claude-opus-5-5", "Opus 5.5", "the default for a Claude Agent SDK role on monthly API credits"),
+        Choice("claude-opus-5-6", "Opus 5.6"),
+        Choice("claude-sonnet-5-6", "Sonnet 5.6"),
+        Choice("claude-haiku-5-5", "Haiku 5.5"),
+    ),
     "codex": (
         Choice("gpt-5.6-sol", "GPT-5.6 Sol", "configured for main"),
         Choice("gpt-5.5", "GPT-5.5", "configured for app and ops"),
@@ -187,6 +194,11 @@ RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
 #: entry, which is why that entry is always available here.
 RECORDED_EFFORT: dict[str, tuple[Choice, ...]] = {
     "claude": (
+        Choice("high", "high", "rendered as --effort high"),
+        Choice("medium", "medium"),
+        Choice("low", "low"),
+    ),
+    "claude-sdk": (
         Choice("high", "high", "rendered as --effort high"),
         Choice("medium", "medium"),
         Choice("low", "low"),

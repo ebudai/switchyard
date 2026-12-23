@@ -1713,7 +1713,7 @@ LEGACY_USER_BIN_ENV = "PGU_TEAM_LAUNCHER_BIN_DIR"
 #: runtime directory, where no compositor is listening (SYRD-65).
 TENANT_CONTROL_CALLER_ENV = "SWITCHYARD_TENANT_CONTROL_CALLER"
 MAX_VISIBLE_PANES_PER_WINDOW = 6
-SUPPORTED_CONFIG_CLI_NAMES = ("agy", "claude", "codex", "hermes", "copilot")
+SUPPORTED_CONFIG_CLI_NAMES = ("agy", "claude", "claude-sdk", "codex", "hermes", "copilot")
 
 
 def viewer_session_for_project(project: str) -> str:
@@ -2192,6 +2192,7 @@ def github_identity_remedy(status: GithubIdentityStatus, *, project: str = "") -
 FIRST_RUN_AUTH_LOGIN_COMMANDS: dict[str, list[str]] = {
     "agy": ["agy"],
     "claude": ["claude", "auth", "login"],
+    "claude-sdk": ["claude-sdk", "--check-auth"],
     "codex": ["codex", "login"],
     "hermes": ["hermes", "model"],
     "copilot": ["copilot", "login"],
@@ -2212,6 +2213,7 @@ FIRST_RUN_AUTH_LOGIN_COMMANDS: dict[str, list[str]] = {
 AGENT_CLI_INSTALL_COMMANDS: dict[str, str] = {
     "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
     "claude": "curl -fsSL https://claude.ai/install.sh | bash",
+    "claude-sdk": "sudo python3 -m venv /opt/switchyard/claude-sdk-venv && sudo /opt/switchyard/claude-sdk-venv/bin/pip install 'claude-agent-sdk==0.2.204'",
     "codex": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
     "hermes": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
     "copilot": "curl -fsSL https://gh.io/copilot-install | bash",

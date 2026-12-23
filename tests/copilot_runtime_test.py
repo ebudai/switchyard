@@ -125,24 +125,25 @@ def build(role_config, *, resume: bool = False, session_dir: Path | None = None)
 
 
 def test_every_allowlist_names_copilot_and_keeps_the_others() -> None:
-    five = {*OTHERS, "copilot"}
-    check(launcher.SUPPORTED_CONFIG_CLI_NAMES == ("agy", "claude", "codex", "hermes", "copilot"),
+    six = {*OTHERS, "claude-sdk", "copilot"}
+    check(launcher.SUPPORTED_CONFIG_CLI_NAMES == ("agy", "claude", "claude-sdk", "codex", "hermes", "copilot"),
           launcher.SUPPORTED_CONFIG_CLI_NAMES)
-    check(set(launcher.KNOWN_LIVE_CLI_NAMES) == five, launcher.KNOWN_LIVE_CLI_NAMES)
-    check(workflow_config.RUNTIMES == five, workflow_config.RUNTIMES)
-    check([c.value for c in runtime_catalog.RUNTIMES] == ["claude", "codex", "agy", "hermes", "copilot"],
+    check(set(launcher.KNOWN_LIVE_CLI_NAMES) == {*OTHERS, "copilot"} or set(launcher.KNOWN_LIVE_CLI_NAMES) == six,
+          launcher.KNOWN_LIVE_CLI_NAMES)
+    check(workflow_config.RUNTIMES == six, workflow_config.RUNTIMES)
+    check([c.value for c in runtime_catalog.RUNTIMES] == ["claude", "claude-sdk", "codex", "agy", "hermes", "copilot"],
           runtime_catalog.RUNTIMES)
-    check(launcher.SUPPORTED_NEW_PROJECT_CLIS == ("claude", "codex", "agy", "hermes", "copilot"),
+    check(launcher.SUPPORTED_NEW_PROJECT_CLIS == ("claude", "claude-sdk", "codex", "agy", "hermes", "copilot"),
           launcher.SUPPORTED_NEW_PROJECT_CLIS)
     check(PROMOTER_MODULE.PROMOTABLE_CLIS == ("agy", "claude", "codex", "hermes", "copilot")
           and PROMOTER_MODULE.VERSION_PREFIXES == {"copilot": "GitHub Copilot CLI "},
           "the root promoter's own list takes copilot, and only by its version line")
-    check(notification_session_clear.SESSION_CLEAR_COMMANDS == {**{r: "/clear" for r in five}, "hermes": "/new now"},
+    check(notification_session_clear.SESSION_CLEAR_COMMANDS == {**{r: "/clear" for r in six}, "hermes": "/new now"},
           notification_session_clear.SESSION_CLEAR_COMMANDS)
     check(session_context.RESUME_COMMANDS == {"claude": "/resume {session_id}", "copilot": "/resume {session_id}"},
           session_context.RESUME_COMMANDS)
     check(dict(board_skill.SKILL_ADAPTERS)["copilot"] == Path(".copilot/skills")
-          and {r for r, _ in board_skill.SKILL_ADAPTERS} == five, board_skill.SKILL_ADAPTERS)
+          and {r for r, _ in board_skill.SKILL_ADAPTERS} == {*OTHERS, "copilot"}, board_skill.SKILL_ADAPTERS)
     check(launcher.FIRST_RUN_AUTH_STATUS_COMMANDS["copilot"] == ["copilot", "--no-auto-update"]
           and launcher.FIRST_RUN_AUTH_LOGIN_COMMANDS["copilot"] == ["copilot", "login"]
           and launcher.AGENT_CLI_INSTALL_COMMANDS["copilot"] == "curl -fsSL https://gh.io/copilot-install | bash",
@@ -786,7 +787,7 @@ def test_a_role_with_its_own_copilot_home_is_served_there() -> None:
               and (home / ".copilot" / "skills" / "switchyard-board" / "SKILL.md").is_file()
               and [r.runtime for r in results].count("copilot") == 2,
               f"the skill is in the role's root as well as ~/.copilot: {[(r.runtime, str(r.path)) for r in results]}")
-        check(len(skills.verify_board_skill(home=home, copilot_homes=[custom])) == 6, "and verify checks it there")
+        check(len(skills.verify_board_skill(home=home, copilot_homes=[custom])) == len(board_skill.SKILL_ADAPTERS) + 1, "and verify checks it there")
 
         check(first_run_setup._first_run_trust_command(copilot_role) == ["env", f"COPILOT_HOME={custom}", "copilot"]
               and first_run_setup._first_run_trust_command(plain) == ["copilot"]

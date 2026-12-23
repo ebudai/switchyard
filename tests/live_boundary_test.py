@@ -27,6 +27,7 @@ The before-run is skipped with SYRD627_SKIP_BEFORE=1.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import pwd
@@ -828,32 +829,135 @@ def test_isolation_is_read_from_the_syntax() -> None:
     check(wrong == {}, f"isolation is read from the syntax: these are judged wrongly: {wrong}")
 
 
-def test_every_namespace_suite_is_isolated() -> None:
+_EXEMPT_NAMESPACE_SUITES = (
+    "live_boundary_test.py",
+    "live_boundary.py",
+    # The sentinel suite runs without the boundary on purpose, to show the kills it refuses: its own sandbox
+    # maps a pid and mount namespace, covers /tmp and /run, and binds the invoking home read-only.
+    "live_boundary_sentinel_test.py",
+    # SYRD-1070: sweep_test.py only embeds `--map-root-user` in a sample live-drift stderr message,
+    # never as a command it runs.
+    "sweep_test.py",
+)
+
+
+def _docstring_ids(tree: ast.AST) -> set[int]:
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)):
+                ids.add(id(first.value))
+    return ids
+
+
+def _maps_root_user(source: str) -> bool:
+    """True when Python source has --map-root-user in any string or bytes literal outside docstrings."""
+    if "--map-root-user" not in source:
+        return False
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return True  # fail closed on unparsable files
+    docs = _docstring_ids(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and id(node) not in docs:
+            if isinstance(node.value, str) and "--map-root-user" in node.value:
+                return True
+            if isinstance(node.value, bytes) and b"--map-root-user" in node.value:
+                return True
+    return False
+
+
+def _unisolated_namespace_suites(tests_dir: Path) -> list[str]:
     import live_boundary
 
     missing = []
-    for path in sorted((HERE / "tests").glob("*.py")):
+    for path in sorted(tests_dir.glob("*.py")):
+        if path.name in _EXEMPT_NAMESPACE_SUITES:
+            continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        # The sentinel suite runs without the boundary on purpose, to show the kills it refuses: its own sandbox
-        # maps a pid and mount namespace, covers /tmp and /run, and binds the invoking home read-only.
-        if "--map-root-user" not in text or path.name in ("live_boundary_test.py", "live_boundary.py",
-                                                           "live_boundary_sentinel_test.py"):
+        if not _maps_root_user(text):
             continue
         if not live_boundary.isolates_first(text):  # read from the syntax, not the text (SYRD-820)
             missing.append(path.name)
-    for path in sorted((HERE / "tests").glob("*.sh")):
+    for path in sorted(tests_dir.glob("*.sh")):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "--map-root-user" in text and "live_boundary.py\" --run --" not in "\n".join(text.splitlines()[:8]):
             missing.append(path.name)
+    return missing
+
+
+def test_every_namespace_suite_is_isolated() -> None:
+    missing = _unisolated_namespace_suites(HERE / "tests")
     check(missing == [], f"every suite that maps root in a user namespace isolates itself before importing production "
                          f"code: {missing}")
     # A chroot hides the native guard isolate() preloads: each process then runs unguarded, and ld.so's warning lands
     # in the output the suite reads (SYRD-819). Not the bridge's end-to-end suite: it checks the bridge strips
     # LD_PRELOAD from what it runs, which a loaded guard puts back into every exec (measured).
     unreachable = [path.name for path in sorted((HERE / "tests").glob("*_test.py"))
-                   if path.name not in ("live_boundary_test.py", "tenant_control_bridge_e2e_test.py") and "--map-root-user" in (text := path.read_text(encoding="utf-8", errors="replace"))
+                   if path.name not in ("live_boundary_test.py", "tenant_control_bridge_e2e_test.py")
+                   and _maps_root_user(text := path.read_text(encoding="utf-8", errors="replace"))
                    and "os.chroot(" in text and not -1 < text.find("live_boundary.keep_reachable(") < text.find("os.chroot(")]
     check(unreachable == [], f"every namespace suite that chroots keeps the native guard reachable first: {unreachable}")
+
+    # SYRD-1070: stand-in suites that map root without isolating are still caught across shell wrappers,
+    # argv lists, bytes, f-strings, and unparsable files, while comments/docstrings are ignored.
+    with tempfile.TemporaryDirectory(prefix="syrd1070.") as raw:
+        standin = Path(raw)
+        (standin / "unisolated_argv_test.py").write_text(
+            "import subprocess\nsubprocess.run(['unshare', '--user', '--map-root-user', 'true'])\n",
+            encoding="utf-8",
+        )
+        (standin / "unisolated_if_not_test.py").write_text(
+            "import subprocess\n"
+            "subprocess.run('if ! unshare --user --map-auto --map-root-user true; then exit 0; fi', shell=True)\n",
+            encoding="utf-8",
+        )
+        (standin / "unisolated_timeout_test.py").write_text(
+            "import subprocess\nsubprocess.run('timeout 30 unshare --user --map-root-user true', shell=True)\n",
+            encoding="utf-8",
+        )
+        (standin / "unisolated_bash_if_test.py").write_text(
+            "import subprocess\n"
+            "subprocess.run(['bash', '-c', 'if unshare --map-root-user true; then rm -rf x; fi'])\n",
+            encoding="utf-8",
+        )
+        (standin / "unisolated_bytes_test.py").write_text(
+            "CMD = b'unshare --user --map-root-user true'\n",
+            encoding="utf-8",
+        )
+        (standin / "unisolated_fstring_test.py").write_text(
+            "UNSHARE = 'unshare'\ncmd = f'{UNSHARE} --user --map-root-user true'\n",
+            encoding="utf-8",
+        )
+        (standin / "unisolated_syntax_error_test.py").write_text(
+            "cmd = ['unshare', '--map-root-user'\n",
+            encoding="utf-8",
+        )
+        (standin / "isolated_argv_test.py").write_text(
+            "import subprocess\nimport live_boundary\nlive_boundary.isolate()\n"
+            "subprocess.run(['unshare', '--user', '--map-root-user', 'true'])\n",
+            encoding="utf-8",
+        )
+        (standin / "docstring_and_comment_only_test.py").write_text(
+            '"""Docstring mentioning `unshare --user --map-root-user`."""\n'
+            "# comment: unshare --user --map-root-user\n"
+            "X = 1\n",
+            encoding="utf-8",
+        )
+        caught = _unisolated_namespace_suites(standin)
+        expected = [
+            "unisolated_argv_test.py",
+            "unisolated_bash_if_test.py",
+            "unisolated_bytes_test.py",
+            "unisolated_fstring_test.py",
+            "unisolated_if_not_test.py",
+            "unisolated_syntax_error_test.py",
+            "unisolated_timeout_test.py",
+        ]
+        check(caught == expected, f"stand-in namespace suites caught accurately: got {caught}, expected {expected}")
 
 
 def main() -> int:

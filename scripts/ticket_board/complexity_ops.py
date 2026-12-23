@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import ticket_complexity as tc
+from . import review_answers, ticket_complexity as tc
 
 PATH = tc.PATH
 CATALOG_PATH = tc.CATALOG_PATH
@@ -250,11 +250,12 @@ def run_workflow_transition(
     operation: str,
     payload: dict[str, Any],
     audit_cx: dict[str, Any] | None,
+    answers: dict[str, Any] | None = None,
     *,
     caller_role: str,
 ) -> dict[str, Any]:
-    """Run declared workflow transition and Audit complexity verdict atomically in ONE transaction (F6)."""
-    if not audit_cx:
+    """Run declared workflow transition, Audit complexity verdict and review measurements atomically in ONE transaction (F6)."""
+    if not audit_cx and not answers:
         return app.perform_workflow_action(ticket_id, operation, payload, caller_role=caller_role)
     from . import audit_return
 
@@ -284,7 +285,8 @@ def run_workflow_transition(
             app._pg_set_caller_role(conn, caller_role)
             app._pg_call(conn, "SELECT ticket_board.perform_workflow_action(%s,%s,%s::jsonb)",
                          (ticket_id, operation, json.dumps(clean)))
-            if _has_fn(conn, "ticket_board.record_audit_complexity(text,text,integer,boolean,text,text)"):
+            review_answers.record(conn, ticket_id, answers)  # SYRD-1082
+            if audit_cx and _has_fn(conn, "ticket_board.record_audit_complexity(text,text,integer,boolean,text,text)"):
                 app._pg_call(
                     conn,
                     "SELECT ticket_board.record_audit_complexity(%s, %s, %s, %s, %s, %s)",
@@ -297,7 +299,7 @@ def run_workflow_transition(
                         audit_cx.get("needed_complexity_reason", ""),
                     ),
                 )
-            elif _has_fn(conn, "ticket_board.record_audit_complexity(text,text,integer,boolean,text)"):
+            elif audit_cx and _has_fn(conn, "ticket_board.record_audit_complexity(text,text,integer,boolean,text)"):
                 app._pg_call(
                     conn,
                     "SELECT ticket_board.record_audit_complexity(%s, %s, %s, %s, %s)",
@@ -317,10 +319,16 @@ def after_audit_transition(
     ticket_id: str,
     operation: str,
     audit_cx: dict[str, Any] | None,
+    answers: dict[str, Any] | None,
     ticket: dict[str, Any],
     *,
     caller_role: str,
 ) -> dict[str, Any]:
+    if answers:  # SYRD-1082
+        with app._pg_connect() as conn:
+            with conn.transaction():
+                app._pg_set_caller_role(conn, caller_role)
+                review_answers.record(conn, ticket_id, answers)
     if not audit_cx:
         return ticket
     with app._pg_connect() as conn:

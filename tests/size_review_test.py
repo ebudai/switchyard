@@ -168,6 +168,8 @@ END $$;
 
         def cli(role: str, *args: str) -> tuple[int, str, str]:
             serve(role)
+            if args[0] in ("audit-sign-off", "audit-kick-back") and (root / "scripts/ticket_board/review_answers.py").exists():
+                args = (*args, "--problems", "0", "--review-effort", "normal")  # SYRD-1082
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:

@@ -973,4 +973,28 @@ GRANT EXECUTE ON FUNCTION
         text, integer, text, text, text, text, text, text, text, bigint, timestamptz, text, integer, text)
     TO ticket_board_listener;
 
+-- SYRD-1082 (pgu1097): the review measures and the Director's trials. The general SELECT above is taken back: these
+-- tables are read and written only by the functions below, which check who asks, and by their triggers.
+REVOKE ALL ON ticket_board.review_measure_start, ticket_board.ticket_stage_periods, ticket_board.ticket_review_answers,
+    ticket_board.ticket_measure_past, ticket_board.review_trials, ticket_board.review_trial_tickets
+    FROM PUBLIC, director, "user", ops, app, audit, inspector, perf, research, main, ticket_board_service,
+         ticket_board_listener;
+REVOKE ALL ON FUNCTION
+    ticket_board.review_measure_stage(text),
+    ticket_board.mark_given_ticket(text, text),
+    ticket_board.note_stage_period(),
+    ticket_board.note_stage_handed(),
+    ticket_board.record_review_answers(text, text, integer, text, integer, text, text),
+    ticket_board.require_review_trial_actor(),
+    ticket_board.start_review_trial(text, text, text, text, boolean),
+    ticket_board.stop_review_trial(text),
+    ticket_board.mark_review_trial_ticket(text, text, boolean),
+    ticket_board.review_trial_facts() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.record_review_answers(text, text, integer, text, integer, text, text),
+    ticket_board.start_review_trial(text, text, text, text, boolean),
+    ticket_board.stop_review_trial(text),
+    ticket_board.mark_review_trial_ticket(text, text, boolean),
+    ticket_board.review_trial_facts() TO ticket_board_service;
+
 COMMIT;

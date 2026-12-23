@@ -137,6 +137,8 @@ END $$;
 
         number = 30
         try:
+            measured = (root / "scripts/ticket_board/review_answers.py").exists()  # SYRD-1082: Audit's two answers
+            answers = {"audit-kick-back": ("--problems", "1", "--review-effort", "normal")} if measured else {}
             for command, stage, role, text_option in KICKBACKS:
                 for label, extra in (("confirm", ("--target-assignee", " Ops ")),
                                      ("elsewhere", ("--target-assignee", "main")),
@@ -144,7 +146,7 @@ END $$;
                     number += 1
                     ticket = f"PGU-{number}"
                     reviewed(ticket, stage)
-                    code, output = cli(role, command, ticket, text_option, f"{label}: fix it", *extra)
+                    code, output = cli(role, command, ticket, text_option, f"{label}: fix it", *extra, *answers.get(command, ()))
                     after = app.get_ticket(ticket)
                     seen[f"{command} {label}"] = {
                         "code": code, "output": output[-400:], "state": after["state"], "assignee": after["assignee"],

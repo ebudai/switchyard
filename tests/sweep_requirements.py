@@ -128,6 +128,7 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
         # SYRD-976 that refuses the User's own decisions, not only the Director operations the page is lent.
         "autonomous_mode_browser_test",
         "board_ui_delegation_browser_test",
+        "review_page_return_test",
         "router_role_browser_test",
         "tailnet_uat_browser_test",
         "ticket_board_ui_audit_test",  # its User accepts a ticket from the UAT panel (SYRD-983)

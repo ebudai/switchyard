@@ -133,10 +133,13 @@ def scenario(root: Path) -> dict:
             equivalence.seed(boards["changed"], "MEFP-19", approved_review)
             out: dict = {}
 
+            # SYRD-1082: a return from Final Sign-Off says how many problems Audit missed.
+            missed = {"missed_problems": 0} if (root / "scripts/ticket_board/review_answers.py").exists() else {}
+
             def route(b, ticket_id: str, implementer: str) -> None:
                 """MEFP's own route back for rework: director_review -> in_progress, a plain move."""
                 out[f"{ticket_id}/routed"] = cli(b, "director", "workflow-action", ticket_id, seen["route"]["action"],
-                                                 "--payload-json", json.dumps({"assignee": implementer, "target": "in_progress"}))
+                                                 "--payload-json", json.dumps({"assignee": implementer, "target": "in_progress", **missed}))
                 out[f"{ticket_id}/after_route"] = row(b, ticket_id)
 
             route(board, "MEFP-8", "ops")

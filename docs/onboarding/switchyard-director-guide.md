@@ -287,6 +287,12 @@ When you kick back:
 Never kick back for style, for a comment you would have worded differently, or because you
 would have done it another way.
 
+**Returning a ticket from Final Sign-Off, say how many problems Audit missed**
+(`workflow-action <id> director_kick_back --missed-problems N --reason-file PATH`; a `route`
+back to an implementer takes the same option). It is
+required, and `0` is an answer: the scope changed, or the work only needs a rebase. The board
+keeps the number out of the ticket ([Trying a model on real work](#trying-a-model-on-real-work-quiet-trials)).
+
 ### Undoing a mistaken reopen
 
 Reopening a finished ticket clears its commit and sign-offs, as it must. If the reopen itself
@@ -1193,6 +1199,69 @@ names every blocker:
 implementer bench, and `attach <worker>` opens a pane on one. The board's
 `/api/diagnostics` lists every role, the auditors included, with whether each is
 running.
+
+## Trying a model on real work: quiet trials
+
+A trial answers one question: does this model make more or less work for Audit than the
+others (SYRD-1082)? The board marks the tickets, measures them, and does the arithmetic.
+Nobody but you can set or see a trial, so the implementer and Audit put in the effort they
+always do. **Tell no one that a ticket or a role is on trial**, in a comment, a reason or a
+notice: the User decided that nobody is told, and the comparison is worth nothing if
+they are.
+
+```bash
+ticket-board-read trial                                  # every trial, and what the other tickets measure
+ticket-board-write trial-start main --name sonnet --model claude-sonnet-5-6
+ticket-board-read trial sonnet                           # the comparison; --json for the figures
+ticket-board-write trial-stop sonnet                     # the marks stay
+ticket-board-write trial-mark PGU-123 --name sonnet      # one ticket by hand
+ticket-board-write trial-unmark PGU-123 --name sonnet
+```
+
+- **Look at the baseline first.** `ticket-board-read trial` with no name shows how many
+  finished tickets there are at each level. A trial needs 10 to be compared with.
+- **Which tickets are marked:** every ticket the role is given while the trial is on,
+  including one that was waiting in its queue. A mark stays when the trial stops. The same
+  name starts it again. `--by-hand` makes a trial that marks only what you name.
+- **What the trial is of:** `--runtime` and `--model`; by default the role's runtime now, and
+  any model of its family. If you switch the role after starting the trial, name them. The
+  same `trial-start` again corrects them.
+- **Counted apart**, listed with the reason and not in the figures: a ticket that fell back
+  to another model or ran on another one, one another role also worked on, one whose work
+  began before the trial, and one the board has no record of a model for.
+- **Left out:** tickets that are not finished, and tickets without a commit.
+
+### Reading the comparison
+
+Each complexity level has its own table. The trial's tickets are beside **all others** (the
+finished tickets of that level that are in no trial) and beside the **same role before** the
+trial. Every figure is a median, with the number of tickets it is a median of in brackets.
+`-` means not known.
+
+| Figure | What it is |
+| --- | --- |
+| Reviews by Audit, of any kind | every verdict. The only review count known for older tickets |
+| Review rounds on the work | the verdicts less the next two rows |
+| Kick-backs only for a rebase | Audit had found nothing to fix, and the work came back on a new base. With a problem to fix it is a round on the work, even if the implementer only rebased |
+| Kick-backs for documentation | returned to the Librarian, not to the implementer |
+| Problems to fix | what Audit counted in all rounds on the work |
+| Audit's effort | less, normal or more than usual for the level |
+| Tokens | the implementer's, and Audit's. Not known for a provider that does not report them (agy) |
+| Time in implementation, in review | from when the role was handed the ticket until it left. Waiting in a queue is not counted; nights, pauses and waits on somebody are |
+| Returns from Final Sign-Off, problems Audit missed | yours. A return made on the board page has no number, and then the missed problems are not known |
+
+There is no single score, on purpose: a model can need fewer rounds and leave more for you
+to find. With fewer than 10 tickets on either side the report says there are too few to
+judge, for the whole level and with a `*` for one figure. Do not decide on those.
+
+**Older tickets** give a baseline from the start. Only what the board already knew is
+filled in: how often a ticket went to Audit, the time in implementation where its notices
+prove it, and tokens since the board began to record them. The table says how many tickets are
+from before the board measured. Nothing is estimated.
+
+**What this does not do.** It keeps the trial out of sight; it does not make it a secret from
+someone who looks for it. All roles run under one account, and a ticket's own history often
+names the model that did the work. The source and this guide say that trials exist.
 
 ## Reports to other boards
 

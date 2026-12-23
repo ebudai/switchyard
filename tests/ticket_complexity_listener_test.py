@@ -201,16 +201,16 @@ def test_before_clear_mutation_pins_and_atomic_f5_f6() -> None:
             director.workflow_action(post1["id"], "admit", {})
             director.workflow_action(post1["id"], "director_start", {"assignee": "app"})
             app_w.workflow_action(post1["id"], "submit_to_audit_without_commit", {"reason": "ok"})
-            audit.audit_sign_off(post1["id"], text="ok", needed_complexity=2)
+            audit.audit_sign_off(post1["id"], text="ok", needed_complexity=2, problems=0, review_effort="normal")
             director.workflow_action(post1["id"], "mark_done", {})
 
             post2 = director.create_ticket(title="Post unrated 2", body="Rework.", state="analysis", assignee="director")["ticket"]
             director.workflow_action(post2["id"], "admit", {})
             director.workflow_action(post2["id"], "director_start", {"assignee": "app"})
             app_w.workflow_action(post2["id"], "submit_to_audit_without_commit", {"reason": "r1"})
-            audit.audit_kick_back(post2["id"], reason="needs fix", needed_complexity=2)
+            audit.audit_kick_back(post2["id"], reason="needs fix", needed_complexity=2, problems=0, review_effort="normal")
             app_w.workflow_action(post2["id"], "submit_to_audit_without_commit", {"reason": "r2"})
-            audit.audit_sign_off(post2["id"], text="ok", needed_complexity=2)
+            audit.audit_sign_off(post2["id"], text="ok", needed_complexity=2, problems=0, review_effort="normal")
             director.workflow_action(post2["id"], "mark_done", {})
 
             rep_post = _get_json(f"{url}/api/complexity-report")
@@ -230,7 +230,7 @@ def test_before_clear_mutation_pins_and_atomic_f5_f6() -> None:
             try:
                 audit.audit_kick_back(
                     t_l3["id"], reason="Still wrong.", needed_complexity=3,
-                    raise_complexity=True, raise_complexity_reason="Try raising above 3.",
+                    raise_complexity=True, raise_complexity_reason="Try raising above 3.", problems=0, review_effort="normal",
                 )
             except write_client.TicketBoardWriteError as exc:
                 refused_l3 = "maximum level 3" in str(exc).lower()
@@ -582,7 +582,7 @@ def test_real_listener_pull_board_f2_f3a_f3c() -> None:
         # Submit PGU-1 to audit and pass Audit (releases pull slot so app can pull PGU-2!).
         w.panes.turn_end(AUTHOR)
         w.author.workflow_action(t1, "submit_to_audit_without_commit", {"reason": "r1"})
-        w.audit.audit_sign_off(t1, text="passed first pass", needed_complexity=1)
+        w.audit.audit_sign_off(t1, text="passed first pass", needed_complexity=1, problems=0, review_effort="normal")
         w.settle(4)
 
         # Pull PGU-2 (unrated -> relaunches back to configured Opus!).
@@ -600,14 +600,14 @@ def test_real_listener_pull_board_f2_f3a_f3c() -> None:
         # Finish PGU-2 so PGU-1 can return to app!
         w.panes.turn_end(AUTHOR)
         w.author.workflow_action(t2, "submit_to_audit_without_commit", {"reason": "done2"})
-        w.audit.audit_sign_off(t2, text="ok2", needed_complexity=2)
+        w.audit.audit_sign_off(t2, text="ok2", needed_complexity=2, problems=0, review_effort="normal")
         w.director.workflow_action(t2, "mark_done", {})
         w.settle(3)
 
         # F2: PGU-1 is kicked back from director_review (still level 1) -> listener MUST switch pane
         #     back from Opus to Haiku, restore bound conversation t1_sid via /resume, and deliver (NOT park)!
         sent_before = len(w.panes.to(AUTHOR))
-        w.director.workflow_action(t1, "director_kick_back", {"reason": "Rework needed on edge case."})
+        w.director.workflow_action(t1, "director_kick_back", {"reason": "Rework needed on edge case.", "missed_problems": 0})
         w.settle(8, delay=0.15)
         sent_after = w.panes.to(AUTHOR)[sent_before:]
         check(w.gate.role_models[AUTHOR] == "claude-haiku-5-5",
@@ -624,7 +624,7 @@ def test_real_listener_pull_board_f2_f3a_f3c() -> None:
         sent_before_raise = len(w.panes.to(AUTHOR))
         w.audit.audit_kick_back(
             t1, reason="Reasoning gap in edge case.", needed_complexity=2,
-            raise_complexity=True, raise_complexity_reason="Needs level 2 reasoning.",
+            raise_complexity=True, raise_complexity_reason="Needs level 2 reasoning.", problems=0, review_effort="normal",
         )
         w.settle(8, delay=0.15)
         sent_after_raise = w.panes.to(AUTHOR)[sent_before_raise:]
@@ -640,7 +640,7 @@ def test_real_listener_pull_board_f2_f3a_f3c() -> None:
 
         # Close PGU-1 so worker is free for F3c (package continuation!).
         w.author.workflow_action(t1, "submit_to_audit_without_commit", {"reason": "fixed"})
-        w.audit.audit_sign_off(t1, text="ok1", needed_complexity=2)
+        w.audit.audit_sign_off(t1, text="ok1", needed_complexity=2, problems=0, review_effort="normal")
         w.director.workflow_action(t1, "mark_done", {})
         w.settle(3)
 
@@ -655,7 +655,7 @@ def test_real_listener_pull_board_f2_f3a_f3c() -> None:
         check(w.gate.role_models[AUTHOR] == "claude-haiku-5-5", f"F3c sibling 1 on Haiku: {w.gate.role_models[AUTHOR]}")
         w.panes.turn_end(AUTHOR)
         w.author.workflow_action(sib1, "submit_to_audit_without_commit", {"reason": "sib1"})
-        w.audit.audit_sign_off(sib1, text="ok", needed_complexity=1)
+        w.audit.audit_sign_off(sib1, text="ok", needed_complexity=1, problems=0, review_effort="normal")
         w.director.workflow_action(sib1, "mark_done", {})
         w.settle(3)
 
@@ -672,7 +672,7 @@ def test_real_listener_pull_board_f2_f3a_f3c() -> None:
               f"F3c L3 child applied model recorded as Opus: {sib2_doc['complexity']['applied']}")
         w.panes.turn_end(AUTHOR)
         w.author.workflow_action(sib2, "submit_to_audit_without_commit", {"reason": "sib2"})
-        w.audit.audit_sign_off(sib2, text="ok", needed_complexity=3)
+        w.audit.audit_sign_off(sib2, text="ok", needed_complexity=3, problems=0, review_effort="normal")
         w.director.workflow_action(sib2, "mark_done", {})
         w.settle(3)
 
@@ -754,7 +754,7 @@ def test_real_listener_non_pull_f3b_f4_f7() -> None:
             "message": {"id": "aud_lo_1", "model": "claude-opus-5-6",
                         "usage": {"input_tokens": 600, "cache_read_input_tokens": 0, "output_tokens": 150}},
         }) + "\n", encoding="utf-8")
-        w.audit.audit_sign_off(t_lo, text="ok", needed_complexity=1)
+        w.audit.audit_sign_off(t_lo, text="ok", needed_complexity=1, problems=0, review_effort="normal")
         w.director.workflow_action(t_lo, "mark_done", {})
         w.settle(3)
 
@@ -802,7 +802,7 @@ def test_real_listener_non_pull_f3b_f4_f7() -> None:
 
         # Close t_hi so F7 can test a fresh failed relaunch on AUTHOR!
         w.author.workflow_action(t_hi, "submit_to_audit_without_commit", {"reason": "done"})
-        w.audit.audit_sign_off(t_hi, text="ok", needed_complexity=3)
+        w.audit.audit_sign_off(t_hi, text="ok", needed_complexity=3, problems=0, review_effort="normal")
         w.director.workflow_action(t_hi, "mark_done", {})
         w.settle(3)
 

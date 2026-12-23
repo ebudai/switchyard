@@ -13,11 +13,13 @@ import argparse
 from typing import Any, Callable
 
 try:
-    from . import documentation_gate, read_client, research_stage, ticket_complexity, write_client
+    from . import documentation_gate, read_client, research_stage, review_answers, review_trials, ticket_complexity, write_client
 except ImportError:  # pragma: no cover - `python write_client.py` runs outside the package
     import documentation_gate  # type: ignore[no-redef]
     import read_client  # type: ignore[no-redef]
     import research_stage  # type: ignore[no-redef]
+    import review_answers  # type: ignore[no-redef]
+    import review_trials  # type: ignore[no-redef]
     import ticket_complexity  # type: ignore[no-redef]
     import write_client  # type: ignore[no-redef]
 

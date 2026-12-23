@@ -413,6 +413,10 @@ def _git_error_detail(proc: subprocess.CompletedProcess[str]) -> str:
     return proc.stderr.strip() or proc.stdout.strip() or f"git exited with status {proc.returncode}"
 
 
+def _measured(problems: int | None, review_effort: str | None) -> dict[str, Any]:  # SYRD-1082
+    return {k: v for k, v in (("problems", problems), ("review_effort", review_effort)) if v is not None}
+
+
 @dataclass(frozen=True)
 class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites, TicketRepairWrites, WorkPauseWrites):
     board_url: str = DEFAULT_BOARD_URL
@@ -760,9 +764,9 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
         return self._post("/actions/set_report_intake", {"backlog_requests": backlog_requests, "reason": reason},
                           caller_role=caller_role)
 
-    def route(self, ticket_id: str, *, state: str, assignee: str | None = None,
+    def route(self, ticket_id: str, *, state: str, assignee: str | None = None, missed_problems: int | None = None,
               caller_role: str | None = None) -> dict[str, Any]:
-        payload = {"state": state} if assignee is None else {"state": state, "assignee": assignee}
+        payload = {"state": state, **{k: v for k, v in (("assignee", assignee), ("missed_problems", missed_problems)) if v is not None}}
         return self._ticket_action(ticket_id, "route", payload, caller_role=caller_role)
 
     def router_assign(self, ticket_id: str, *, assignee: str, revision: str, complexity: int | None = None, complexity_reason: str = "", caller_role: str | None = None) -> dict[str, Any]:
@@ -1033,11 +1037,11 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
     def clear_awaiting_role(self, ticket_id: str, *, caller_role: str | None = None) -> dict[str, Any]:
         return self._ticket_action(ticket_id, "clear_awaiting_role", caller_role=caller_role)
 
-    def audit_sign_off(self, ticket_id: str, *, text: str, needed_complexity: int | None = None, needed_complexity_reason: str = "", caller_role: str | None = None) -> dict[str, Any]:
-        return self._ticket_action(ticket_id, "audit_sign_off", {"text": text, **({"needed_complexity": needed_complexity} if needed_complexity is not None else {}), **({"needed_complexity_reason": needed_complexity_reason} if needed_complexity_reason else {})}, caller_role=caller_role)
+    def audit_sign_off(self, ticket_id: str, *, text: str, problems: int | None = None, review_effort: str | None = None, needed_complexity: int | None = None, needed_complexity_reason: str = "", caller_role: str | None = None) -> dict[str, Any]:
+        return self._ticket_action(ticket_id, "audit_sign_off", {"text": text, **_measured(problems, review_effort), **({"needed_complexity": needed_complexity} if needed_complexity is not None else {}), **({"needed_complexity_reason": needed_complexity_reason} if needed_complexity_reason else {})}, caller_role=caller_role)
 
-    def audit_kick_back(self, ticket_id: str, *, reason: str, target_assignee: str = "", needed_complexity: int | None = None, needed_complexity_reason: str = "", raise_complexity: bool = False, raise_complexity_reason: str = "", caller_role: str | None = None, action: str = "audit_kick_back") -> dict[str, Any]:
-        payload: dict[str, Any] = {"reason": reason, **({"target_assignee": target_assignee} if target_assignee else {}), **({"needed_complexity": needed_complexity} if needed_complexity is not None else {}), **({"needed_complexity_reason": needed_complexity_reason} if needed_complexity_reason else {}), **({"raise_complexity": True, "raise_complexity_reason": raise_complexity_reason} if raise_complexity else {})}
+    def audit_kick_back(self, ticket_id: str, *, reason: str, problems: int | None = None, review_effort: str | None = None, target_assignee: str = "", needed_complexity: int | None = None, needed_complexity_reason: str = "", raise_complexity: bool = False, raise_complexity_reason: str = "", caller_role: str | None = None, action: str = "audit_kick_back") -> dict[str, Any]:
+        payload: dict[str, Any] = {"reason": reason, **_measured(problems, review_effort), **({"target_assignee": target_assignee} if target_assignee else {}), **({"needed_complexity": needed_complexity} if needed_complexity is not None else {}), **({"needed_complexity_reason": needed_complexity_reason} if needed_complexity_reason else {}), **({"raise_complexity": True, "raise_complexity_reason": raise_complexity_reason} if raise_complexity else {})}
         return self._ticket_action(ticket_id, action, payload, caller_role=caller_role)
 
     def director_dat_sign_off(self, ticket_id: str, *, text: str = "", caller_role: str | None = None) -> dict[str, Any]:

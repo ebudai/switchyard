@@ -443,6 +443,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_free_text_argument(workflow_action, "--payload-json", default="{}", help="the payload, a JSON object")
     for field in write_payload.PAYLOAD_TEXT_FIELDS:  # one prose field, outside the JSON (SYRD-817)
         add_free_text_argument(workflow_action, f"--{field}", default=None, help=f"the payload's {field!r} field")
+    stage_cli.review_answers.add_final_argument(workflow_action)
     relay = subparsers.add_parser(
         "add-user-acceptance-relay",
         help=(
@@ -468,7 +469,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_free_text_argument(workflow_flags, "--patch-json", required=True, help="the flags to set, a JSON object")
     test_tier.add_parser(subparsers, add_free_text_argument)  # SYRD-836
     stage_cli.add_research_parsers(subparsers, add_free_text_argument)  # SYRD-842
-    stage_cli.add_plan_parsers(subparsers, add_free_text_argument)  # SYRD-843
+    stage_cli.add_plan_parsers(subparsers, add_free_text_argument); stage_cli.review_trials.add_write_parsers(subparsers)  # SYRD-843, SYRD-1082
     autonomous_mode_ops.add_write_parsers(subparsers, add_free_text_argument)  # SYRD-1038
 
     create = subparsers.add_parser("create-ticket")
@@ -544,6 +545,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # SYRD-599: where a workflow runs Router, omitting the owner routes through it;
     # naming one is the Director's direct route. Elsewhere the board decides as before.
     route.add_argument("--assignee", default=None)
+    stage_cli.review_answers.add_final_argument(route)
 
     reassign = subparsers.add_parser("reassign")
     reassign.add_argument("ticket_id")
@@ -628,7 +630,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     audit_sign = subparsers.add_parser("audit-sign-off")
     audit_sign.add_argument("ticket_id")
-    add_free_text_argument(audit_sign, "--text", required=True); stage_cli.ticket_complexity.add_audit_arguments(audit_sign, add_free_text_argument, allow_raise=False)
+    add_free_text_argument(audit_sign, "--text", required=True); stage_cli.ticket_complexity.add_audit_arguments(audit_sign, add_free_text_argument, allow_raise=False); stage_cli.review_answers.add_verdict_arguments(audit_sign)
 
     submit = subparsers.add_parser("submit-to-audit")
     submit.add_argument("ticket_id")
@@ -832,7 +834,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--target-assignee",
         default="",
         help="optional confirmation: under a declared workflow Audit's kick-back returns the ticket to the owner that produced its revision, so this must name that owner; to hand it to someone else, the Director reassigns after the kick-back",
-    ); stage_cli.ticket_complexity.add_audit_arguments(audit_kick, add_free_text_argument, allow_raise=True)
+    ); stage_cli.ticket_complexity.add_audit_arguments(audit_kick, add_free_text_argument, allow_raise=True); stage_cli.review_answers.add_verdict_arguments(audit_kick)
 
     audit_docs = subparsers.add_parser(
         "audit-documentation-kick-back", help="return a documentation-only finding to the Documentation stage and owner the "
@@ -841,7 +843,7 @@ def _build_parser() -> argparse.ArgumentParser:
                                               "configuration, tests, code, security and mixed findings are substantive: use "
                                               "audit-kick-back. Refused, moving nothing, unless the ticket passed an active "
                                               "Documentation stage with the revision under review")
-    audit_docs.add_argument("ticket_id")
+    audit_docs.add_argument("ticket_id"); stage_cli.review_answers.add_verdict_arguments(audit_docs)
     add_free_text_argument(audit_docs, "--reason", required=True, help="the documentation-only findings")
     audit_docs.add_argument("--target-assignee", default="",
                             help="optional confirmation: must name the Documentation owner the ticket passed")
@@ -1023,7 +1025,7 @@ def main(argv: list[str] | None = None) -> int:
         elif command == "set_report_intake":
             response = client.set_report_intake(backlog_requests=args.backlog_requests, reason=args.reason)
         elif command == "route":
-            response = client.route(args.ticket_id, state=args.state, assignee=args.assignee)
+            response = client.route(args.ticket_id, state=args.state, assignee=args.assignee, missed_problems=args.missed_problems)
         elif command == "reassign":
             response = client.reassign(args.ticket_id, assignee=args.assignee, reason=args.reason)
         elif command == "router_assign":
@@ -1092,6 +1094,8 @@ def main(argv: list[str] | None = None) -> int:
             response = stage_cli.research_command(client, args, command)
         elif command in stage_cli.PLAN_COMMANDS:  # SYRD-843
             response = stage_cli.plan_command(client, args, command)
+        elif command in stage_cli.review_trials.COMMANDS:  # SYRD-1082
+            response = stage_cli.review_trials.run_write(client, args, command)
         elif command == "set_test_tier":
             response = client.set_workflow_flags(args.ticket_id, test_tier.set_patch(args))
         elif command == "require_documentation":
@@ -1180,9 +1184,9 @@ def main(argv: list[str] | None = None) -> int:
         elif command == "clear_awaiting_role":
             response = client.clear_awaiting_role(args.ticket_id)
         elif command == "audit_sign_off":
-            response = client.audit_sign_off(args.ticket_id, text=args.text, needed_complexity=args.needed_complexity, needed_complexity_reason=str(getattr(args, "needed_complexity_reason", "") or ""))
+            response = client.audit_sign_off(args.ticket_id, text=args.text, **stage_cli.review_answers.verdict_fields(args), needed_complexity=args.needed_complexity, needed_complexity_reason=str(getattr(args, "needed_complexity_reason", "") or ""))
         elif command in {"audit_kick_back", "audit_documentation_kick_back"}:
-            response = client.audit_kick_back(args.ticket_id, reason=args.reason, target_assignee=args.target_assignee, needed_complexity=getattr(args, "needed_complexity", None), needed_complexity_reason=str(getattr(args, "needed_complexity_reason", "") or ""), raise_complexity=bool(getattr(args, "raise_complexity", False)), raise_complexity_reason=str(getattr(args, "raise_complexity_reason", "") or ""), action=command)
+            response = client.audit_kick_back(args.ticket_id, reason=args.reason, **stage_cli.review_answers.verdict_fields(args), target_assignee=args.target_assignee, needed_complexity=getattr(args, "needed_complexity", None), needed_complexity_reason=str(getattr(args, "needed_complexity_reason", "") or ""), raise_complexity=bool(getattr(args, "raise_complexity", False)), raise_complexity_reason=str(getattr(args, "raise_complexity_reason", "") or ""), action=command)
         elif command == "director_dat_sign_off":
             response = client.director_dat_sign_off(args.ticket_id, text=args.text)
         elif command == "director_dat_kick_back":
@@ -1238,7 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
                    "clear_provider_hold", "await_user", "set_audit_return", "report_follow_up", "notify_user",
                    "set_blocked_reason", "request_blocker_review", "hold_provider_account", "restore_reopened",
                    "clear_provider_account_hold", "pause_work", "resume_work", "reopen_project",
-                   "set_complexity_config", "autonomous_mode", "set_autonomous_mode"}:
+                   "set_complexity_config", "autonomous_mode", "set_autonomous_mode", *stage_cli.review_trials.COMMANDS}:
         print(json.dumps(response))
     else:
         print(json.dumps(_ticket_from_response(response)))

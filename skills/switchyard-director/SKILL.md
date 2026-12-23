@@ -960,6 +960,19 @@ idle without advancing, blocking or handing off produces one escalation to you
 per stall. Once, not once per wave -- if you see the same stall twice, something
 on the ticket changed in between.
 
+## Returning a ticket from Final Sign-Off
+
+Say how many problems Audit missed; the return is refused without the number:
+
+```bash
+ticket-board-write workflow-action <id> director_kick_back --missed-problems 1 --reason-file PATH
+```
+
+Where the way back is a plain `route`, it takes the same option.
+
+`0` is right when Audit missed nothing: the scope changed, or it only needs a
+rebase. The board keeps the number and does not show it in the ticket.
+
 ## Where Audit's kick-back returns work
 
 Audit's kick-back returns a ticket to the stage and owner that produced the

@@ -199,6 +199,12 @@ system working, not a bug to route around.
 - Audit verifies the implementer's recorded test evidence and runs focused checks of its
   own; it reruns the complete suite only for a reason it records first. See **Test
   evidence** below.
+- **Review measurements (SYRD-1082)**: every Audit verdict (`audit-sign-off`,
+  `audit-kick-back`, `audit-documentation-kick-back`) needs `--problems N`, how many
+  problems must be fixed (`0` for none; a rebase is not a problem), and
+  `--review-effort less|normal|more`, this review's effort compared with what is usual for
+  a ticket of its complexity level. Without both, the verdict is refused and nothing moves.
+  They measure how much review tickets need, and are not shown in the ticket.
 - **Complexity calibration (SYRD-1036, SYRD-1037)**: on both `audit-sign-off` and
   `audit-kick-back`, pass `--needed-complexity 1|2|3` (and optionally
   `--needed-complexity-reason-file PATH` for a one-line calibration reason) to record
@@ -563,7 +569,7 @@ Two equivalent paths. Both enforce the same rules.
 
 ```bash
 ticket-board-write submit-to-audit PGU-123 --commit-hash abc1234
-ticket-board-write audit-sign-off PGU-123 --text-file PATH
+ticket-board-write audit-sign-off PGU-123 --problems 0 --review-effort normal --text-file PATH
 ```
 
 The pane supplies `TICKET_BOARD_CALLER_ROLE`; do not replace it with another

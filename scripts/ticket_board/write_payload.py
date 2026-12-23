@@ -57,6 +57,8 @@ def workflow_payload(args: Any) -> dict[str, Any]:
             raise write_client.TicketBoardWriteError(
                 f"--{field} and a {field!r} field in --payload-json: give the {field} once")
         payload[field] = text
+    if getattr(args, "missed_problems", None) is not None:  # SYRD-1082: a return from Final Sign-Off
+        payload["missed_problems"] = args.missed_problems
     return payload
 
 

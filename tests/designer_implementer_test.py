@@ -145,7 +145,11 @@ def scenario(root: Path, prefix: str, before_root: Path | None = None) -> dict:
             return json.loads(b.sql("SELECT json_build_object('audit', audit_signoff, 'user', user_signoff, "
                                     f"'commit', commit_hash, 'exempt', commit_exempt)::text FROM ticket_board.tickets WHERE id='{ticket}';"))
 
+        measured = (root / "scripts/ticket_board/review_answers.py").exists()  # SYRD-1082: Audit's two answers
+
         def cli(b, role: str, *args: str) -> str:
+            if measured and args[0] == "audit-kick-back":
+                args = (*args, "--problems", "1", "--review-effort", "normal")
             env = {"PATH": "/usr/bin:/bin", "HOME": str(cluster.root), "LANG": "C.UTF-8", "TICKET_BOARD_URL": b.base,
                    "TICKET_BOARD_WRITE_TOKEN": b.server.write_token, "TICKET_BOARD_CALLER_ROLE": role}
             done = subprocess.run([sys.executable, str(root / "scripts" / "ticket-board-write"), *args], env=env,

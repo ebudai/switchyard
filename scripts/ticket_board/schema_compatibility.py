@@ -235,6 +235,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds a four-argument end_role_fallback(text, text, boolean, boolean) overload for mid-ticket "
         "return-to-primary handovers while keeping the three-argument end_role_fallback(text, text, boolean) "
         "wrapper with identical behavior for older code"),
+    "pgu1097_syrd1082_review_measures.sql": OlderCode(
+        True, "adds the review-measure and trial tables, two AFTER triggers (on tickets and ticket_role_sessions) that "
+        "write only those tables, and functions only the new board calls; an older board neither asks Audit for the "
+        "answers nor records them, and a verdict it takes has none"),
 }
 
 

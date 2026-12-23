@@ -329,7 +329,7 @@ def test_g1_hermes_and_copilot_no_relaunch_loop() -> None:
               f"G1 Hermes unrated delivered immediately after /new now: {app_msgs}")
 
         env.author_w.workflow_action(t1, "submit_to_audit_without_commit", {"reason": "Done."})
-        env.audit_w.audit_sign_off(t1, text="Good.", needed_complexity=2)
+        env.audit_w.audit_sign_off(t1, text="Good.", needed_complexity=2, problems=0, review_effort="normal")
         env.director.workflow_action(t1, "mark_done", {})
 
         # Configure project mapping so level 1 changes Hermes effort from high -> low.
@@ -354,7 +354,7 @@ def test_g1_hermes_and_copilot_no_relaunch_loop() -> None:
         check(sum(1 for m in app_msgs2 if f"{t2} --" in m) == 1, f"G1 Hermes rated L1 delivered once: {app_msgs2}")
 
         env.author_w.workflow_action(t2, "submit_to_audit_without_commit", {"reason": "Done."})
-        env.audit_w.audit_sign_off(t2, text="Good.", needed_complexity=1)
+        env.audit_w.audit_sign_off(t2, text="Good.", needed_complexity=1, problems=0, review_effort="normal")
         env.director.workflow_action(t2, "mark_done", {})
 
         # Unrated T3 after L1 switch -> EXACTLY 1 relaunch back to configured effort="high", never loops!
@@ -386,7 +386,7 @@ def test_g1_hermes_and_copilot_no_relaunch_loop() -> None:
         check(len(_read_invocations(env.log_file)) == 0 and any(t1 in m for m in app_msgs),
               f"G1 Copilot unrated: 0 relaunches and delivered: invs={_read_invocations(env.log_file)}, msgs={app_msgs}")
         env.author_w.workflow_action(t1, "submit_to_audit_without_commit", {"reason": "Done."})
-        env.audit_w.audit_sign_off(t1, text="Good.", needed_complexity=2)
+        env.audit_w.audit_sign_off(t1, text="Good.", needed_complexity=2, problems=0, review_effort="normal")
         env.director.workflow_action(t1, "mark_done", {})
 
         env.director.set_complexity_config(
@@ -466,7 +466,7 @@ def test_g2_and_g3_background_backoff_failure_stop_and_director_recovery() -> No
 
         # Complete T1 so T2 enters fresh on Opus.
         env.author_w.workflow_action(t1, "submit_to_audit_without_commit", {"reason": "Done."})
-        env.audit_w.audit_sign_off(t1, text="Good.", needed_complexity=1)
+        env.audit_w.audit_sign_off(t1, text="Good.", needed_complexity=1, problems=0, review_effort="normal")
         env.director.workflow_action(t1, "mark_done", {})
         env.register_new_app(IDENTITY[0] + 50, IDENTITY[1] + 50, ["claude", "--model", "claude-opus-5-6", "--effort", "high"])
         env.log_file.write_text("", encoding="utf-8")
@@ -582,7 +582,7 @@ def test_audit_r2_mutation_pins_resume_and_shared_audit_windows() -> None:
         env.sent.clear()
         env.audit_w.audit_kick_back(
             t1, reason="Needs deeper reasoning.", needed_complexity=2,
-            raise_complexity=True, raise_complexity_reason="Raise to level 2.",
+            raise_complexity=True, raise_complexity_reason="Raise to level 2.", problems=0, review_effort="normal",
         )
         deadline = time.monotonic() + 2.5
         while time.monotonic() < deadline:
@@ -599,7 +599,7 @@ def test_audit_r2_mutation_pins_resume_and_shared_audit_windows() -> None:
         time.sleep(0.05)
         env.author_w.workflow_action(t1, "submit_to_audit_without_commit", {"reason": "Round 2 fixed."})
         env.tick(3, pause=0.05)
-        env.audit_w.audit_sign_off(t1, text="Good now.", needed_complexity=2)
+        env.audit_w.audit_sign_off(t1, text="Good now.", needed_complexity=2, problems=0, review_effort="normal")
         env.director.workflow_action(t1, "mark_done", {})
 
         # Create T2 (unrated), submit to persistent Audit (Round 1 on T2)!

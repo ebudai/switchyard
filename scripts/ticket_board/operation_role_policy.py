@@ -131,6 +131,7 @@ DEFAULT_OPERATION_ALLOWED_ROLES = {
     "set_complexity_config": {"director", "user"},
     # SYRD-1038: autonomous mode switch: the User from the board page, or the Director from the CLI.
     "set_autonomous_mode": {"director", "user"},
+    "review_trial": {"director"},  # SYRD-1082
 }
 
 #: The two operations that exist to move a ticket the declared workflow will
@@ -232,6 +233,8 @@ COMPOSED_OPERATION_CAPABILITIES = {
     # SYRD-714: an ad hoc phone notification is the control role's, like withdrawing a sign-off; the database checks
     # role_controls_project and that the caller is that role's registered live process.
     "notify_user": frozenset({"set_manually_controlled", "merge"}),
+    # SYRD-1082: the control role's, reads included; the database checks it again.
+    "review_trial": frozenset({"set_manually_controlled", "merge"}),
 }
 
 #: SYRD-93: publication is admitted by declared capability, never by role name.

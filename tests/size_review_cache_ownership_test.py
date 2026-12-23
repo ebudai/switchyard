@@ -225,6 +225,8 @@ def phase(root: Path, state: dict, number: int) -> dict:
 
     def cli(role: str, *args: str) -> list:
         serve(role)
+        if args[0] == "audit-sign-off" and (root / "scripts/ticket_board/review_answers.py").exists():
+            args = (*args, "--problems", "0", "--review-effort", "normal")  # SYRD-1082
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:

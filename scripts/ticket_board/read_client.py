@@ -512,6 +512,9 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="filter by outcome kind (default: all)")
     cx_cat.add_argument("--limit", type=int, default=50, help="maximum cases to return (1-200; default 50)")
     cx_cat.add_argument("--json", action="store_true", help="print JSON")
+    from . import review_trials
+
+    review_trials.add_read_parser(subparsers)  # SYRD-1082
     ancestors = subparsers.add_parser(
         "report-ancestors", help="list where this project can file reports: its report parent and every ancestor, "
                                  "nearest first, with identity, reachability and credential (SYRD-721)")
@@ -592,6 +595,11 @@ def main(argv: list[str] | None = None) -> int:
         if command is None:
             raise TicketBoardReadError("subcommand required; use ticket, comments, queue, board, blockers, director, or stall")
 
+        if command == "trial":  # SYRD-1082: asked over the pane's socket, which knows who asks
+            from . import review_trials
+
+            return review_trials.run_read(None if args.board_url == DEFAULT_BOARD_URL else args.board_url, args.name,
+                                          command_wants_json(args))
         if command == "ticket":
             ticket = client.get_ticket(args.ticket_id)
             print_json(ticket) if command_wants_json(args) else print(format_ticket(ticket))

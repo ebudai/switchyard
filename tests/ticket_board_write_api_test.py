@@ -221,6 +221,12 @@ def uat_steps(base_url: str, *tickets: str) -> None:
                   {"do_this": "Open the board.", "you_should_see": "The ticket in User Review."}, caller="director")
 
 
+#: What each verdict must carry; review_trial_authority_test is where leaving them out is refused.
+REVIEW_ANSWERS = {**{action: {"problems": 0, "review_effort": "normal"} for action in
+                     ("audit_sign_off", "audit_kick_back", "audit_documentation_kick_back")},
+                  "director_kick_back": {"missed_problems": 0}}
+
+
 def post_json(
     base_url: str,
     path: str,
@@ -229,7 +235,11 @@ def post_json(
     caller: str | None = None,
     token: str | None | object = DEFAULT_TOKEN,
     expect: int = 200,
+    answers: bool = True,
 ) -> dict[str, object] | str:
+    """`answers`: a verdict that says nothing about its review measurements gets ordinary ones (SYRD-1082)."""
+    if answers:
+        payload = {**REVIEW_ANSWERS.get(path.rpartition("/")[2], {}), **payload}
     headers = {"Content-Type": "application/json"}
     if caller is not None:
         headers[CALLER_ROLE_HEADER] = caller
@@ -1699,6 +1709,11 @@ WHERE id = 'PGU-141';
         expect=400,
     )
     assert "audit_sign_off requires a non-empty comment" in str(audit_signoff_empty_comment), audit_signoff_empty_comment
+    # SYRD-1082: this board has no declared workflow, and its verdicts need the review measurements all the same.
+    for ticket_id, action, payload in (("PGU-102", "audit_sign_off", {"text": "Audit verified."}), ("PGU-103", "audit_kick_back", {"reason": "x"})):
+        unmeasured = post_json(base_url, f"/api/tickets/{ticket_id}/actions/{action}", payload, caller="audit", expect=400, answers=False)
+        assert "needs both review measurements" in str(unmeasured), unmeasured
+        assert psql(admin_conn, f"SELECT state FROM ticket_board.tickets WHERE id = '{ticket_id}';") == "audit", ticket_id
     audit_signed = post_json(base_url, "/api/tickets/PGU-102/actions/audit_sign_off", {"text": "Audit verified."}, caller="audit")
     assert audit_signed["ticket"]["state"] == "director_review", audit_signed  # type: ignore[index]
     assert audit_signed["ticket"]["assignee"] == "director", audit_signed  # type: ignore[index]

@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import (audit_return, autonomous_mode_ops, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, complexity_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, pull_queue, reminder_snooze,
-               plan_candidate, plan_view, project_completion, recovery_packet, reopen_restore, report_intake, research_finding, router_role, size_review, uat_instructions, ui_delegation,
+               plan_candidate, plan_view, project_completion, recovery_packet, reopen_restore, report_intake, research_finding, review_answers, review_trials, router_role, size_review, uat_instructions, ui_delegation,
                user_events, user_wait, work_pause_ops)
 
 OPERATIONS = (reminder_snooze.OPERATIONS | size_review.OPERATIONS | report_intake.OPERATIONS
@@ -18,7 +18,11 @@ OPERATIONS = (reminder_snooze.OPERATIONS | size_review.OPERATIONS | report_intak
               | provider_hold_ops.OPERATIONS | user_wait.OPERATIONS | audit_return.OPERATIONS | director_notice.OPERATIONS
               | blocker_explanation.OPERATIONS | blocker_review.OPERATIONS | reopen_restore.OPERATIONS
               | work_pause_ops.OPERATIONS | autonomous_mode_ops.OPERATIONS | research_finding.OPERATIONS
-              | plan_candidate.OPERATIONS | project_completion.OPERATIONS | complexity_ops.OPERATIONS)
+              | plan_candidate.OPERATIONS | project_completion.OPERATIONS | complexity_ops.OPERATIONS
+              | review_trials.OPERATIONS)
+
+#: What a verdict carries besides the move: Audit's complexity calibration, and the review measurements (SYRD-1082).
+Verdict = tuple[dict[str, Any] | None, dict[str, Any] | None]
 
 
 def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: str,
@@ -72,6 +76,8 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
         return research_finding.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     if operation in complexity_ops.OPERATIONS:  # SYRD-1036: per-ticket complexity and project mappings
         return complexity_ops.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
+    if operation in review_trials.OPERATIONS:  # SYRD-1082: the Director's alone
+        return review_trials.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     return size_review.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
 
 
@@ -83,28 +89,40 @@ def after_create(app: Any, payload: dict[str, Any], created: dict[str, Any], *, 
     return complexity_ops.after_create(app, payload, created, caller_role=caller_role)
 
 
-def before_transition(app: Any, ticket_id: str, action: str, payload: dict[str, Any], *, caller_role: str) -> dict[str, Any] | None:
+def before_transition(app: Any, ticket_id: str, action: str, payload: dict[str, Any], *, caller_role: str) -> Verdict:
     """What the board measures, and a documentation decision (SYRD-624) and a research move (SYRD-842) and the plan gate
     (SYRD-843) check, before a declared transition."""
+    answers = review_answers.pop(app, ticket_id, action, payload, caller_role=caller_role)  # SYRD-1082
     audit_cx = complexity_ops.pop_audit_complexity(action, payload)
     complexity_ops.check_audit_complexity(app, ticket_id, action, audit_cx, caller_role=caller_role)
     documentation_candidate.before_transition(app, ticket_id, action, payload, caller_role=caller_role)
     research_finding.before_transition(app, ticket_id, action, payload, caller_role=caller_role)
     plan_candidate.before_transition(app, ticket_id, action, payload, caller_role=caller_role)  # SYRD-843
     size_review.scan_for_transition(app, ticket_id, action, payload, caller_role=caller_role)
-    return audit_cx
+    return audit_cx, review_answers.with_commit(app, ticket_id, answers)
+
+
+def before_legacy_transition(app: Any, ticket_id: str, action: str, payload: dict[str, Any], *, caller_role: str) -> Verdict:
+    """The same for a verdict of Audit's on a board with no declared workflow; nothing for any other operation."""
+    if action not in review_answers.VERDICTS:
+        return None, None
+    payload = dict(payload)
+    answers = review_answers.pop(app, ticket_id, action, payload, caller_role=caller_role)
+    audit_cx = complexity_ops.pop_audit_complexity(action, payload)
+    complexity_ops.check_audit_complexity(app, ticket_id, action, audit_cx, caller_role=caller_role)
+    return audit_cx, review_answers.with_commit(app, ticket_id, answers)
 
 
 def run_transition(
-    app: Any, ticket_id: str, action: str, payload: dict[str, Any], audit_cx: dict[str, Any] | None, *, caller_role: str
+    app: Any, ticket_id: str, action: str, payload: dict[str, Any], verdict: Verdict, *, caller_role: str
 ) -> dict[str, Any]:
-    return complexity_ops.run_workflow_transition(app, ticket_id, action, payload, audit_cx, caller_role=caller_role)
+    return complexity_ops.run_workflow_transition(app, ticket_id, action, payload, *verdict, caller_role=caller_role)
 
 
 def after_transition(
-    app: Any, ticket_id: str, action: str, audit_cx: dict[str, Any] | None, ticket: dict[str, Any], *, caller_role: str
+    app: Any, ticket_id: str, action: str, verdict: Verdict, ticket: dict[str, Any], *, caller_role: str
 ) -> dict[str, Any]:
-    return complexity_ops.after_audit_transition(app, ticket_id, action, audit_cx, ticket, caller_role=caller_role)
+    return complexity_ops.after_audit_transition(app, ticket_id, action, *verdict, ticket, caller_role=caller_role)
 
 
 def ticket_fields(row: Any) -> dict[str, Any]:

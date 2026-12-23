@@ -375,6 +375,20 @@ Raising on `audit-sign-off` or on a ticket already at level 3 is refused
 atomically without moving the ticket. Reviewers keep their own model and effort
 and are never driven by complexity.
 
+### Review measurements on every Audit verdict
+
+`audit-sign-off`, `audit-kick-back` and `audit-documentation-kick-back` each need
+two short answers. The verdict is refused without them, and nothing moves:
+
+- `--problems N`: how many problems you found that must be fixed, `0` for none.
+  Count what the reason asks for. A rebase is not a problem: a kick-back that only
+  asks for one is `0`.
+- `--review-effort less|normal|more`: how much effort this review took, compared
+  with what is usual for a ticket of the same complexity level.
+
+They measure how much review tickets need. They are not in the ticket, and they do
+not replace the reason or the evidence.
+
 ### Test evidence: reuse what is exact, rerun for a reason
 
 The implementer runs the complete validation and records it on the ticket: the

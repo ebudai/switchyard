@@ -111,6 +111,8 @@ def main() -> int:
             return b
 
         def cli(b, role: str, *args: str) -> str:
+            if args[0] in ("audit-kick-back", "audit-documentation-kick-back"):
+                args = (*args, "--problems", "1", "--review-effort", "normal")  # SYRD-1082
             env = {"PATH": "/usr/bin:/bin", "HOME": str(cluster.root), "LANG": "C.UTF-8", "TICKET_BOARD_URL": b.base,
                    "TICKET_BOARD_WRITE_TOKEN": b.server.write_token, "TICKET_BOARD_CALLER_ROLE": role}
             done = subprocess.run([sys.executable, str(ROOT / "scripts" / "ticket-board-write"), *args], env=env,

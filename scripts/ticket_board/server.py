@@ -572,8 +572,8 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
             payload = dict(payload)
             if "state" in payload:
                 payload["target"] = payload.pop("state")
-            audit_cx = extension_operations.before_transition(self.app, ticket_id, operation, payload, caller_role=caller)
-            ticket = extension_operations.run_transition(self.app, ticket_id, operation, payload, audit_cx, caller_role=caller)
+            verdict = extension_operations.before_transition(self.app, ticket_id, operation, payload, caller_role=caller)
+            ticket = extension_operations.run_transition(self.app, ticket_id, operation, payload, verdict, caller_role=caller)
             # Every declared transition is a committed mutation, so it pushes
             # like the per-operation handlers below. Without this an open board
             # sat on the previous stage until someone reloaded it, and the
@@ -915,7 +915,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
         else:
             raise ValueError(f"unknown ticket operation: {operation}")
 
-        audit_cx = extension_operations.complexity_ops.pop_audit_complexity(operation, dict(payload)) if operation in extension_operations.complexity_ops.AUDIT_ACTIONS else None; extension_operations.complexity_ops.check_audit_complexity(self.app, ticket_id, operation, audit_cx, caller_role=caller); updated = extension_operations.after_transition(self.app, ticket_id, operation, audit_cx, self.app.update_ticket(ticket_id, patch, caller_role=caller), caller_role=caller)
+        verdict = extension_operations.before_legacy_transition(self.app, ticket_id, operation, payload, caller_role=caller); updated = extension_operations.after_transition(self.app, ticket_id, operation, verdict, self.app.update_ticket(ticket_id, patch, caller_role=caller), caller_role=caller)
         self.events.notify_change(self.app.store_signature())
         self.send_json({"ticket": updated})
 

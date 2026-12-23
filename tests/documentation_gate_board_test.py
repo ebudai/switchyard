@@ -429,7 +429,9 @@ def librarian_board(cluster, store: Store, base: str) -> None:
         check(short(board.act(t, "audit_sign_off", "audit")) == "ok", "Audit signs off the candidate")
         check(row(board, t)["state"] == "director_review", f"it reaches final review: {row(board, t)}")
         board.act(t, "set_workflow_flags", "director", needs_documentation=True)
-        check(short(board.act(t, "route", "director", state="in_progress", assignee="ops")) == "ok",
+        check("how many problems Audit missed" in short(board.act(t, "route", "director", state="in_progress", assignee="ops"))
+              and row(board, t)["state"] == "director_review", "a return from Final Sign-Off says that (SYRD-1082)")
+        check(short(board.act(t, "route", "director", state="in_progress", assignee="ops", missed_problems=0)) == "ok",
               "the Director routes it back with a plain move")
         board.act(t, "submit_to_audit", "ops", commit_hash=candidate)
         entered = row(board, t)

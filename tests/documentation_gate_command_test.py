@@ -500,7 +500,7 @@ def exercise_librarian_path(cluster, board: Board) -> None:
                  ("set-blockers", ticket, "--blocked-by", "PGU-1", "--blocked-reason", "x"),
                  ("submit-to-audit", ticket, "--commit-hash", candidate),
                  ("request-publication", ticket, "--ref", "roles/librarian/x", "--commit", candidate, "--bundle", "/x"),
-                 ("audit-sign-off", ticket, "--text", "x"), ("mark-done", ticket, "--commit-hash", candidate)):
+                 ("audit-sign-off", ticket, "--text", "x", "--problems", "0", "--review-effort", "normal"), ("mark-done", ticket, "--commit-hash", candidate)):
         answer = run("ticket-board-write", *args)
         check(answer.returncode != 0 and "the Librarian may use only documentation-sign-off" in answer.stderr,
               f"the CLI offers the Librarian nothing but its decisions: {args[0]}: {answer.stderr[-200:]}")

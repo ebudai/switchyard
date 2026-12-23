@@ -32,6 +32,7 @@ from scripts.ticket_board.write_client import TicketBoardWriteClient
 
 
 CLIENT_PARITY_EXCEPTIONS = {
+    "review_trial": "the Director's trial commands, offered to nobody else (SYRD-1082, review_trials.py)",
     "crop_attachment": "UI-only crop payload: it depends on browser drag geometry and has no sensible CLI shape.",
     "ask_director": "The User's question from the UAT panel (SYRD-629): it refuses every caller but the User, "
                     "who has no pane, so no role's client could make it.",
@@ -397,7 +398,7 @@ def exercise_client(base_url: str, repo: Path, commit_hash: str) -> None:
         assert task_completed["ticket"]["comments"][-1]["text"] == "Inspection utility complete."
         assert client.await_role("PGU-123", role="perf", caller_role="ops")["ticket"]["awaiting_role"] == "perf"
         assert client.clear_awaiting_role("PGU-123", caller_role="ops")["ticket"]["awaiting_role"] == ""
-        audit_signed = client.audit_sign_off("PGU-102", text="Audit verified.", caller_role="audit")
+        audit_signed = client.audit_sign_off("PGU-102", text="Audit verified.", caller_role="audit", problems=0, review_effort="normal")
         assert audit_signed["ticket"]["state"] == "director_review"
         assert audit_signed["ticket"]["comments"][-1]["text"] == "Audit verified."
         dat_signed = client.director_dat_sign_off("PGU-102", text="DAT accepted.", caller_role="director")
@@ -412,7 +413,7 @@ def exercise_client(base_url: str, repo: Path, commit_hash: str) -> None:
         assert dat_kicked["ticket"]["state"] == "in_progress"
         assert dat_kicked["ticket"]["assignee"] == "app"
         assert dat_kicked["ticket"]["comments"][-1]["text"] == "Artifact visible."
-        audit_kicked = client.audit_kick_back("PGU-103", reason="Needs another pass.", target_assignee="ops", caller_role="audit")
+        audit_kicked = client.audit_kick_back("PGU-103", reason="Needs another pass.", target_assignee="ops", caller_role="audit", problems=0, review_effort="normal")
         assert audit_kicked["ticket"]["state"] == "in_progress"
         assert audit_kicked["ticket"]["assignee"] == "ops"
         eric_signed = client.user_sign_off("PGU-104", text="User approves.", caller_role="user")

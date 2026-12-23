@@ -128,7 +128,11 @@ def scenario(root: Path, prefix: str, before_root: Path | None = None) -> dict:
             boards.append(b)
             return b
 
+        measured = (root / "scripts/ticket_board/review_answers.py").exists()  # SYRD-1082: Audit's two answers
+
         def cli(b, role: str, *args: str) -> str:
+            if measured and args[0] == "audit-kick-back":
+                args = (*args, "--problems", "1", "--review-effort", "normal")
             env = {"PATH": "/usr/bin:/bin", "HOME": str(cluster.root), "LANG": "C.UTF-8", "TICKET_BOARD_URL": b.base,
                    "TICKET_BOARD_WRITE_TOKEN": b.server.write_token, "TICKET_BOARD_CALLER_ROLE": role}
             done = subprocess.run([sys.executable, str(root / "scripts" / "ticket-board-write"), *args], env=env,

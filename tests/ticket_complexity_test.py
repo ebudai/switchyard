@@ -491,7 +491,7 @@ def test_end_to_end_board_router_audit_listener_ui_and_rbac() -> None:
             kicked = audit.audit_kick_back(
                 t1_id, reason="Subtle concurrency edge case missed.",
                 needed_complexity=3, raise_complexity=True,
-                raise_complexity_reason="Hidden race needs level 3 reasoning.",
+                raise_complexity_reason="Hidden race needs level 3 reasoning.", problems=0, review_effort="normal",
             )["ticket"]
             check(kicked["complexity"]["level"] == 3 and kicked["complexity"]["set_by"] == "audit",
                   f"Audit raised complexity 2->3 on kick-back: {kicked['complexity']}")
@@ -502,7 +502,7 @@ def test_end_to_end_board_router_audit_listener_ui_and_rbac() -> None:
 
             # Re-submit and sign off with fit verdict, then close t1_id so tu_id becomes active!
             main_w.submit_to_audit_without_commit(t1_id, reason="Fixed concurrency race.")
-            signed = audit.audit_sign_off(t1_id, text="Race fixed and verified.", needed_complexity=3)["ticket"]
+            signed = audit.audit_sign_off(t1_id, text="Race fixed and verified.", needed_complexity=3, problems=0, review_effort="normal")["ticket"]
             check(signed["complexity"]["verdicts"][-1]["verdict"] == "fit"
                   and signed["complexity"]["verdicts"][-1]["delta"] == 0,
                   f"Audit sign-off fit verdict: {signed['complexity']['verdicts']}")
@@ -510,7 +510,7 @@ def test_end_to_end_board_router_audit_listener_ui_and_rbac() -> None:
 
             # Audit calibration on unrated ticket records verdict='unrated' + needed_complexity, and closes first-pass!
             main_w.submit_to_audit_without_commit(tu_id, reason="Done despite vague ticket.")
-            signed_u = audit.audit_sign_off(tu_id, text="Clean.", needed_complexity=2)["ticket"]
+            signed_u = audit.audit_sign_off(tu_id, text="Clean.", needed_complexity=2, problems=0, review_effort="normal")["ticket"]
             check(signed_u["complexity"]["verdicts"][-1]["verdict"] == "unrated"
                   and signed_u["complexity"]["verdicts"][-1]["needed_complexity"] == 2,
                   f"Audit recorded unrated ticket's needed complexity: {signed_u['complexity']['verdicts']}")

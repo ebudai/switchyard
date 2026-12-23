@@ -126,7 +126,7 @@ def _complete_ticket(
         tid,
         text=signoff_text,
         needed_complexity=needed_complexity,
-        needed_complexity_reason=needed_reason,
+        needed_complexity_reason=needed_reason, problems=0, review_effort="normal",
     )
     director_w.mark_done(tid)
 
@@ -232,7 +232,7 @@ def test_end_to_end() -> None:
                     reason="Missed lock ordering invariant under concurrent cancellation.",
                     needed_complexity=3,
                     raise_complexity=True,
-                    raise_complexity_reason="subtle locking order race needs level 3 reasoning",
+                    raise_complexity_reason="subtle locking order race needs level 3 reasoning", problems=0, review_effort="normal",
                 )
                 # Rework & sign off at level 2 (raised from 1->2), Audit notes it actually needed 3:
                 _complete_ticket(
@@ -443,7 +443,7 @@ def test_end_to_end() -> None:
                         # Also record Audit tokens (20k) beside implementer tokens (45k) to pin implementer-only accounting.
                         _router_assign(router_w, reader, tid, complexity=1, complexity_reason="small diff")
                         main_w.submit_to_audit_without_commit(tid, reason="Initial attempt.")
-                        audit_w.audit_kick_back(tid, reason="Missed lock race")
+                        audit_w.audit_kick_back(tid, reason="Missed lock race", problems=0, review_effort="normal")
                         _record_tokens(listener_dsn, tid, 45000, role="main", complexity=1)
                         _record_tokens(listener_dsn, tid, 20000, role="audit", complexity=1)
                         _complete_ticket(main_w, audit_w, director_w, tid, needed_complexity=3)
@@ -708,7 +708,7 @@ def test_audit_invariants_and_mutant_pins() -> None:
                 _router_assign(router_w, reader, cancelled_t, complexity=1, complexity_reason="parser")
                 main_w.submit_to_audit_without_commit(cancelled_t, reason="draft")
                 audit_w.audit_kick_back(cancelled_t, reason="Needs state machine", needed_complexity=3,
-                                        raise_complexity=True, raise_complexity_reason="packet framing race")
+                                        raise_complexity=True, raise_complexity_reason="packet framing race", problems=0, review_effort="normal")
                 director_w.cancel(cancelled_t, reason="obsolete")
                 probe_zep = _create_and_route(director_w, "Fix zeppelin telemetry parser",
                                               "Parse zeppelin telemetry packets from serial port.")
@@ -759,7 +759,7 @@ def test_audit_invariants_and_mutant_pins() -> None:
                 t_kb = _create_and_route(director_w, "Sample bound kicked back low", "Sample bound kicked back low.")
                 _router_assign(router_w, reader, t_kb, complexity=3, complexity_reason="hard")
                 main_w.submit_to_audit_without_commit(t_kb, reason="first try")
-                audit_w.audit_kick_back(t_kb, reason="Rework needed")
+                audit_w.audit_kick_back(t_kb, reason="Rework needed", problems=0, review_effort="normal")
                 _record_tokens(listener_dsn, t_kb, 5000, role="main", complexity=3)
                 _complete_ticket(main_w, audit_w, director_w, t_kb, needed_complexity=None)
 

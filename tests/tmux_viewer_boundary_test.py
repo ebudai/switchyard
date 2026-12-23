@@ -53,7 +53,10 @@ EXPORTED = (
 
 #: What the other modules read through the launcher (checked against their text).
 READ_ELSEWHERE = {
-    "scripts/presentation_controller.py": (
+    "scripts/presentation_display_session.py": (
+        "DEFAULT_VIEWER_COLUMNS", "DEFAULT_VIEWER_ROWS",
+    ),
+    "scripts/presentation_viewer.py": (
         "DEFAULT_VIEWER_COLUMNS", "DEFAULT_VIEWER_ROWS", "install_viewer_relayout_hook",
         "tmux_viewer_observer_hook_args", "tmux_viewer_pin_size_args", "tmux_viewer_unpin_size_args",
         "viewer_layout_string",

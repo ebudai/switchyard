@@ -96,7 +96,7 @@ GOLDEN = {
 }
 REACHED: set[str] = set()
 #: Measured on the candidate: what importing the module alone loads -- the four modules its defaults come from, and theirs.
-DEFAULT_MODULES_LOADED = ['scripts.first_run_auth', 'scripts.layout_modes', 'scripts.new_project_precheck', 'scripts.polkit_readiness', 'scripts.provider_screen', 'scripts.provider_session', 'scripts.session_records', 'scripts.ticket_board', 'scripts.ticket_board.prompt_schema', 'scripts.ticket_board.runtime_catalog']
+DEFAULT_MODULES_LOADED = ['scripts.first_run_auth', 'scripts.layout_modes', 'scripts.new_project_precheck', 'scripts.polkit_readiness', 'scripts.provider_screen', 'scripts.provider_session', 'scripts.session_records', 'scripts.ticket_board', 'scripts.ticket_board.prompt_schema', 'scripts.ticket_board.release_units', 'scripts.ticket_board.runtime_catalog']
 
 # --- the cases, shared verbatim with `gold425.py` (which ran them on the baseline) ------------------------------------
 # A case runs `switchyard new`'s orchestration with every phase a stand-in on the launcher: each records what it is
@@ -459,14 +459,21 @@ def with_the_report_choice(label: str, gold: dict) -> dict:
     given = dispatched if dispatched is not None else CASES[label].get("kwargs", {})
     for name, _args, kwargs in out["calls"]:
         if name == "switchyard_new_command":
-            kwargs.update(upstream_report_board="", no_upstream_report=False)
+            kwargs.update(benches=None, upstream_report_board="", no_upstream_report=False)
         elif name == "_resolve_new_project_choices":
-            kwargs.update(upstream_report_url=given.get("upstream_report_url", ""), upstream_report_board="",
+            wc = next((c[2].get("workflow_config") for c in out["calls"]
+                       if c[0] in ("switchyard_new_command", "_prepare_new_project_board")), None)
+            if wc is None and given.get("workflow_config") is not None:
+                wc = f"PATH {given['workflow_config']}"
+            kwargs.update(benches=given.get("benches", None),
+                          workflow_config=wc,
+                          upstream_report_url=given.get("upstream_report_url", ""), upstream_report_board="",
                           no_upstream_report=False)
         elif name == "_check_new_project_preflight":
             kwargs.update(selected_plan="resolve_new_project_choices.selected_plan")
         elif name == "_prepare_new_project_accounts":
-            kwargs.update(selected_plan="check_new_project_preflight.selected_plan")
+            kwargs.update(selected_benches="resolve_new_project_choices.selected_benches",
+                          selected_plan="check_new_project_preflight.selected_plan")
         elif name == "_prepare_new_project_board":
             kwargs.update(upstream_report="resolve_new_project_choices.upstream_report")
         elif name in ("_launch_new_project_panes", "the rebound panes phase"):
@@ -523,6 +530,14 @@ def test_the_rules_hold_in_the_measured_record() -> None:
           "each phase gets what the earlier ones settled, the later value replacing the earlier")
     check(result("switchyard new, every option") == 0 and result("switchyard new, the board refuses") == 4
           and "switchyard_new_command" in [c[0] for c in GOLDEN["switchyard new, bare"]["calls"]], "switchyard new dispatches to the launcher's name")
+
+
+def test_benches_reaches_the_choices_phase() -> None:
+    spec = {**CASES["new: nothing given: every default"], "kwargs": {"benches": 2}}
+    for holder in (m, t):
+        got = run(holder, spec)
+        choices_call = next(c for c in got["calls"] if c[0] == "_resolve_new_project_choices")
+        check(choices_call[2]["benches"] == 2, f"{holder.__name__}: benches=2 reaches _resolve_new_project_choices: {choices_call[2].get('benches')!r}")
 
 
 def test_every_launcher_seam_is_reached() -> None:

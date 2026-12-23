@@ -47,7 +47,7 @@ CHECKS = 0
 
 EXPORTED = ('SUDOERS_RULE_MODE', 'display_bridge_launch_problem', 'display_bridge_state', 'DisplayBridgeState',
             'ensure_display_bridge', 'sudoers_rule_state')
-READ_ELSEWHERE = {"presentation_controller": ("display_bridge_launch_problem",)}
+READ_ELSEWHERE = {"presentation_window_launch": ("display_bridge_launch_problem",)}
 PROVISION_NAMES = ("TENANT_CONTROL_GRANT_NAME", "TENANT_CONTROL_ROOT", "tenant_control_commands",
                    "tenant_control_sudoers_document")
 PROJECT, OWNER, DESK = "p323", "syrd323-owner", "syrd323-desk"

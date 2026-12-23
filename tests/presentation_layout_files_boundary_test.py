@@ -48,8 +48,8 @@ EXPORTED = (
     'materialize_layout', 'pane_split_title', 'role_display_name',
 )
 READ_ELSEWHERE = {
-    "presentation_controller": ("inert_pane_command", "default_layout_output_path",
-                                "desktop_presentation_layout_path", "ensure_layout_output_owner"),
+    "presentation_state_document": ("default_layout_output_path", "ensure_layout_output_owner"),
+    "presentation_window_launch": ("inert_pane_command", "desktop_presentation_layout_path"),
     "role_runtime": ("default_layout_output_path",),
     "desktop_presentation": ("desktop_state_dir",),
     "desktop_layout_writer": ("desktop_layout_destination_problem",),
@@ -311,7 +311,7 @@ def test_the_layout_is_written_from_the_launchers_lookups() -> None:
         template = root / "template.json"
         template.write_text(json.dumps({"Orientation": "Horizontal",
                                         "Widgets": [{"leaf": 0}, {"leaf": 1}, {"leaf": 2}]}), encoding="utf-8")
-        config = SimpleNamespace(project="p319", layout=template, roles=[
+        config = SimpleNamespace(project="p319", layout=template, run_as_user=None, roles=[
             _role("main", 0), _role("review", 2, presentation_label="Reviewer"), _role("bg", 1, detached=True),
             _role("broken", 1)])
         commands: list[tuple[object, ...]] = []
@@ -331,7 +331,7 @@ def test_the_layout_is_written_from_the_launchers_lookups() -> None:
                 config, config_path=root / "p319.json", mode="attach", script_path=root / "team-launcher",
                 output_path=output, failed_roles={"broken": "no CLI"})
             layout = json.loads(output.read_text(encoding="utf-8"))
-        too_many = SimpleNamespace(project="p319", layout=template,
+        too_many = SimpleNamespace(project="p319", layout=template, run_as_user=None,
                                    roles=[_role(f"r{i}", i) for i in range(team_launcher.MAX_VISIBLE_PANES_PER_WINDOW + 1)])
         try:
             presentation_layout_files.materialize_layout(
@@ -512,7 +512,10 @@ def test_the_owner_repair_runs_only_across_accounts() -> None:
             failed = ""
         except SystemExit as exc:
             failed = str(exc)
-    expected = ["chown", "-R", "syrd319-owner:syrd319-owner", "/nonexistent/syrd319/layouts"]
+    expected = [
+        sys.executable, "-I", str(ROOT / "scripts" / "tenant_paths.py"),
+        "--root", "/home/syrd319-owner", "chown-tree", "--owner", "syrd319-owner", "/nonexistent/syrd319/layouts",
+    ]
     check(ran == [expected, expected], f"another account hands the layout directory to the owner: {ran}")
     check(failed == ("team-launcher: failed to assign layout output /nonexistent/syrd319/layouts to syrd319-owner: "
                      "chown failed with exit 1: syrd319 denied"), f"and a failure says why: {failed!r}")

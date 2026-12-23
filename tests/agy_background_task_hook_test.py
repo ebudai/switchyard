@@ -37,6 +37,10 @@ if str(ROOT) not in sys.path:
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 
+from tmux_bus_isolation import isolate_tmux_bus
+
+isolate_tmux_bus()
+
 TARGET = "p1016-main:0.0"
 ROLE = "main"
 MODEL_ID = "probe-flash"

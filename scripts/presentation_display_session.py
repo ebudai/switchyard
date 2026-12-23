@@ -177,11 +177,12 @@ def locked_attach_commands(role: team_launcher.RoleConfig, session: str) -> tupl
     target = _exact_tmux_target(f"{session}:")
     return (
         ["tmux", "new-session", "-d", "-t", _exact_tmux_target(role.tmux_session), "-s", session],
-        *(["tmux", "set-option", "-t", target, option, value]
+        *(["tmux", "set-option", "-t", _exact_tmux_target(f"{session}:"), option, value]
           for option, value in (("prefix", "None"), ("prefix2", "None"), ("key-table", ATTACH_KEY_TABLE))),
         ["tmux", "bind-key", "-T", ATTACH_KEY_TABLE, "C-b", "switch-client", "-T", ATTACH_DETACH_TABLE],
         ["tmux", "bind-key", "-T", ATTACH_DETACH_TABLE, "d", "detach-client"],
-        ["tmux", "set-hook", "-t", target, "client-attached", f"set-option -t {target} destroy-unattached on"],
+        ["tmux", "set-hook", "-t", _exact_tmux_target(f"{session}:"), "client-attached",
+         f"set-option -t {target} destroy-unattached on"],
     )
 
 

@@ -65,6 +65,32 @@ def _parent_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
     return parents
 
 
+def _is_error_message_join(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    """Allow `' '.join(git_*_args(...))` only inside an f-string in a return/raise with no enclosing call."""
+    join_call = parents.get(node)
+    if not (
+        isinstance(join_call, ast.Call)
+        and isinstance(join_call.func, ast.Attribute)
+        and join_call.func.attr == "join"
+        and isinstance(join_call.func.value, ast.Constant)
+        and isinstance(join_call.func.value.value, str)
+    ):
+        return False
+    in_fstring = False
+    cur = parents.get(join_call)
+    while cur is not None:
+        if isinstance(cur, ast.Call):
+            return False
+        if isinstance(cur, ast.JoinedStr):
+            in_fstring = True
+        if isinstance(cur, (ast.Return, ast.Raise)):
+            return in_fstring
+        if isinstance(cur, ast.stmt):
+            return False
+        cur = parents.get(cur)
+    return False
+
+
 def git_owner_chokepoint_violations(source: str, path: Path) -> list[GitOwnershipLintViolation]:
     tree = ast.parse(source, filename=str(path))
     parents = _parent_map(tree)
@@ -74,6 +100,8 @@ def git_owner_chokepoint_violations(source: str, path: Path) -> list[GitOwnershi
             continue
         parent = parents.get(node)
         if isinstance(parent, ast.Call) and _call_name(parent.func) == GIT_CHOKEPOINT:
+            continue
+        if _is_error_message_join(node, parents):
             continue
         violations.append(
             GitOwnershipLintViolation(
@@ -133,6 +161,23 @@ def test_assigned_git_args_builder_is_reported() -> None:
 
 def test_returned_git_args_builder_is_reported() -> None:
     source = "def build(config):\n    return git_fetch_worktree_ref_args(config)\n"
+    violations = git_owner_chokepoint_violations(source, Path("bad.py"))
+    assert len(violations) == 1
+
+
+def test_joined_git_args_in_returned_fstring_is_allowed() -> None:
+    source = "def err(config):\n    return '', f\"`{' '.join(git_fetch_worktree_ref_args(config))}` failed\"\n"
+    assert git_owner_chokepoint_violations(source, Path("good.py")) == []
+
+
+def test_joined_git_args_in_runner_call_is_reported() -> None:
+    source = "def fetch(runner, config):\n    return runner(' '.join(git_fetch_worktree_ref_args(config)), shell=True)\n"
+    violations = git_owner_chokepoint_violations(source, Path("bad.py"))
+    assert len(violations) == 1
+
+
+def test_joined_git_args_assigned_to_variable_is_reported() -> None:
+    source = "def fetch(runner, config):\n    cmd = ' '.join(git_fetch_worktree_ref_args(config))\n    return runner(cmd, shell=True)\n"
     violations = git_owner_chokepoint_violations(source, Path("bad.py"))
     assert len(violations) == 1
 

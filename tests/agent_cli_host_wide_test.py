@@ -529,7 +529,7 @@ def test_owner_verification_runs_after_the_owner_account_is_created() -> None:
     opposite sides of the account being created; the source order is the only
     place that distinction is visible.
     """
-    source = (ROOT / "scripts" / "team_launcher.py").read_text(encoding="utf-8")
+    source = (ROOT / "scripts" / "switchyard_new_command.py").read_text(encoding="utf-8").replace("launcher.", "")
     gate = _executed_at(source, GATE)
     created = _executed_at(source, CREATED)
     # Searched from the top, not from `created`: searching forward turns "it
@@ -551,7 +551,7 @@ def test_the_gate_runs_before_the_first_mutation() -> None:
     Asserted against the source because every mutating call below it would have
     to be driven with a real root environment to show it any other way.
     """
-    source = (ROOT / "scripts" / "team_launcher.py").read_text(encoding="utf-8")
+    source = (ROOT / "scripts" / "switchyard_new_command.py").read_text(encoding="utf-8").replace("launcher.", "")
     gate = _executed_at(source, GATE)
     assert gate is not None, "the CLI gate is gone entirely"
     for mutator in (

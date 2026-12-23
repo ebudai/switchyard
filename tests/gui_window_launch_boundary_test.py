@@ -53,7 +53,7 @@ EXPORTED = (
     '_print_konsole_early_exit', '_refusal_command', 'write_konsole_config_defaults',
 )
 READ_ELSEWHERE = {
-    "presentation_controller": ("launch_konsole_window",),
+    "presentation_window_launch": ("launch_konsole_window",),
     "desktop_presentation": ("launch_konsole_window", "_gui_launch_prefix", "gui_program_path",
                              "_make_konsole_log_readable", "_refusal_command"),
 }

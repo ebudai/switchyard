@@ -53,8 +53,8 @@ EXPORTED = {
 }
 READ_ELSEWHERE = {
     "role_identity_cutover": ("reconnect_presentation", "presentation_is_attached"),
-    "presentation_controller": ("PRESENTATION_HANDOFF_FD_ENV", "render_presentation_handoff",
-                                "presentation_slot_titles", "LAYOUT_MODE_VIEWER", "LAYOUT_MODE_SEPARATE"),
+    "presentation_controller": ("LAYOUT_MODE_SEPARATE",),
+    "presentation_window_launch": ("render_presentation_handoff", "presentation_slot_titles", "LAYOUT_MODE_VIEWER"),
 }
 PATCHED_ENTRY_POINTS = ("reconnect_presentation", "presentation_is_attached", "hand_presentation_back_to_the_caller")
 

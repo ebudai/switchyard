@@ -38,7 +38,7 @@ TRIAGE_STAGE = "analysis"
 REASON_MAX_CHARS = 2000
 OPERATIONS = frozenset({ASSIGN, RETURN})
 _PAYLOAD_KEYS = {ASSIGN: {"assignee", "revision"}, RETURN: {"reason", "revision"}}
-_ASSIGN_OPTIONAL_KEYS = frozenset({"complexity", "complexity_reason"})
+_ASSIGN_OPTIONAL_KEYS = frozenset({"complexity", "complexity_reason", "size", "size_reason"})
 
 
 def router_role(cfg: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -121,13 +121,14 @@ def validate_router(cfg: dict[str, Any], need: Callable[[bool, str], None]) -> N
          "owner-scoped with a reason, to hand back a misrouted ticket")
 
 
-def _arguments(operation: str, payload: dict[str, Any]) -> tuple[str, str, int | None, str]:
+def _arguments(operation: str, payload: dict[str, Any]) -> tuple[str, str, tuple[int | None, str, str | None, str]]:
     keys = _PAYLOAD_KEYS[operation]
     if operation == ASSIGN:
         unknown = set(payload) - keys - _ASSIGN_OPTIONAL_KEYS
         if unknown or not keys <= set(payload) or not all(isinstance(payload[k], str) for k in keys):
-            raise ValueError("router_assign takes exactly assignee, revision (as text), and optional complexity (1-3) + complexity_reason")
-        from . import ticket_complexity as tc
+            raise ValueError("router_assign takes exactly assignee, revision (as text), "
+                             "optional complexity (1-3) + complexity_reason, and optional size (small, medium, large) + size_reason")
+        from . import ticket_complexity as tc, ticket_size
 
         raw_cx = payload.get("complexity")
         raw_cx_reason = payload.get("complexity_reason", "")
@@ -135,7 +136,9 @@ def _arguments(operation: str, payload: dict[str, Any]) -> tuple[str, str, int |
             raise ValueError("router_assign complexity_reason must be text")
         cx = tc.validate_level(raw_cx, allow_none=True)
         cx_reason = tc.validate_reason(raw_cx_reason or "", required=(cx is not None))
-        return payload["assignee"].strip().lower(), payload["revision"].strip(), cx, cx_reason
+        size = ticket_size.validate_size(payload.get("size"))
+        size_reason = ticket_size.validate_reason(payload.get("size_reason") or "", required=size is not None)
+        return payload["assignee"].strip().lower(), payload["revision"].strip(), (cx, cx_reason, size, size_reason)
     if set(payload) != keys or not all(isinstance(payload[k], str) for k in keys):
         raise ValueError(f"{operation} takes exactly {', '.join(sorted(keys))}, as text")
     value = payload["reason"].strip()
@@ -143,7 +146,7 @@ def _arguments(operation: str, payload: dict[str, Any]) -> tuple[str, str, int |
         raise ValueError("router_return requires a non-empty reason")
     if len(value) > REASON_MAX_CHARS:
         raise ValueError(f"router_return reason is limited to {REASON_MAX_CHARS} characters")
-    return value, payload["revision"].strip(), None, ""
+    return value, payload["revision"].strip(), (None, "", None, "")
 
 
 def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: str,
@@ -151,7 +154,7 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
     """Check what this layer can, then let the database decide and record it."""
     if not ticket_id:
         raise ValueError(f"{operation} acts on one ticket, named in the path")
-    value, revision, cx, cx_reason = _arguments(operation, payload)
+    value, revision, (cx, cx_reason, size, size_reason) = _arguments(operation, payload)
     cfg = app.workflow_configuration()
     if not router_holds(cfg, None, caller_role):
         raise PermissionError(f"{caller_role} cannot call {operation}: only the active router role may")
@@ -175,7 +178,10 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
     with app._pg_connect() as conn:
         with conn.transaction():
             app._pg_set_caller_role(conn, caller_role)
-            if operation == ASSIGN and (cx is not None or cx_reason):
+            if operation == ASSIGN and (size is not None or size_reason):  # SYRD-1090
+                conn.execute("SELECT ticket_board.router_assign(%s, %s, %s, %s, %s, %s, %s)",
+                             (ticket_id, value, revision, cx, cx_reason, size, size_reason))
+            elif operation == ASSIGN and (cx is not None or cx_reason):
                 conn.execute("SELECT ticket_board.router_assign(%s, %s, %s, %s, %s)",
                              (ticket_id, value, revision, cx, cx_reason))
             else:

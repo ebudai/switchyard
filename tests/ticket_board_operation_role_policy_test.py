@@ -161,7 +161,8 @@ def test_default_environment() -> None:
     assert table["set_complexity"] == ["director", "user"] and table["set_complexity_config"] == ["director", "user"]  # SYRD-1036: database enforces User-only Fable
     assert table["set_autonomous_mode"] == ["director", "user"]  # SYRD-1038: autonomous mode switch
     assert table["review_trial"] == ["director"]  # SYRD-1082
-    assert len(table) == 75, len(table)  # SYRD-1082: review_trial; SYRD-1038: set_autonomous_mode; SYRD-1036: set_complexity, set_complexity_config; SYRD-924: set_project_completed; SYRD-843: set_ticket_deliverable, request_scope_change; SYRD-842: set_research_brief; SYRD-756: pause_work, resume_work; SYRD-746: restore_reopened; SYRD-672: hold_provider_account, clear_provider_account_hold; SYRD-548: set_report_intake; SYRD-598: withdraw_signoff; SYRD-626; SYRD-629; SYRD-616: extend_lease, interrupt_lease; SYRD-628: five cohort operations; SYRD-644: clear_provider_hold; SYRD-662: await_user; SYRD-673: set_audit_return; SYRD-714: notify_user; SYRD-723: set_blocked_reason; SYRD-726: request_blocker_review
+    assert table["set_size"] == ["director", "user"]  # SYRD-1090
+    assert len(table) == 76, len(table)  # SYRD-1090: set_size; SYRD-1082: review_trial; SYRD-1038: set_autonomous_mode; SYRD-1036: set_complexity, set_complexity_config; SYRD-924: set_project_completed; SYRD-843: set_ticket_deliverable, request_scope_change; SYRD-842: set_research_brief; SYRD-756: pause_work, resume_work; SYRD-746: restore_reopened; SYRD-672: hold_provider_account, clear_provider_account_hold; SYRD-548: set_report_intake; SYRD-598: withdraw_signoff; SYRD-626; SYRD-629; SYRD-616: extend_lease, interrupt_lease; SYRD-628: five cohort operations; SYRD-644: clear_provider_hold; SYRD-662: await_user; SYRD-673: set_audit_return; SYRD-714: notify_user; SYRD-723: set_blocked_reason; SYRD-726: request_blocker_review
 
 
 def test_role_environment_is_read_at_import() -> None:

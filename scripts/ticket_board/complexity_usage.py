@@ -7,6 +7,11 @@ Runs under the tenant owner inside the notify listener (never from boardsvc):
   so each ticket/round is charged only its own messages/tokens.
 * Upserts into `ticket_board.ticket_token_usage` keyed by `(ticket_id, role, round)` so
   `agy` allowance rows never duplicate across listener restarts.
+
+Each round also counts its model calls (SYRD-1090), which a ticket's size is judged by. One call is one answer of the
+provider: a Claude message id, over the session's own transcript and its subagents', or a Codex `token_count` event that
+moved the total. agy leaves nothing to count, so its rounds have none. Past rounds are filled in, one a pass, from the
+transcripts that are still there.
 """
 
 from __future__ import annotations
@@ -21,6 +26,13 @@ from . import provider_fallback, session_context
 
 USAGE_INTERVAL_SECONDS = 15.0
 SESSION_BIND_WINDOW_SECONDS = 30.0
+CLAUDE_RUNTIMES = frozenset({"claude", "claude-sdk", "claude-glm"})
+TRANSCRIPT_RUNTIMES = CLAUDE_RUNTIMES | {"codex"}
+#: A session that began this long before its ticket was handed over did other work first: only what follows is counted.
+EARLIER_WORK_SECONDS = 600.0
+#: How many past rounds a pass may look for a transcript for; it reads one at most.
+BACKFILL_LOOKUPS = 20
+SYNTHETIC_MODEL = "<synthetic>"  # Claude Code's own note in a transcript (an interrupt, an API error): no model call
 
 
 def _has_fn(conn: Any, signature: str) -> bool:
@@ -63,6 +75,30 @@ def _session_attached_elsewhere(conn: Any, role: str, ticket_id: str, session_id
         return False
 
 
+def claude_transcript_files(path: Path) -> list[Path]:
+    """A Claude session's transcript and those of its subagents, which Claude Code keeps in a directory named after it."""
+    agents = path.with_suffix("") / "subagents"
+    return [path, *sorted(agents.rglob("*.jsonl"))] if agents.is_dir() else [path]
+
+
+def _started_at(path: Path) -> float | None:
+    """When a transcript's first dated line was written."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    at = _parse_iso_ts(rec.get("timestamp"))
+                    if at is not None:
+                        return at
+    except OSError:
+        return None
+    return None
+
+
 def parse_claude_usage(
     path: Path,
     *,
@@ -82,36 +118,39 @@ def parse_claude_usage(
     any_ts = False
     windowed = since is not None or until is not None
     raw_entries: list[tuple[float | None, str, str, str, dict[str, Any]]] = []
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                ts = _parse_iso_ts(rec.get("timestamp"))
-                if ts is not None:
-                    any_ts = True
-                eff = rec.get("effort").strip() if isinstance(rec.get("effort"), str) and rec["effort"].strip() else ""
-                msg = rec.get("message")
-                if not isinstance(msg, dict):
-                    continue
-                mod = msg.get("model").strip() if isinstance(msg.get("model"), str) and msg["model"].strip() else ""
-                usage = msg.get("usage")
-                if not isinstance(usage, dict):
-                    continue
-                msg_id = str(msg.get("id") or "").strip()
-                if not msg_id:
-                    anon_idx += 1
-                    msg_id = f"__anon_{anon_idx}"
-                raw_entries.append((ts, msg_id, mod, eff, usage))
-    except OSError:
-        return None
+    for source in claude_transcript_files(path):
+        try:
+            with source.open("r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if any_ts and '"usage"' not in line:
+                        continue  # most lines are tool output; only a message with its usage counts
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    ts = _parse_iso_ts(rec.get("timestamp"))
+                    if ts is not None:
+                        any_ts = True
+                    eff = rec["effort"].strip() if isinstance(rec.get("effort"), str) else ""
+                    msg = rec.get("message")
+                    if not isinstance(msg, dict):
+                        continue
+                    mod = msg["model"].strip() if isinstance(msg.get("model"), str) else ""
+                    usage = msg.get("usage")
+                    if not isinstance(usage, dict) or mod == SYNTHETIC_MODEL:
+                        continue
+                    msg_id = str(msg.get("id") or "").strip()
+                    if not msg_id:
+                        anon_idx += 1
+                        msg_id = f"__anon_{anon_idx}"
+                    if source is not path:
+                        mod = eff = ""  # a subagent may run another model than the role
+                    raw_entries.append((ts, msg_id, mod, eff, usage))
+        except OSError:
+            if source is path:
+                return None
     for ts, msg_id, mod, eff, usage in raw_entries:
         if windowed and any_ts:
             if ts is None:
@@ -127,7 +166,7 @@ def parse_claude_usage(
         if eff:
             last_effort = eff
         by_msg[msg_id] = usage
-    if not by_msg:
+    if not by_msg and not (until is not None and any_ts):  # a round that is over and had no call is measured: none
         return None
     inp = cached = cache_write = out = reasoning = 0
     for usage in by_msg.values():
@@ -148,6 +187,7 @@ def parse_claude_usage(
         "output_tokens": out,
         "reasoning_tokens": reasoning,
         "total_tokens": total,
+        "model_calls": len(by_msg),
         "allowance_bucket": "",
         "usage_source": "claude_jsonl",
     }
@@ -164,6 +204,8 @@ def parse_codex_usage(
     latest_usage: dict[str, Any] | None = None
     last_model = ""
     last_effort = ""
+    calls = 0
+    last_total: Any = None
     windowed = since is not None or until is not None
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
@@ -194,10 +236,14 @@ def parse_codex_usage(
                         if windowed and ts is not None:
                             if since is not None and ts < since:
                                 baseline_usage = tot_u
+                                last_total = tot_u.get("total_tokens")
                                 continue
                             if until is not None and ts > until:
                                 continue
                         latest_usage = tot_u
+                        if tot_u.get("total_tokens") != last_total:  # it is also written again with the same total
+                            last_total = tot_u.get("total_tokens")
+                            calls += 1
     except OSError:
         return None
     if latest_usage is None:
@@ -224,6 +270,7 @@ def parse_codex_usage(
         "output_tokens": out,
         "reasoning_tokens": reasoning,
         "total_tokens": total,
+        "model_calls": calls,
         "allowance_bucket": "",
         "usage_source": "codex_jsonl",
     }
@@ -235,7 +282,7 @@ def find_session_transcript(runtime: str, session_id: str, *, home: Path | None 
         return None
     base = home or Path.home()
     rt = (runtime or "").strip().lower()
-    if rt in {"claude", "claude-sdk", "claude-glm"}:
+    if rt in CLAUDE_RUNTIMES:
         projects = base / ".claude" / "projects"
         if projects.is_dir():
             for candidate in projects.glob(f"*/{sid}.jsonl"):
@@ -263,24 +310,25 @@ def usage_for_session(
 ) -> dict[str, Any] | None:
     """Read token usage for one `(runtime, model, session_id)`, falling back to provider allowance bucket for agy."""
     rt = (runtime or "").strip().lower()
-    if rt in {"claude", "claude-sdk", "claude-glm", "codex"}:
+    if rt in TRANSCRIPT_RUNTIMES:
         path = find_session_transcript(rt, session_id, home=home)
         if path is None:
             return None
         try:
-            st = path.stat()
+            stats = [f.stat() for f in (claude_transcript_files(path) if rt in CLAUDE_RUNTIMES else [path])]
         except OSError:
             return None
+        changed, size = max(st.st_mtime_ns for st in stats), sum(st.st_size for st in stats)
         key = (str(path), since, until)
-        if cache is not None and key in cache and cache[key][0] == st.st_mtime_ns and cache[key][1] == st.st_size:
+        if cache is not None and key in cache and cache[key][:2] == (changed, size):
             return None  # unchanged since last recorded
         parsed = (
             parse_claude_usage(path, since=since, until=until, allow_untimed=allow_untimed)
-            if rt in {"claude", "claude-sdk", "claude-glm"}
+            if rt in CLAUDE_RUNTIMES
             else parse_codex_usage(path, since=since, until=until)
         )
         if parsed is not None and cache is not None:
-            cache[key] = (st.st_mtime_ns, st.st_size, parsed)
+            cache[key] = (changed, size, parsed)
         return parsed
     if rt == "agy":
         bucket = provider_fallback.provider_allowance("agy", model) or "gemini"
@@ -293,6 +341,7 @@ def usage_for_session(
             "output_tokens": None,
             "reasoning_tokens": None,
             "total_tokens": None,
+            "model_calls": None,
             "allowance_bucket": f"agy:{bucket}",
             "usage_source": "allowance",
         }
@@ -350,6 +399,21 @@ def _ticket_complexity_level(conn: Any, ticket_id: str) -> int | None:
     return row["complexity"] if isinstance(row, dict) else row[0]
 
 
+def _new_round(conn: Any, ticket_id: str, role: str) -> bool:
+    """Whether the ticket came back to the role since its last session on it was recorded: that is another round, even in
+    the conversation the first one had."""
+    try:
+        row = conn.execute(
+            "SELECT max(s.recorded_at) < (SELECT greatest(n.entered_current_state_at, n.current_assignment_at) "
+            "FROM ticket_board.ticket_notification_state n WHERE n.ticket_id = %s) AS came_back "
+            "FROM ticket_board.ticket_role_sessions s WHERE s.ticket_id = %s AND s.role = %s",
+            (ticket_id, ticket_id, role),
+        ).fetchone()
+    except Exception:
+        return False
+    return bool(row and (row["came_back"] if isinstance(row, dict) else row[0]))
+
+
 def on_delivered(
     listener: Any,
     conn: Any,
@@ -381,7 +445,7 @@ def on_delivered(
     provider_fallback.note_session(
         conn, ticket_id=ticket_id, role=target_role, runtime=runtime,
         model=live_model or "", effort=live_effort or "", complexity=level,
-        session_id=sid, new_round=(not ephemeral and kind == "transition"),
+        session_id=sid, new_round=kind == "transition" and (not ephemeral or _new_round(conn, ticket_id, target_role)),
     )
 
 
@@ -406,91 +470,119 @@ def run_usage(
     if state["last_run"] is not None and now - state["last_run"] < USAGE_INTERVAL_SECONDS:
         return 0
     state["last_run"] = now
-    if not _has_fn(
-        conn,
-        "ticket_board.record_ticket_token_usage(text,text,integer,text,text,text,text,integer,text,"
-        "bigint,bigint,bigint,bigint,bigint,bigint,text,text)",
-    ):
+    counts_calls = _has_fn(conn, f"{_RECORD}({_RECORD_TYPES},bigint)")
+    if not counts_calls and not _has_fn(conn, f"{_RECORD}({_RECORD_TYPES})"):
         return 0
-    try:
-        rows = conn.execute(
-            "SELECT s.id, s.ticket_id, s.role, s.runtime, s.model, s.effort, s.session_id, "
-            "s.recorded_at, t.state, c.complexity, "
-            "row_number() OVER (PARTITION BY s.ticket_id, s.role ORDER BY s.id) AS round_no "
-            "FROM ticket_board.ticket_role_sessions s "
-            "JOIN ticket_board.tickets t ON t.id = s.ticket_id "
-            "LEFT JOIN ticket_board.ticket_complexity c ON c.ticket_id = s.ticket_id "
-            "WHERE t.state NOT IN ('done', 'cancelled') OR s.updated_at >= clock_timestamp() - interval '24 hours' "
-            "ORDER BY s.id"
-        ).fetchall()
-    except Exception:
-        return 0
-
-    records: list[dict[str, Any]] = []
-    for row in rows:
-        if isinstance(row, dict):
-            records.append({
-                "id": int(row["id"]), "ticket_id": _text(row["ticket_id"]), "role": _text(row["role"]),
-                "runtime": _text(row["runtime"]), "model": _text(row["model"] or ""),
-                "effort": _text(row["effort"] or ""), "session_id": _text(row["session_id"] or ""),
-                "recorded_epoch": _epoch(row["recorded_at"]), "stage": _text(row["state"] or ""),
-                "complexity": row["complexity"], "round_no": int(row["round_no"] or 1),
-            })
-        else:
-            records.append({
-                "id": int(row[0]), "ticket_id": _text(row[1]), "role": _text(row[2]),
-                "runtime": _text(row[3]), "model": _text(row[4] or ""),
-                "effort": _text(row[5] or ""), "session_id": _text(row[6] or ""),
-                "recorded_epoch": _epoch(row[7]), "stage": _text(row[8] or ""),
-                "complexity": row[9], "round_no": int(row[10] or 1),
-            })
-
+    sought: set[int] = state.setdefault("sought", set())
+    records = _rounds(conn)
     if callable(running_lookup):
+        before = [rec["session_id"] for rec in records]
         _discover_missing_session_ids(listener, conn, gate, records, running_lookup)
-
-    ephemeral_roles = getattr(listener, "ephemeral_roles", set())
-    by_role_sid: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for rec in records:
-        if rec["session_id"]:
-            by_role_sid.setdefault((rec["role"], rec["session_id"]), []).append(rec)
+        if before != [rec["session_id"] for rec in records]:
+            records = _rounds(conn)  # a session just named may be one an earlier round used
 
     recorded = 0
     cache: dict[tuple[str, float | None, float | None], tuple[int, int, dict[str, Any]]] = state["cache"]
     for rec in records:
-        rt = rec["runtime"]
-        sid = rec["session_id"]
-        role = rec["role"]
-        since: float | None = None
-        until: float | None = None
-        allow_untimed = True
-        if sid and rt in {"claude", "claude-sdk", "claude-glm", "codex"}:
-            siblings = by_role_sid.get((role, sid), [])
-            shared = (role not in ephemeral_roles) or len(siblings) > 1
-            if shared:
-                idx = next((i for i, item in enumerate(siblings) if item["id"] == rec["id"]), -1)
-                since = rec["recorded_epoch"] - session_context.CLEAR_SKEW_SECONDS
-                if idx >= 0 and idx + 1 < len(siblings):
-                    until = siblings[idx + 1]["recorded_epoch"] - session_context.CLEAR_SKEW_SECONDS
-                allow_untimed = len(siblings) == 1
-        usage = usage_for_session(
-            rt, rec["model"], sid, home=home, cache=cache, since=since, until=until, allow_untimed=allow_untimed,
-        )
-        if usage is None:
-            continue
-        try:
-            conn.execute(
-                "SELECT ticket_board.record_ticket_token_usage("
-                "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (
-                    rec["ticket_id"], role, rec["round_no"], rec["stage"], rt,
-                    usage["model"] or rec["model"], usage["effort"] or rec["effort"],
-                    rec["complexity"], sid,
-                    usage["input_tokens"], usage["cached_input_tokens"], usage["cache_write_tokens"],
-                    usage["output_tokens"], usage["reasoning_tokens"], usage["total_tokens"],
-                    usage["allowance_bucket"], usage["usage_source"],
-                ),
-            )
-            recorded += 1
-        except Exception as exc:
-            listener.logger.warning("token usage record failed for %s/%s: %s", rec["ticket_id"], role, exc)
+        recorded += _record_round(listener, conn, rec, home=home, cache=cache, counts_calls=counts_calls)
+    if counts_calls and not state.get("past_done"):
+        past = _rounds(conn, past_but=sought)
+        state["past_done"] = not past
+        for rec in past:  # each is looked for once, and one a pass is read
+            sought.add(rec["id"])
+            if _record_round(listener, conn, rec, home=home, cache={}, counts_calls=True):
+                recorded += 1
+                break
     return recorded
+
+
+_RECORD = "ticket_board.record_ticket_token_usage"
+_RECORD_TYPES = ("text,text,integer,text,text,text,text,integer,text,"
+                 "bigint,bigint,bigint,bigint,bigint,bigint,text,text")
+
+
+def _rounds(conn: Any, *, past_but: set[int] | None = None) -> list[dict[str, Any]]:
+    """The rounds of open and just finished tickets, oldest first; or, given the past rounds already looked for, the
+    newest of the other past ones whose model calls are not recorded.
+
+    A round is numbered among all of its ticket's, not only those read here. It ends where the role's next one begins in
+    the same session, or in one the board has no name for yet.
+    """
+    is_open = "(t.state NOT IN ('done', 'cancelled') OR s.updated_at >= clock_timestamp() - interval '24 hours')"
+    if past_but is None:
+        chosen, parameters = f"{is_open} ORDER BY s.id", ()
+    else:
+        chosen = (f"NOT {is_open} AND s.session_id <> '' AND s.runtime = ANY(%s) AND NOT s.id = ANY(%s) AND NOT EXISTS ("
+                  "SELECT FROM ticket_board.ticket_token_usage u WHERE u.ticket_id = s.ticket_id AND u.role = s.role "
+                  f"AND u.round = s.round_no AND u.model_calls IS NOT NULL) ORDER BY s.id DESC LIMIT {BACKFILL_LOOKUPS}")
+        parameters = (sorted(TRANSCRIPT_RUNTIMES), sorted(past_but))
+    try:
+        rows = conn.execute(
+            "SELECT s.id, s.ticket_id, s.role, s.runtime, s.model, s.effort, s.session_id, s.recorded_at, s.state, "
+            "s.complexity_level, s.round_no, "
+            "(SELECT min(n.recorded_at) FROM ticket_board.ticket_role_sessions n WHERE n.role = s.role AND n.id > s.id "
+            "AND n.session_id IN (s.session_id, '')) AS next_at, "
+            "EXISTS (SELECT FROM ticket_board.ticket_role_sessions n WHERE n.role = s.role AND n.id <> s.id "
+            "AND n.session_id = s.session_id) AS shared "
+            "FROM (SELECT s.*, t.state, c.complexity AS complexity_level "
+            "FROM (SELECT x.*, row_number() OVER (PARTITION BY x.ticket_id, x.role ORDER BY x.id) AS round_no "
+            "FROM ticket_board.ticket_role_sessions x) s "
+            "JOIN ticket_board.tickets t ON t.id = s.ticket_id "
+            "LEFT JOIN ticket_board.ticket_complexity c ON c.ticket_id = s.ticket_id "
+            f"WHERE {chosen}) s ORDER BY s.id" + ("" if past_but is None else " DESC"),
+            parameters,
+        ).fetchall()
+    except Exception:
+        return []
+    names = ("id", "ticket_id", "role", "runtime", "model", "effort", "session_id", "recorded_at", "state", "complexity",
+             "round_no", "next_at", "shared")
+    records: list[dict[str, Any]] = []
+    for row in rows:
+        val = dict(zip(names, row.values() if isinstance(row, dict) else row))
+        records.append({
+            **{key: _text(val[key] or "") for key in ("ticket_id", "role", "runtime", "model", "effort", "session_id")},
+            "id": int(val["id"]), "recorded_epoch": _epoch(val["recorded_at"]), "complexity": val["complexity"],
+            "round_no": int(val["round_no"] or 1), "shared": bool(val["shared"]),
+            "stage": _text(val["state"] or "") if past_but is None else "",  # a past round keeps the stage it has
+            "next_epoch": _epoch(val["next_at"]) if val["next_at"] is not None else None,
+        })
+    return records
+
+
+def _record_round(
+    listener: Any, conn: Any, rec: dict[str, Any], *, home: Path | None, cache: dict[Any, Any], counts_calls: bool,
+) -> bool:
+    """Record what one round used, from the part of its session that is its own."""
+    rt, sid, role = rec["runtime"], rec["session_id"], rec["role"]
+    since: float | None = None
+    until: float | None = None
+    allow_untimed = True
+    if sid and rt in TRANSCRIPT_RUNTIMES:
+        skew = session_context.CLEAR_SKEW_SECONDS
+        until = rec["next_epoch"] - skew if rec["next_epoch"] is not None else None
+        allow_untimed = not rec["shared"]
+        if rec["shared"] or role not in getattr(listener, "ephemeral_roles", set()):
+            since = rec["recorded_epoch"] - skew
+        else:  # a session of the ticket's own counts whole, unless it had been at other work before
+            path = find_session_transcript(rt, sid, home=home)
+            began = _started_at(path) if path is not None else None
+            if began is not None and began < rec["recorded_epoch"] - EARLIER_WORK_SECONDS:
+                since = rec["recorded_epoch"] - skew
+    usage = usage_for_session(
+        rt, rec["model"], sid, home=home, cache=cache, since=since, until=until, allow_untimed=allow_untimed,
+    )
+    if usage is None:
+        return False
+    values = (
+        rec["ticket_id"], role, rec["round_no"], rec["stage"], rt,
+        usage["model"] or rec["model"], usage["effort"] or rec["effort"], rec["complexity"], sid,
+        usage["input_tokens"], usage["cached_input_tokens"], usage["cache_write_tokens"],
+        usage["output_tokens"], usage["reasoning_tokens"], usage["total_tokens"],
+        usage["allowance_bucket"], usage["usage_source"], *((usage["model_calls"],) if counts_calls else ()),
+    )
+    try:
+        conn.execute(f"SELECT {_RECORD}({', '.join(['%s'] * len(values))})", values)
+    except Exception as exc:
+        listener.logger.warning("token usage record failed for %s/%s: %s", rec["ticket_id"], role, exc)
+        return False
+    return True

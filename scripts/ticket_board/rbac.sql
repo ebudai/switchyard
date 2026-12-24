@@ -896,6 +896,27 @@ GRANT EXECUTE ON FUNCTION ticket_board.check_ticket_review_independence(text, te
     ticket_board.complexity_report(),
     ticket_board.ticket_provider_record(text) TO ticket_board_listener;
 
+-- SYRD-1090: a ticket's size, and the model calls it is judged by.
+REVOKE ALL ON ticket_board.ticket_sizes, ticket_board.ticket_size_history FROM PUBLIC;
+REVOKE ALL ON SEQUENCE ticket_board.ticket_size_history_id_seq FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.router_assign(text, text, text, integer, text, text, text),
+    ticket_board.set_ticket_size(text, text, text),
+    ticket_board.store_ticket_size(text, text, text, text, text),
+    ticket_board.ticket_size_status(text),
+    ticket_board.ticket_size_excess(text, text, text),
+    ticket_board.fallback_size_excess(text, text, text),
+    ticket_board.ticket_implementer_calls(text),
+    ticket_board.refresh_ticket_size_outcome(text),
+    ticket_board.record_ticket_token_usage(text, text, integer, text, text, text, text, integer, text,
+        bigint, bigint, bigint, bigint, bigint, bigint, text, text, bigint) FROM PUBLIC;
+GRANT SELECT ON ticket_board.ticket_sizes, ticket_board.ticket_size_history TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.router_assign(text, text, text, integer, text, text, text),
+    ticket_board.set_ticket_size(text, text, text) TO ticket_board_service;
+GRANT EXECUTE ON FUNCTION ticket_board.record_ticket_token_usage(text, text, integer, text, text, text, text, integer, text,
+        bigint, bigint, bigint, bigint, bigint, bigint, text, text, bigint) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.fallback_size_excess(text, text, text) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.ticket_size_status(text) TO ticket_board_service, ticket_board_listener;
+
 -- SYRD-1038: autonomous mode switch, sticky per-ticket releases, audit, and Director return summary.
 REVOKE ALL ON ticket_board.autonomous_mode_sessions, ticket_board.autonomous_mode_audit,
     ticket_board.autonomous_mode_releases FROM PUBLIC;

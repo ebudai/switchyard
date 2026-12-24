@@ -67,6 +67,25 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket) {
       }
       wrap.appendChild(summary);
 
+      // SYRD-1090: how many model calls the ticket needs, beside how much reasoning. The Director sets it by command.
+      const size = (ticket && ticket.size) || null;
+      if (size) {
+        const lines = [];
+        if (size.size) lines.push(`Size: ${size.size} (set by ${size.set_by}): ${size.reason || ''}`);
+        else if (size.unsized_reason) lines.push(`Size: none (${size.unsized_reason})`);
+        if (size.warning) lines.push(`Size limit: ${size.warning}`);
+        if (size.measured_size) {
+          const judged = size.outcome ? `; estimated ${size.estimated_size}: ${size.outcome}` : '';
+          lines.push(`Measured size: ${size.measured_size} (${size.measured_calls} implementer calls${judged})`);
+        }
+        lines.forEach((text) => {
+          const line = document.createElement('div');
+          line.setAttribute('data-ticket-size', '');
+          line.textContent = text;
+          wrap.appendChild(line);
+        });
+      }
+
       if (cx && cx.applied) {
         const app = document.createElement('div');
         app.className = 'meta';

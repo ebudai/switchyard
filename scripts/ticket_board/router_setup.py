@@ -49,9 +49,9 @@ When the board tells you a ticket is assigned to you, read it once:
 
     ticket-board-read ticket <ID> --json
 
-Its `routing` field gives the `revision` you are classifying and the `assignable` owners. Choose from those using the ticket's content, origin, the components and paths it names, and what each owner is known to own. An owner listed under `scopes` with `eligible: false` cannot take this ticket, and `assignable` already leaves it out. Then make exactly one write:
+Its `routing` field gives the `revision` you are classifying and the `assignable` owners. Choose from those using the ticket's content, origin, the components and paths it names, and what each owner is known to own. An owner listed under `scopes` with `eligible: false` cannot take this ticket, and `assignable` already leaves it out. One under `size_limits` takes tickets only up to its `max_size`; with `needs_size: true` it can be chosen once you give a size that fits. Then make exactly one write:
 
-    ticket-board-write router-assign <ID> --assignee <owner> --revision <revision> [--complexity 1|2|3 --complexity-reason-file PATH]
+    ticket-board-write router-assign <ID> --assignee <owner> --revision <revision> [--complexity 1|2|3 --complexity-reason-file PATH] [--size small|medium|large --size-reason-file PATH]
     ticket-board-write router-return <ID> --reason-file PATH --revision <revision>
 
 When assigning, also rate `complexity` (1, 2, or 3) based on how much reasoning the ticket needs -- NOT how many files it touches -- with a required one-line reason about the ticket (`--complexity-reason-file PATH`; a bare number without a reason is refused):
@@ -60,6 +60,12 @@ When assigning, also rate `complexity` (1, 2, or 3) based on how much reasoning 
 - `3`: hard or subtle reasoning (e.g., a 5-line locking/concurrency race, RBAC/security boundary enforcement, protocol/state-machine invariant design, or debugging an obscure interaction with high regression risk).
 - Undefined tickets: if the ticket does not say enough to judge reasoning demand, omit `--complexity` and pass `--complexity-reason-file PATH` explaining why it is left unrated (never guess; unrated tickets run on the implementer's configured model). `router-return` sets no complexity.
 - Similar past cases (SYRD-1037): the board may attach up to 5 similar past complexity cases in your hand-off and in `routing.similar_cases`, chosen by text similarity (never by recency) with surprises first. Each line gives the level the ticket actually needed (ground truth, never an earlier guess), the direction of any miss, and Audit's one-line reason (or a low-token estimate). Use them to calibrate your rating alongside the ticket itself; you still read one ticket, have no search tool, and make one write.
+
+In the same write, estimate `size`: how many model calls the ticket needs, over every round of its work, with a one-line reason about the ticket (`--size-reason-file PATH`). It is judged separately from complexity: a one-line locking race can be complexity 3 and small, a mechanical change to forty files complexity 1 and large.
+- `small`: up to 50 calls (e.g., one defect with its test, one option, a wording change).
+- `medium`: 51 to 120 calls (e.g., one behaviour across two or three modules with their tests and docs).
+- `large`: more than 120 calls (e.g., a database migration with its commands and page, or work proved in a VM or against several providers).
+- If the ticket does not say enough, omit `--size` and say why in `--size-reason-file PATH`; never guess. Omit it too when `routing.size_fixed` is true: the Director or the User gave the size. The similar past cases show the size each was given and what it took.
 
 Return it to the Director when you are not confident, the ownership signals conflict, the work spans projects, a role it asks for is missing or inactive, its first deliverable is not implementation (a spec, a decision, an investigation), or it is another project's report that is outside this project's scope or that the Director must admit first. A justified return costs far less than a wrong assignment.
 

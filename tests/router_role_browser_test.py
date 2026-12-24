@@ -9,6 +9,9 @@ two ways into Implementation -- Route through Router, and Assign directly to a
 chosen owner -- are what the board describes for a triage ticket, and the User
 confirms each; it then runs through the same HTTP path and checks as the CLI,
 under a single-use grant the User's decision is recorded with.
+
+A ticket's page also says its size (SYRD-1090): what Router or the Director gave
+it, a limit it is above, why it has none, and what a finished one took.
 """
 
 from __future__ import annotations
@@ -99,6 +102,19 @@ def confirm(page, variant: str, **choices: str) -> None:
                            timeout=10000)
 
 
+def sized_tickets(board) -> None:
+    """One above its owner's limit, one Router could not size, and a finished one that took more than was thought."""
+    for ticket, state, owner in (("PGU-955", "in_progress", "main"), ("PGU-956", "in_progress", "ops"), ("PGU-957", "in_progress", "ops")):
+        rb.fixture.seed_postgres_ticket(board.admin, ticket, title=ticket, state=state, assignee=owner, commit_exempt=True)
+    assert "ok" in board.act("PGU-955", "set_size", "director", size="large", reason="Every table <b>moves</b>.")
+    board.sql("SELECT ticket_board.store_ticket_size('PGU-956', NULL, 'It names no page.', 'router', 'router_assign');"
+              "SELECT ticket_board.store_ticket_size('PGU-957', 'small', 'One label.', 'router', 'router_assign');")
+    board.sql("SELECT ticket_board.note_ticket_role_session('PGU-957', 'ops', 'claude', 'claude-opus-5-6', 's1', NULL, NULL, '', NULL, true);"
+              "SELECT ticket_board.record_ticket_token_usage('PGU-957', 'ops', 1, 'in_progress', 'claude', 'claude-opus-5-6', 'high', NULL, 's1', "
+              "1, 1, 1, 1, 1, 4, '', 'claude_jsonl', 84);", board.listener_url)
+    assert "ok" in board.act("PGU-957", "force_move", "director", state="done", assignee="unassigned")
+
+
 def scenario() -> dict:
     for key in [k for k in os.environ if k.startswith(rb.PANE_ENV_PREFIXES)]:
         os.environ.pop(key)
@@ -106,12 +122,15 @@ def scenario() -> dict:
     sync_playwright = load_playwright()
     with temporary_cluster(prefix="syrd599b-", shutdown="immediate") as cluster:
         trust_board_ui_users(cluster.root / "registry", [{"account": "syrd599-user", "uid": UI_UID}], peer_uid=UI_UID)
-        board = rb.Board(cluster, "browser", rb.example(router=True))
+        document = rb.example(router=True)
+        next(role for role in document["roles"] if role["name"] == "main")["max_size"] = "small"
+        board = rb.Board(cluster, "browser", document)
         try:
             for ticket in ("PGU-951", "PGU-953", "PGU-954"):
                 rb.fixture.seed_postgres_ticket(board.admin, ticket, title=ticket, state="analysis", assignee="director",
                                                 commit_exempt=True)
             board.act("PGU-951", "route", "director", state="in_progress")
+            sized_tickets(board)
             with sync_playwright() as playwright:
                 browser = launch(playwright)
                 try:
@@ -138,6 +157,11 @@ def scenario() -> dict:
                     seen["grants"] = board.sql(
                         "SELECT string_agg(ticket_id || ':' || decided_by || ':' || authority || ':' "
                         "|| (consumed_at IS NOT NULL)::text, ',' ORDER BY id) FROM ticket_board.ui_delegations;")
+                    for ticket in ("PGU-955", "PGU-956", "PGU-957", "PGU-951"):
+                        page.goto(f"{board.base}/?of={ticket}#ticket={ticket}", wait_until="domcontentloaded")  # a done one has no card
+                        page.locator(".detail-modal .card-id, .detail-modal").filter(has_text=ticket).first.wait_for(timeout=10000)
+                        settle(page)
+                        seen.setdefault("sizes", {})[ticket] = page.locator(".detail-modal [data-ticket-size]").all_text_contents()
                     seen["errors"] = errors
                 finally:
                     browser.close()
@@ -163,6 +187,11 @@ def verify(seen: dict) -> None:
           f"Assign directly, to the owner chosen, with no Router decision: {seen['assigned_directly']}")
     check(seen["grants"] == "PGU-953:user:director:true,PGU-954:user:director:true",
           f"each was the User's decision, under a grant of the Director's permission, used once: {seen['grants']}")
+    check(seen["sizes"] == {
+        "PGU-955": ["Size: large (set by director): Every table <b>moves</b>.", "Size limit: main takes tickets up to small, and PGU-955 is large"],
+        "PGU-956": ["Size: none (It names no page.)"],
+        "PGU-957": ["Size: small (set by router): One label.", "Measured size: medium (84 implementer calls; estimated small: too small)"],
+        "PGU-951": []}, f"the page says each ticket's size: {seen['sizes']}")
     check(seen["errors"] == [], f"the page raised nothing: {seen['errors']}")
 
 

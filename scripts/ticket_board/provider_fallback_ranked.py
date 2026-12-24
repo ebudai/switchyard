@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import role_kinds, ticket_complexity
+from . import role_kinds, ticket_complexity, ticket_size
 
 DEFAULT_PROVIDER_RANKING: tuple[str, ...] = ("claude", "agy-gemini", "codex", "agy-claude")
 RANKED_PROVIDERS: frozenset[str] = frozenset(DEFAULT_PROVIDER_RANKING)
@@ -236,8 +236,8 @@ def validate_provider_ranking(cfg: Mapping[str, Any], need: Callable[[bool, str]
 def validate_ranked_object(fallbacks: Mapping[str, Any], name: str, need: Callable[[bool, str], None]) -> list[Any] | None:
     fb_keys = set(fallbacks)
     need(
-        fb_keys <= {"mode", "exclude", "entries"} and fallbacks.get("mode") == "ranked",
-        f'invalid fallbacks: ranked object must have mode="ranked" and optional exclude/entries: {name}',
+        fb_keys <= {"mode", "exclude", "entries", "max_size"} and fallbacks.get("mode") == "ranked",
+        f'invalid fallbacks: ranked object must have mode="ranked" and optional exclude/entries/max_size: {name}',
     )
     if "exclude" in fallbacks:
         excl = fallbacks["exclude"]
@@ -256,6 +256,7 @@ def validate_ranked_object(fallbacks: Mapping[str, Any], name: str, need: Callab
                 f"invalid fallbacks: duplicate excluded provider {prov}: {name}",
             )
             seen_excl.add(prov)
+    ticket_size.validate_ranked(fallbacks, RANKED_PROVIDERS, name, need)
     if "entries" in fallbacks:
         need(
             isinstance(fallbacks["entries"], list),

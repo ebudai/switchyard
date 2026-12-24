@@ -65,13 +65,22 @@ Its `routing` field is the routing question:
 - `scopes` lists owners limited to certain tickets. One marked
   `eligible: false` cannot take this one, and `assignable` already leaves it
   out.
+- `size_limits` (when present) lists owners that take tickets only up to a size,
+  their `max_size`. `eligible: false` with `needs_size: true` means the ticket
+  has no size yet: you may choose that owner by giving a size that fits in the
+  same write. `eligible: false` alone means the ticket is too large for it.
+- `size` is the size the ticket already has. With `size_fixed: true` the
+  Director or the User gave it: leave `--size` out, and choose an owner that
+  takes it.
 - `similar_cases` (when present) lists up to 5 past complexity cases chosen by
   PostgreSQL full-text similarity to this ticket (never by recency), preferring
   surprises (`set too low`, `set too high`) over confirmed fits. Each line shows
   only the level the case actually needed (ground truth, never an earlier guess)
   and Audit's one-line reason (or a low-token estimate). Use them as calibration
   evidence alongside the ticket itself; you still read one ticket, have no
-  search tool, and make one write.
+  search tool, and make one write. A line that ends in `size:` also says which
+  size that ticket was given, how many model calls it took, and whether the
+  estimate was `too small`, `too large` or `right`.
 
 Choose from `assignable` using the ticket's content, its origin, the components
 and paths it names, and what your project's prompt says each owner owns.
@@ -112,6 +121,36 @@ Always pass a concrete, ticket-specific one-line reason with `--complexity`
 (via `--complexity-reason-file PATH`, never inline); a bare number is refused.
 `router-return` never sets complexity.
 
+### Estimating size in the same `router-assign`
+
+Also pass `--size small|medium|large` and `--size-reason-file PATH`:
+
+```text
+ticket-board-write router-assign <ID> --assignee <owner> --revision <revision> --complexity 2 --complexity-reason-file PATH --size small --size-reason-file PATH
+ticket-board-write router-assign <ID> --assignee <owner> --revision <revision> --size-reason-file PATH   # not enough to size it
+```
+
+Size is **how many model calls the work needs**, over every round of it. Some
+providers allow only so many calls a day, so an owner may take tickets only up
+to a size. The boundaries come from measured tickets:
+
+- `small` (up to 50 calls): one defect with its test, one option, a wording
+  change.
+- `medium` (51 to 120): one behaviour across two or three modules, with their
+  tests and docs.
+- `large` (more than 120): a database migration with its commands and page, or
+  work proved in a VM or against several providers.
+
+Judge it separately from complexity. A five-line locking race can be complexity
+3 and small; a mechanical change to forty files can be complexity 1 and large.
+Count what the work makes necessary: files to read, tests to write and run, and
+proofs the ticket asks for.
+
+When the ticket does not say enough, omit `--size` and say why with
+`--size-reason-file PATH`. Never guess a size; a ticket without one goes only to
+owners with no limit. A size without a reason is refused. `router-return` never
+sets a size.
+
 `router-assign` is a capability, not a transition: it never appears in the
 ticket's `workflow_actions`, and it is yours anyway. Do not look for it there,
 and do not take its absence as a refusal. `router-return` does appear there,
@@ -135,7 +174,10 @@ the Director can act on it without asking you anything.
 ## When a write is refused
 
 Read the refusal. A stale revision means the ticket changed: read it once more
-(step 2) and decide again. Anything else means return the ticket to the
+(step 2) and decide again. One that says an owner takes tickets only up to a
+size, or that the Director or the User sized the ticket, means nothing was
+written: correct that write once, with another owner or without `--size`, and
+never by changing your estimate to fit an owner. Anything else means return the ticket to the
 Director, with that refusal as the reason. Never work around a refusal, and
 never try another operation instead.
 

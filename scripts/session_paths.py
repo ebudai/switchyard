@@ -26,6 +26,7 @@ This module never imports `team_launcher` at its top.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -182,8 +183,26 @@ def seed_initial_pane_idle_state(
         "updated_at": time.time() if now is None else now,
         "source": source,
     }
+    started = _running_session_start(path)
+    if started is not None:
+        payload["last_session_start"] = started
     launcher._write_json_atomic(path, payload)
     return path
+
+
+def _running_session_start(path: Path) -> dict | None:
+    """The session the pane's hook already recorded, when the process it recorded still runs.
+
+    A fast CLI announces its session before the launcher gets here. Without that record the board never learns which
+    transcript the ticket's work is in (SYRD-1090); one of a process that has ended says nothing about this pane.
+    """
+    try:
+        started = json.loads(path.read_text(encoding="utf-8")).get("last_session_start")
+        stat = Path(f"/proc/{int(started['pane_pid'])}/stat").read_text(encoding="utf-8", errors="replace")
+        # Past the command name, which may hold spaces and brackets: field 22 is the start time.
+        return started if int(stat.rpartition(")")[2].split()[19]) == int(started["pane_start_time"]) else None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return None
 
 
 def clear_pane_idle_state_for_role(role: RoleConfig, *, pane_state_dir: Path) -> None:

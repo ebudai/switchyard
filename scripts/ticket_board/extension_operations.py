@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import (audit_return, autonomous_mode_ops, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, complexity_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, pull_queue, reminder_snooze,
-               plan_candidate, plan_view, project_completion, recovery_packet, reopen_restore, report_intake, research_finding, review_answers, review_trials, router_role, size_review, uat_instructions, ui_delegation,
+               plan_candidate, plan_view, project_completion, recovery_packet, reopen_restore, report_intake, research_finding, review_answers, review_trials, router_role, size_review, ticket_size, uat_instructions, ui_delegation,
                user_events, user_wait, work_pause_ops)
 
 OPERATIONS = (reminder_snooze.OPERATIONS | size_review.OPERATIONS | report_intake.OPERATIONS
@@ -18,7 +18,7 @@ OPERATIONS = (reminder_snooze.OPERATIONS | size_review.OPERATIONS | report_intak
               | provider_hold_ops.OPERATIONS | user_wait.OPERATIONS | audit_return.OPERATIONS | director_notice.OPERATIONS
               | blocker_explanation.OPERATIONS | blocker_review.OPERATIONS | reopen_restore.OPERATIONS
               | work_pause_ops.OPERATIONS | autonomous_mode_ops.OPERATIONS | research_finding.OPERATIONS
-              | plan_candidate.OPERATIONS | project_completion.OPERATIONS | complexity_ops.OPERATIONS
+              | plan_candidate.OPERATIONS | project_completion.OPERATIONS | complexity_ops.OPERATIONS | ticket_size.OPERATIONS
               | review_trials.OPERATIONS)
 
 #: What a verdict carries besides the move: Audit's complexity calibration, and the review measurements (SYRD-1082).
@@ -76,6 +76,8 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
         return research_finding.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     if operation in complexity_ops.OPERATIONS:  # SYRD-1036: per-ticket complexity and project mappings
         return complexity_ops.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
+    if operation in ticket_size.OPERATIONS:  # SYRD-1090
+        return ticket_size.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     if operation in review_trials.OPERATIONS:  # SYRD-1082: the Director's alone
         return review_trials.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     return size_review.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
@@ -144,14 +146,15 @@ def ticket_fields(row: Any) -> dict[str, Any]:
     kind (SYRD-662); audit_return is where Audit's kick-back would return it, or
     why it would be refused and the repair -- null outside the stage that
     kick-back leaves (SYRD-673); plan_scope is the deliverable it serves, or why it
-    is unplanned, on a board running the plan gate, null otherwise (SYRD-850).
+    is unplanned, on a board running the plan gate, null otherwise (SYRD-850); size is how many
+    model calls it was judged to need and what it took, null when nothing is known (SYRD-1090).
     """
     return {"reminder_snooze": row.get("reminder_snooze"), "size_review": row.get("size_review"),
             "serial_queue": row.get("serial_queue"), "privileged_jobs": row.get("privileged_jobs") or [],
             "routing": row.get("routing"), "context_continuation": row.get("context_continuation"),
             "uat": row.get("uat"), "user_wait": row.get("user_wait"), "audit_return": row.get("audit_return"),
             "plan_scope": row.get("plan_scope"), "provider_record": row.get("provider_record"),
-            "complexity": row.get("complexity")}
+            "complexity": row.get("complexity"), "size": row.get("size")}
 
 
 def reservation_fields(app: Any) -> dict[str, Any]:

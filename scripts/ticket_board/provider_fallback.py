@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import (agy_usage, api_credits, demand_start, model_policy, provider_fallback_ranked as ranked, provider_quota, quota_hold,
-               switch_outcome, zai_plan)
+               switch_outcome, ticket_size, zai_plan)
 from .provider_fallback_ranked import (
     DEFAULT_PROVIDER_RANKING,
     RANKED_PROVIDERS,
@@ -143,7 +143,7 @@ def _validate_fallback_entries(entries: list[Any], name: str, need: Callable[[bo
         )
         keys = set(entry)
         need(
-            {"runtime", "model"} <= keys and keys <= {"runtime", "model", "effort", "billing"},
+            {"runtime", "model"} <= keys and keys <= {"runtime", "model", "effort", "billing", "max_size"},
             f"invalid fallbacks: each entry must name a valid runtime and model: {name}",
         )
         rt, model = entry.get("runtime"), entry.get("model")
@@ -157,6 +157,7 @@ def _validate_fallback_entries(entries: list[Any], name: str, need: Callable[[bo
                 isinstance(effort, str) and bool(EFFORT_RE.fullmatch(effort)),
                 f"invalid fallbacks: effort must be a non-empty identifier: {name}",
             )
+        ticket_size.validate_entry(entry, name, need)
         fb_billing = api_credits.PLAN_BILLING
         if "billing" in entry:
             fb_billing = entry["billing"]
@@ -212,6 +213,7 @@ def validate_role_fallbacks(cfg: Mapping[str, Any], need: Callable[[bool, str], 
                 )
 
         zai_plan.validate_role_endpoint(role, name, need)
+        ticket_size.validate_role(role, name, need)
 
         is_ranked = False
         if "fallbacks" in role:
@@ -1011,10 +1013,11 @@ def run(
                 continue
 
             # 1) Switch on quota hold (Ask 3 / SYRD-1039 lazy non-blocking ranked walk)
-            hold = holds.get(role)
+            hold = holds.get(role) or ticket_size.outgrown_hold(conn, role_def, role, active_fb)  # SYRD-1090
             if hold is not None:
-                if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold=True):
+                if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold="outgrown" not in hold):
                     continue
+                limits = ticket_size.FallbackLimits(listener, conn, role_def, role)
                 cur_runtime = reg["runtime"]
                 cur_model = _live_model(reg, active_fb, role=role, health_models=health_models)
                 primary_runtime = active_fb["primary_runtime"] if active_fb else str(role_def.get("runtime") or cur_runtime)
@@ -1094,7 +1097,8 @@ def run(
                                         continue
                                 restore_to_primary = True
                                 break
-                            if _target_hold(conn, fb_rt, spec["probe_model"], allowance=fb_al).get("held"):
+                            if limits.refuse(limits.by_provider.get(prov), prov) or _target_hold(
+                                    conn, fb_rt, spec["probe_model"], allowance=fb_al).get("held"):
                                 continue
                             entry = ranked.resolve_provider_candidate(
                                 prov,
@@ -1143,7 +1147,7 @@ def run(
                         fb_rt = str(entry["runtime"])
                         fb_model = str(entry["model"])
                         fb_billing = str(entry.get("billing") or "")
-                        if model_policy.refusal(policy, fb_rt, fb_model):
+                        if model_policy.refusal(policy, fb_rt, fb_model) or limits.refuse(entry.get("max_size"), f"{fb_rt} / {fb_model}"):
                             continue
                         fb_al = provider_allowance(fb_rt, fb_model, fb_billing)
                         cur_billing = str(role_def.get("billing") or "") if active_fb is None else ""
@@ -1187,7 +1191,7 @@ def run(
                     "fallback_billing": str(entry.get("billing") or ""),
                     "hold_id": hold["id"],
                     "until": hold["deadline"],
-                    "reason": "api_credits_exhausted" if hold.get("limit") == api_credits.API_CREDITS_ALLOWANCE else "provider_quota_hold",
+                    "reason": ticket_size.HOLD_ERROR if "outgrown" in hold else "api_credits_exhausted" if hold.get("limit") == api_credits.API_CREDITS_ALLOWANCE else "provider_quota_hold",
                 }
                 last_attempt[role] = clock()
                 if _start_switch(listener, conn, meta, environ=environ, spawn=spawn, clock=clock):

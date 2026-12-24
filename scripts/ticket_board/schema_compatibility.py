@@ -261,6 +261,16 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces note_provider_quota with the same signature, only keeping an account key older evidence never "
         "sends, and adds the listener-only end_provider_holds_on_account, which older code never calls; its holds "
         "end as before"),
+    "pgu1103_syrd1090_ticket_size.sql": OlderCode(
+        True, "adds the ticket size tables, columns and functions, and keeps the older signatures of router_assign and "
+        "record_ticket_token_usage; an older board gives no sizes and an older listener counts no calls, and the "
+        "workflow validator accepts max_size, which older code refuses when it reads the workflow",
+        "NOT EXISTS (SELECT 1 FROM ticket_board.workflow_roles r "
+        "WHERE r.definition ? 'max_size' "
+        "OR (jsonb_typeof(r.definition->'fallbacks') = 'object' AND r.definition->'fallbacks' ? 'max_size') "
+        "OR jsonb_path_exists(r.definition, 'lax $.fallbacks[*].max_size', '{}', true) "
+        "OR jsonb_path_exists(r.definition, 'lax $.fallbacks.entries[*].max_size', '{}', true))",
+        "no role, fallback or ranked provider declares a max_size"),
 }
 
 

@@ -129,6 +129,7 @@ DEFAULT_OPERATION_ALLOWED_ROLES = {
     # SYRD-1036: Director or User sets complexity / mappings; Fable opt-in is strictly User-only in the database.
     "set_complexity": {"director", "user"},
     "set_complexity_config": {"director", "user"},
+    "set_size": {"director", "user"},  # SYRD-1090
     # SYRD-1038: autonomous mode switch: the User from the board page, or the Director from the CLI.
     "set_autonomous_mode": {"director", "user"},
     "review_trial": {"director"},  # SYRD-1082
@@ -149,7 +150,7 @@ OPERATOR_OR_CONTROL_OPERATIONS = frozenset({"hold_provider_account", "clear_prov
                                             # reopen it; the database tells the two apart.
                                             "set_project_completed",
                                             # SYRD-1036: Director or User sets complexity / mappings; database enforces User-only Fable.
-                                            "set_complexity", "set_complexity_config",
+                                            "set_complexity", "set_complexity_config", "set_size",
                                             # SYRD-1038: autonomous mode switch, User or Director.
                                             "set_autonomous_mode"})
 

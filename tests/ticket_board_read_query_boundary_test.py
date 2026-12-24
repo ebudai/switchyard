@@ -89,10 +89,11 @@ def test_legacy_and_configured_sql_bytes_and_parameters() -> None:
     # SYRD-1025 re-pin: added provider_record column (ticket_board.ticket_provider_record(t.id) / NULL::jsonb).
     # SYRD-1036 re-pin: added complexity column (ticket_board.ticket_complexity_status(t.id) / NULL::jsonb).
     # SYRD-1089 re-pin: added active_work_delivery_held_for, the busy_reason of a 'pane busy' notice's latest gate_defer.
+    # SYRD-1090 re-pin: added size column (ticket_board.ticket_size_status(t.id) / NULL::jsonb).
     expected = {
-        "legacy": "73fd48c684c1dc203bda6be67c95c7072bbe9a3e0138470bc0929b6456e17841",
-        "configured": "9b074b36cc9ffdf58a7c7eb73fdd7a7ffb0906d6370a74e9b8be8db12bf791da",
-        "plan": "69faf3bd0e942ac485131239a821b28d77fa1b693e3552da5b894751201df797",
+        "legacy": "8620e4579e4e2a2c2d8d8386a7c7468a35dfaf1260a89e4408fd8a438cf66c6b",
+        "configured": "ccebfc7c1d881225f1f47b65cb0b767d7ca3f7a882af5bdc8dec25584a4fb64a",
+        "plan": "c7affb15515b8ceadf21faf38b1f7c8b349df2c15c176c16be1e84150c197567",
     }
     for name, workflow in (("legacy", None), ("configured", configured_workflow()), ("plan", plan_gated_workflow())):
         conn = ReadOnlyConnection(workflow)

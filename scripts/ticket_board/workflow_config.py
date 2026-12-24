@@ -528,7 +528,7 @@ def validate(document: Any, *, project: str | None = None) -> dict[str, Any]:
                 "presentation_label",
                 "serial",
                 "additional_kinds",  # SYRD-678
-                "routing_scope", "review_scope", "fallbacks", "fallback_level", "billing", "endpoint",  # SYRD-678, SYRD-1020, SYRD-1025, SYRD-1032, SYRD-1039
+                "routing_scope", "review_scope", "fallbacks", "fallback_level", "billing", "endpoint", "max_size",  # SYRD-678, SYRD-1020, SYRD-1025, SYRD-1032, SYRD-1039, SYRD-1090
             },
             "unknown role field",
         )

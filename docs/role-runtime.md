@@ -436,6 +436,14 @@ project's complexity level table (SYRD-1036).
   same ranked walk, omitting any provider listed in `exclude` (each must be a
   known provider ID, no duplicates). Optional `entries` is a model-form list
   used only if no fallback level is available (for example, an unrated ticket).
+- **`max_size`** (SYRD-1090): the largest ticket size a fallback takes, for a
+  provider with a small daily allowance. In a ranked object it maps providers to
+  sizes, `"max_size": {"agy-gemini": "small"}`; in an explicit list it is a field
+  of the entry, `{"runtime": "agy", "model": "...", "max_size": "small"}`. A
+  fallback too small for the ticket the role is working on, or for one with no
+  size, is passed over. A role may set `max_size` for itself too. Only a role
+  that implements may use any of these. The [Director
+  guide](onboarding/switchyard-director-guide.md) says what the sizes mean.
 - **Returning to primary**: if a role is already on a fallback that gets held
   and the ranked walk reaches the primary's own provider while it is free again,
   the listener restores the role to its primary on the primary's own model

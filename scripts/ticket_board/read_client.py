@@ -281,10 +281,10 @@ def format_test_tier(ticket: dict[str, Any]) -> list[str]:
 
 
 def format_complexity(ticket: dict[str, Any]) -> list[str]:
-    """Per-ticket complexity, resolved model/effort, Audit verdict, and token usage (SYRD-1036)."""
-    from . import ticket_complexity as tc
+    """Per-ticket complexity, resolved model/effort, Audit verdict, and token usage (SYRD-1036), and its size (SYRD-1090)."""
+    from . import ticket_complexity as tc, ticket_size
 
-    lines = tc.format_ticket_complexity(ticket.get("complexity"))
+    lines = tc.format_ticket_complexity(ticket.get("complexity")) + ticket_size.format_ticket_size(ticket.get("size"))
     return [f"  {line}" for line in lines]
 
 

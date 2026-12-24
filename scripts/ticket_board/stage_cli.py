@@ -10,10 +10,11 @@ and builds their payloads; `write_cli` registers the parsers and dispatches.
 from __future__ import annotations
 
 import argparse
+import sys
 from typing import Any, Callable
 
 try:
-    from . import documentation_gate, read_client, research_stage, review_answers, review_trials, ticket_complexity, write_client
+    from . import documentation_gate, read_client, research_stage, review_answers, review_trials, ticket_complexity, ticket_size, write_client
 except ImportError:  # pragma: no cover - `python write_client.py` runs outside the package
     import documentation_gate  # type: ignore[no-redef]
     import read_client  # type: ignore[no-redef]
@@ -21,6 +22,7 @@ except ImportError:  # pragma: no cover - `python write_client.py` runs outside 
     import review_answers  # type: ignore[no-redef]
     import review_trials  # type: ignore[no-redef]
     import ticket_complexity  # type: ignore[no-redef]
+    import ticket_size  # type: ignore[no-redef]
     import write_client  # type: ignore[no-redef]
 
 #: command (dashes as underscores) -> the declared transition it takes, for the research moves.
@@ -40,7 +42,7 @@ RESEARCH_MOVES = {
 RESEARCH_COMMANDS = frozenset({"research_brief", "set_research_brief", *RESEARCH_MOVES})
 #: The plan gate's commands; set-ticket-deliverable is set-deliverable under the board's operation name.
 PLAN_COMMANDS = frozenset({"set_deliverable", "set_ticket_deliverable", "request_scope_change", "plan_ticket",
-                           *ticket_complexity.CLI_COMMANDS})
+                           *ticket_complexity.CLI_COMMANDS, *ticket_size.CLI_COMMANDS})
 
 
 def documentation_decision(client: Any, args: argparse.Namespace, command: str) -> dict[str, Any]:
@@ -122,8 +124,9 @@ def add_create_arguments(create: argparse.ArgumentParser, free_text: Callable[..
 
 
 def add_plan_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
-    """The plan gate's commands (SYRD-843) and complexity commands (SYRD-1036)."""
+    """The plan gate's commands (SYRD-843), and the complexity (SYRD-1036) and size (SYRD-1090) commands."""
     ticket_complexity.add_parsers(subparsers, free_text)
+    ticket_size.add_parsers(subparsers, free_text)
     deliverable = subparsers.add_parser(
         "set-deliverable", aliases=["set-ticket-deliverable"],
         help="Director: name the deliverable of the approved plan a ticket serves, or that it is unplanned and why")
@@ -207,8 +210,19 @@ def after_create(client: Any, args: argparse.Namespace, response: dict[str, Any]
     return response
 
 
+def warned(command: str, ticket: dict[str, Any]) -> dict[str, Any]:
+    """The ticket an assignment answers with, after saying on standard error that it is above the owner's size limit
+    (SYRD-1090)."""
+    text = ticket_size.warning(ticket)
+    if text and command in ticket_size.ASSIGNING_COMMANDS:
+        print(text, file=sys.stderr)
+    return ticket
+
+
 def plan_command(client: Any, args: argparse.Namespace, command: str) -> dict[str, Any]:
-    """One plan gate or complexity command."""
+    """One plan gate, complexity or size command."""
+    if command in ticket_size.CLI_COMMANDS:
+        return ticket_size.run_cli_command(client, args)
     if command in ticket_complexity.CLI_COMMANDS:
         return ticket_complexity.run_cli_command(client, args, command)
     if command in ("set_deliverable", "set_ticket_deliverable"):

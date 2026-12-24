@@ -556,7 +556,7 @@ def _build_parser() -> argparse.ArgumentParser:
     router_assign = subparsers.add_parser("router-assign")
     router_assign.add_argument("ticket_id")
     router_assign.add_argument("--assignee", required=True)
-    router_assign.add_argument("--revision", required=True); stage_cli.ticket_complexity.add_router_arguments(router_assign, add_free_text_argument)
+    router_assign.add_argument("--revision", required=True); stage_cli.ticket_complexity.add_router_arguments(router_assign, add_free_text_argument); stage_cli.ticket_size.add_router_arguments(router_assign, add_free_text_argument)
 
     router_return = subparsers.add_parser("router-return")
     router_return.add_argument("ticket_id")
@@ -1029,7 +1029,7 @@ def main(argv: list[str] | None = None) -> int:
         elif command == "reassign":
             response = client.reassign(args.ticket_id, assignee=args.assignee, reason=args.reason)
         elif command == "router_assign":
-            response = client.router_assign(args.ticket_id, assignee=args.assignee, revision=args.revision, complexity=args.complexity, complexity_reason=args.complexity_reason)
+            response = client.router_assign(args.ticket_id, assignee=args.assignee, revision=args.revision, complexity=args.complexity, complexity_reason=args.complexity_reason, size=args.size, size_reason=args.size_reason)
         elif command == "router_return":
             response = client.router_return(args.ticket_id, reason=args.reason, revision=args.revision)
         elif command == "director_edit":
@@ -1245,5 +1245,5 @@ def main(argv: list[str] | None = None) -> int:
                    "set_complexity_config", "autonomous_mode", "set_autonomous_mode", *stage_cli.review_trials.COMMANDS}:
         print(json.dumps(response))
     else:
-        print(json.dumps(_ticket_from_response(response)))
+        print(json.dumps(stage_cli.warned(command, _ticket_from_response(response))))
     return 0

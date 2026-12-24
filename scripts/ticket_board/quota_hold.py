@@ -35,7 +35,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from . import agy_menu_recovery, agy_usage, api_credits, provider_prompt, provider_quota, provider_refusal, zai_plan
+from . import agy_menu_recovery, agy_usage, api_credits, provider_prompt, provider_quota, provider_refusal, ticket_size, zai_plan
 from .tmux_target import exact_tmux_target
 
 GRACE_ENV = "TICKET_BOARD_QUOTA_HOLD_GRACE_SECONDS"
@@ -856,6 +856,11 @@ def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int,
         return True
     if not getattr(listener, "_provider_quota_holds_present", False):
         return False
+    try:
+        if ticket_size.hold_delivery(listener, conn, notification_id, attempts, kind, target_role, ticket_id, phase):
+            return True
+    except Exception as exc:  # never blocks a delivery on a failed check
+        listener.logger.warning("Size limit check failed for notification %s: %s", notification_id, exc)
     try:
         parsed = json.loads(payload) if isinstance(payload, str) else (payload or {})
     except ValueError:

@@ -769,9 +769,9 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
         payload = {"state": state, **{k: v for k, v in (("assignee", assignee), ("missed_problems", missed_problems)) if v is not None}}
         return self._ticket_action(ticket_id, "route", payload, caller_role=caller_role)
 
-    def router_assign(self, ticket_id: str, *, assignee: str, revision: str, complexity: int | None = None, complexity_reason: str = "", caller_role: str | None = None) -> dict[str, Any]:
-        """SYRD-599/1036: Router's choice of Implementation owner and optional complexity, for the revision it read."""
-        return self._ticket_action(ticket_id, "router_assign", {"assignee": assignee, "revision": revision, **({"complexity": complexity} if complexity is not None else {}), **({"complexity_reason": complexity_reason} if complexity_reason else {})},
+    def router_assign(self, ticket_id: str, *, assignee: str, revision: str, complexity: int | None = None, complexity_reason: str = "", size: str | None = None, size_reason: str = "", caller_role: str | None = None) -> dict[str, Any]:
+        """SYRD-599/1036/1090: Router's choice of Implementation owner and optional complexity and size, for the revision it read."""
+        return self._ticket_action(ticket_id, "router_assign", {"assignee": assignee, "revision": revision, **{k: v for k, v in (("size", size), ("size_reason", size_reason)) if v}, **({"complexity": complexity} if complexity is not None else {}), **({"complexity_reason": complexity_reason} if complexity_reason else {})},
                                    caller_role=caller_role)
 
     def router_return(self, ticket_id: str, *, reason: str, revision: str, caller_role: str | None = None) -> dict[str, Any]:

@@ -95,6 +95,11 @@ class TicketRepairWrites:
             payload["allow_fable"] = bool(allow_fable)
         return self._ticket_action(ticket_id, "set_complexity", payload, caller_role=caller_role)
 
+    def set_size(self, ticket_id: str, *, size: str | None, reason: str, caller_role: str | None = None) -> dict[str, Any]:
+        """Director or User: a ticket's size, small, medium or large, or none, with why (SYRD-1090)."""
+        return self._ticket_action(ticket_id, "set_size", {"reason": reason, **({"size": size} if size else {"clear": True})},
+                                   caller_role=caller_role)
+
     def set_complexity_config(
         self,
         *,

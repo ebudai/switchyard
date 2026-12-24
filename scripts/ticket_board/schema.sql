@@ -16689,7 +16689,9 @@ BEGIN
         RETURN 'progress';
     END IF;
     IF jsonb_typeof(hook) = 'object' AND (
-           nullif(hook->>'updated_at', '')::timestamptz > seen
+           -- SYRD-1123: after a prompt no turn answered, an idle pane's state written again is not a turn.
+           (nullif(hook->>'updated_at', '')::timestamptz > seen
+            AND (p_payload->>'reason' IS DISTINCT FROM 'prompt_unanswered' OR hook->>'state' = 'busy'))
            OR nullif(hook->>'turn_started_at', '')::timestamptz > seen
            OR (p_payload->>'reason' = 'busy_no_progress' AND hook->>'state' IS DISTINCT FROM 'busy')) THEN
         RETURN 'hook_activity';
@@ -25300,6 +25302,8 @@ DECLARE
     queued integer := 0;
     clock timestamptz;
     stale text;
+    prompted_from timestamptz;
+    no_turn boolean;
     -- How long the pane may say busy with nothing moving: the board's configured stall threshold, never less
     -- than the grace (SYRD-675). The listener passes the one it is configured with, so the first pass after
     -- a start or a change uses it too; a caller that does not falls back to what the board stall pass recorded.
@@ -25400,6 +25404,21 @@ BEGIN
             GROUP BY tr.notification_id
         ) a;
 
+        -- SYRD-1123: whether no turn has started since the last prompt reached the pane. Counted from that prompt's
+        -- claim, the last thing recorded before it was typed, so a turn the typing started counts however long its
+        -- receipt took.
+        no_turn := false;
+        IF sent > 0 THEN
+            SELECT max(c.ts) INTO prompted_from
+            FROM ticket_board.notification_trace s
+            JOIN ticket_board.notification_trace c
+              ON c.notification_id = s.notification_id AND c.event = 'listener_claim' AND c.ts <= s.ts
+            WHERE s.ticket_id = cur.id AND s.target_role = item.role AND s.kind = 'unresolved_turn_repair'
+              AND s.event IN ('send', 'send_unconfirmed') AND s.ts = last_sent;
+            no_turn := turn_started IS NULL
+                       OR turn_started < coalesce(prompted_from, last_sent - interval '5 seconds');
+        END IF;
+
         IF ep.id IS NULL THEN
             -- Nothing to bound until the owner has been prompted, or its pane took the work and stopped moving.
             -- A prompt on its way counts: a listener back after downtime queues it, and the Director's notices,
@@ -25482,7 +25501,19 @@ BEGIN
                 END IF;
                 IF stale IS NOT NULL OR NOT EXISTS (SELECT FROM ticket_board.ticket_notification_queue q
                                                     WHERE q.id = ep.escalation_notification_id) THEN
-                    PERFORM ticket_board.close_role_stall(ep.id, 'progress');
+                    -- SYRD-1123: never read, and still no turn since the prompt. Closing would forget the prompt,
+                    -- and nothing would be sent again: the phase goes back to the owner's, and is escalated once
+                    -- nothing explains the silence.
+                    IF no_turn THEN
+                        UPDATE ticket_board.role_stall_episodes
+                        SET phase = 'role', escalated_at = NULL, escalation_notification_id = NULL,
+                            phases = phases || jsonb_build_array(jsonb_build_object(
+                                'phase_no', phase_no, 'recipient', item.role, 'started_at', p_now,
+                                'reason', 'escalation_unsent'))
+                        WHERE id = ep.id;
+                    ELSE
+                        PERFORM ticket_board.close_role_stall(ep.id, 'progress');
+                    END IF;
                     CONTINUE;
                 END IF;
             END IF;
@@ -25525,6 +25556,21 @@ BEGIN
             -- It took the work and has said busy since, with nothing moving and no progress for the board's stall
             -- threshold: it cannot be prompted again.
             why := 'busy_no_progress';
+        ELSIF no_turn
+              -- SYRD-1123: a prompt that started no turn is followed by no other, so this is the Director's now,
+              -- however many went. Not while the pane is working, while another prompt is still on its way, or
+              -- while the owner holds a continuation; progress and bounded commands move the clock.
+              AND (hook_state = 'idle' OR busy_still)
+              AND p_now >= clock + p_grace
+              AND NOT EXISTS (
+                  SELECT FROM ticket_board.ticket_notification_queue q
+                  WHERE q.ticket_id = cur.id AND q.target_role = item.role AND q.kind = 'unresolved_turn_repair'
+                    AND q.dead_lettered_at IS NULL AND (cur.round_at IS NULL OR q.created_at >= cur.round_at))
+              AND NOT EXISTS (
+                  SELECT FROM ticket_board.turn_continuation_lease l
+                  WHERE l.ticket_id = cur.id AND l.owner_role = item.role
+                    AND l.consumed_at IS NULL AND l.expires_at > p_now) THEN
+            why := 'prompt_unanswered';
         ELSIF sent >= p_max_attempts AND (
                   (hook_state = 'idle' AND turn_started IS NOT NULL AND turn_started >= last_sent - interval '5 seconds'
                    AND hook_updated > last_sent)
@@ -25549,6 +25595,10 @@ BEGIN
                    WHEN 'busy_no_progress' THEN format(
                        'took it at %s UTC and its pane has said busy since, with nothing moving on screen. ',
                        to_char(handed_at AT TIME ZONE 'UTC', 'HH24:MI:SS'))
+                   WHEN 'prompt_unanswered' THEN format(
+                       'was prompted at %s UTC to resolve it, and no turn has started since%s. ',
+                       to_char(last_sent AT TIME ZONE 'UTC', 'HH24:MI:SS'),
+                       CASE WHEN sent > 1 THEN format(' (%s prompts: %s UTC)', sent, history_text) ELSE '' END)
                    ELSE format(
                        'was prompted %s times (%s UTC) to resolve it, and each turn ended without resolving it. ',
                        sent, history_text)

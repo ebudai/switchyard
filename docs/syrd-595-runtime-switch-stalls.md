@@ -91,6 +91,21 @@ recipients.
 - **Escalated** when every attempt has gone and the turn after the last ended
   unresolved too (or none came within the grace), or at once for a still busy
   pane, which cannot be prompted.
+- **Escalated too, however many prompts went, when the last one that reached the
+  pane started no turn** within the grace (SYRD-1123, pgu1100). A new prompt
+  needs a new turn end, so nothing else would follow.
+  - **A turn counts** from the prompt's claim, the last record before it was
+    typed.
+  - **Not while** the ticket is resolved for now (a provider hold or a snooze
+    among them), the pane is working, another prompt is still on its way, or the
+    owner holds a continuation. Progress, a bounded command among it, restarts
+    the grace. A prompt never delivered is not one.
+  - **The message** says `was prompted at T to resolve it, and no turn has
+    started since`.
+  - **If it is dropped before the Director reads it** and there is still no
+    turn, the episode goes back to the owner's phase (`escalation_unsent`)
+    instead of closing, and is escalated again once nothing explains the
+    silence. An idle pane's state written again does not drop it.
   - **The message:** one Director message, `PRIORITY <ID> -- <title>: <role>
     was prompted 3 times (times) ...`, or `took it at T and its pane has said
     busy since, with nothing moving on screen`.

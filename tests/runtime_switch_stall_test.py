@@ -133,9 +133,11 @@ def scenario(root: Path) -> dict:
                 store.write(target, "idle", source="claude.Stop")
                 return {}
             sends.append([at, "main", current["generation"], message])
+            if clock["mode"] == "deaf" and "still yours" in message:
+                return {}  # the repair prompt is typed and starts no turn (SYRD-1123)
             store.write(target, "busy", source="codex.UserPromptSubmit")
             worker.screen = shown["quota"]
-            if clock["mode"] == "fails":  # the provider fails on its quota a moment later, and the turn ends
+            if clock["mode"] in ("fails", "deaf"):  # the provider fails on its quota a moment later, and the turn ends
                 threading.Timer(0.8, lambda: store.write(target, "idle", source="codex.Stop")).start()
             return {}  # "stuck": the hook says busy from here on, and nothing on the screen moves
 
@@ -299,6 +301,13 @@ def scenario(root: Path) -> dict:
         seen["progress"] = {"told": told("PGU-963"), "episodes": episodes("PGU-963")}
         finish("PGU-963")
         seen["progress"]["after_done"] = episodes("PGU-963")
+
+        # 6. SYRD-1123 (Audit's probe): the turn fails, and the repair prompt about it starts no turn at all.
+        if root == ROOT:  # nothing is asked of the tree before
+            start("PGU-965", "Work whose prompt starts no turn", "deaf")
+            run_for(2.5 * UNRESOLVED + 8.0)
+            seen["deaf"] = {"told": told("PGU-965"), "episodes": episodes("PGU-965")}
+            finish("PGU-965")
 
         seen["escalation_traces"] = escalation_traces()
         seen["functions"] = function_cases(fixture, admin, base, sql, nl, psycopg, listener_url, register, current,
@@ -514,6 +523,8 @@ def function_cases(fixture, admin, base, sql, nl, psycopg, listener_url, registe
         fixture.post_json(base, "/api/tickets/PGU-974/actions/force_move", {"state": "done", "assignee": "unassigned"},
                           caller="director")
         seen["owner_nudges"] = owner_nudge_cases(fixture, admin, base, sql, as_listener)
+        seen["unanswered"] = unanswered_cases(fixture, admin, base, sql, as_listener, deliverable,
+                                              listener_url.replace("ticket_board_listener", fixture.SERVICE_ROLE))
     # Who may run it, and a board built from schema.sql alone installs the same.
     functions = ("note_role_stall(jsonb, integer, interval, timestamp with time zone, interval)",
                  "role_stall_notice_is_current(text, text, jsonb)", "close_role_stall(bigint, text)",
@@ -651,6 +662,157 @@ def owner_nudge_cases(fixture, admin, base, sql, as_listener) -> dict:
     fixture.post_json(base, "/api/tickets/PGU-975/actions/force_move", {"state": "done", "assignee": "unassigned"},
                       caller="director")
     return out
+
+
+def unanswered_cases(fixture, admin, base, sql, as_listener, deliverable, service_url) -> dict:
+    """SYRD-1123: a repair prompt that reached the pane and started no turn, and what keeps the board quiet meanwhile.
+
+    The clock is given, in seconds after the prompt's send; the grace is 600.
+    """
+    import psycopg
+
+    ticket = "PGU-976"
+    fixture.seed_postgres_ticket(admin, ticket, title="Unanswered case", state="analysis", assignee="director",
+                                 commit_exempt=True)
+    fixture.post_json(base, f"/api/tickets/{ticket}/actions/route", {"state": "in_progress", "assignee": "main"},
+                      caller="director")
+
+    def reset() -> None:
+        sql(f"DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = '{ticket}';")
+        sql(f"DELETE FROM ticket_board.role_stall_episodes WHERE ticket_id = '{ticket}';")
+
+    def queue_repair() -> None:
+        sql(f"SELECT ticket_board.enqueue_notification('{ticket}', 'unresolved_turn_repair', 'main', 'm', "
+            f"'{{\"kind\": \"unresolved_turn_repair\", \"id\": \"{ticket}\"}}'::jsonb, 'probe-repair:{ticket}');")
+
+    def trace(number: int, kind: str, event: str) -> None:
+        sql(f"SELECT ticket_board.record_notification_trace('{ticket}', {number}, 'main', '{kind}', '{event}');")
+
+    def iso(epoch: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(epoch)) + f".{int(epoch % 1 * 1e6):06d}+00:00"
+
+    def hook(state: str = "idle", turn: float | None = -30, written: float = -20, still: bool = False) -> dict:
+        return {"state": state, "updated_at": iso(sent + written), "busy_still": still, "condition": None,
+                "turn_started_at": None if turn is None else iso(sent + turn)}
+
+    def note(after: float, **said) -> int:
+        return as_listener("SELECT ticket_board.note_role_stall(%s::jsonb, 3, '600 seconds'::interval, to_timestamp(%s))",
+                           (json.dumps({"main": hook(**said)}), sent + after))
+
+    def episode() -> list:
+        return json.loads(sql(
+            "SELECT coalesce(json_agg(json_build_array(phase, close_reason, (SELECT json_agg(p->>'reason') "
+            "FROM jsonb_array_elements(phases) p)) ORDER BY id), '[]')::text FROM ticket_board.role_stall_episodes "
+            f"WHERE ticket_id = '{ticket}';"))
+
+    def escalation() -> dict:
+        return json.loads(sql("SELECT coalesce((SELECT payload::text FROM ticket_board.ticket_notification_queue "
+                              f"WHERE ticket_id = '{ticket}' AND kind = 'unresolved_turn'), '{{}}');"))
+
+    def quietly(hold: str, release: str) -> list:
+        """While `hold` stands nothing is queued; once it is lifted, one escalation."""
+        reset()
+        sql(hold)
+        held = note(700)
+        sql(release)
+        return [held, note(701)]
+
+    reset()
+    trace(9400, "transition", "send")
+    queue_repair()
+    sent = float(sql("SELECT extract(epoch FROM clock_timestamp());"))
+    seen: dict = {"not delivered": [note(5000), episode()[0][0]]}
+    reset()
+    trace(9401, "unresolved_turn_repair", "listener_claim")
+    trace(9401, "unresolved_turn_repair", "send")
+    sql("UPDATE ticket_board.notification_trace SET ts = ts - interval '10 seconds' "
+        "WHERE notification_id = 9401 AND event = 'listener_claim';")
+    sent = float(sql("SELECT extract(epoch FROM max(ts)) FROM ticket_board.notification_trace "
+                     "WHERE notification_id = 9401 AND event = 'send';"))
+    seen["past grace"] = [note(590), note(601), note(700)]
+    payload = escalation()
+    seen["notice"] = [payload.get("reason"), payload.get("message"), deliverable(ticket, "director", payload)]
+
+    def stale(**said) -> str | None:
+        reason = said.pop("reason", "prompt_unanswered")
+        answer = as_listener("SELECT ticket_board.role_stall_escalation_stale_reason(%s::jsonb)",
+                             (json.dumps({**payload, "reason": reason, "owner_hook": hook(**said)}),))
+        return answer.decode() if isinstance(answer, bytes) else answer  # a SQL_ASCII board returns text as bytes
+
+    seen["stale"] = [stale(written=800), stale(turn=800, written=801), stale(state="busy", written=800),
+                     stale(written=800, reason="attempts_exhausted")]
+    # Dropped before the Director read it: with still no turn, told again; with one, closed as progress.
+    dropped = f"DELETE FROM ticket_board.ticket_notification_queue WHERE id IN (SELECT escalation_notification_id " \
+              f"FROM ticket_board.role_stall_episodes WHERE ticket_id = '{ticket}');"
+    sql(dropped)
+    seen["unsent"] = [note(702), episode()[0][0], note(703), episode()[0]]
+    sql(dropped)
+    seen["unsent, then a turn"] = [note(704, turn=5, written=6), episode()[0][:2]]
+    for name, said, after in (("turn since", dict(turn=5, written=20), 700),
+                              ("turn before the send was recorded", dict(turn=-8, written=-5), 700),
+                              ("no turn ever", dict(turn=None), 700),
+                              ("working", dict(state="busy", written=-30), 700),
+                              ("busy, nothing moving", dict(state="busy", written=-30, still=True), 700)):
+        reset()
+        seen[name] = note(after, **said)
+    seen["prompt on its way"] = quietly(
+        f"SELECT ticket_board.enqueue_notification('{ticket}', 'unresolved_turn_repair', 'main', 'm', "
+        f"'{{\"kind\": \"unresolved_turn_repair\"}}'::jsonb, 'probe-repair-2:{ticket}');",
+        f"DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = '{ticket}';")
+    seen["continuation"] = quietly(
+        "INSERT INTO ticket_board.turn_continuation_lease (ticket_id, owner_role, turn_id, reason, expires_at) "
+        f"VALUES ('{ticket}', 'main', 't', 'r', to_timestamp({sent + 900}));",
+        "UPDATE ticket_board.turn_continuation_lease SET expires_at = to_timestamp(0) "
+        f"WHERE ticket_id = '{ticket}';")
+    # What looks like either of those and is not: none of it may keep the Director from being told.
+    other = "PGU-977"
+    fixture.seed_postgres_ticket(admin, other, title="Another ticket of the owner", state="analysis",
+                                 assignee="director", commit_exempt=True)
+    for name, change in (("dead-lettered prompt", "dead_lettered_at = clock_timestamp()"),
+                         ("prompt of an earlier round", "created_at = created_at - interval '1 day'")):
+        reset()
+        queue_repair()
+        sql(f"UPDATE ticket_board.ticket_notification_queue SET {change} "
+            f"WHERE ticket_id = '{ticket}' AND kind = 'unresolved_turn_repair';")
+        seen[name] = note(700)
+    for name, holder, consumed in (("consumed continuation", ticket, "clock_timestamp()"),
+                                   ("continuation for another ticket", other, "NULL")):
+        reset()
+        sql("INSERT INTO ticket_board.turn_continuation_lease (ticket_id, owner_role, turn_id, reason, expires_at, "
+            f"consumed_at) VALUES ('{holder}', 'main', 't2', 'r', to_timestamp({sent + 900}), {consumed});")
+        seen[name] = note(700)
+        sql("DELETE FROM ticket_board.turn_continuation_lease WHERE turn_id = 't2';")
+    reset()
+    seen["blocked pane"] = note(700, state="blocked", written=-30)
+    seen["provider hold"] = quietly(
+        "INSERT INTO ticket_board.provider_quota_holds (role, runtime, generation, state, evidence, evidence_at, deadline) "
+        "SELECT role, runtime, generation, 'held', '{}'::jsonb, clock_timestamp(), "
+        f"to_timestamp({sent + 3600}) FROM ticket_board.role_runtime_assignments WHERE role = 'main';",
+        "UPDATE ticket_board.provider_quota_holds SET state = 'ended', ended_at = clock_timestamp() WHERE role = 'main';")
+
+    def snooze() -> None:
+        with psycopg.connect(service_url) as conn:
+            conn.execute("SELECT set_config('ticket_board.caller_role', 'director', true)")
+            conn.execute("SELECT ticket_board.snooze_reminders(ARRAY[%s], clock_timestamp() + interval '1 day', 'r', true)",
+                         (ticket,))
+
+    reset()
+    snooze()
+    held = note(700)
+    sql(f"DELETE FROM ticket_board.reminder_snooze_members WHERE ticket_id = '{ticket}';")
+    seen["snooze"] = [held, note(701)]
+    # A bounded command the owner ran until 300 s: its time is progress, so the grace runs from its end.
+    reset()
+    sql("INSERT INTO ticket_board.execution_leases (role, child, ticket_id, pid, pgid, start_ticks, started_at, "
+        "deadline, deadline_source, state, first_seen_at, last_seen_at, ended_at) VALUES "
+        f"('main', 'c', '{ticket}', 1, 1, 1, to_timestamp({sent}), to_timestamp({sent + 300}), 'default', 'exited', "
+        f"to_timestamp({sent}), to_timestamp({sent + 300}), to_timestamp({sent + 300}));")
+    seen["bounded command"] = [note(700), note(901)]
+    reset()
+    for done in (ticket, other):
+        fixture.post_json(base, f"/api/tickets/{done}/actions/force_move", {"state": "done", "assignee": "unassigned"},
+                          caller="director")
+    return seen
 
 
 def tree_at(commit: str, into: Path) -> Path:
@@ -936,6 +1098,35 @@ def main() -> int:
               f"{producer}: a nudge queued before the prompting began gives its interval back when dropped; dropped "
               f"otherwise, or spent again since, it stays spent, and another ticket's is untouched: {got['dropped']}")
     check(sorted(f["owner_nudges"]) == ["backstop", "idle_stall"], f"both producers were asked: {sorted(f['owner_nudges'])}")
+    # SYRD-1123: a repair prompt that starts no turn is the Director's once its grace is over, and only then.
+    deaf = after["deaf"]["told"]
+    prompted = repairs(deaf)
+    check(len(prompted) == 1 and len(director(deaf)) == 1 and "PRIORITY PGU-965" in director(deaf)[0][3]
+          and "no turn has started since" in director(deaf)[0][3]
+          and director(deaf)[0][0] - prompted[0][0] >= UNRESOLVED - 1,
+          f"one prompt that starts no turn, then the Director once, after the grace: {after['deaf']}")
+    u = f["unanswered"]
+    check(u["past grace"] == [0, 1, 0] and u["notice"][0] == "prompt_unanswered" and u["notice"][2] is True
+          and "was prompted at " in u["notice"][1] and "no turn has started since. " in u["notice"][1],
+          f"nothing within the grace, one escalation after it, naming the prompt: {u['past grace']}, {u['notice']}")
+    check(u["stale"] == [None, "hook_activity", "hook_activity", "hook_activity"],
+          f"an idle pane's state written again does not withdraw it; a new turn or a working pane does; the other "
+          f"escalations read it as before: {u['stale']}")
+    check(u["unsent"] == [0, "role", 1, ["director", None, [None, "prompt_unanswered", "escalation_unsent",
+                                                              "prompt_unanswered"]]]
+          and u["unsent, then a turn"] == [0, ["director", "progress"]],
+          f"dropped unread with still no turn, the phase goes back and the Director is told again; with a turn it "
+          f"closes as before: {u['unsent']}, {u['unsent, then a turn']}")
+    check(u["not delivered"] == [0, "role"] and [u["turn since"], u["turn before the send was recorded"],
+                                                 u["working"]] == [0, 0, 0]
+          and [u["no turn ever"], u["busy, nothing moving"]] == [1, 1],
+          f"not for a prompt never delivered, a turn since the prompt was typed, or a pane still working: {u}")
+    for name in ("dead-lettered prompt", "prompt of an earlier round", "consumed continuation",
+                 "continuation for another ticket"):
+        check(u[name] == 1, f"{name}: it holds nothing back, the Director is told: {u[name]}")
+    check(u["blocked pane"] == 0, f"a pane whose hook says blocked is not escalated as unanswered: {u['blocked pane']}")
+    for name in ("prompt on its way", "continuation", "provider hold", "snooze", "bounded command"):
+        check(u[name] == [0, 1], f"{name}: nothing while it holds, one escalation after it ends: {u[name]}")
     pane = after["panes"]
     check(pane["still"] is True and pane["within grace"] is False and pane["moving"] is False and pane["idle"] is False
           and pane["report busy"]["busy_still"] is True

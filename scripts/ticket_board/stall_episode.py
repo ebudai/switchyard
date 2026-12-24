@@ -16,7 +16,9 @@ or a replaced runtime cannot fan one episode out to both recipients:
 * **Escalated.** After `max_attempts()` prompts reached the pane and the turn
   after the last one ended unresolved too (or never came within the grace), or
   once the pane has said busy since it took the work with nothing moving on
-  screen, and no progress for the board's stall threshold (SYRD-675): one
+  screen, and no progress for the board's stall threshold (SYRD-675), or once
+  the last prompt that reached the pane started no turn within the grace,
+  however many went (SYRD-1123): one
   message to the Director -- role, ticket, runtime generation, what the pane
   shows, and the attempts -- and no automatic prompt to the owner after it.
 * **Handed back.** A Director comment on the ticket starts a new `role` phase.

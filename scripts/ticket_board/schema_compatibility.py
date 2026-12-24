@@ -250,6 +250,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds owner_stall_prompting and replaces role_stall_notice_is_current, discard_notification and the two "
         "nudge producers with the same signatures; they queue and type no owner nudge while the owner is being prompted, "
         "and a nudge payload gains a key older listeners ignore"),
+    "pgu1100_syrd1123_unanswered_prompt_escalates.sql": OlderCode(
+        True, "replaces note_role_stall and role_stall_escalation_stale_reason with the same signatures; an older "
+        "listener calls them as before, and the escalation it delivers only carries a new reason value"),
 }
 
 

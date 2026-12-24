@@ -24,6 +24,7 @@ This module never imports `team_launcher` at its top. Launcher facilities
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -153,6 +154,19 @@ def effort_args_for_role(role: RoleConfig, *, path: str | None = None) -> list[s
     if style is None and cli_name in EFFORT_STYLE_BY_CLI:
         return []
     raise SystemExit(f"role {role.role} uses unsupported effort cli {cli_name!r}")
+
+
+def codex_exec_effort_args(role: RoleConfig, exec_help: str) -> list[str]:
+    """The effort arguments for `codex exec`, from that Codex's own `codex exec --help`.
+
+    codex-cli 0.180.0 calls `-c model_reasoning_effort=...` deprecated and gives
+    `exec` an `--effort` flag. The interactive `codex` a pane runs has no such
+    flag and refuses it, so panes keep the `-c` form (SYRD-1106). Empty or
+    unrecognised help keeps the `-c` form, which every Codex reads.
+    """
+    if role.effort and re.search(r"^\s+--effort <", exec_help, re.MULTILINE):
+        return ["--effort", role.effort]
+    return effort_args_for_role(role)
 
 
 def model_args_for_role(role: RoleConfig, *, path: str | None = None) -> list[str]:

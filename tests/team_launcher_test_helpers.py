@@ -1198,7 +1198,7 @@ class FirstRunAuthRunner:
             return subprocess.CompletedProcess(args, 1, stderr="You are not logged into Antigravity.\n")
         if command and command[0] == "claude" and "-p" in command:
             return self._model_probe(args, command, "claude", self._model_from_command(command), kwargs.get("cwd"))
-        if command[:2] == ["codex", "exec"]:
+        if command[:2] == ["codex", "exec"] and "--help" not in command:  # help is no probe (SYRD-1106)
             return self._model_probe(args, command, "codex", self._model_from_command(command), kwargs.get("cwd"))
         if command and command[0] == "agy" and "-p" in command:
             return self._model_probe(args, command, "agy", self._model_from_command(command), kwargs.get("cwd"))

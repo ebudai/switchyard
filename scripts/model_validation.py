@@ -216,6 +216,8 @@ MODEL_PROBE_NO_TOOL_CALL_REASON = (
 #: vendor's own message -- an unauthenticated CLI or an unknown model name --
 #: and asking again produces the same message more slowly.
 MODEL_PROBE_TOOL_CALL_ATTEMPTS = 2
+#: How long `codex exec --help` may take before the `-c` form is used instead (SYRD-1106).
+CODEX_HELP_TIMEOUT_SECONDS = 15.0
 
 
 #: How much of one attempt's output is kept as evidence, per stream.
@@ -252,7 +254,8 @@ class _ModelProbeWorkspace:
 
 
 def _model_validation_command(role: RoleConfig, workspace: Path | None = None, *,
-                              shared_hermes_home: Path | None = None) -> list[str] | None:
+                              shared_hermes_home: Path | None = None,
+                              codex_exec_help: str = "") -> list[str] | None:
     from scripts import team_launcher as launcher
 
     cli = launcher._role_cli_name(role)
@@ -272,7 +275,11 @@ def _model_validation_command(role: RoleConfig, workspace: Path | None = None, *
     # And the effort and startup arguments the pane is started with, from the
     # pane's own adapter and in its order: a probe without them passed a Hermes
     # role whose pane exited 2 on an effort flag the probe never sent (SYRD-547).
-    pane_args = [*role_command.effort_args_for_role(role), *tool_args, *role_command.startup_args_for_role(role)]
+    # One exception: a codex probe is `codex exec`, which has an effort flag the
+    # interactive pane lacks (SYRD-1106).
+    effort_args = (role_command.codex_exec_effort_args(role, codex_exec_help) if cli == "codex"
+                   else role_command.effort_args_for_role(role))
+    pane_args = [*effort_args, *tool_args, *role_command.startup_args_for_role(role)]
     if cli == "codex":
         workspace_args = ["-C", str(workspace)] if workspace is not None else []
         return [
@@ -543,6 +550,8 @@ def validate_role_models(
 
     failures: list[ModelValidationFailure] = []
     workspace = _ModelProbeWorkspace()
+    # `codex exec --help` as the owner gets it, asked once for each configured codex (SYRD-1106).
+    codex_exec_helps: dict[tuple[str, ...], str] = {}
     try:
         for role in roles:
             cli = launcher._role_cli_name(role)
@@ -555,6 +564,16 @@ def validate_role_models(
                 f"this asks it one question and waits up to "
                 f"{launcher.OWNER_CLI_PROBE_TIMEOUT_SECONDS:g}s for the answer"
             )
+            # Only after that line: this runs the CLI too, and may take a while (SYRD-245).
+            if cli == "codex" and role.effort:
+                program = tuple(role.cli)
+                if program not in codex_exec_helps:
+                    asked = launcher._run_owner_cli_probe(
+                        owner_user=owner_user, owner_home=owner_home,
+                        command=[*program, "exec", "--help"], runner=runner, cwd=workspace.root,
+                        timeout_seconds=CODEX_HELP_TIMEOUT_SECONDS)
+                    codex_exec_helps[program] = str(asked.stdout or "") if asked.returncode == 0 else ""
+                command = _model_validation_command(role, workspace.root, codex_exec_help=codex_exec_helps[program])
             proc, history = _probe_role_model(
                 command=command,
                 owner_user=owner_user,

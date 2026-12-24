@@ -23,6 +23,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -144,6 +145,21 @@ def before(got: dict) -> None:
           f"main: the refused ops is the fifth attempt and ends the question: {got['four refused, then main ops']}")
 
 
+def _without_model_screens(case: dict) -> dict:
+    """A transcript without the model questions' screens. SYRD-1096 redrew them; which models are asked about, when,
+    and what Enter takes are still compared, through the prompts and the plan."""
+    out, inside = [], False
+    for kind, line in case["transcript"]:
+        if kind == "show" and isinstance(line, str):
+            if inside or re.fullmatch(r"\S+ model:", line) or line.startswith(("  (recorded", "  (UNVERIFIED", "  (listed")):
+                inside = inside or bool(re.fullmatch(r"\S+ model:", line))
+                continue
+        else:
+            inside = False
+        out.append([kind, line])
+    return {**case, "transcript": out}
+
+
 def _normalize_catalog(case: dict) -> dict:
     """Normalize intentional recorded-catalog version/date, Researcher-default label (SYRD-1034), Planner (SYRD-1030),
     and Claude Opus 5.6 default (SYRD-1042) updates when comparing transcripts with BEFORE."""
@@ -202,7 +218,7 @@ def candidate(got: dict, base: dict) -> None:
     mixed = got["three refused, ops among unknowns, then main"]
     check(mixed["plan"] == ["director", "main", "ops"] and "switchyard: no choice matches 'zz'" in shown(mixed),
           f"a line refused for an unknown name is one attempt, not one more for the ops on it: {mixed['plan']}")
-    check(_normalize_catalog(got["main director"]) == base["main director"]
+    check(_without_model_screens(_normalize_catalog(got["main director"])) == _without_model_screens(base["main director"])
           and "switchyard: no choice matches 'director'" in shown(got["main director"]),
           f"director on the numbered line is answered as on main: {shown(got['main director'])[-12:]}")
     check(got["plain field"] == base["plain field"] and "switchyard: no choice matches 'ops'" in shown(got["plain field"]),

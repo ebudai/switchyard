@@ -603,8 +603,9 @@ def _build_switchyard_set_role_runtime_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "model the role should run, checked against the project owner's own catalog; "
-            "pass an empty value to drop it and take the runtime's default. Omit it to keep "
-            "the configured model, or to be asked when it is one the owner does not offer. "
+            "pass an empty value to drop it and take the runtime's default. Omit it at a terminal "
+            "to choose from a numbered list of the runtime's models, which offers to keep the "
+            "configured one; without a terminal the configured model is kept. "
             "Written to the role's launcher entry and wherever the project artifact records the "
             "role, so it lasts across restarts and upgrades"
         ),

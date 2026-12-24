@@ -25,6 +25,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -152,6 +153,21 @@ def before(got: dict) -> None:
           f"main: `gameplay cancel` makes a role named cancel: {got['gameplay cancel']['plan']}")
 
 
+def _without_model_screens(case: dict) -> dict:
+    """A transcript without the model questions' screens. SYRD-1096 redrew them; which models are asked about, when,
+    and what Enter takes are still compared, through the prompts and the plan."""
+    out, inside = [], False
+    for kind, line in case["transcript"]:
+        if kind == "show" and isinstance(line, str):
+            if inside or re.fullmatch(r"\S+ model:", line) or line.startswith(("  (recorded", "  (UNVERIFIED", "  (listed")):
+                inside = inside or bool(re.fullmatch(r"\S+ model:", line))
+                continue
+        else:
+            inside = False
+        out.append([kind, line])
+    return {**case, "transcript": out}
+
+
 def _normalize_catalog(case: dict) -> dict:
     """Normalize intentional recorded-catalog version/date, Researcher-default label (SYRD-1034), and Claude Opus 5.6
     default (SYRD-1042) updates when comparing transcripts with BEFORE."""
@@ -193,7 +209,8 @@ def candidate(got: dict, base: dict) -> None:
     for label, message in ATTEMPTS.items():
         check(got[label]["plan"] == {"refused": message},
               f"{label}: running out of attempts keeps its message: {got[label]['plan']}")
-        check(_normalize_catalog(got[label]) == base[label] or label == "runtime attempts",
+        check(_without_model_screens(_normalize_catalog(got[label])) == _without_model_screens(base[label])
+              or label == "runtime attempts",
               f"{label}: and is answered as on main")
     gameplay = got["gameplay cancel"]
     check(gameplay["plan"] == ["director", "gameplay", "ops"]

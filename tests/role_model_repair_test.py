@@ -374,8 +374,8 @@ def test_at_a_terminal_the_owners_list_is_offered_for_the_same_runtime() -> None
           f"the list came from the owner, never the caller: {runner.asked_as}")
 
 
-def test_a_model_the_owner_does_offer_is_left_alone_and_nothing_is_asked() -> None:
-    """The ordinary case stays ordinary: no prompt, no change, no restart."""
+def test_a_model_the_owner_does_offer_is_kept_when_the_operator_keeps_it() -> None:
+    """SYRD-1096: at a terminal the list is shown, and keeping the current model is no change and no restart."""
     with tempfile.TemporaryDirectory(prefix="syrd250-fine.") as tmp:
         root = Path(tmp)
         config_path = _write_tenant(root, model=OWNER_LISTS[0])
@@ -386,9 +386,7 @@ def test_a_model_the_owner_does_offer_is_left_alone_and_nothing_is_asked() -> No
         rc = _repair(
             config_path, board=_agreeing_board(), runner=runner,
             runtime="agy", interactive=True,
-            input_func=lambda _p: (_ for _ in ()).throw(
-                AssertionError("nothing should have been asked")
-            ),
+            input_func=lambda _p: "k",
             print_func=lambda _l: None,
         )
 

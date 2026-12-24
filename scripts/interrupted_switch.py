@@ -146,6 +146,17 @@ def _asked(journal: RuntimeJournal) -> str:
     return ", ".join([journal.requested_runtime, *chosen])
 
 
+def pending(config: ProjectConfig, *, config_path: Path, role_name: str,
+            runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run) -> bool:
+    """Whether a new switch of this role takes up a cut-off one, or is refused by one still in flight."""
+    from scripts.role_runtime import RoleRuntimeRefusal
+
+    try:
+        return left_by(config, config_path=config_path, role_name=role_name, runner=runner) is not None
+    except RoleRuntimeRefusal:
+        return True
+
+
 def left_by(config: ProjectConfig, *, config_path: Path, role_name: str,
             runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run) -> RuntimeJournal | None:
     """The interrupted switch a new one of the same role takes up, or None. Refuses while that switch is in flight."""

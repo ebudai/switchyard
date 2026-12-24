@@ -24,6 +24,10 @@ restarts, reboots, upgrades and a tenant made again with `switchyard new
 --from`, and nothing is edited by hand. `--dry-run` names each of those files
 and fields before anything changes (SYRD-899).
 
+At a terminal without `--model` it shows a numbered list of every model the
+runtime offers, with keeping the current one and going back
+([the model list](syrd-1096-model-list.md)).
+
 ## Where an agy role compacts its conversation
 
 agy sends the whole conversation on every call, and by itself compacts only at

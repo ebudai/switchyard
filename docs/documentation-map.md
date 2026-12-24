@@ -49,7 +49,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Configure desktop, clipboard or screenshots | [Desktop access](desktop-access.md) | `switchyard approve-desktop --help`; `switchyard paste-image --help` |
 | Give a role a copied image (Ctrl-V in its presentation tab, or a command) | [Desktop access: handing over one image](desktop-access.md#handing-over-one-image) | `switchyard paste-image --help` |
 | Configure User phone notifications | [User notifications](user-notifications.md) | the setup and UAT commands in that guide |
-| Change a role's agent or model | [Role runtime](role-runtime.md) | `switchyard set-role-runtime --help`; `switchyard reconcile-role-models --help` |
+| Change a role's agent or model | [Role runtime](role-runtime.md), and [the model list](syrd-1096-model-list.md) it asks with | `switchyard set-role-runtime --help`; `switchyard reconcile-role-models --help` |
 | Configure or change ranked provider fallbacks (`provider_ranking`, `"ranked"`, `exclude`, `fallback_level`) | [Role runtime: ranked provider fallbacks](role-runtime.md#ranked-provider-fallbacks) and [Director guide](onboarding/switchyard-director-guide.md) | `curl -sS "$TICKET_BOARD_URL/api/workflow"`; `curl -sS "$TICKET_BOARD_URL/api/provider-fallbacks"` |
 | Say how many model calls a ticket needs, or limit a role or fallback to small tickets (`size`, `max_size`) | [Director guide](onboarding/switchyard-director-guide.md), under "Per-ticket size", and [Role runtime: ranked provider fallbacks](role-runtime.md#ranked-provider-fallbacks) | `ticket-board-write set-size --help`; `ticket-board-read ticket <id>` |
 | Install, qualify or stop the host's local model service, or see what holds the GPU | [Local model service](local-model-service.md) | `switchyard local-model --help`; `switchyard local-model status` |
@@ -106,6 +106,7 @@ changes.
 | [Role runtime](role-runtime.md), [runtime presentation](runtime-presentation.md), and [desktop access](desktop-access.md) | Agent runtime, display slots and desktop policy |
 | [Anthropic monthly API credits](anthropic-api-credits.md) | `claude-sdk` runtime install, `~/.config/switchyard/anthropic-api-credits.key` setup, credit-first fallback, refill probe, and parity gaps |
 | [The commercial setting](syrd-1092-commercial-setting.md) | `commercial: yes` or `no`, the model-maker rule, classifying a model, what is checked where |
+| [The model list](syrd-1096-model-list.md) | The numbered model question of `switchyard new` and `set-role-runtime`: what Enter takes, where each list comes from, what is left out |
 | [GLM through Claude Code](glm-coding-plan.md) | `claude-glm`: the endpoint and model a role declares, what to buy, where the key goes, turning a role on and off, usage, limits, and how it is kept apart from the Claude login |
 | [Privileged actions](privileged-actions.md) | Which privileged actions a tenant runs without a prompt, for whom, and why that stays safe |
 | [User notifications](user-notifications.md) | User phone notification setup and operation |

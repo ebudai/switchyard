@@ -59,6 +59,10 @@ MAX_ATTEMPTS = 5
 #: attribute, so the schema every caller and guard serializes is unchanged.
 ALWAYS_INCLUDED = "always_included"
 
+#: The attribute a field's validator may carry to ask the question itself: a model question shows its own screen
+#: (`scripts.model_menu`, SYRD-1096). Called with the field, its choices, `interactive` and the I/O pair.
+ASKS_ITSELF = "asks_itself"
+
 
 def _always_included(field: Field) -> tuple[str, ...]:
     return tuple(str(name) for name in getattr(field.validate, ALWAYS_INCLUDED, ()) or ())
@@ -83,6 +87,10 @@ class Cancelled(Exception):
     def refusal(self, what: str) -> str:
         """The message to stop with: a cancel says so; running out of attempts names the question."""
         return self.CANCELLED if self.deliberate else f"switchyard: too many invalid answers for {what}"
+
+
+class Back(Cancelled):
+    """The operator asked for the question before this one (SYRD-1096). A caller with none takes it as a cancel."""
 
 
 class NoAnswer(Exception):
@@ -248,6 +256,9 @@ def select_one(
 
     if preset is not None and str(preset).strip():
         return _accept_preset(field, choices, str(preset).strip())
+    asks = getattr(field.validate, ASKS_ITSELF, None)
+    if asks is not None:
+        return asks(field, choices, interactive=interactive, input_func=input_func, print_func=print_func)
     if not interactive:
         if default:
             return default

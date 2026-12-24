@@ -122,16 +122,21 @@ def _prompt_role_runtime_plan(
     )
     answers: dict[str, Any] = {}
     runtime_field, model_field, effort_field = schema.fields
-    answers["runtime"] = launcher.terminal_select.select_one(
-        runtime_field, answers, interactive=interactive,
-        input_func=input_func, print_func=print_func,
-    )
-    model = ""
-    if model_field.choices_for(answers) or model_field.allow_custom:
-        model = launcher.terminal_select.select_one(
-            model_field, answers, interactive=interactive,
+    while True:
+        answers["runtime"] = launcher.terminal_select.select_one(
+            runtime_field, answers, interactive=interactive,
             input_func=input_func, print_func=print_func,
         )
+        model = ""
+        try:
+            if model_field.choices_for(answers) or model_field.allow_custom:
+                model = launcher.terminal_select.select_one(
+                    model_field, answers, interactive=interactive,
+                    input_func=input_func, print_func=print_func,
+                )
+            break
+        except launcher.terminal_select.Back:
+            continue  # to the runtime question (SYRD-1096)
     answers["model"] = model
     effort = ""
     if launcher.runtime_catalog.runtime_takes_effort(answers["runtime"]):
@@ -162,6 +167,7 @@ def _prompt_switchyard_role_plan(
 ) -> tuple[RoleSelection, ...]:
     """Every role of a new project, chosen rather than typed."""
     from scripts import team_launcher as launcher
+    from scripts import model_menu
     from scripts.ticket_board import model_policy
 
     # The account usually does not exist yet: `switchyard new` chooses its
@@ -207,89 +213,91 @@ def _prompt_switchyard_role_plan(
     # Every new project has ops, as it has a Director: added after the others, once, however it was also named (SYRD-929).
     implementers = (*(role for role in implementers if role != "ops"), "ops")
 
-    if unverified_because:
-        print_func(launcher.runtime_catalog.recorded_catalog_note(owner_user))
-    plan: list[RoleSelection] = []
+    # Every model question below lists only what this project may use (SYRD-1096).
+    with model_menu.project_policy(model_policy.Policy(commercial=commercial, declared=True)):
+        if unverified_because:
+            print_func(launcher.runtime_catalog.recorded_catalog_note(owner_user))
+        plan: list[RoleSelection] = []
 
-    def ask_role(role: str, default_cli: str) -> RoleSelection:
-        policy = model_policy.Policy(commercial=commercial, declared=True)
-        while True:
-            try:
-                chosen = launcher._prompt_role_runtime_plan(
-                    role, default_cli=default_cli, runner=catalog_runner, owner_args=owner_args,
-                    unverified_because=unverified_because,
-                    input_func=input_func, print_func=print_func,
-                )
-            except launcher.terminal_select.Cancelled as exc:
-                # A cancel at a runtime, model or effort question used to escape as a traceback (SYRD-931).
-                raise SystemExit(exc.refusal(f"{role} {exc}")) from None
-            refused = model_policy.refusal(policy, chosen.cli, chosen.model, where=f"role {role}")
-            if not refused:
-                return chosen
-            print_func(f"switchyard: {refused}")  # SYRD-1092: asked again, rather than refused at the end
+        def ask_role(role: str, default_cli: str) -> RoleSelection:
+            policy = model_policy.Policy(commercial=commercial, declared=True)
+            while True:
+                try:
+                    chosen = launcher._prompt_role_runtime_plan(
+                        role, default_cli=default_cli, runner=catalog_runner, owner_args=owner_args,
+                        unverified_because=unverified_because,
+                        input_func=input_func, print_func=print_func,
+                    )
+                except launcher.terminal_select.Cancelled as exc:
+                    # A cancel at a runtime, model or effort question used to escape as a traceback (SYRD-931).
+                    raise SystemExit(exc.refusal(f"{role} {exc}")) from None
+                refused = model_policy.refusal(policy, chosen.cli, chosen.model, where=f"role {role}")
+                if not refused:
+                    return chosen
+                print_func(f"switchyard: {refused}")  # SYRD-1092: asked again, rather than refused at the end
 
-    for role in fixed:
-        plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude")))
-    for role in implementers:
-        plan.append(ask_role(role, "codex"))
+        for role in fixed:
+            plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude")))
+        for role in implementers:
+            plan.append(ask_role(role, "codex"))
 
-    def ask_audit() -> None:
-        """The audit role after all, where answering yes would have put it: after the Director (SYRD-1088)."""
-        plan.insert(fixed.index("director") + 1,
-                    ask_role("audit", launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get("audit", "claude")))
+        def ask_audit() -> None:
+            """The audit role after all, where answering yes would have put it: after the Director (SYRD-1088)."""
+            plan.insert(fixed.index("director") + 1,
+                        ask_role("audit", launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get("audit", "claude")))
 
-    # Optional and off by default; inside the same owner-catalog guard (SYRD-599).
-    from scripts import router_onboarding
+        # Optional and off by default; inside the same owner-catalog guard (SYRD-599).
+        from scripts import router_onboarding
 
-    router = router_onboarding.prompt_router(
-        implementers, runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
-        input_func=input_func, print_func=print_func,
-    )
-    if router is not None:
-        plan.append(router)
-    # The documentation gate, likewise optional and off by default (SYRD-624).
-    from scripts import documentation_onboarding
-
-    documentation = documentation_onboarding.prompt_documentation(
-        implementers, runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
-        input_func=input_func, print_func=print_func,
-    )
-    if documentation is not None:
-        plan.append(documentation)
-    # The research stage, likewise optional and off by default (SYRD-842).
-    from scripts import research_onboarding
-
-    def ask_research() -> Any:
-        return research_onboarding.prompt_research(
+        router = router_onboarding.prompt_router(
             implementers, runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
             input_func=input_func, print_func=print_func,
         )
+        if router is not None:
+            plan.append(router)
+        # The documentation gate, likewise optional and off by default (SYRD-624).
+        from scripts import documentation_onboarding
 
-    research = ask_research()
-    # The plan gate, likewise optional and off by default: owned by the designer, an implementer, or a Planner (SYRD-843, SYRD-1030).
-    from scripts import plan_onboarding
-
-    def ask_plan() -> Any:
-        return plan_onboarding.prompt_plan(
-            [entry.role for entry in plan if entry.role == "designer"] + list(implementers),
-            runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
+        documentation = documentation_onboarding.prompt_documentation(
+            implementers, runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
             input_func=input_func, print_func=print_func,
         )
+        if documentation is not None:
+            plan.append(documentation)
+        # The research stage, likewise optional and off by default (SYRD-842).
+        from scripts import research_onboarding
 
-    gate = ask_plan()
-    from scripts import benches_onboarding
+        def ask_research() -> Any:
+            return research_onboarding.prompt_research(
+                implementers, runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
+                input_func=input_func, print_func=print_func,
+            )
 
-    # SYRD-915: not asked when `--ephemeral [--concurrency N]` already chose. Benches the research or plan answer
-    # cannot compose with are asked about again, and that answer may change with them (SYRD-1077), as they are when
-    # the role plan has no audit role (SYRD-1088).
-    benches = None
-    if ask_benches:
-        research, gate, benches = benches_onboarding.prompt_selection(
-            implementers=implementers, research=research, plan_gate=gate,
-            ask_research=ask_research, ask_plan=ask_plan, ask_audit=None if include_audit else ask_audit,
-            input_func=input_func, print_func=print_func,
-        )
-    plan.extend(entry for entry in (research, gate, benches) if entry is not None)
+        research = ask_research()
+        # The plan gate, likewise optional and off by default: owned by the designer, an implementer, or a Planner (SYRD-843, SYRD-1030).
+        from scripts import plan_onboarding
+
+        def ask_plan() -> Any:
+            return plan_onboarding.prompt_plan(
+                [entry.role for entry in plan if entry.role == "designer"] + list(implementers),
+                runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
+                input_func=input_func, print_func=print_func,
+            )
+
+        gate = ask_plan()
+        from scripts import benches_onboarding
+
+        # SYRD-915: not asked when `--ephemeral [--concurrency N]` already chose. Benches the research or plan answer
+        # cannot compose with are asked about again, and that answer may change with them (SYRD-1077), as they are when
+        # the role plan has no audit role (SYRD-1088).
+        benches = None
+        if ask_benches:
+            research, gate, benches = benches_onboarding.prompt_selection(
+                implementers=implementers, research=research, plan_gate=gate,
+                ask_research=ask_research, ask_plan=ask_plan, ask_audit=None if include_audit else ask_audit,
+                input_func=input_func, print_func=print_func,
+            )
+        plan.extend(entry for entry in (research, gate, benches) if entry is not None)
     return tuple(plan)
 
 

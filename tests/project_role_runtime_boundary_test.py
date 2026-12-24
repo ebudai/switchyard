@@ -45,12 +45,16 @@ if str(ROOT) not in sys.path:
 
 from launcher_main_view import launcher_body  # noqa: E402
 
+sys.path.insert(0, str(ROOT))
+from scripts.ticket_board import terminal_select  # noqa: E402
+
 CHECKS = 0
 MOVED = ("_role_named", "set_project_role_runtime_command")
 OWN = ("subprocess", "sys", "Path", "Any", "Callable")
-SEAMS = {"_role_named": 1, "_role_cli_name": 1, "_owner_catalog_args": 1, "_runtime_field": 1, "_model_field": 2,
+SEAMS = {"_role_named": 1, "_role_cli_name": 1, "_owner_catalog_args": 1, "_runtime_field": 1, "_model_field": 1,
+         # SYRD-1096: one model question, in one place, and Back and Cancelled caught around the questions.
          # SYRD-534 added two: the effort check and the per-model effort catalog.
-         "runtime_catalog": 6, "terminal_select": 3}
+         "runtime_catalog": 6, "terminal_select": 4}
 CONFIG_PATH = Path("/nonexistent/syrd358/p358.json")
 
 
@@ -126,7 +130,10 @@ def test_the_seams_the_local_import_and_the_dispatch() -> None:
     check(through == SEAMS and not bare, f"15 reads of seven launcher names, none bare: {through} {bare}")
     imports = [ast.unparse(n) for n in command.body if isinstance(n, (ast.Import, ast.ImportFrom))]
     # SYRD-692: the local model service profile comes from its own module, imported beside role_runtime.
-    check(imports == ["from scripts import team_launcher as launcher", "from scripts import hermes_local_profile, role_runtime"]
+    # SYRD-1096: the model question's policy context, the project's setting and whether a switch is pending.
+    check(imports == ["from scripts import team_launcher as launcher",
+                      "from scripts import hermes_local_profile, interrupted_switch, model_menu, role_runtime",
+                      "from scripts.ticket_board import model_policy"]
           and not [n for n in ast.walk(command) if isinstance(n, ast.Attribute) and n.attr == "role_runtime"],
           f"role_runtime is still the command's own import, never the launcher's: {imports}")
     check(not [n for n in ast.walk(functions["_role_named"]) if isinstance(n, (ast.Import, ast.ImportFrom))],
@@ -182,9 +189,9 @@ class Switch:
             _role_cli_name=lambda role: L.append(("cli?", role.role)) or role.cli,
             _owner_catalog_args=lambda config: L.append(("owner?", config.project)) or (self.owner, ("PREFIX", self.owner)),
             _runtime_field=lambda role, *, default: L.append(("runtime-field", role, default)) or "RUNTIME-FIELD",
-            _model_field=lambda role, *, runner, owner_args, print_func: L.append(("model-field", role, owner_args)) or "MODEL-FIELD",
+            _model_field=lambda role, *, runner, owner_args, print_func, current, back_label, typed_refusal: L.append(("model-field", role, owner_args)) or "MODEL-FIELD",
             runtime_catalog=catalog,
-            terminal_select=SimpleNamespace(select_one=select_one),
+            terminal_select=SimpleNamespace(select_one=select_one, Back=terminal_select.Back, Cancelled=terminal_select.Cancelled),
         )
 
     def run(self, **kwargs):

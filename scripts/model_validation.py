@@ -42,7 +42,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
-from scripts import role_command
+from scripts import model_menu, role_command
 from scripts.role_command import YOLO_ARGS_BY_CLI
 from scripts.ticket_board import runtime_catalog, terminal_select
 from scripts.ticket_board.prompt_schema import KIND_SINGLE, Choice, Field, with_existing_value
@@ -74,41 +74,47 @@ def _model_field(
     owner_args: Sequence[str] = (),
     unverified_because: str = "",
     print_func: Callable[[str], None] = print,
+    current: str = "",
+    back_label: str = "Go back",
+    typed_refusal: Callable[[str], str] | None = None,
 ) -> Field:
     """The models for whichever runtime was chosen a moment ago.
 
     A callable rather than a list, because this is the dependent half of the
     pair: choosing a different runtime has to produce a different catalog, not
     the previous runtime's models with a new label.
+
+    `configured` is what Enter takes; `current` is the model the role has now,
+    offered to keep while Enter takes the recommended one. `model_menu` reads
+    the list and shows it (SYRD-1096).
     """
     announced: set[str] = set()
+    read: dict[str, model_menu.Listing] = {}
     selected_runtime = [""]
 
     def choices(answers: Mapping[str, Any]) -> tuple[Choice, ...]:
         runtime = str(answers.get("runtime") or "")
         selected_runtime[0] = runtime
-        found = runtime_catalog.model_catalog(
+        found = read.get(runtime) or model_menu.listing(
             runtime, configured=configured, runner=runner, owner_args=owner_args,
             unverified_because=unverified_because,
         )
+        if runtime not in runtime_catalog.LIVE_MODEL_COMMANDS:  # one read per question, not one per look at it
+            read[runtime] = found
+        offered, left_out = model_menu.allowed(runtime, tuple(
+            choice for choice in found.choices
+            if not runtime_catalog.retired_model_replacement(runtime, choice.value)
+        ))
         if runtime not in announced:
             # Where the list came from, said once per runtime: a recorded
             # catalog and a live one are not equally trustworthy, and an
             # operator choosing from the first should know it (SYRD-115).
             announced.add(runtime)
             print_func(f"  ({found.note})")
-        offered = tuple(
-            choice for choice in found.choices
-            if not runtime_catalog.retired_model_replacement(runtime, choice.value)
-        )
-        default = runtime_catalog.picker_default_model(runtime)
-        if default and not configured:
-            for index, choice in enumerate(offered):
-                if choice.value == default:
-                    if index > 0:
-                        offered = (choice, *offered[:index], *offered[index + 1:])
-                    break
-        return with_existing_value(offered, configured)
+            if left_out:
+                print_func(f"  ({left_out})")
+        offered = model_menu.grouped(runtime, offered, first=runtime_catalog.picker_default_model(runtime))
+        return with_existing_value(with_existing_value(offered, current), configured)
 
     def validate_model(value: str) -> str:
         cleaned = _validate_model_identifier(value)
@@ -117,6 +123,12 @@ def _model_field(
             raise ValueError(refusal)
         return cleaned
 
+    def ask(field: Field, offered: Sequence[Choice], **io: Any) -> str:
+        runtime = selected_runtime[0]
+        menu = model_menu.Menu(runtime, model_menu.recommended_model(role, runtime), current or configured, back_label, typed_refusal)
+        return model_menu.ask(field, offered, menu, **io)
+
+    setattr(validate_model, terminal_select.ASKS_ITSELF, ask)
     return Field(
         name="model",
         kind=KIND_SINGLE,
@@ -690,7 +702,10 @@ def confirm_unknown_models_with_owner(
     if not can_ask:
         return config, report
 
+    from scripts.ticket_board import model_policy
+
     _owner_user, owner_args = launcher._owner_catalog_args(config)
+    policy = model_policy.read_policy(config.project)
     unresolved: list[tuple[str, str, str, tuple[str, ...]]] = []
     for role, cli, model, available in report.unknown_model_roles:
         print_func(
@@ -699,21 +714,22 @@ def confirm_unknown_models_with_owner(
             f"does not offer it. Choose from what it does offer:"
         )
         try:
-            chosen = terminal_select.select_one(
-                # Deliberately NOT `configured=model`. That would put the value
-                # the account has just refused at the top of the list and make
-                # it the default, so pressing Enter would keep the broken
-                # model. It is named in the line above instead, and typing it
-                # again is still possible through the custom path -- as a
-                # deliberate act rather than the path of least resistance.
-                _model_field(
-                    role, runner=runner, owner_args=owner_args,
+            with model_menu.project_policy(policy):
+                chosen = terminal_select.select_one(
+                    # Deliberately NOT `configured=model`. That would put the value
+                    # the account has just refused at the top of the list and make
+                    # it the default, so pressing Enter would keep the broken
+                    # model. It is named in the line above instead, and typing it
+                    # again is still possible through the custom path -- as a
+                    # deliberate act rather than the path of least resistance.
+                    _model_field(
+                        role, runner=runner, owner_args=owner_args,
+                        print_func=print_func, back_label="Go back (leave it as it is)",
+                    ),
+                    {"runtime": cli},
+                    input_func=input_func,
                     print_func=print_func,
-                ),
-                {"runtime": cli},
-                input_func=input_func,
-                print_func=print_func,
-            )
+                )
         except terminal_select.Cancelled:
             # Somebody who cannot answer this is not somebody to crash a
             # half-provisioned project at. The role keeps its configured value
@@ -721,8 +737,6 @@ def confirm_unknown_models_with_owner(
             print_func(f"switchyard: {role}'s model was left as {model!r}.")
             unresolved.append((role, cli, model, available))
             continue
-        from scripts.ticket_board import model_policy
-
         refused = model_policy.project_refusal(config.project, cli, chosen, where=f"role {role}")
         if refused:  # SYRD-1092: left for the launch gate, as a choice it cannot make
             print_func(f"switchyard: {refused}. {role}'s model was left as {model!r}.")

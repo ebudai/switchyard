@@ -124,15 +124,20 @@ def prompt_router_runtime(
     select = launcher.terminal_select.select_one
     answers: dict[str, Any] = {}
     try:
-        answers["runtime"] = select(launcher._runtime_field(ROUTER_ROLE, default=ROUTER_DEFAULT_CLI), answers,
-                                    input_func=input_func, print_func=print_func)
-        model_default, effort_default = router_defaults(answers["runtime"])
-        model_field = dataclasses.replace(
-            launcher._model_field(ROUTER_ROLE, runner=runner, owner_args=owner_args,
-                                  unverified_because=unverified_because, print_func=print_func),
-            default=model_default or None)
-        answers["model"] = select(model_field, answers, input_func=input_func, print_func=print_func) \
-            if model_field.choices_for(answers) or model_field.allow_custom else ""
+        while True:
+            answers["runtime"] = select(launcher._runtime_field(ROUTER_ROLE, default=ROUTER_DEFAULT_CLI), answers,
+                                        input_func=input_func, print_func=print_func)
+            try:
+                model_default, effort_default = router_defaults(answers["runtime"])
+                model_field = dataclasses.replace(
+                    launcher._model_field(ROUTER_ROLE, runner=runner, owner_args=owner_args,
+                                          unverified_because=unverified_because, print_func=print_func),
+                    default=model_default or None)
+                answers["model"] = select(model_field, answers, input_func=input_func, print_func=print_func) \
+                    if model_field.choices_for(answers) or model_field.allow_custom else ""
+                break
+            except launcher.terminal_select.Back:
+                continue  # to the runtime question (SYRD-1096)
         answers["effort"] = select(
             dataclasses.replace(launcher._effort_field(ROUTER_ROLE), default=effort_default or OTHER_RUNTIME_EFFORT),
             answers, input_func=input_func, print_func=print_func,

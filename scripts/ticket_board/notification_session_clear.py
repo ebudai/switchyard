@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
 from typing import Any, Callable
@@ -63,8 +64,11 @@ CLEARED_PREFACE = ("You are the {role} role, and your session was just cleared f
                    "load the {skill} skill and follow it, and your role's onboarding: act on this ticket only as {role}.")
 
 
-def _router_similar_cases_block(conn: Any, ticket_id: str, target_role: str, kind: str) -> str:
-    """Record and format up to 5 similar past complexity cases for Router's hand-off (SYRD-1037)."""
+def _router_similar_cases_block(conn: Any, ticket_id: str, target_role: str, kind: str, logger: logging.Logger) -> str:
+    """Record and format up to 5 similar past complexity cases for Router's hand-off (SYRD-1037).
+
+    The cases are extra: a lookup that fails leaves the notice as it was, and is logged (SYRD-1069).
+    """
     if target_role != "router" or kind not in SESSION_CLEAR_KINDS or conn is None:
         return ""
     try:
@@ -77,22 +81,20 @@ def _router_similar_cases_block(conn: Any, ticket_id: str, target_role: str, kin
             "SELECT ticket_board.record_router_handoff_cases(%s::text) AS snap",
             (ticket_id,),
         ).fetchone()
-    except Exception:
-        return ""
-    if not row:
-        return ""
-    raw = row["snap"] if isinstance(row, dict) else row[0]
-    if isinstance(raw, (bytes, bytearray, memoryview)):
-        raw = raw.decode("utf-8", errors="replace")
-    if isinstance(raw, str):
-        import json
-        try:
-            raw = json.loads(raw)
-        except ValueError:
+        if not row:
             return ""
-    if not isinstance(raw, dict) or not raw.get("enabled"):
+        raw = row["snap"] if isinstance(row, dict) else row[0]
+        if isinstance(raw, (bytes, bytearray, memoryview)):
+            raw = raw.decode("utf-8", errors="replace")
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        if not isinstance(raw, dict) or not raw.get("enabled"):
+            return ""
+        return ticket_complexity.format_router_handoff_cases(raw.get("cases") or [])
+    except Exception as exc:
+        logger.warning("similar past cases lookup failed for %s; Router's notice goes out without them: %s: %s",
+                       ticket_id, type(exc).__name__, exc)
         return ""
-    return ticket_complexity.format_router_handoff_cases(raw.get("cases") or [])
 
 
 def cleared_preface(role: str) -> str:
@@ -202,7 +204,7 @@ class NotificationSessionClear:
         research ticket's brief or finding (SYRD-842). Router hand-offs also include up to 5 similar past complexity
         cases when enabled (SYRD-1037)."""
         message = research_finding.handoff(conn, ticket_id, kind, test_tier.handoff(conn, ticket_id, kind, message))
-        cases_block = _router_similar_cases_block(conn, ticket_id, target_role, kind)
+        cases_block = _router_similar_cases_block(conn, ticket_id, target_role, kind, self.logger)
         if cases_block:
             message = f"{message}\n\n{cases_block}"
         if (ticket_id, target_role) in self.cleared:

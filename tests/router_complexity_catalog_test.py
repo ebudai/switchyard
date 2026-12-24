@@ -18,6 +18,9 @@ Covers every requirement from SYRD-1037:
 * `scripts/router_canary.py` running with and without past cases (`--past-cases off/on`) and
   `compare` reporting whether past cases improved first-pass rate or token use.
 * RBAC: `record_router_handoff_cases` is listener-only.
+
+SYRD-1069: a failed similar-case lookup logs one warning and leaves Router's notice unchanged. A ticket whose
+implementer tokens are only partly recorded counts no tokens, on the board's report and in the canary's.
 """
 
 from __future__ import annotations
@@ -148,6 +151,36 @@ def _record_tokens(
             (tid, role, round_no, complexity, f"sess-{tid}-{round_no}",
              int(total_tokens * 0.7), int(total_tokens * 0.3), total_tokens),
         )
+
+
+class _Records(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+def _similarities(admin_dsn: str, probe: str, ticket_ids: list[str]) -> dict[str, float]:
+    """The score router_similar_cases gives each catalogued ticket against `probe`, before its floor."""
+    with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        return {
+            (k.decode() if isinstance(k, (bytes, bytearray)) else str(k)): float(v)
+            for k, v in conn.execute(
+                "WITH q AS (SELECT ticket_board.complexity_fts_query(t.title, t.body) AS tsq "
+                "           FROM ticket_board.tickets t WHERE t.id = %s) "
+                "SELECT e.ticket_id, ts_rank_cd('{0.1,0.2,0.4,1.0}'::real[], e.doc_tsv, q.tsq, 34)::double precision "
+                "  FROM ticket_board.complexity_catalog_entries() e, q "
+                " WHERE e.ticket_id = ANY(%s)",
+                (probe, ticket_ids),
+            ).fetchall()
+        }
+
+
+def _past_case_token_totals(url: str) -> tuple[int, int, int]:
+    groups = _get_json(f"{url}/api/complexity-report")["past_cases"].values()
+    return tuple(sum(g[k] for g in groups) for k in ("tickets", "tickets_with_tokens", "total_tokens"))
 
 
 def test_end_to_end() -> None:
@@ -348,6 +381,36 @@ def test_end_to_end() -> None:
                 check(any(c["ticket_id"] == lock_tid and c["direction"] == "too_low" and c["needed_complexity"] == 3
                           and "locking order race" in c["line"] for c in lock_cases),
                       f"raised-then-signed-off ticket stays too_low surprise with raise reason: {lock_cases}")
+
+                # A lookup that fails says so once, and Router's notice still goes out as it was (SYRD-1069).
+                admin_dsn = fixture.conninfo(cluster.socket_dir, cluster.port, "board", "postgres")
+                notice = f"{probe_lock} -- Debug mutex deadlock entered Implementation"
+
+                def hand_off() -> str:
+                    with psycopg.connect(listener_dsn, autocommit=True) as lconn:
+                        return clearer.announced(lconn, probe_lock, "router", "transition", notice)
+
+                logged = _Records()
+                clearer.logger.addHandler(logged)
+                try:
+                    with_cases = hand_off()
+                    check(with_cases.startswith(notice) and "Similar past complexity cases" in with_cases,
+                          f"this hand-off has cases to lose: {with_cases}")
+                    check(not logged.records, f"a lookup that works logs nothing: {logged.records}")
+                    fn = "ticket_board.record_router_handoff_cases(text)"
+                    fixture.psql(admin_dsn, f"REVOKE EXECUTE ON FUNCTION {fn} FROM ticket_board_listener;")
+                    try:
+                        without_cases = hand_off()
+                    finally:
+                        fixture.psql(admin_dsn, f"GRANT EXECUTE ON FUNCTION {fn} TO ticket_board_listener;")
+                    check(without_cases == notice, f"failed lookup leaves the notice unchanged: {without_cases}")
+                    check(len(logged.records) == 1 and logged.records[0].levelno == logging.WARNING,
+                          f"exactly one warning: {logged.records}")
+                    warning = logged.records[0].getMessage()
+                    check(probe_lock in warning and "permission denied" in warning and "record_router_handoff_cases" in warning,
+                          f"the warning names the ticket and the error: {warning}")
+                finally:
+                    clearer.logger.removeHandler(logged)
 
                 # 5. Test confirmed fit shown ONLY when no surprise is similar enough:
                 probe_fit = _create_and_route(
@@ -620,6 +683,28 @@ def test_audit_invariants_and_mutant_pins() -> None:
                 check(bread_cases == [], f"unrelated sourdough recipe gets 0 cases (similarity floor): {bread_cases}")
                 director_w.cancel(probe_bread, reason="probe done")
 
+                # One shared word is not similarity: these two board tickets score between 0.035 and 0.07, so the
+                # floor alone keeps the surprise off Router's hand-off (SYRD-1069).
+                admin_dsn = fixture.conninfo(cluster.socket_dir, cluster.port, "board", "postgres")
+                columns = _create_and_route(
+                    director_w,
+                    "Board columns keep their order after reload",
+                    "The browser remembers which column the reader scrolled and restores that position once cards render.",
+                )
+                _router_assign(router_w, reader, columns, complexity=1, complexity_reason="page")
+                _complete_ticket(main_w, audit_w, director_w, columns,
+                                 needed_complexity=3, needed_reason="scroll restore race")
+                probe_board = _create_and_route(
+                    director_w,
+                    "Board backups expire monthly",
+                    "Prune archived dumps older than ninety days from disk, leaving newest snapshot.",
+                )
+                sim = _similarities(admin_dsn, probe_board, [columns])[columns]
+                check(0.035 <= sim < 0.07, f"the pair must score inside the band to pin the floor: {sim}")
+                board_cases = (reader.get_ticket(probe_board).get("routing") or {}).get("similar_cases")
+                check(board_cases == [], f"below the 0.07 floor, no case: {board_cases}")
+                director_w.cancel(probe_board, reason="probe done")
+
                 # C. Weak surprise ABOVE the 0.07 floor (< 0.5 * max_fit_sim) must NOT hide a strong confirmed fit:
                 #    Build a surprise that shares "webhook" + "billing" (so sim >= 0.07) alongside other words,
                 #    and a near-identical confirmed fit (so fit_sim > 2 * surprise_sim).
@@ -646,19 +731,7 @@ def test_audit_invariants_and_mutant_pins() -> None:
                     "Validate billing invoice webhook HMAC signature header on incoming events.",
                 )
                 # Confirm weak_above_floor genuinely clears the 0.07 floor so the 0.5*fit rule is what excludes it!
-                admin_dsn = fixture.conninfo(cluster.socket_dir, cluster.port, "board", "postgres")
-                with psycopg.connect(admin_dsn, autocommit=True) as aconn:
-                    sims = {
-                        (k.decode() if isinstance(k, (bytes, bytearray)) else str(k)): float(v)
-                        for k, v in aconn.execute(
-                            "WITH q AS (SELECT ticket_board.complexity_fts_query(t.title, t.body) AS tsq "
-                            "           FROM ticket_board.tickets t WHERE t.id = %s) "
-                            "SELECT e.ticket_id, ts_rank_cd('{0.1,0.2,0.4,1.0}'::real[], e.doc_tsv, q.tsq, 34)::double precision "
-                            "  FROM ticket_board.complexity_catalog_entries() e, q "
-                            " WHERE e.ticket_id IN (%s, %s)",
-                            (probe_wh, weak_above_floor, strong_fit),
-                        ).fetchall()
-                    }
+                sims = _similarities(admin_dsn, probe_wh, [weak_above_floor, strong_fit])
                 check(sims[weak_above_floor] >= 0.07,
                       f"weak surprise must be >= 0.07 floor to pin the 0.5*fit rule: {sims}")
                 check(sims[weak_above_floor] < 0.5 * sims[strong_fit],
@@ -764,6 +837,7 @@ def test_audit_invariants_and_mutant_pins() -> None:
                 _complete_ticket(main_w, audit_w, director_w, t_kb, needed_complexity=None)
 
                 # Mixed ticket: round 1 has low implementer tokens (5k), round 2 is agy with NULL tokens -> NO estimate!
+                before = _past_case_token_totals(url)
                 t_mixed = _create_and_route(director_w, "Sample bound mixed fallback tokens",
                                             "Sample bound mixed fallback tokens.")
                 _router_assign(router_w, reader, t_mixed, complexity=3, complexity_reason="hard")
@@ -776,6 +850,16 @@ def test_audit_invariants_and_mutant_pins() -> None:
                         (t_mixed,),
                     )
                 _complete_ticket(main_w, audit_w, director_w, t_mixed, needed_complexity=None)
+
+                # A ticket with one implementer session unmeasured is one more ticket, and no more tokens (SYRD-1069).
+                after = _past_case_token_totals(url)
+                check(tuple(a - b for a, b in zip(after, before)) == (1, 0, 0),
+                      f"partly recorded tokens stay out of the past-cases comparison: {before} -> {after}")
+                usage = router_canary.report(
+                    reader, {"tickets": {t_low: {"expect": "main"}, t_mixed: {"expect": "main"}}},
+                    router_turn=1.0, director_turn=4.0, interruption=8.0)["usage"]
+                check((usage["total_tokens"], usage["tickets_with_tokens"]) == (5000, 1),
+                      f"canary counts only the ticket whose implementer tokens are all recorded: {usage}")
 
                 cat_all = _get_json(f"{url}/api/complexity-catalog?q=Sample+bound")
                 est_ids = {c["ticket_id"] for c in cat_all["cases"] if c.get("is_estimate")}

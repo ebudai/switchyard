@@ -318,6 +318,7 @@ def origin_port(t: Tenant, info: dict, chosen: int = 0) -> int:
 
 
 ORIGIN_UNIT = "switchyard-origin-{slug}.service"
+ORIGIN_START = "switchyard vm {slug} -- sudo systemctl start switchyard-origin-{slug}.service"  # by hand, from the host
 
 
 def origin_unit(t: Tenant) -> str:
@@ -381,10 +382,9 @@ def unserve_origin(host: Side, guest: Side, t: Tenant) -> None:
     """The other way: the VM's daemon stopped and off, and the host's redirection gone."""
     if t.origin is None:
         return
-    unit = ORIGIN_UNIT.format(slug=t.slug)
-    guest.sh(f"systemctl disable --now {unit} >/dev/null 2>&1; true", check=False)
-    key = f"url.{t.origin.url(t.origin_port)}.insteadOf"
+    key = f"url.{t.origin.url(t.origin_port)}.insteadOf"  # first: a VM that stops answering must not keep it
     host.sh(f"git config --system --unset-all {shlex.quote(key)} >/dev/null 2>&1; true", check=False)
+    guest.sh(f"systemctl disable --now {ORIGIN_UNIT.format(slug=t.slug)} >/dev/null 2>&1; true", check=False)
 
 
 def vm(slug: str) -> tuple[Path, dict]:
@@ -967,6 +967,26 @@ def restore_host(host: Side, guest: Side, t: Tenant, *, readied: bool, served: b
     return "undone: " + "; ".join(done)
 
 
+def restore_guest(host: Side, guest: Side, t: Tenant, *, unlocked: bool) -> str:
+    """A move back that failed while the VM copy still runs (SYRD-995, SYRD-1108): the host copy archived again if
+    unlocked, the origin's daemon started again, then the VM copy -- each tried whatever the one before raised."""
+    steps = [(unlocked, lambda: archive(host, t, "vm"), "the host copy archived again",
+              "the host copy is not archived again ({})"),
+             (t.origin is not None, lambda: guest.sh(f"systemctl start {ORIGIN_UNIT.format(slug=t.slug)}"),
+              "its origin served from the VM again",
+              f"its origin is not served from the VM ({{}}); start that: {ORIGIN_START.format(slug=t.slug)}"),
+             (True, lambda: start(guest, t.slug), f"{t.slug} runs in its VM again", f"{t.slug} is stopped in its VM "
+              f"({{}}); start it there: SHELL=/bin/bash pkexec {LAUNCHER} start {t.slug}")]
+    done = []
+    for step, worked, failed in [entry[1:] for entry in steps if entry[0]]:
+        try:
+            step()
+            done.append(worked)
+        except Exception as why:
+            done.append(failed.format(described(why)))
+    return "undone: " + "; ".join(done)
+
+
 # --- the three commands ------------------------------------------------------------------------------------------
 
 
@@ -1114,7 +1134,10 @@ def to_host(slug: str, say: Callable[[str], None] = print, *, chosen_port: int =
         raise MigrationRefusal(f"{slug} would not start on the host, so nothing was stopped and the VM copy runs as "
                                f"before: {lacking_said(host, t, missing)}")
     stop(guest, slug)
+    unlocked = False
     try:
+        if t.origin is not None:  # SYRD-1108: its daemon runs as the owner, so the wait below never ended
+            guest.sh(f"systemctl stop {ORIGIN_UNIT.format(slug=slug)}", check=False)  # not disabled: not moved yet
         quiesce(guest, t)
         say(f"{slug}: stopped in the VM; the final copy and the board's rows")
         copy_files(guest.ssh, t, inbound=True, delete=True, keep=keep)
@@ -1127,25 +1150,22 @@ def to_host(slug: str, say: Callable[[str], None] = print, *, chosen_port: int =
         problems = verify(guest, host, t, host=host, keep=keep)
         if problems:
             raise MigrationRefusal("the copies differ, so nothing was started on the host: " + "; ".join(problems))
+        say(f"{slug}: identical: {', '.join(t.paths)} and the board's rows")
+        unlocked = True
+        unarchive(host, t)
+        host.sh(f"python3 -I -B {CURRENT}/scripts/switchyard-project-vm-migrate _clear {slug}")
     except BaseException as failure:  # a Ctrl-C too (SYRD-996)
-        # Nothing of the host copy was unlocked or started yet: the VM copy, which ran, runs again (SYRD-995). The host
-        # copy is still archived and moved to the VM, so the host's own start runs there (SYRD-999).
-        command = f"SHELL=/bin/bash pkexec {LAUNCHER} start {slug}"
+        # The VM copy still runs (SYRD-995). While the host copy is archived, the host's start runs there (SYRD-999).
+        daemon = f", and its origin: {ORIGIN_START.format(slug=slug)}" if t.origin else ""
         tell(say, f"{slug}: stopped in its VM and the move did not finish ({described(failure)}); starting the VM "
-             f"copy again -- if that is cut short too, start it there: {command}")
-        try:
-            start(guest, slug)
-            again = f"undone: {slug} runs in its VM again"
-        except Exception as why:
-            again = f"{slug} is stopped in its VM ({described(why)}); start it there: {command}"
+             f"copy again -- if that is cut short too, start it there: SHELL=/bin/bash pkexec {LAUNCHER} start "
+             f"{slug}{daemon}")
+        again = restore_guest(host, guest, t, unlocked=unlocked)
         if isinstance(failure, REFUSALS):
             raise MigrationRefusal(f"{failure}; {again}") from None
         tell(say, f"{slug}: {again}")
         raise
-    say(f"{slug}: identical: {', '.join(t.paths)} and the board's rows")
-    unserve_origin(host, guest, t)
-    unarchive(host, t)
-    host.sh(f"python3 -I -B {CURRENT}/scripts/switchyard-project-vm-migrate _clear {slug}")
+    unserve_origin(host, guest, t)  # only now: until the host copy took over, the origin stays the VM's (SYRD-1108)
     carry_commercial(guest, host, slug)
     port_freed(t.port)
     try:

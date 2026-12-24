@@ -246,7 +246,8 @@ def flow(direction: str, there: str = "archived", *, fail: dict | None = None, p
             return result
         return run
     host = SimpleNamespace(name="host", sh=lambda script, **_k: steps.append(f"sh:{script.split()[-2:]}"))
-    guest = SimpleNamespace(name="VM", ssh=SSH)
+    guest = SimpleNamespace(name="VM", ssh=SSH,  # its systemctl of the origin's daemon (SYRD-1108)
+                            sh=lambda script, **_k: step(f"unit-{script.split()[1]}")())
     with Patched(migrate, preflight=lambda slug, d, say, **_k: (T, host, guest, [], there),
                  foreign_paths=step("foreign", {}), acl_snapshot=step("acls", ""), copy_files=step("copy"),
                  stop=step("stop"), acl_restore=step("restore", []), carry_board=step("board"),
@@ -277,7 +278,8 @@ def test_the_final_copy_comes_after_the_wait_on_both_sides() -> None:
           f"to-vm: the host stopped, waited for, then the final copy: {steps}")
     steps, why = flow("to-host", "live")
     stop = steps.index("stop:VM")
-    check(why == "" and steps[stop + 1] == "quiet:VM" and steps[stop + 2:stop + 4] == ["copy", "origin:VM"],
+    check(why == "" and steps[stop + 1:stop + 3] == ["unit-stop", "quiet:VM"]
+          and steps[stop + 3:stop + 5] == ["copy", "origin:VM"],
           f"to-host: the VM's copy stopped, waited for, then the final copy: {steps}")
 
 
@@ -543,7 +545,8 @@ def test_a_refusal_after_the_host_stops_starts_it_again() -> None:
 
 def test_to_host_starts_the_vm_copy_again_on_a_refusal_before_the_host_is_touched() -> None:
     steps, why = flow("to-host", "live", problems=["rows"])
-    check(why.endswith("undone: mig runs in its VM again") and steps[-1] == "start:VM"
+    check(why.endswith("undone: its origin served from the VM again; mig runs in its VM again")
+          and steps[-2:] == ["unit-start", "start:VM"]
           and not any(s.startswith(("unserve", "unarchive", "archive", "start:host")) for s in steps),
           f"copies that differ: the VM copy runs again, the host copy untouched: {why} {steps}")
     steps, why = flow("to-host", "live", fail={"verify": migrate.MigrationRefusal("rows"),
@@ -559,6 +562,7 @@ HOST_START = f"start it there: SHELL=/bin/bash pkexec {LAUNCH} start mig"
 # SYRD-999: the host's own start, the same form as a host tenant's: while the host copy is archived and moved to the
 # VM, it runs in the VM.
 VM_START = f"start it there: SHELL=/bin/bash pkexec {LAUNCH} start mig"
+VM_UNDONE = "mig: undone: its origin served from the VM again; mig runs in its VM again"
 
 
 def failures():
@@ -620,7 +624,7 @@ def test_syrd996_to_host_starts_the_vm_copy_again_on_any_failure() -> None:
             raw = got["steps"]
             told = next((i for i, s in enumerate(raw) if VM_START in s and "starting the VM copy again" in s), None)
             check(got["raised"] is exc and steps[-1] == "start:VM" and told is not None
-                  and told < raw.index("start:VM") and raw[-1] == "mig: undone: mig runs in its VM again"
+                  and told < raw.index("start:VM") and raw[-1] == VM_UNDONE
                   and not any(s.startswith(("unserve", "unarchive", "archive", "start:host")) for s in steps),
                   f"to-host {at} {exc!r}: the command said first, the VM copy started again, then raised: {raw}")
     got = {}

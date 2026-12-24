@@ -78,6 +78,8 @@ class InVM(migrate.Side):
     def run(self, script, *, input=None, timeout=None):
         self.scripts.append(script)
         argv = shlex.split(script)
+        if argv == ["systemctl", "stop", "switchyard-origin-mig.service"]:  # to-host, before its wait (SYRD-1108)
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
         check(argv[:4] == ["python3", "-I", "-B", f"{migrate.CURRENT}/scripts/switchyard-project-vm-migrate"],
               f"the VM runs the release's own move script, isolated: {script}")
         self.steps.append(f"vm:{argv[4]}")
@@ -150,7 +152,8 @@ def test_a_move_back_to_the_host_writes_nothing_of_it() -> None:
         sudoers, rules = machine(stack, Path(name), placed=False)
         guest = InVM([])
         steps, said, why = move("to-host", guest, "live")
-        check(why == "" and guest.scripts == [] and not any(sudoers.iterdir()) and not any(rules.iterdir())
+        check(why == "" and guest.scripts == ["systemctl stop switchyard-origin-mig.service"]  # SYRD-1108: no `_grant`
+              and not any(sudoers.iterdir()) and not any(rules.iterdir())
               and "start:host" in steps,
               f"to-host never asks for the grant and nothing of it is written: {why} {steps} {guest.scripts}")
         out = io.StringIO()

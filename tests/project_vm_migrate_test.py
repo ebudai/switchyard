@@ -600,8 +600,8 @@ def test_nothing_of_the_destination_runs_until_its_copy_is_checked() -> None:
         return next(i for i, s in enumerate(steps) if s.startswith("verify"))
     back = flow("to-host", "live")
     check(back.index("unarchive:host") > verified(back)
-          and back[back.index("unarchive:host") - 1:] == ["unserve:host", "unarchive:host", "sh:['_clear', 'mig']",
-                                                          "commercial:VM", "port", "start:host", "archive:VM"]  # SYRD-1092
+          and back[back.index("unarchive:host"):] == ["unarchive:host", "sh:['_clear', 'mig']", "unserve:host",
+                                                      "commercial:VM", "port", "start:host", "archive:VM"]  # SYRD-1108
           and [s for s in back if s.startswith("origin")] == ["origin:VM", "origin:VM"]
           and back.index("origin:VM") < back.index("stop:VM") < verified(back),
           f"to-host: the host copy is unlocked and lingering only once the copy is checked, its mark cleared so the "

@@ -42,6 +42,8 @@ from scripts.ticket_board.project_provision import build_plan  # noqa: E402
 from resume_provision_test import SEAM, namespaces_available  # noqa: E402
 
 PROJECT = "porter"
+#: The owner's account name: the polkit rules name it, so it must be a plain one (SYRD-830).
+OWNER = "tenant"
 OWNER_UID = 1500
 SERVICE_UID = 1600
 OTHER_UID = 1700
@@ -143,7 +145,7 @@ def as_account(uid: int, argv: list[str]) -> bool:
 def plan_for(home: Path, *, per_role: bool = False):
     plan = build_plan(
         project=PROJECT,
-        owner_user=str(OWNER_UID),
+        owner_user=OWNER,
         owner_home=home,
         service_user=str(SERVICE_UID),
         source_repo=ROOT,
@@ -190,7 +192,7 @@ def name_the_namespaces_accounts(home: Path, root: Path) -> None:
     passwd = root / "passwd"
     passwd.write_text(
         Path("/etc/passwd").read_text(encoding="utf-8")
-        + f"{OWNER_UID}:x:{OWNER_UID}:{OWNER_UID}:tenant:{home}:/bin/sh\n"
+        + f"{OWNER}:x:{OWNER_UID}:{OWNER_UID}:tenant:{home}:/bin/sh\n"
         + f"{SERVICE_UID}:x:{SERVICE_UID}:{SERVICE_UID}:service:/nonexistent:/bin/sh\n"
         + f"{OTHER_UID}:x:{OTHER_UID}:{OTHER_UID}:other:/nonexistent:/bin/sh\n",
         encoding="utf-8",
@@ -198,7 +200,7 @@ def name_the_namespaces_accounts(home: Path, root: Path) -> None:
     group = root / "group"
     group.write_text(
         Path("/etc/group").read_text(encoding="utf-8")
-        + "".join(f"{uid}:x:{uid}:\n" for uid in (OWNER_UID, SERVICE_UID, OTHER_UID)),
+        + f"{OWNER}:x:{OWNER_UID}:\n" + "".join(f"{uid}:x:{uid}:\n" for uid in (SERVICE_UID, OTHER_UID)),
         encoding="utf-8",
     )
     run(["mount", "--make-rprivate", "/"])
@@ -209,7 +211,7 @@ def name_the_namespaces_accounts(home: Path, root: Path) -> None:
     os.chmod(home, 0o710)
     import pwd as pwd_module
 
-    assert pwd_module.getpwnam(str(OWNER_UID)).pw_dir == str(home)
+    assert pwd_module.getpwnam(OWNER).pw_dir == str(home)
 
 
 def privileged_cases() -> int:

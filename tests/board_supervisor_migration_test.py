@@ -350,7 +350,7 @@ def run_checks(tree: Path, support) -> None:
                                f'source {shell}; systemctl_system stop "$SERVICE_NAME"'],
                               capture_output=True, text=True, env=dict(owner_env, HOME="/home/beta"), timeout=200)
     check(as_owner.returncode == 0 and "restart alpha: pid" in as_owner.stdout and as_other.returncode != 0
-          and "only root and its owner may" in as_other.stderr and get(PORTS["alpha"]),
+          and "only root and its owner may" in as_other.stderr and wait_for(lambda: get(PORTS["alpha"]), 10),
           f"the deploy script restarts the supervised board for its owner and refuses anyone else: "
           f"{as_owner.stdout.strip()[-200:]} {as_owner.stderr.strip()[-200:]} / {as_other.stderr.strip()[-200:]}")
     stop_cmd = subprocess.run(["setpriv", "--reuid=1001", "--regid=1001", "--clear-groups", "bash", str(shell), "stop"],

@@ -271,11 +271,16 @@ def privileged_cases() -> int:
     with tempfile.TemporaryDirectory(prefix="syrd609.") as raw:
         base = Path(raw)
         base.chmod(0o755)
+        # This namespace's own /run: the host's is never touched.
+        run(["mount", "--make-rprivate", "/"])
+        run(["mount", "-t", "tmpfs", "-o", "mode=0755", "tmpfs", "/run"])
+        Path("/run/user").mkdir(mode=0o755)
         for index, case in enumerate((state_dirs, cutover_walk, cutover_sequencing, role_state_repair)):
             host = Host(base / str(index))
-            runtime = base / str(index) / "run" / "user" / str(OWNER_UID)
-            runtime.mkdir(parents=True)
-            os.chmod(runtime.parent, 0o755)
+            # Where logind makes it, and nowhere else is the owner's runtime directory (SYRD-655).
+            runtime = Path("/run/user") / str(OWNER_UID)
+            shutil.rmtree(runtime, ignore_errors=True)
+            runtime.mkdir(mode=0o700)
             os.lchown(runtime, OWNER_UID, OWNER_UID)
             owner_lookups(host.home, runtime)
             case(host)
@@ -291,10 +296,10 @@ def main() -> int:
         if name.startswith("test_") and callable(value):
             value()
     unprivileged = CHECKS
-    for tool in ("setfacl", "getfacl", "unshare"):
+    for tool in ("setfacl", "getfacl", "unshare", "mount"):
         assert shutil.which(tool), f"{tool} is required; this suite must not silently skip"
     done = subprocess.run(
-        ["unshare", "--user", "--map-auto", "--map-root-user", sys.executable, str(Path(__file__).resolve()),
+        ["unshare", "--user", "--map-auto", "--map-root-user", "--mount", sys.executable, str(Path(__file__).resolve()),
          "--privileged-child"], capture_output=True, text=True)
     print((done.stdout + done.stderr).strip())
     print(f"config_path_bounds_test: {unprivileged} unprivileged checks ok")

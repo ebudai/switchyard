@@ -96,6 +96,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          "version": version, "release": release, "cwd": os.getcwd(),
                          "nnp": [l.split()[1] for l in status.splitlines() if l.startswith("NoNewPrivs")][0],
                          "env": {k: v for k, v in os.environ.items()}})
+        elif url.path == "/api/build":  # what a migration asks before it calls a board served (SYRD-896)
+            self.answer({"build_id": version})
+        elif url.path == "/api/workflow":
+            self.answer({"document": {}})
         elif url.path == "/write":
             target = urllib.parse.parse_qs(url.query)["path"][0]
             try:

@@ -67,17 +67,34 @@ def as_board(argv: list[str]) -> subprocess.CompletedProcess[str]:
     """`argv` with the identity MEFP's unit gives the board: the service uid, the tenant group only."""
     return subprocess.run(
         ["setpriv", f"--reuid={SERVICE_UID}", f"--regid={OWNER_UID}", f"--groups={OWNER_UID}", *argv],
-        capture_output=True, text=True,
+        capture_output=True, text=True, cwd="/",  # one it can read, as its unit's is
         env={"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": "/dev/null",
              "GIT_CONFIG_NOSYSTEM": "1"},
     )
+
+
+def git_opens(store: Path, commit: str) -> bool:
+    """The open `commit_store_problems` judges, `git -C` or `--git-dir`, made as the unit's identity."""
+    opened = ["-C", str(store)] if (store / ".git").exists() else [f"--git-dir={store}"]
+    return as_board(["git", *opened, "cat-file", "-e", f"{commit}^{{commit}}"]).returncode == 0
 
 
 def board_verifies(store: Path, commit: str) -> bool:
     """The verifier's own call (`commit_cache.resolve_known_commit`), made as the unit's identity."""
     from scripts.ticket_board.commit_cache import commit_repo_git_args
 
-    return as_board([*commit_repo_git_args(store), "cat-file", "-e", f"{commit}^{{commit}}"]).returncode == 0
+    try:
+        prefix = commit_repo_git_args(store)
+    except ValueError:
+        return False
+    return as_board([*prefix, "cat-file", "-e", f"{commit}^{{commit}}"]).returncode == 0
+
+
+def board_refuses_the_shape(store: Path) -> bool:
+    """A store the board's reader opens in no case (SYRD-699): one named through a link, or whose `.git` is a file.
+
+    The probe does not know this yet and judges such a store by what git could read there."""
+    return store.is_symlink() or (store / ".git").is_file()
 
 
 def name_the_accounts(root: Path) -> None:
@@ -172,10 +189,15 @@ def plan_for(home: Path, store: str, **overrides):
     return build_plan(**arguments)
 
 
-def probe_matches_kernel(plan, store: Path, commit: str, expect: bool, what: str) -> list[str]:
+def probe_matches_kernel(plan, store: Path, commit: str, expect: bool, what: str,
+                         board: bool | None = None) -> list[str]:
+    """The probe says what the kernel does; `board`, where the board's own reader answers otherwise."""
     problems = commit_store_problems(plan)
     check((problems == []) is expect, f"{what}: probe says {problems}")
-    check(board_verifies(store, commit) is expect, f"{what}: the kernel disagrees with the probe ({expect})")
+    check(git_opens(store, commit) is expect, f"{what}: the kernel disagrees with the probe ({expect})")
+    if board is None:
+        board = expect and not board_refuses_the_shape(store)
+    check(board_verifies(store, commit) is board, f"{what}: the board's own reader does not answer {board}")
     return problems
 
 
@@ -354,9 +376,11 @@ def layout_cases(root: Path, home: Path) -> None:
     os.chmod(work / ".git", 0o750)
 
     # 15. The same repository owned by another account is readable and still
-    #     refused: git's ownership check, which no grant changes.
+    #     refused: git's ownership check, which no grant changes. The board
+    #     itself reads it: its reader names the one directory it trusts (SYRD-699).
     own(work, FOREIGN_UID, OWNER_UID)
-    problems = probe_matches_kernel(plan, work, commit, False, "working repository another account owns")
+    problems = probe_matches_kernel(plan, work, commit, False, "working repository another account owns",
+                                    board=True)
     check(isinstance(problems[0], OperatorDependency) and "dubious ownership" in problems[0]
           and f"{work} is {FOREIGN}" in problems[0] and "setfacl" not in problems[0], problems[0])
 

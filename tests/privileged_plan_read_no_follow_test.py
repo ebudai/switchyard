@@ -91,7 +91,8 @@ class Tenant:
         self.units.mkdir()
         _root_file(self.units / f"{PROJECT}-ticket-board.service",
                    f"[Service]\nUser=boardsvc\nEnvironment=HOME={self.home}\n"
-                   f"Environment=TICKET_BOARD_PROJECT={PROJECT}\n")
+                   f"Environment=TICKET_BOARD_PROJECT={PROJECT}\n"
+                   f"Environment=TICKET_BOARD_TENANT_USER={owner}\n")
         self.registry = self.tmp / "registry"
         self.registry.mkdir()
         _root_file(self.registry / f"{PROJECT}.json", json.dumps({

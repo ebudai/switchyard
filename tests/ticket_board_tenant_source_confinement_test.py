@@ -551,10 +551,11 @@ def test_the_fresh_checkout_is_created_closed() -> None:
     helper = [sys.executable, "-I", str(ROOT / "scripts" / "tenant_paths.py"), "--root", "/home/tenant", "dir",
               "--mode", TENANT_SOURCE_MODE, "--owner", "tenant", "--group", "tenant"]
     assert commands == [[*helper, "/home/tenant/Projects"], [*helper, "/home/tenant/Projects/demo"]], commands
-    # Without a home to measure against, the leaf is still created closed.
+    # Without a home to measure against, the leaf is still created closed, by the same helper from its parent (SYRD-666).
     leaf_only = team_launcher._owner_project_install_commands("tenant", Path("/srv/demo"))
     assert leaf_only == [
-        ["install", "-d", "-m", TENANT_SOURCE_MODE, "-o", "tenant", "-g", "tenant", "/srv/demo"]
+        [sys.executable, "-I", str(ROOT / "scripts" / "tenant_paths.py"), "--root", "/srv", "dir",
+         "--mode", TENANT_SOURCE_MODE, "--owner", "tenant", "--group", "tenant", "/srv/demo"]
     ], leaf_only
 
 

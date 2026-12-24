@@ -448,6 +448,8 @@ def test_the_packet_grants_the_service_read_only_on_the_store_it_configures() ->
         if ("setfacl" not in line and "' 'acl' '" not in line) or store not in line:
             continue
         assert "u:boardsvc:rwx" not in line.lower(), line
+        if "'acl' '--remove'" in line:
+            continue  # An older release's entry for the group, taken away; only that may name it (SYRD-157).
         assert f"g:{roles_group_name(PROJECT)}" not in line, line
     # And the store is closed before it is granted, or the mask would clip it.
     confine = next(i for i, l in enumerate(lines) if "' 'dir' '" in l and store in l)
@@ -503,12 +505,14 @@ def test_the_repair_artifact_retires_the_old_group_grant() -> None:
         retired_groups=("tenant-roles",),
     )
     joined = "\n".join(commands)
-    assert "setfacl -R -x g:tenant-roles '/home/tenant/control.git'" in joined, joined
-    assert "setfacl -R -x d:g:tenant-roles '/home/tenant/control.git'" in joined, joined
-    assert "setfacl -R -m g:tenant-repo:rwX '/home/tenant/control.git'" in joined, joined
+    # Each through the no-follow helper (SYRD-605).
+    assert "'acl' '--remove' 'g:tenant-roles' '--recursive' '/home/tenant/control.git'" in joined, joined
+    assert "'acl' '--remove' 'd:g:tenant-roles' '--recursive' '/home/tenant/control.git'" in joined, joined
+    assert "'acl' '--modify' 'g:tenant-repo:rwX' '--recursive' '/home/tenant/control.git'" in joined, joined
     # Traversal entries are deliberately left alone: a running role pane keeps
     # the groups it started with, and traversal is not the authority at issue.
-    assert "setfacl -x g:tenant-roles '/home/tenant/worktrees'" not in joined, joined
+    retired = [line for line in commands if "tenant-roles" in line]
+    assert retired and all(line.endswith("'/home/tenant/control.git'") for line in retired), joined
 
 
 def main() -> int:

@@ -39,13 +39,18 @@ isolate_tmux_bus()
 from scripts import team_launcher
 
 
-def _distinct_accounts(count: int) -> list[str]:
-    seen: dict[int, str] = {}
-    for entry in pwd.getpwall():
-        if 0 < entry.pw_uid < 1000 and entry.pw_uid not in seen:
-            seen[entry.pw_uid] = entry.pw_name
-    names = [seen[uid] for uid in sorted(seen)][:count]
-    assert len(names) == count, f"need {count} distinct unprivileged accounts, found {names}"
+def _role_accounts(scratch: Path, roles: tuple[str, ...]) -> list[str]:
+    """This namespace's own role accounts, as root's provisioning leaves them: root acts as no other account for a
+    role than `porter-<role>` in the project's roles group, and must know which account runs the board (SYRD-757)."""
+    names = [f"porter-{role}" for role in roles]
+    added = {"passwd": [f"{name}:x:{2601 + index}:{2601 + index}::/nonexistent:/bin/sh" for index, name in enumerate(names)],
+             "group": [f"{name}:x:{2601 + index}:" for index, name in enumerate(names)]
+             + [f"porter-roles:x:2600:{','.join(names)}"]}
+    for database, lines in added.items():
+        own = scratch / database
+        own.write_text(Path("/etc", database).read_text(encoding="utf-8") + "\n".join(lines) + "\n", encoding="utf-8")
+        own.chmod(0o644)
+        subprocess.run(["mount", "--bind", str(own), f"/etc/{database}"], check=True)
     return names
 
 
@@ -271,10 +276,18 @@ def _identity_runner(mapping: dict[str, str], runner: _RealRunner):
 def end_to_end(owner: str) -> None:
     """Exercise the SYRD-69 checkpoint and project-account contract for real."""
     assert os.geteuid() == 0, "this case must run as root inside the namespace"
-    accounts = _distinct_accounts(2)
     with tempfile.TemporaryDirectory(prefix="syrd69-e2e-") as tmp:
         tmp_path = Path(tmp)
         tmp_path.chmod(0o755)
+        accounts = _role_accounts(tmp_path, ("main", "app"))
+        # Root's own provisioning record, which names the board's account and the owner.
+        record = tmp_path / "root-provision" / "porter"
+        record.mkdir(parents=True)
+        os.environ["SWITCHYARD_PRIVILEGED_PROVISION_ROOT"] = str(record.parent)
+        (record / "plan.json").write_text(json.dumps({
+            "project": "porter", "owner_user": owner, "owner_home": str(tmp_path / "homes" / owner),
+            "board_root": str(tmp_path / "ticketboard-live"), "service_user": "boardsvc"}), encoding="utf-8")
+        assert team_launcher.privileged_baseline_plan_path("porter") == record / "plan.json"
         sockets = tmp_path / "sockets"
         sockets.mkdir()
         sockets.chmod(0o777)
@@ -440,7 +453,7 @@ def main() -> int:
     owner = pwd.getpwuid(os.geteuid()).pw_name
     command = [sys.executable, str(Path(__file__).resolve()), "--namespace-child", owner]
     if os.geteuid() != 0:
-        command = ["unshare", "--user", "--map-auto", "--map-root-user", *command]
+        command = ["unshare", "--user", "--map-auto", "--map-root-user", "--mount", *command]
     subprocess.run(command, check=True)
     print("team_launcher_identity_cutover_e2e_test: ok")
     return 0

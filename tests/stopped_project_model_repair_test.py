@@ -76,7 +76,10 @@ PROVISION = HOME / "Projects" / PROJECT / ".switchyard" / "provision"
 CONFIG = PROVISION / f"{PROJECT}.json"
 #: Every other tenant copy of the declared workflow: workflow.json, plan.json, the project artifact.
 COPIES = (PROVISION / "workflow.json", PROVISION / "plan.json", PROVISION.parent / f"{PROJECT}.project.json")
-PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+#: The stand-in sudo and tmux, outside the system's directories: there the test boundary takes a sudo for the real one
+#: and refuses it (SYRD-627).
+STAND_INS = Path("/run/stand-ins")
+PATH = f"{STAND_INS}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 failures: list[str] = []
 CHECKS = 0
@@ -97,6 +100,12 @@ if [ "$(id -u)" = {OWNER[1]} ]; then list="{' '.join(OWNER_OFFERS)}"; else list=
 for model in $list; do printf '%s  a model\\n' "$model"; done
 """
 
+#: Where this namespace's accounts keep their tmux servers. The test boundary refuses any socket in a
+#: /tmp/tmux-<uid>, even in a /tmp that is this run's own (SYRD-627), so tmux's default directory is moved.
+TMUX_DIR = Path("/run/tmux")
+OWN_TMUX = f"""#!/bin/sh
+TMUX_TMPDIR={TMUX_DIR} exec /usr/bin/tmux "$@"
+"""
 STUB_SUDO = f"""#!/bin/sh
 # sudo [-n] [-H] [-v] [-u USER] command...
 user=root
@@ -194,13 +203,35 @@ def as_user(user: tuple[str, int], argv: list[str], *, env: dict[str, str] | Non
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, cwd="/")
 
 
+def enter_own_root(base: Path) -> None:
+    """Chroot into a root directory this namespace's root owns, the copies at /mnt.
+
+    Root takes a project's owner from its registry entry only when root owns every directory down to it (SYRD-663),
+    and the host's `/` belongs to nobody in here.
+    """
+    new = base / "root"
+    new.mkdir()
+    subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=0755", "tmpfs", str(new)], check=True)
+    for directory in ("usr", "etc/switchyard", "dev", "proc", "tmp", "run", "home", "mnt", "root", "var"):
+        (new / directory).mkdir(parents=True)
+    (new / "tmp").chmod(0o1777)
+    for link in ("bin", "sbin", "lib", "lib64"):
+        (new / link).symlink_to(os.readlink(f"/{link}"))
+    for name in ("ld.so.cache", "nsswitch.conf"):
+        if Path("/etc", name).exists():
+            shutil.copyfile(Path("/etc", name), new / "etc" / name)
+    for source, target in (("/usr", "usr"), ("/dev", "dev"), ("/proc", "proc"), (str(base), "mnt")):
+        subprocess.run(["mount", "--rbind" if source != str(base) else "--bind", source, str(new / target)], check=True)
+    live_boundary.keep_reachable(new)  # the boundary's guard still loads in there (SYRD-819)
+    os.chroot(new)
+    os.chdir("/")
+    tempfile.tempdir = os.environ["TMPDIR"] = "/tmp"
+
+
 def setup(tree: Path, board_port: int) -> bytes:
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
-    for target, mode in (("/home", "0755"), ("/tmp", "1777"), ("/run", "0755"), ("/usr/local", "0755"),
-                         ("/etc/switchyard", "0755")):
-        Path(target).mkdir(parents=True, exist_ok=True)
-        subprocess.run(["mount", "-t", "tmpfs", "-o", f"mode={mode}", "tmpfs", target], check=True)
-    etc = Path(tempfile.mkdtemp(prefix="etc."))
+    subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=0755", "tmpfs", "/usr/local"], check=True)
+    etc = Path("/etc")
     (etc / "passwd").write_text(
         "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/usr/bin/nologin\n"
         f"{OPERATOR[0]}:x:{OPERATOR[1]}:{OPERATOR[1]}::/home/{OPERATOR[0]}:/bin/sh\n"
@@ -210,12 +241,15 @@ def setup(tree: Path, board_port: int) -> bytes:
         f"{OPERATOR[0]}:x:{OPERATOR[1]}:\n{OWNER[0]}:x:{OWNER[1]}:\n", encoding="utf-8")
     for name in ("passwd", "group"):
         (etc / name).chmod(0o644)
-        subprocess.run(["mount", "--bind", str(etc / name), f"/etc/{name}"], check=True)
     bin_dir = Path("/usr/local/bin")
     bin_dir.mkdir()
-    for name, body in (("agy", STUB_AGY), ("sudo", STUB_SUDO)):
-        (bin_dir / name).write_text(body, encoding="utf-8")
-        (bin_dir / name).chmod(0o755)
+    STAND_INS.mkdir()
+    for program, body in ((bin_dir / "agy", STUB_AGY), (STAND_INS / "sudo", STUB_SUDO), (STAND_INS / "tmux", OWN_TMUX)):
+        program.write_text(body, encoding="utf-8")
+        program.chmod(0o755)
+    os.environ["PATH"] = PATH
+    TMUX_DIR.mkdir()
+    TMUX_DIR.chmod(0o1777)
     (FIXTURE / "sudo").mkdir(parents=True)
     (FIXTURE / "sudo").chmod(0o1777)
 
@@ -304,9 +338,7 @@ def in_process_switch(tree: Path, **kwargs) -> str:
 
 
 def inner(base: Path, tree: Path, before: Path | None) -> int:
-    # The copies live under the host's /tmp, which the namespace replaces with
-    # its own (the owner's tmux socket goes there), so they are seen at /mnt.
-    subprocess.run(["mount", "--bind", str(base), "/mnt"], check=True)
+    enter_own_root(base)
     tree = Path("/mnt") / tree.relative_to(base)
     before = Path("/mnt") / before.relative_to(base) if before is not None else None
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Board)
@@ -365,7 +397,7 @@ def inner(base: Path, tree: Path, before: Path | None) -> int:
     owner_tmux("kill-server")
 
     # tmux cannot answer: the owner's socket directory is not the owner's. Not knowing is not stopped.
-    socket_dir = Path(f"/tmp/tmux-{OWNER[1]}")
+    socket_dir = TMUX_DIR / f"tmux-{OWNER[1]}"
     shutil.rmtree(socket_dir, ignore_errors=True)
     socket_dir.mkdir(mode=0o700)
     ran = as_root_via_sudo([sys.executable, "-B", *asked[1:]])

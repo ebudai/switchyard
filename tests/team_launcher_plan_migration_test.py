@@ -477,7 +477,8 @@ def privileged_migration(owner: str) -> None:
         baseline = json.loads((mirror / "plan.json").read_text(encoding="utf-8"))
         assert baseline["role_control_sudoers_name"] == plan.role_control_sudoers_name
         assert baseline["tenant_control_sudoers_name"] == plan.tenant_control_sudoers_name
-        assert baseline["role_accounts"], "root's baseline regenerates the role table"
+        # The project account runs every role: root's baseline names no account per role (SYRD-69).
+        assert baseline["role_accounts"] == [], baseline["role_accounts"]
 
         # Idempotent at root too.
         again, _said = refresh()
@@ -516,13 +517,11 @@ def privileged_migration(owner: str) -> None:
         outcome, said = refresh()
         assert outcome.changed, outcome.message
         unit = (mirror / plan.board_unit).read_text(encoding="utf-8")
-        declared = [line for line in unit.splitlines() if "TICKET_BOARD_ROLE_ACCOUNTS" in line]
-        assert declared, unit
-        assert "director=root" not in declared[0], declared
-        assert "porter-smuggled" not in declared[0], declared
-        for pair in declared[0].split("=", 2)[2].split(","):
-            role, account = pair.split("=")
-            assert account == f"{project}-{role}", pair
+        # No account speaks for a role any more: the board asks which registered process is calling (SYRD-69).
+        assert "TICKET_BOARD_ROLE_ACCOUNTS" not in unit, unit
+        assert "Environment=TICKET_BOARD_PROCESS_AUTHORITY=1" in unit.splitlines(), unit
+        assert "porter-smuggled" not in unit, unit
+        assert json.loads((mirror / "plan.json").read_text(encoding="utf-8"))["role_accounts"] == []
 
 
 def install_root_owned_grant(project: str, owner: str, controller: str) -> Path:

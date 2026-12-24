@@ -44,12 +44,17 @@ def enter(root: Path, repo: Path) -> None:
     (root / "usrlocal/bin").mkdir(parents=True, exist_ok=True)
     (root / "usrlocal/lib").mkdir(parents=True, exist_ok=True)
     subprocess.run(["mount", "--bind", str(root / "usrlocal"), str(root / "usr/local")], check=True)
+    # And /usr/share/polkit-1, where the tooling installs its polkit action.
+    (root / "usrpolkit").mkdir()
+    subprocess.run(["mount", "--bind", str(root / "usrpolkit"), str(root / "usr/share/polkit-1")], check=True)
     # The real sudo cannot run here: in a user namespace its setuid binary is
     # owned by nobody and PAM has nothing to talk to. This process is already
     # root, so `sudo` means "run it" -- which is what lets every command below be
     # run exactly as it is written, `sudo` prefix included, instead of edited
-    # first. Only the argument forms these commands actually use are handled.
-    shim = root / "usrlocal/bin/sudo"
+    # first. Only the argument forms these commands actually use are handled. It
+    # stands outside /usr, where the test boundary would take it for the host's.
+    shim = root / "stand-ins/sudo"
+    shim.parent.mkdir()
     shim.write_text(
         "#!/bin/sh\n"
         "while [ \"$#\" -gt 0 ]; do\n"
@@ -74,6 +79,7 @@ def enter(root: Path, repo: Path) -> None:
         link = root / name
         if not link.exists() and Path("/" + name).is_symlink():
             link.symlink_to(os.readlink("/" + name))
+    live_boundary.keep_reachable(root)  # the native guard still loads in there (SYRD-819)
     os.chroot(str(root))
     os.chdir("/")
     # The caller's temp directory is 0700, so the project account this models
@@ -99,7 +105,7 @@ def enter(root: Path, repo: Path) -> None:
     os.environ.update(
         # /usr/local/bin because that is where the installer puts the public
         # `switchyard`, and the operator sequence's last command names it bare.
-        PATH="/usr/local/bin:/usr/bin:/bin",
+        PATH="/stand-ins:/usr/local/bin:/usr/bin:/bin",
         HOME="/tmp",
         GIT_CONFIG_GLOBAL="/dev/null",
         GIT_CONFIG_SYSTEM="/dev/null",

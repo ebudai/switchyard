@@ -89,7 +89,8 @@ class Tenant:
         self.units.mkdir()
         _root_file(self.units / f"{PROJECT}-ticket-board.service",
                    f"[Service]\nUser=boardsvc\nEnvironment=HOME={self.home}\n"
-                   f"Environment=TICKET_BOARD_PROJECT={PROJECT}\n")
+                   f"Environment=TICKET_BOARD_PROJECT={PROJECT}\n"
+                   f"Environment=TICKET_BOARD_TENANT_USER={owner}\n")
         self.registry = self.tmp / "registry"
         self.registry.mkdir()
         _root_file(self.registry / f"{PROJECT}.json", json.dumps({
@@ -136,7 +137,7 @@ def dry_run_describes_and_writes_nothing(t: Tenant) -> None:
     outcome = t.refresh(dry_run=True)
     assert "would return" in outcome.message, outcome.message
     assert f"to {t.owner}" in outcome.message, outcome.message
-    assert f"HOME -> {t.owner}" in outcome.message, outcome.message
+    assert f"TICKET_BOARD_TENANT_USER -> {t.owner}" in outcome.message, outcome.message
     assert "re-provision" not in outcome.message.lower(), outcome.message
     assert t.snapshot() == before, "the dry run changed the provision directory"
     assert not (t.privileged / PROJECT).exists(), "the dry run staged root's baseline"
@@ -183,14 +184,25 @@ def _refuses(t: Tenant, expected: str) -> None:
 
 def contradictory_unit_is_refused(t: Tenant) -> None:
     _root_file(t.units / f"{PROJECT}-ticket-board.service",
-               f"[Service]\nEnvironment=HOME={t.home}\nEnvironment=TICKET_BOARD_TENANT_USER=root\n")
-    _refuses(t, "contradictory")
+               f"[Service]\nEnvironment=TICKET_BOARD_TENANT_USER={t.owner}\nEnvironment=TICKET_BOARD_TENANT_USER=root\n")
+    _refuses(t, "more than one tenant user")
 
 
-def home_of_no_account_is_refused(t: Tenant) -> None:
+def unit_naming_only_a_home_is_refused(t: Tenant) -> None:
+    """A HOME, even the owner's own, does not say who the tenant is (SYRD-702)."""
+    _root_file(t.units / f"{PROJECT}-ticket-board.service", f"[Service]\nEnvironment=HOME={t.home}\n")
+    _refuses(t, "names no tenant user")
+
+
+def unit_naming_root_is_refused(t: Tenant) -> None:
+    _root_file(t.units / f"{PROJECT}-ticket-board.service", "[Service]\nEnvironment=TICKET_BOARD_TENANT_USER=root\n")
+    _refuses(t, "names root as the tenant owner")
+
+
+def unit_naming_no_account_is_refused(t: Tenant) -> None:
     _root_file(t.units / f"{PROJECT}-ticket-board.service",
-               "[Service]\nEnvironment=HOME=/nonexistent/syrd227\n")
-    _refuses(t, "home of no account")
+               "[Service]\nEnvironment=TICKET_BOARD_TENANT_USER=syrd227-nobody\n")
+    _refuses(t, "is not a local account")
 
 
 def unit_writable_by_others_is_refused(t: Tenant) -> None:
@@ -241,7 +253,9 @@ def root_child(owner: str) -> None:
         ("apply repairs only generated files and builds the baseline",
          apply_repairs_only_the_generated_files_and_builds_the_baseline),
         ("contradictory unit is refused", contradictory_unit_is_refused),
-        ("HOME of no account is refused", home_of_no_account_is_refused),
+        ("unit naming only a HOME is refused", unit_naming_only_a_home_is_refused),
+        ("unit naming root is refused", unit_naming_root_is_refused),
+        ("unit naming no account is refused", unit_naming_no_account_is_refused),
         ("unit writable by others is refused", unit_writable_by_others_is_refused),
         ("registry naming another directory is refused", registry_naming_another_directory_is_refused),
         ("unregistered tenant is refused", unregistered_tenant_is_refused),

@@ -52,7 +52,7 @@ live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directo
 
 from scripts import root_packet  # noqa: E402
 from scripts import team_launcher as launcher  # noqa: E402
-from scripts.ticket_board import project_provision  # noqa: E402
+from scripts.ticket_board import legacy_workflow, project_provision  # noqa: E402
 from root_tree_stand_in import roots_own  # noqa: E402
 from team_launcher_test_helpers import FakeRunner  # noqa: E402
 
@@ -479,12 +479,19 @@ def test_unprivileged_execute_is_refused_even_from_its_own_closed_directory() ->
         # The caller cannot enter this checkout; a release it can read stands in for it.
         release = sb.base / "release"
         release.mkdir(mode=0o755)
+        # Its data files too: `new` composes the declared workflow from its own release's example and schema.
+        example = json.loads((ROOT / "examples" / "workflows" / "inspection.json").read_text(encoding="utf-8"))
+        schema = release / "schema.sql"
+        shutil.copyfile(project_provision.SCHEMA_SQL_PATH, schema)
+        schema.chmod(0o644)
         substitute = sb.substitute_script()
 
         def run() -> dict:
             # The same account swaps the packet at the run call, as Audit's check did.
             host = PacketHost(replace_packet_and_unit(own, substitute))
-            outcome = provision(sb, host, [], output_dir=own, source_repo=release)
+            with patch.object(legacy_workflow, "load_canonical", lambda _root: example), \
+                    patch.object(project_provision, "SCHEMA_SQL_PATH", schema):
+                outcome = provision(sb, host, [], output_dir=own, source_repo=release)
             return {"uid": os.getuid(), "euid": os.geteuid(), "outcome": outcome, "calls": host.calls, "ran": host.ran,
                     "mode": oct(own.stat().st_mode & 0o777), "owner": own.stat().st_uid}
 
@@ -635,7 +642,7 @@ def test_a_real_caller_cannot_name_its_own_release_through_the_environment() -> 
     sb = Sandbox()
     try:
         tree = sb.base / "tree"
-        for part in ("scripts", "tests"):
+        for part in ("scripts", "tests", "examples"):
             shutil.copytree(ROOT / part, tree / part, ignore=shutil.ignore_patterns("__pycache__"))
         for path in (tree, *tree.rglob("*")):
             path.chmod(0o755 if path.is_dir() else 0o644)

@@ -54,6 +54,7 @@ live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directo
 
 from scripts import team_launcher as launcher  # noqa: E402,I001
 from scripts import board_services, presentation_controller, role_identity_cutover, role_runtime  # noqa: E402
+from scripts import tenant_release_deploy  # noqa: E402
 from scripts import runtime_projection  # noqa: E402
 from scripts import stopped_project_model_repair, tenant_release_report  # noqa: E402
 
@@ -662,6 +663,10 @@ def standing_in(holder, **names):
             setattr(holder, name, value)
 
 
+#: Root's render of the board unit, as far as the cutover reads it: the database its release is migrated into.
+BOARD_UNIT = b"[Service]\nEnvironment=TICKET_BOARD_DATABASE_URL=postgresql:///p\n"
+
+
 class Cutover:
     """`cutover_role_identities_command` run whole as root, given a configuration loaded as the command loads it.
 
@@ -669,7 +674,9 @@ class Cutover:
     back, the listener unit and the release pointer captured and restored, the presentation gate, attachment check,
     state lock, read and write, and the artifact refresh. Stood in are only the phases that are not in the owner's
     tree or not this ticket's: the workers' start and stop (the command's own seams), the pending identities and
-    accounts, the staged tooling check, the board release's deploy, and root's own upgrade journal.
+    accounts, the staged tooling check, root's render of the board's units for its release and the attestation of the
+    board under them (SYRD-700, tenant_release_deploy's own suites), the board release's deploy, and root's own
+    upgrade journal.
     """
 
     def __init__(self, host: Host) -> None:
@@ -726,7 +733,9 @@ class Cutover:
                          _tenant_board_root_from_config_or_plan=lambda config, config_path=None: self.board,
                          authority_unit_installs=lambda config, config_path=None: [("p-listener.service", unit, None)]), \
                 standing_in(board_services, board_is_supervised=lambda project: False,
-                            authority_unit_installs=lambda config, config_path=None: [("p-listener.service", unit, None)]):
+                            authority_unit_installs=lambda config, config_path=None: [("p-listener.service", unit, None)]), \
+                standing_in(tenant_release_deploy, attestation_problems=lambda project, runner: [],
+                            exact_authority_units=lambda config, **kwargs: ([], {"p-ticket-board.service": BOARD_UNIT}, None)):
             return role_identity_cutover.cutover_role_identities_command(
                 self.config, config_path=self.config_path, runner=self.runner, launcher=self.start,
                 stopper=lambda config: 0, proc_root=self.proc, print_func=self.said.append)

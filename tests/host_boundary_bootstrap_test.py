@@ -201,14 +201,17 @@ def privileged_chain() -> None:
         with tempfile.TemporaryDirectory(prefix="syrd284-host.") as raw:
             sandbox = Path(raw) / "boundary"
             said: list[str] = []
-            saved_activate = shared_release_activation.activate
+            saved_activate, saved_findings = shared_release_activation.activate, team_launcher.host_diagnostics_findings
             shared_release_activation.activate = lambda commit, **k: shared_release_activation.Activation(
                 commit=commit, release_root=str(new_root))
+            # The report an install ends with is of a host, and this one is not this run's to read (SYRD-808).
+            team_launcher.host_diagnostics_findings = lambda: saved_findings(root=Path(raw) / "host")
             try:
                 code = team_launcher.switchyard_install_shared_release_command(
                     new, print_func=said.append, boundary_root=sandbox)
             finally:
                 shared_release_activation.activate = saved_activate
+                team_launcher.host_diagnostics_findings = saved_findings
             host_root, host_policy = privileged_install.roots_for(sandbox)
             check(code == 0, f"the host install succeeds: {said}")
             check(privileged_install.policy_path(host_policy).is_file(),
@@ -287,6 +290,8 @@ def test_the_bootstrap_vehicle_is_the_directors_and_not_a_siblings() -> None:
             caller_identity=lambda *a, **k: ph.CallerIdentity(os.getpid(), me.start_time, os.getuid()),
             board_url_for=lambda project, **k: "http://127.0.0.1:1/",
             _board_get=board_get,
+            # The board is the test's own; proving which board root's unit names is board_identity's suite (SYRD-694).
+            authorizing_board=lambda action, project, **k: (board_get, "http://127.0.0.1:1/"),
             _attempt_factory=lambda project, command, **kw: boundary.FakeAttempt(project, command, log=[], **kw),
             _run_command=lambda command, *, timeout: ran.append(list(command)) or boundary.Completed(0),
         ):

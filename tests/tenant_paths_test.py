@@ -697,7 +697,7 @@ def preview_names_what_apply_changes(root: Path) -> None:
 
 def repair_meets_a_swap_after_its_preview(root: Path) -> None:
     """`repair-boundary` previews clean, then the tenant swaps; the apply refuses on its own descriptors."""
-    from repository_boundary_repair_test import PROJECT, fixture, journal_entries, name_the_namespaces_groups, repair
+    from repository_boundary_repair_test import OWNER, PROJECT, fixture, journal_entries, name_the_namespaces_groups, repair
     from resume_provision_test import SEAM
     from root_workflow_record_test import tenant_identity
 
@@ -735,7 +735,7 @@ def repair_meets_a_swap_after_its_preview(root: Path) -> None:
 
     tenant_paths._openat, tenant_paths.run = watched, run_noting
     try:
-        with tenant_identity(home, owner=str(OWNER_UID)):
+        with tenant_identity(home, owner=OWNER):
             status, said = repair(PROJECT, apply=True)
     finally:
         tenant_paths._openat, tenant_paths.run = real_open, real_run

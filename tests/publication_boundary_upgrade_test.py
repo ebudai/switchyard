@@ -40,6 +40,7 @@ from scripts.ticket_board.project_provision import (  # noqa: E402
     publish_sudoers_path,
 )
 from scripts import team_launcher  # noqa: E402
+from scripts.ticket_board import project_provision  # noqa: E402
 from scripts.ticket_board.publication_boundary import (  # noqa: E402
     publication_artifacts,
     root_controlled_problems,
@@ -69,9 +70,11 @@ def test_the_publisher_rule_is_named_programs_and_its_own_file() -> None:
     document = publish_sudoers_document("porter", "porter-owner")
     lines = [line for line in document.splitlines() if line and not line.startswith("#")]
 
+    # Read when it runs: the launcher helpers of the cases before it move the root into the run's own directory.
+    root = project_provision.TENANT_CONTROL_ROOT
     assert lines == [
-        "porter-owner ALL=(root) NOPASSWD: /usr/local/lib/switchyard/porter/switchyard-publish-ref",
-        "porter-owner ALL=(root) NOPASSWD: /usr/local/lib/switchyard/porter/switchyard-integrate-main",
+        f"porter-owner ALL=(root) NOPASSWD: {root}/porter/switchyard-publish-ref",
+        f"porter-owner ALL=(root) NOPASSWD: {root}/porter/switchyard-integrate-main",
     ], document
     # No wildcard, no argument the caller chooses, no shell.
     for line in lines:
@@ -148,10 +151,11 @@ def _privileged_report() -> dict:
             # Inside its namespace this run IS root and /usr/local is its own,
             # so it must exercise the real installation paths. The redirections
             # the unprivileged suites set for their own safety would send it
-            # somewhere it is not testing (SYRD-127).
+            # somewhere it is not testing (SYRD-127): every one, however many
+            # the launcher's helpers gain. The test boundary's own stay.
             environment = {
                 name: value for name, value in os.environ.items()
-                if name not in {"SWITCHYARD_TENANT_CONTROL_ROOT"}
+                if not name.startswith("SWITCHYARD_") or name.startswith("SWITCHYARD_TEST_")
             }
             proc = subprocess.run(
                 ["unshare", "--user", "--map-auto", "--map-root-user", "--mount",

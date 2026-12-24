@@ -561,7 +561,15 @@ def callers(host: Host) -> None:
     check(json.loads(layout.layout.read_text()) == {"layout": "current"} and layout.layout.lstat().st_uid == OWNER_UID,
           "the generated layout upgrade writes the owner's layout")
     launcher.write_owner_file(OWNER, layout.layout, json.dumps({"layout": "legacy"}))
-    through_a_linked_provision(host, "upgrade_generated_project_config", upgrade, "symbolic link",
+
+    def upgrade_or_stop() -> None:
+        """The upgrade reports a layout it will not read rather than stopping (SYRD-657): the same refusal, returned."""
+        result = upgrade()
+        assert not result.changed, result
+        raise SystemExit(result.message)
+
+    through_a_linked_provision(host, "upgrade_generated_project_config", upgrade_or_stop,
+                               "cannot read generated layout template", "symbolic link",
                                seed={"layout.json": json.dumps({"layout": "legacy"})})
 
 

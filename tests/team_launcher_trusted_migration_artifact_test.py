@@ -39,6 +39,8 @@ import live_boundary  # noqa: E402
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
 
 from team_launcher_test_helpers import *
+from exact_release_fixture import exact_release_host
+from root_tree_stand_in import roots_own
 from team_launcher_upgrade_cutover_test import (
     _RunningTenant,
     _board_with_marker,
@@ -213,7 +215,9 @@ def the_whole_path_is_checked_as_root() -> None:
 
 
 def _release(tmp: Path, sha: str) -> Path:
-    release = tmp / "opt" / "switchyard" / "releases" / sha
+    # Under the shared install root: an upgrade stages from no release anywhere else (SYRD-97).
+    release = TEST_SWITCHYARD_SHARED_INSTALL_ROOT / "releases" / sha
+    shutil.rmtree(release, ignore_errors=True)
     release.mkdir(parents=True)
     for tree in ("scripts", "skills"):
         shutil.copytree(ROOT / tree, release / tree, symlinks=True)
@@ -237,15 +241,16 @@ def _upgrade(config_path: Path, *, exists, runner, source_repo: Path, deploy_ref
         team_launcher.local_account_exists = lambda account: account in exists
         team_launcher.migrate_declarative_director_onboarding = lambda config, **kwargs: True
         config = team_launcher.load_project_config(PROJECT, config_path)
-        result = team_launcher.upgrade_project_command(
-            config,
-            config_path=config_path,
-            source_repo=source_repo,
-            deploy_ref=deploy_ref,
-            tooling_root=config_path.parent / "tooling",
-            runner=runner,
-            print_func=printed.append,
-        )
+        with roots_own(source_repo):  # the fixture release stands in for root's installed one (SYRD-630)
+            result = team_launcher.upgrade_project_command(
+                config,
+                config_path=config_path,
+                source_repo=source_repo,
+                deploy_ref=deploy_ref,
+                tooling_root=config_path.parent / "tooling",
+                runner=runner,
+                print_func=printed.append,
+            )
     finally:
         team_launcher.os.geteuid = original_euid
         team_launcher.local_account_exists = original_exists
@@ -253,6 +258,19 @@ def _upgrade(config_path: Path, *, exists, runner, source_repo: Path, deploy_ref
         team_launcher._open_board_url = original_opener
         team_launcher._repo_root = original_repo_root
     return result, "\n".join(printed)
+
+
+def _publish(config_path: Path) -> tuple[Path | None, list[str], str]:
+    """Root publishing the script, as `switchyard new` does for a project whose roles still have accounts of their own.
+
+    An upgrade no longer publishes it: it brings such roles back to the project account (SYRD-69).
+    """
+    printed: list[str] = []
+    config = team_launcher.load_project_config(PROJECT, config_path)
+    path, problems = team_launcher.publish_role_account_migration(
+        config, config_path=config_path, euid_getter=lambda: 0, print_func=printed.append
+    )
+    return path, problems, "\n".join(printed)
 
 
 def _staging_runner(inner, *, staging_root: Path):
@@ -294,25 +312,19 @@ def _partial_state(tmp: Path) -> tuple[Path, Path, Path, str]:
     return config_path, selected, previous, "b" * 40
 
 
-def test_the_upgrade_publishes_the_script_where_the_control_role_cannot_reach_it() -> None:
+def test_the_script_is_published_where_the_control_role_cannot_reach_it() -> None:
     with tempfile.TemporaryDirectory(prefix="trusted-publish.") as raw:
         tmp = Path(raw)
-        config_path, selected, _previous, _sha = _partial_state(tmp)
+        config_path, _selected, _previous, _sha = _partial_state(tmp)
         unsafe = config_path.with_name(role_account_migration_name(PROJECT))
         assert unsafe.exists()
-        with _RunningTenant(config_path, account_uid=os.getuid()) as tenant:
-            result, output = _upgrade(
-                config_path,
-                exists=set(),
-                runner=_staging_runner(tenant.runner(), staging_root=config_path.parent / "tooling"),
-                source_repo=selected,
-            )
-        assert result == 0, output
+        published, problems, output = _publish(config_path)
+        assert problems == [], problems
         config = team_launcher.load_project_config(PROJECT, config_path)
-        published = team_launcher.trusted_role_account_migration_path(config)
+        # The path handed to the caller is the trusted copy and nothing else.
+        assert published == team_launcher.trusted_role_account_migration_path(config), published
         assert published.is_file(), output
-        # The instruction names the published copy and nothing else.
-        assert _named_migration_path(output) == published, output
+        assert published.parent != config_path.parent, published
         # And the copy a role could rewrite is gone rather than left beside it.
         assert not unsafe.exists(), sorted(p.name for p in config_path.parent.iterdir())
         assert untrusted_root_executable_reasons(
@@ -323,30 +335,37 @@ def test_the_upgrade_publishes_the_script_where_the_control_role_cannot_reach_it
 def test_a_published_script_that_is_not_roots_alone_is_never_handed_over() -> None:
     """Publishing it is not the same as vouching for it."""
     with tempfile.TemporaryDirectory(prefix="trusted-refused.") as raw:
-        tmp = Path(raw)
-        config_path, selected, _previous, _sha = _partial_state(tmp)
+        config_path, _selected, _previous, _sha = _partial_state(Path(raw))
         original = team_launcher.untrusted_root_executable_reasons
         try:
             team_launcher.untrusted_root_executable_reasons = (
                 lambda path, **kwargs: [f"{path} grants write through user:porter-director:rwx"]
             )
-            with _RunningTenant(config_path, account_uid=os.getuid()) as tenant:
-                result, output = _upgrade(
-                    config_path,
-                    exists=set(),
-                    runner=_staging_runner(
-                        tenant.runner(), staging_root=config_path.parent / "tooling"
-                    ),
-                    source_repo=selected,
-                )
+            published, problems, output = _publish(config_path)
         finally:
             team_launcher.untrusted_root_executable_reasons = original
-        assert result == 1, output
-        assert "grants write through user:porter-director:rwx" in output, output
-        assert "not being handed to an operator to run" in output, output
+        assert published is None, output
+        assert len(problems) == 1 and "grants write through user:porter-director:rwx" in problems[0], problems
+
+
+def test_an_upgrade_publishes_no_account_script() -> None:
+    """The project account runs every role, so an upgrade has no such script to hand an operator (SYRD-69)."""
+    with tempfile.TemporaryDirectory(prefix="trusted-none.") as raw:
+        config_path, selected, _previous, _sha = _partial_state(Path(raw))
+        with _RunningTenant(config_path, account_uid=os.getuid()) as tenant:
+            tenant.live = False  # checkpointed: a live role stops the migration
+            result, output = _upgrade(
+                config_path,
+                exists=set(),
+                runner=_staging_runner(tenant.runner(), staging_root=config_path.parent / "tooling"),
+                source_repo=selected,
+            )
+        assert result == 0, output
         config = team_launcher.load_project_config(PROJECT, config_path)
-        journal = team_launcher.read_upgrade_journal(config, config_path=config_path, trusted=True)
-        assert journal["phases"]["accounts"]["state"] == "blocked", journal
+        published = team_launcher.trusted_role_account_migration_path(config)
+        assert not published.exists() and str(published) not in output, output
+        # The copy a role could rewrite is taken away all the same (SYRD-62).
+        assert not config_path.with_name(role_account_migration_name(PROJECT)).exists()
 
 
 def test_a_resumed_upgrade_restages_the_tooling_and_reaches_the_transaction() -> None:
@@ -366,6 +385,7 @@ def test_a_resumed_upgrade_restages_the_tooling_and_reaches_the_transaction() ->
             for role in json.loads(config_path.read_text(encoding="utf-8"))["roles"]
         )
         with _RunningTenant(config_path, account_uid=os.getuid()) as tenant:
+            tenant.live = False
             result, output = _upgrade(
                 config_path,
                 exists=ROLE_ACCOUNTS,
@@ -398,6 +418,7 @@ def test_a_legacy_copy_that_cannot_be_removed_stops_the_upgrade() -> None:
         unsafe.mkdir()
         (unsafe / "keep").write_text("", encoding="utf-8")
         with _RunningTenant(config_path, account_uid=os.getuid()) as tenant:
+            tenant.live = False
             result, output = _upgrade(
                 config_path,
                 exists=ROLE_ACCOUNTS,
@@ -473,8 +494,8 @@ def test_an_ancestor_symlink_cannot_redirect_the_removal() -> None:
         assert target.read_text(encoding="utf-8") == "not the tenant's to have removed\n"
 
 
-def test_an_upgrade_whose_removal_is_refused_blocks_and_stops() -> None:
-    """A refusal is not a shrug: the phase records it and nothing later runs."""
+def test_an_upgrade_through_a_symlinked_ancestor_changes_nothing() -> None:
+    """The upgrade refuses the link before it reaches the removal, which refuses it too (the case above)."""
     with tempfile.TemporaryDirectory(prefix="trusted-ancestor-upgrade.") as raw:
         tmp = Path(raw)
         config_path, selected, _previous, sha = _partial_state(tmp)
@@ -485,21 +506,28 @@ def test_an_upgrade_whose_removal_is_refused_blocks_and_stops() -> None:
         tenant.mkdir()
         (tenant / ".switchyard").symlink_to(tmp)
         redirected = tenant / ".switchyard" / config_path.name
+        before = config_path.read_bytes()
         with _RunningTenant(config_path, account_uid=os.getuid()) as tenant_state:
-            result, output = _upgrade(
-                redirected,
-                exists=ROLE_ACCOUNTS,
-                runner=_staging_runner(
-                    tenant_state.runner(), staging_root=config_path.parent / "tooling"
-                ),
-                source_repo=selected,
-                deploy_ref=sha,
-            )
+            tenant_state.live = False
+            try:
+                result, output = _upgrade(
+                    redirected,
+                    exists=ROLE_ACCOUNTS,
+                    runner=_staging_runner(
+                        tenant_state.runner(), staging_root=config_path.parent / "tooling"
+                    ),
+                    source_repo=selected,
+                    deploy_ref=sha,
+                )
+            except SystemExit as refused:
+                result, output = 1, str(refused)
         assert result == 1, output
-        assert "refusing to remove" in output and "symlink" in output, output
-        assert "its control role can write" in output, output
-        assert tenant_state.stops == [], tenant_state.stops
-        assert target.is_file()
+        assert "refusing to read" in output and "ancestor .switchyard is a symlink" in output, output
+        assert "Nothing was changed" in output, output
+        assert tenant_state.stops == [] and tenant_state.launches == [], (tenant_state.stops, tenant_state.launches)
+        assert config_path.read_bytes() == before
+        assert config_path.with_name(role_account_migration_name(PROJECT)).is_file()
+        assert target.read_text(encoding="utf-8") == "not the tenant's to have removed\n"
 
 
 def test_a_stale_bundle_stops_the_upgrade_before_any_role_moves() -> None:
@@ -510,6 +538,7 @@ def test_a_stale_bundle_stops_the_upgrade_before_any_role_moves() -> None:
         staging = config_path.parent / "tooling" / PROJECT
         (staging / f"{entry_point_module_dependencies()[0]}.py").unlink()
         with _RunningTenant(config_path, account_uid=os.getuid()) as tenant:
+            tenant.live = False
             # A host where restaging silently does nothing.
             result, output = _upgrade(
                 config_path,
@@ -525,20 +554,6 @@ def test_a_stale_bundle_stops_the_upgrade_before_any_role_moves() -> None:
         config = team_launcher.load_project_config(PROJECT, config_path)
         journal = team_launcher.read_upgrade_journal(config, config_path=config_path, trusted=True)
         assert journal["phases"]["artifacts"]["state"] == "blocked", journal
-
-
-def _named_migration_path(output: str) -> Path:
-    """The path the upgrade actually told an operator to run.
-
-    Read out of the instruction rather than recomputed, because where it says to
-    go is the whole question.
-    """
-    name = role_account_migration_name(PROJECT)
-    for line in output.splitlines():
-        for word in line.replace(",", " ").split():
-            if word.endswith(name) and word.startswith("/"):
-                return Path(word)
-    raise AssertionError(f"no migration artifact was named:\n{output}")
 
 
 def test_the_transaction_itself_refuses_a_stale_bundle() -> None:
@@ -581,16 +596,10 @@ def test_the_grant_that_made_this_a_finding_no_longer_covers_the_script() -> Non
     """The projection stays writable by the control role; the script is not there."""
     with tempfile.TemporaryDirectory(prefix="trusted-grant.") as raw:
         tmp = Path(raw)
-        config_path, selected, _previous, _sha = _partial_state(tmp)
-        with _RunningTenant(config_path, account_uid=os.getuid()) as tenant:
-            _result, output = _upgrade(
-                config_path,
-                exists=set(),
-                runner=_staging_runner(tenant.runner(), staging_root=config_path.parent / "tooling"),
-                source_repo=selected,
-            )
+        config_path, _selected, _previous, _sha = _partial_state(tmp)
+        published, problems, _output = _publish(config_path)
+        assert published is not None, problems
         config = team_launcher.load_project_config(PROJECT, config_path)
-        published = _named_migration_path(output)
         grants = team_launcher.director_control_access_commands_for(config, config_path=config_path)
         assert grants, "this tenant has a control role"
         # Every grant reaches the tenant's provisioning directory. None of them
@@ -635,7 +644,8 @@ def main() -> int:
     )
     # The boundary, proved from outside it.
     assert not Path("/tmp/etc-switchyard").exists(), "the namespace leaked"
-    run_team_launcher_tests(globals(), first=())
+    with exact_release_host():  # SYRD-700
+        run_team_launcher_tests(globals(), first=())
     print("team_launcher_trusted_migration_artifact_test: ok")
     return 0
 

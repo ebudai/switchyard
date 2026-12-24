@@ -191,10 +191,11 @@ def test_a_bridge_descriptor_the_runner_inherited_is_not_the_case_s() -> None:
 
     handed: list[object] = []
 
+    # Imported before the guard stands: the listener reads its own build with git once, when it is imported.
+    from first_run_login_inheritance_test import uat_config
+
     @contained
     def launching_case() -> None:
-        from first_run_login_inheritance_test import uat_config
-
         seen.update({name: os.environ.get(name) for name in names})
         with tempfile.TemporaryDirectory(prefix="syrd343-tenant.") as tenant:
             # The real hand-back the first-run launch case reaches: bridged, it

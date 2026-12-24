@@ -55,6 +55,8 @@ from resume_provision_test import SEAM, namespaces_available  # noqa: E402
 PROJECT = "demo"
 #: The release's no-follow helper, which the packet's boundary lines run (SYRD-605).
 HELPER = str(ROOT / "scripts" / "tenant_paths.py")
+#: The tenant owner's account name: the polkit rules name it, so it must be a plain one (SYRD-830).
+OWNER = "tenant"
 OWNER_UID = 1500
 SERVICE_UID = 1600
 SOCKET_GID = 1900
@@ -392,7 +394,7 @@ def fixture(root: Path) -> tuple[Path, Path, Path, Any]:
 
     plan = build_plan(
         project=PROJECT,
-        owner_user=str(OWNER_UID),
+        owner_user=OWNER,
         owner_home=home,
         service_user=str(SERVICE_UID),
         project_repository=home / "Projects" / PROJECT,
@@ -451,23 +453,32 @@ def journal_entries(root: Path, slug: str) -> list[dict]:
 
 
 def name_the_namespaces_groups(root: Path) -> None:
-    """Give this namespace the group name the packet's own lines use.
+    """Give this namespace the group name the packet's own lines use, and the owner's account.
 
     The repair's retirement block is guarded by `getent group` and removes the
     entry by name; `getfacl -n` reports gids. Both are host facts, and a fresh
     user namespace has neither -- so the group database is the host's plus one
     line, bind-mounted over /etc/group, and the socket group is a real named
     group with a real gid from there on. Nothing in the repair is told about
-    it: getent, setfacl and the launcher all resolve it the ordinary way.
+    it: getent, setfacl and the launcher all resolve it the ordinary way. The
+    owner is an account of this namespace the same way, by the name its polkit
+    rule carries.
     """
+    accounts = root / "passwd"
+    accounts.write_text(
+        Path("/etc/passwd").read_text(encoding="utf-8")
+        + f"{OWNER}:x:{OWNER_UID}:{OWNER_UID}:tenant:{root / 'home' / 'tenant'}:/bin/sh\n",
+        encoding="utf-8",
+    )
     database = root / "group"
     database.write_text(
         Path("/etc/group").read_text(encoding="utf-8")
-        + f"{PROJECT}-roles:x:{SOCKET_GID}:\n",
+        + f"{PROJECT}-roles:x:{SOCKET_GID}:\n{OWNER}:x:{OWNER_UID}:\n",
         encoding="utf-8",
     )
     subprocess.run(["mount", "--make-rprivate", "/"], check=True)
     subprocess.run(["mount", "--bind", str(database), "/etc/group"], check=True)
+    subprocess.run(["mount", "--bind", str(accounts), "/etc/passwd"], check=True)
     assert grp.getgrnam(f"{PROJECT}-roles").gr_gid == SOCKET_GID
 
     # `sudo` is how the packet spells "as root", and the repair runs the
@@ -527,10 +538,10 @@ def privileged_cases() -> int:
         home, base, control, plan = fixture(root)
         grant_socket_group(home, base, control)
 
-        def identity(uid: int = OWNER_UID):
+        def identity():
             from root_workflow_record_test import tenant_identity
 
-            return tenant_identity(home, owner=str(uid))
+            return tenant_identity(home, owner=OWNER)
 
         # 1. The boundary is open, and the detection says how.
         with identity():
@@ -608,7 +619,7 @@ def privileged_cases() -> int:
         run(["setfacl", "-m", provisioning().INHERITED_WORKTREE_CLOSURE, str(correct_base)])
         other = build_plan(
             project="other",
-            owner_user=str(OWNER_UID),
+            owner_user=OWNER,
             owner_home=correct,
             service_user=str(SERVICE_UID),
         )

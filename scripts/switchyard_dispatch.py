@@ -87,6 +87,7 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             upstream_report_board=args.upstream_report_board,
             no_upstream_report=args.no_upstream_report,
             benches=benches_onboarding.from_flags(args.ephemeral, args.concurrency),
+            **({} if args.commercial is None else {"commercial": args.commercial}),
         )
     if argv[0].casefold() == "agy-credential":
         parser = argparse.ArgumentParser(prog="switchyard agy-credential")
@@ -195,6 +196,11 @@ def switchyard_main(argv: list[str] | None = None) -> int:
     if argv[0].casefold() == "rebind-director":
         # SYRD-738: the operator replaces a Director held by a provider safety hold; its own parser and journal.
         return launcher.switchyard_rebind_director_command(argv[1:])
+    if argv[0].casefold() == "set-commercial":
+        # SYRD-1092: the User's decision whether a project could make money; its own parser and journal.
+        from scripts import project_commercial
+
+        return project_commercial.main(argv[1:])
     if argv[0].casefold() == "break-glass":
         # SYRD-739: the operator's one-operation role for a provider safety hold; its own parser and journal.
         return launcher.switchyard_break_glass_command(argv[1:])
@@ -357,6 +363,7 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             start=not args.no_start,
             script_path=Path(launcher.__file__).resolve().with_name(launcher.TEAM_LAUNCHER_NAME),
             **({"local_qwen": True} if args.local_qwen else {}),  # SYRD-692: every other add is called as before
+            **({"model": args.model} if args.model else {}),
         )
     if argv[0].casefold() == "board-skill":
         from scripts import board_skill_cli

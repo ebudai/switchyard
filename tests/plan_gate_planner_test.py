@@ -410,7 +410,7 @@ def test_new_project_command_and_accounts_wire_planner() -> None:
                 project_dir=repo, resolved_agy_credential_source="", resolved_project_name="Planner New",
                 resolved_slug="plnew", runner=noop, selected_audit_roles=("audit",),
                 selected_desktop_policy={"mode": "headless"}, selected_implementer_roles=("main", "ops"),
-                selected_benches=(), selected_role_efforts={}, selected_role_models={},
+                selected_benches=(), selected_role_efforts={}, selected_role_models={}, selected_commercial=True,
                 stages=SimpleNamespace(begin=lambda _n: None), effective_source_repo=ROOT,
                 precheck_plan=SimpleNamespace(service_user="svc"),
                 selected_role_clis=(("director", "claude"), ("audit", "claude"), ("main", "codex"), ("ops", "codex")),

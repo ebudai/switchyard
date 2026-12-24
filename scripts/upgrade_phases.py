@@ -695,6 +695,10 @@ def _finish_upgrade(
             config, config_path=config_path, journal=trusted_journal
         ):
             print_func(line)
+    from scripts import project_commercial
+
+    for line in project_commercial.upgrade_advice(config.project):  # SYRD-1092
+        print_func(line)
     unsafe_windows = launcher.unsafe_root_presentation_windows(config, config_path=config_path)
     if unsafe_windows:
         print_func(launcher.unsafe_presentation_report(config, unsafe_windows))

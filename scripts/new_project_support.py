@@ -157,6 +157,7 @@ def _write_initial_switchyard_project_artifact(
     research: Sequence[tuple[str, str]] = (),
     plan: Sequence[tuple[str, str]] = (),
     benches: Sequence[tuple[str, str]] = (),
+    commercial: bool | None = None,
 ) -> None:
     from scripts import team_launcher as launcher
 
@@ -203,6 +204,7 @@ def _write_initial_switchyard_project_artifact(
         research=tuple(research),
         plan=tuple(plan),
         benches=tuple(benches),
+        commercial=commercial,
     )
     # As root, the owner's files by descriptor from the owner's root. The design document only where nothing is
     # at its name: a link left there is not "missing" and is never written through (SYRD-611).

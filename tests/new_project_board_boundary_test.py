@@ -294,6 +294,11 @@ def test_the_command_calls_it_and_returns_a_failed_status_itself() -> None:
     check([ast.unparse(s) for s in body[at + 2:at + 2 + len(OUTPUTS)]] == [f"{f} = new_project_board.{f}" for f in OUTPUTS],
           "each read back")
     after = body[at + 2 + len(OUTPUTS)]
+    # SYRD-1092: root records the commercial answer beside the registration, before the sign-in phase starts anything.
+    recorded = [ast.unparse(s) for s in body[at + 2 + len(OUTPUTS):at + 4 + len(OUTPUTS)]]
+    check(recorded[0] == "from scripts import project_commercial" and recorded[1].startswith(
+        "project_commercial.record_new(resolved_slug, selected_commercial, "), f"the setting is recorded: {recorded}")
+    after = body[at + 4 + len(OUTPUTS)]
     if ast.unparse(after) != "stages.begin('provider sign-in and folder trust', waits_for_you=True)":
         # SYRD-373: P4 is its own phase now, and that phase begins it first.
         sign_in = next(n for n in module_tree().body if isinstance(n, ast.FunctionDef) and n.name == "_run_new_project_sign_in")
@@ -449,7 +454,9 @@ def test_the_command_hands_p3_its_values_and_reads_back_both() -> None:
         seen: list = []
         given = {name: object() for name in PARAMETERS}
         given.update(home_base=tmp / "homes")
-        with patched(t, _resolve_new_project_choices=lambda **kw: p0, _check_new_project_preflight=lambda **kw: p1,
+        from scripts import project_commercial
+
+        with patched(project_commercial, record_new=lambda *a, **k: None), patched(t, _resolve_new_project_choices=lambda **kw: p0, _check_new_project_preflight=lambda **kw: p1,
                      _prepare_new_project_accounts=lambda **kw: p2, _prepare_new_project_board=lambda **kw: handed.append(kw) or answer,
                      **p4_fence(seen)):
             got = judged(t.switchyard_new_command, **given)

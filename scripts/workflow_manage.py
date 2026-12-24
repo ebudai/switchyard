@@ -981,6 +981,15 @@ def main(argv=None):
             from scripts.ticket_board.plan_gate import DESIGNER_ROLE
 
             files = _with_optional_role_settings(files, args, parser, role_name=DESIGNER_ROLE)
+    # SYRD-1092: a role this change creates, or gives another runtime or model, is a new choice -- checked on the
+    # configuration as it would be written, whichever operation composed it.
+    from scripts import project_commercial
+
+    refused = project_commercial.projected_refusals(
+        _project_slug(args.config), args.config.read_text(encoding="utf-8") if args.config.is_file() else "",
+        files.get(args.config, ""))
+    if refused:
+        parser.error("; ".join(refused))
     expected = (
         args.expected_revision
         if args.expected_revision is not None

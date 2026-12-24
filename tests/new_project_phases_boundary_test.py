@@ -71,13 +71,14 @@ INPUTS = ("slug", "agent_name", "project_name", "project_path", "from_artifact",
           "runner", "config_dir", "registry_dir", "input_func", "print_func",
           "upstream_report_url", "upstream_report_board", "no_upstream_report",  # SYRD-674 added the report choice
           "benches",  # SYRD-915 the ephemeral benches' flags
-          "workflow_config")  # SYRD-934: the workflow the preflight composes onto, as phase 3 will
+          "workflow_config",  # SYRD-934: the workflow the preflight composes onto, as phase 3 will
+          "commercial")  # SYRD-1092: the flag
 OUTPUTS = ("agy_source_origin", "artifact_path", "design_document", "director_onboarding", "first_run_runner",
            "include_audit", "include_designer", "owner_shell", "owner_user", "project_dir",
            "resolved_agy_credential_source", "resolved_project_name", "resolved_slug", "runner",
            "selected_audit_roles", "selected_desktop_policy", "selected_implementer_roles", "selected_role_clis",
            "selected_role_efforts", "selected_role_models", "selected_router", "selected_documentation",
-           "selected_research", "selected_plan", "selected_benches", "stages",
+           "selected_research", "selected_plan", "selected_benches", "selected_commercial", "stages",  # SYRD-1092
            "upstream_report")  # SYRD-599 added selected_router, SYRD-624 selected_documentation, SYRD-674 upstream_report, SYRD-842 selected_research, SYRD-843 selected_plan
 OWN = ("subprocess", "dataclass", "Path", "Any", "Callable", "Sequence")
 OWNER = "syrd369-agent"
@@ -206,6 +207,11 @@ class World:
         return [entry[0] for entry in self.log]
 
 
+def terminal(prompt: str = "", *args: object) -> str:
+    """Refused, but for SYRD-1092's one question, which is answered with Enter."""
+    return "" if "Could this project make money?" in str(prompt) else refuse("the terminal")(prompt, *args)
+
+
 def inputs(tmp: Path, **overrides: object) -> dict:
     said: list = []
     values = dict(slug=None, agent_name=None, project_name=None, project_path=None, from_artifact=None, role_clis=None,
@@ -213,9 +219,9 @@ def inputs(tmp: Path, **overrides: object) -> dict:
                   desktop_approval_settings_path=None, allow_existing_owner_user=False, agy_credential_source=None,
                   no_agy_credential=False, agy_credential_settings_path=None, home_base=tmp / "homes",
                   euid_getter=lambda: 0, runner=t.NO_RUNNER_INJECTED, config_dir=tmp / "config",
-                  registry_dir=tmp / "registry", input_func=refuse("the terminal"), print_func=said.append,
+                  registry_dir=tmp / "registry", input_func=terminal, print_func=said.append,
                   upstream_report_url="", upstream_report_board="", no_upstream_report=False, benches=None,
-                  workflow_config=None)
+                  workflow_config=None, commercial=None)  # SYRD-1092
     values.update(overrides)
     return values
 
@@ -348,12 +354,15 @@ def test_the_seams_and_nothing_bound_read_through_the_launcher() -> None:
     # SYRD-742 before the role questions, so ahead of Router's and the gate's summaries. SYRD-778: with the module
     # that asks it, when no single declared board decides it.
     report_choice = [i for i, s in enumerate(fn.body) if "upstream_report_sinks.choose_report_board(" in ast.unparse(s)]
+    # SYRD-1092: and the commercial question, asked by its own module before the role questions.
+    commercial_asked = [i for i, s in enumerate(fn.body) if "project_commercial.chosen_for_new(" in ast.unparse(s)]
     # SYRD-763: and the owner's uid-0 refusal, by its own module, imported right where it is asked.
     owner_refusal = [i for i, s in enumerate(fn.body) if "owner_writes.new_owner_refusal(" in ast.unparse(s)]
     check(local == [(0, "from scripts import team_launcher as launcher"),
                     (owner_refusal[0] - 1, "from scripts import owner_writes"),
                     (decided[0] + 1, "from scripts.desktop_access import validate_policy"),
                     (report_choice[0] - 1, "from scripts import new_project_questions, upstream_report_sinks"),
+                    (commercial_asked[0] - 1, "from scripts import project_commercial"),  # SYRD-1092
                     (summary[0] - 1, "from scripts import router_onboarding"),
                     (gate_summary[0] - 1, "from scripts import documentation_onboarding"),
                     (research_summary[0] - 1, "from scripts import research_onboarding"),
@@ -601,10 +610,13 @@ def test_the_guided_role_plan() -> None:
         world = World(tmp)
         said: list = []
         custom = lambda *a, **k: None  # noqa: E731
+        answer = lambda prompt: said.append(prompt) or ""  # noqa: E731 - SYRD-1092: Enter at the commercial question
         got = run(world, inputs(tmp, project_name="N", slug="s369", agent_name=OWNER, project_path=tmp / "p",
-                                runner=custom, input_func=said.append, print_func=said.append))
+                                runner=custom, input_func=answer, print_func=said.append))
         plan = next(e[1] for e in world.log if e[0] == "plan")
-        check(plan == dict(runner=custom, owner_user=OWNER, owner_home=world.auth_home, input_func=said.append, print_func=said.append),
+        check(any("Could this project make money?" in str(line) for line in said) and got.selected_commercial is True,
+              f"the commercial question is asked before the roles, and Enter is yes: {said[:6]}")
+        check(plan == dict(runner=custom, owner_user=OWNER, owner_home=world.auth_home, input_func=answer, print_func=said.append),
               f"the plan asked with the runner, the owner's home and the caller's input and output: {plan}")
         check(("auth-home", OWNER, tmp / "homes" / OWNER) in world.log, "the owner's home, falling back under the home base")
         check(("review", world.plan, said.append) in world.log and world.names().index("review") < world.names().index("dedupe"),
@@ -621,7 +633,7 @@ def test_the_guided_role_plan() -> None:
                                  SimpleNamespace(role="ops", cli="codex", model="", effort=""), router])
         said: list = []
         got = run(world, inputs(tmp, project_name="N", slug="s369", agent_name=OWNER, project_path=tmp / "p",
-                                input_func=said.append, print_func=said.append))
+                                input_func=lambda _p: "", print_func=said.append))
         check(("review", world.plan, said.append) in world.log, "SYRD-599: Router is reviewed with the other roles")
         check(("dedupe", [("director", "claude"), ("main", "codex"), ("ops", "codex")]) in world.log
               and got.selected_implementer_roles == ("main", "ops") and "router" not in got.selected_role_models

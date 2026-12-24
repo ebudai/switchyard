@@ -416,7 +416,7 @@ def accounts_phase(host: Host) -> None:
             include_designer=True, owner_shell="/bin/sh", owner_user=OWNER, project_dir=host.project,
             resolved_agy_credential_source="", resolved_project_name="P", resolved_slug="p", runner=root_runner,
             selected_audit_roles=("audit",), selected_desktop_policy={"mode": "headless"}, selected_implementer_roles=("app",),
-            selected_role_efforts={}, selected_role_models={}, stages=SimpleNamespace(begin=lambda _name: None),
+            selected_role_efforts={}, selected_role_models={}, selected_commercial=True, stages=SimpleNamespace(begin=lambda _name: None),
             effective_source_repo=host.source, precheck_plan=SimpleNamespace(service_user="svc"),
             selected_role_clis=(("director", "claude"), ("app", "claude"), ("audit", "claude")), selected_router=(), selected_documentation=(),
             selected_research=(), selected_plan=(), selected_benches=(), worktree_branch="main")

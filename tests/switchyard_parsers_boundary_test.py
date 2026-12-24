@@ -511,12 +511,58 @@ def with_the_ephemeral_benches(out: dict) -> dict:
     return out
 
 
+#: SYRD-1092: `new` gains --non-commercial and --commercial right after --from, and `add-role` gains --model right
+#: after --audit, added by the same rule.
+COMMERCIAL_HELP = {"--non-commercial": "this project will not make money: it may use models made by Chinese "
+                                       "companies (default: commercial)",
+                   "--commercial": "this project could make money, whatever the --from artifact says"}
+ADD_ROLE_MODEL_HELP = "the role's model (default: the runtime's own)"
+
+
+def with_the_commercial_setting(name: str, out: dict) -> dict:
+    if name == "_build_switchyard_new_parser":
+        flag = {"nargs": 0, "const": None, "type": None, "choices": None, "required": False, "metavar": None,
+                "subcommands": None, "dest": "commercial", "default": None}
+        added = [{**flag, "class": "_StoreFalseAction", "option_strings": ["--non-commercial"], "const": False},
+                 {**flag, "class": "_StoreTrueAction", "option_strings": ["--commercial"], "const": True}]
+        for action in added:
+            action["help"] = COMMERCIAL_HELP[action["option_strings"][0]]
+        after, unset = "--from", {"commercial": None}
+        out["structure"]["exclusive"] = [*out["structure"]["exclusive"],
+                                         {"dests": ["commercial", "commercial"], "required": False}]
+        new_cases = [(option, value) for option, value in (("--non-commercial", False), ("--commercial", True))]
+    elif name == "_build_switchyard_add_role_parser":
+        added = [{"class": "_StoreAction", "option_strings": ["--model"], "dest": "model", "nargs": None, "const": None,
+                  "default": "", "type": None, "choices": None, "required": False, "metavar": None,
+                  "subcommands": None, "help": ADD_ROLE_MODEL_HELP}]
+        after, unset = "--audit", {"model": ""}
+        new_cases = [("--model", "v411")]  # the suite's own sample value
+    else:
+        return out
+    actions = out["structure"]["actions"]
+    at = next(i for i, a in enumerate(actions) if a["option_strings"] == [after]) + 1
+    actions[at:at] = [{k: a[k] for k in actions[0]} for a in added]
+    parsed = [out["no arguments"]] if "parsed" in out["no arguments"] else []
+    parsed += list(out["parses"].values())
+    for case in parsed:
+        case["parsed"].update(unset)
+    base = out["parses"]["required only"]
+    cases = list(out["parses"].items())
+    at = [label for label, _case in cases].index(after) + 1
+    dest = added[0]["dest"]
+    out["parses"] = dict(cases[:at] + [
+        (option, {"argv": [*base["argv"], option, *([value] if isinstance(value, str) else [])],
+                  "parsed": {**base["parsed"], dest: value}}) for option, value in new_cases] + cases[at:])
+    return out
+
+
 def without_the_report_board(text: str) -> str:
     """Rendered help or usage with SYRD-674's options taken out again, whitespace folded: argparse reflows
     around them, so the text is compared as words."""
     kept, skipping = [], False
     for line in text.splitlines():
-        if line.startswith(("  --upstream-report-board", "  --no-upstream-report", "  --ephemeral", "  --concurrency")):
+        if line.startswith(("  --upstream-report-board", "  --no-upstream-report", "  --ephemeral", "  --concurrency",
+                            "  --non-commercial", "  --commercial", "  --model MODEL")):
             skipping = True
             continue
         if skipping and line.startswith("  ") and not line.startswith("  -"):
@@ -526,6 +572,7 @@ def without_the_report_board(text: str) -> str:
     words = " ".join(" ".join(kept).split()).replace(" ".join(ONLY_721[1].split()), " ".join(ONLY_721[0].split()))
     for segment in (" [--upstream-report-board SLUG] [--no-upstream-report]", " [--ephemeral] [--concurrency N]",
                     ",accept-reports,refuse-reports,workflow-projection,vm-root-grant",
+                    " [--non-commercial | --commercial]", " [--model MODEL]",  # SYRD-1092
                     " ".join(ONLY_TAIL.split())):
         words = words.replace(segment, "")
     return words
@@ -536,7 +583,7 @@ def test_every_parser_is_the_baselines() -> None:
     for name in PARSERS:
         with contained():
             got = json.loads(json.dumps(parser_case(m, name)))  # as the golden file holds it
-        want = with_the_report_board(name, GOLDEN[name])
+        want = with_the_commercial_setting(name, with_the_report_board(name, GOLDEN[name]))
         for part in ("structure", "usage", "help", "no arguments", "parses"):
             if name in REPORT_PARSERS and isinstance(want[part], str) or (part == "no arguments" and "stderr" in want[part]
                                                                            and name in REPORT_PARSERS):
@@ -544,6 +591,11 @@ def test_every_parser_is_the_baselines() -> None:
                 check("--upstream-report-board SLUG" in g and "--no-upstream-report" in g
                       and without_the_report_board(g) == " ".join(w.split()),
                       f"{name} {part}: the baseline's, with SYRD-674's options alone added: {g[:600]}")
+                continue
+            if name == "_build_switchyard_add_role_parser" and (isinstance(want[part], str) or part == "no arguments"):
+                g, w = (got[part], want[part]) if isinstance(want[part], str) else (got[part]["stderr"], want[part]["stderr"])
+                check("--model MODEL" in g and without_the_report_board(g) == " ".join(w.split()),
+                      f"{name} {part}: the baseline's, with SYRD-1092's --model alone added: {g[:600]}")
                 continue
             check(got.get(part) == want[part], f"{name} {part}: the baseline's: {str(got.get(part, got))[:600]}")
     check(all(with_the_report_board(n, GOLDEN[n]) != GOLDEN[n] for n in REPORT_PARSERS)

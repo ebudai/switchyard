@@ -39,6 +39,10 @@ from pathlib import Path  # noqa: E402
 
 from team_launcher_test_helpers import KeywordRecordingFakeRunner, load_project_config, team_launcher  # noqa: E402
 
+from model_policy_fixture import no_records  # noqa: E402
+
+no_records()  # SYRD-1092: add-role and new read a project's record; this suite reads none of the host's
+
 ROOT = Path(__file__).resolve().parents[1]
 OPUS_5_6, OPUS_5_5, OPUS_5 = "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"
 NEON_MEDIUM, NEON_LOW, FLASH_HIGH = "gemini-4-neon-medium", "gemini-4-neon-low", "gemini-3.7-flash-high"

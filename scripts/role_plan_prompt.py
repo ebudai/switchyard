@@ -157,9 +157,12 @@ def _prompt_switchyard_role_plan(
     print_func: Callable[[str], None] = print,
     #: SYRD-915: False when `--ephemeral [--concurrency N]` already chose the benches.
     ask_benches: bool = True,
+    #: SYRD-1092: whether the project could make money, which decides what a role may be given.
+    commercial: bool = True,
 ) -> tuple[RoleSelection, ...]:
     """Every role of a new project, chosen rather than typed."""
     from scripts import team_launcher as launcher
+    from scripts.ticket_board import model_policy
 
     # The account usually does not exist yet: `switchyard new` chooses its
     # roles before it creates anybody, and it must keep choosing before it
@@ -209,15 +212,21 @@ def _prompt_switchyard_role_plan(
     plan: list[RoleSelection] = []
 
     def ask_role(role: str, default_cli: str) -> RoleSelection:
-        try:
-            return launcher._prompt_role_runtime_plan(
-                role, default_cli=default_cli, runner=catalog_runner, owner_args=owner_args,
-                unverified_because=unverified_because,
-                input_func=input_func, print_func=print_func,
-            )
-        except launcher.terminal_select.Cancelled as exc:
-            # A cancel at a runtime, model or effort question used to escape as a traceback (SYRD-931).
-            raise SystemExit(exc.refusal(f"{role} {exc}")) from None
+        policy = model_policy.Policy(commercial=commercial, declared=True)
+        while True:
+            try:
+                chosen = launcher._prompt_role_runtime_plan(
+                    role, default_cli=default_cli, runner=catalog_runner, owner_args=owner_args,
+                    unverified_because=unverified_because,
+                    input_func=input_func, print_func=print_func,
+                )
+            except launcher.terminal_select.Cancelled as exc:
+                # A cancel at a runtime, model or effort question used to escape as a traceback (SYRD-931).
+                raise SystemExit(exc.refusal(f"{role} {exc}")) from None
+            refused = model_policy.refusal(policy, chosen.cli, chosen.model, where=f"role {role}")
+            if not refused:
+                return chosen
+            print_func(f"switchyard: {refused}")  # SYRD-1092: asked again, rather than refused at the end
 
     for role in fixed:
         plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude")))

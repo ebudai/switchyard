@@ -89,6 +89,8 @@ def switchyard_new_command(
     no_upstream_report: bool = False,
     #: `--ephemeral [--concurrency N]` (SYRD-915): the benches' record, or None to ask (or keep the artifact's).
     benches: tuple[tuple[str, str], ...] | None = None,
+    #: `--commercial` / `--non-commercial` (SYRD-1092); None asks, or keeps the artifact's.
+    commercial: bool | None = None,
 ) -> int:
     from scripts import team_launcher as launcher
 
@@ -120,6 +122,7 @@ def switchyard_new_command(
         no_upstream_report=no_upstream_report,
         benches=benches,
         workflow_config=workflow_config,  # SYRD-934: the preflight composes onto it, as phase 3 will
+        commercial=commercial,
     )
     agy_source_origin = new_project_choices.agy_source_origin
     artifact_path = new_project_choices.artifact_path
@@ -146,6 +149,7 @@ def switchyard_new_command(
     selected_research = new_project_choices.selected_research
     selected_plan = new_project_choices.selected_plan
     selected_benches = new_project_choices.selected_benches
+    selected_commercial = new_project_choices.selected_commercial
     stages = new_project_choices.stages
     upstream_report = new_project_choices.upstream_report
     new_project_preflight = launcher._check_new_project_preflight(
@@ -214,6 +218,7 @@ def switchyard_new_command(
         selected_benches=selected_benches,
         selected_role_efforts=selected_role_efforts,
         selected_role_models=selected_role_models,
+        selected_commercial=selected_commercial,
         stages=stages,
         effective_source_repo=effective_source_repo,
         precheck_plan=precheck_plan,
@@ -256,6 +261,10 @@ def switchyard_new_command(
     config = new_project_board.config
     config_path = new_project_board.config_path
     report_summary = new_project_board.report_summary
+    from scripts import project_commercial
+
+    # SYRD-1092: root records the answer beside the registration, before any role starts.
+    project_commercial.record_new(resolved_slug, selected_commercial, registry_dir=registry_dir, print_func=print_func)
     new_project_sign_in = launcher._run_new_project_sign_in(
         home_base=home_base,
         euid_getter=euid_getter,

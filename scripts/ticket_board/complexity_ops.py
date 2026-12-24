@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import review_answers, ticket_complexity as tc
+from . import model_policy, review_answers, ticket_complexity as tc
 
 PATH = tc.PATH
 CATALOG_PATH = tc.CATALOG_PATH
@@ -74,6 +74,9 @@ def perform(
         if raw_mappings is not None:
             # Fable check is enforced again by Postgres with role identity; pre-validate structure here.
             tc.validate_mappings(raw_mappings, allow_fable=bool(raw_fable))
+            # SYRD-1092: a level's model the project may not use is refused; one already stored is carried along.
+            model_policy.refuse_introduced(app.project, model_policy.mapping_choices(raw_mappings),
+                                           model_policy.mapping_choices(report(app)["config"].get("mappings")))
         with app._pg_connect() as conn:
             with conn.transaction():
                 app._pg_set_caller_role(conn, caller_role)

@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import agy_usage, api_credits, demand_start, provider_fallback_ranked as ranked, provider_quota, quota_hold, zai_plan
+from . import agy_usage, api_credits, demand_start, model_policy, provider_fallback_ranked as ranked, provider_quota, quota_hold, zai_plan
 from .provider_fallback_ranked import (
     DEFAULT_PROVIDER_RANKING,
     RANKED_PROVIDERS,
@@ -310,14 +310,22 @@ def migrate_retired_fallbacks(cfg: Mapping[str, Any]) -> tuple[dict[str, Any], l
     return updated, moves
 
 
-def refuse_retired_role_fallbacks(cfg: Mapping[str, Any], *, existing: Mapping[str, Any] | None = None) -> None:
+def refuse_retired_role_fallbacks(cfg: Mapping[str, Any], *, existing: Mapping[str, Any] | None = None,
+                                  project: str = "") -> None:
     """Refuse a newly submitted workflow document whose `fallbacks` introduce a retired model (SYRD-1034).
 
     Retired fallbacks already stored in `existing` are allowed through so unrelated workflow changes on a tenant not
     yet upgraded are not blocked; any new retired fallback (or any at all when `existing` is None) is refused,
     naming its replacement.
+
+    With `project` (the board's own apply), a model that project may not use is refused the same way (SYRD-1092):
+    one already stored is carried along, one the change introduces is not.
     """
     from .runtime_catalog import retired_model_refusal
+
+    if project:
+        model_policy.refuse_introduced(project, model_policy.workflow_choices(cfg),
+                                       model_policy.workflow_choices(existing))
 
     carried = {(role, rt, old) for role, rt, old, _new in retired_fallback_moves(existing)}
     for role in cfg.get("roles") or []:
@@ -976,6 +984,8 @@ def run(
         health_models = _health_models(conn)
         backoff = _backoff_seconds(environ)
         last_attempt: dict[str, float] = listener.__dict__.setdefault("_provider_fallback_attempt_at", {})
+        # SYRD-1092: a fallback is a new choice of model, so a maker the project may not use is passed over.
+        policy = model_policy.read_policy(str(getattr(listener, "project", "") or ""))
 
         for role_def in workflow.get("roles") or []:
             if not isinstance(role_def, Mapping) or not role_def.get("active"):
@@ -1099,7 +1109,7 @@ def run(
                                 agy_models_reader=_nonblocking_agy_reader,
                                 model_family_fn=model_family,
                             )
-                            if entry is None:
+                            if entry is None or model_policy.refusal(policy, entry["runtime"], entry["model"]):
                                 continue
                             valid_idx += 1
                             chosen = (valid_idx, entry)
@@ -1135,6 +1145,8 @@ def run(
                         fb_rt = str(entry["runtime"])
                         fb_model = str(entry["model"])
                         fb_billing = str(entry.get("billing") or "")
+                        if model_policy.refusal(policy, fb_rt, fb_model):
+                            continue
                         fb_al = provider_allowance(fb_rt, fb_model, fb_billing)
                         cur_billing = str(role_def.get("billing") or "") if active_fb is None else ""
                         if (fb_rt, fb_model) == (cur_runtime, cur_model) and fb_al == provider_allowance(cur_runtime, cur_model, cur_billing):

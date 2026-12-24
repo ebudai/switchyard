@@ -52,6 +52,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 for extra in (str(ROOT), str(ROOT / "tests")):
@@ -78,6 +79,10 @@ from scripts.ticket_board import (  # noqa: E402
 )
 from scripts.ticket_board.notify_listener import PaneHookStateStore, TicketBoardNotifyListener  # noqa: E402
 from scripts.ticket_board.peer_identity import SessionIdentity  # noqa: E402
+from model_policy_fixture import not_commercial  # noqa: E402
+from scripts.ticket_board import model_policy  # noqa: E402
+
+not_commercial("pgu")  # SYRD-1092: its Hermes levels name a local Qwen that no service here serves
 
 CHECKS = 0
 AUTHOR = "app"
@@ -674,10 +679,105 @@ def test_audit_r2_mutation_pins_resume_and_shared_audit_windows() -> None:
                   f"Pins B & C (windowed shared Audit across 2 rounds of T1 + T2): expected 600/200/1000, got {got}")
 
 
+def _real_helper_answer(env: Any, own_model: str, calls: list) -> Any:
+    """`switch_role` itself, answering the listener as the helper process would, up to the pane it would touch."""
+    from scripts import provider_fallback_switch, role_restart, team_launcher
+
+    role = team_launcher.RoleConfig(
+        role=AUTHOR, slot=1, detached=False, tmux_session="pgu-app", target=TARGETS[AUTHOR], workdir=str(env.tmp),
+        cli=["hermes"], model=own_model, model_arg="-m", effort="high", yolo=True, extra_args=[], resume_mode="flag",
+        resume_flag="", resume_subcommand="", fresh_session_per_ticket=True, live_commands=["hermes"],
+        env={"TICKET_BOARD_PROJECT": "pgu"}, unset_env=())
+    config = SimpleNamespace(project="pgu", board_url=env.base, run_as_user="nobody-here", role_state_isolation=False,
+                             roles=[role], session_dir=env.tmp / "sessions")
+    declared = {"name": AUTHOR, "active": True, "ephemeral": True, "runtime": "hermes", "kind": "implementer"}
+    facts = {"declared": declared, "leases": [], "workflow": {"roles": [declared]}, "registration": {}}
+
+    def switch(*, role: str, runtime: str, model: str, effort: str) -> dict[str, Any]:
+        with mock.patch.object(role_restart, "board_facts", lambda *a, **k: facts), \
+                mock.patch.object(role_restart, "_lock", lambda *a: SimpleNamespace(close=lambda: None)), \
+                mock.patch.object(team_launcher, "role_process_runner_for", lambda *a, **k: None), \
+                mock.patch.object(team_launcher, "pane_pid_for_role", lambda *a, **k: None), \
+                mock.patch.object(role_restart, "launch_preflight", lambda *a, **k: ["past the model check"]):
+            answer = provider_fallback_switch.switch_role(
+                config, config_path=env.tmp / "pgu.json", role_name=role, action="apply-model", runtime=runtime,
+                model=model, effort=effort, pane_state_dir=env.tmp / "state")
+        calls.append((model, effort, answer))
+        return answer
+
+    return switch
+
+
+def test_a_level_the_project_may_not_use_never_holds_the_ticket() -> None:
+    """SYRD-1092: a stored level naming a model the project may not use is passed over, and nothing is restarted --
+    with the record saying nothing (every project at the upgrade) or yes."""
+    own, chinese = "anthropic/claude-sonnet-5-6", "deepseek/deepseek-chat"
+    cases = (
+        # record, the role's own model, the level's model and effort, whether the listener passes it over itself
+        ("unset", None, own, chinese, "high", True),
+        ("yes", True, own, chinese, "high", True),
+        # And the helper's own refusal, should the listener ever ask it: it says the pane was not touched.
+        ("unset-helper", None, own, chinese, "high", False),
+        ("yes-helper", True, own, chinese, "high", False),
+        # A level that changes only the effort of a role whose own model the record now refuses.
+        ("yes-own", True, "qwen-max", "qwen-max", "low", True),
+    )
+    for label, record, own_model, level_model, level_effort, pass_over in cases:
+        saved = (model_policy.REGISTRY_DIR, model_policy.TRUSTED_OWNER_UIDS)
+        with tempfile.TemporaryDirectory(prefix="syrd1092-bg.") as raw, _bg_live_board(
+            f"c1092{label.replace('-', '')}", app_runtime="hermes", app_model=own_model, app_effort="high",
+            app_cmdline=["hermes", "-m", own_model],
+        ) as env:
+            path = Path(raw) / "pgu.json"
+
+            def write(value: bool | None) -> None:
+                block = {} if value is None else {"commercial": {"value": value}}
+                path.write_text(json.dumps({"slug": "pgu", **block}), encoding="utf-8")
+                path.chmod(0o644)
+
+            model_policy.REGISTRY_DIR = Path(raw)
+            model_policy.TRUSTED_OWNER_UIDS = frozenset({os.getuid()})
+            try:
+                write(False)  # stored while the project could take it
+                env.director.set_complexity_config(
+                    mappings={"hermes": {"3": {"model": level_model, "effort": level_effort}}}, reason="Level 3.")
+                write(record)
+                calls: list = []
+                env.listener.session_clear.complexity_switcher = _real_helper_answer(env, own_model, calls)
+                kept = complexity_session._pass_over_refused_level
+                if not pass_over:
+                    complexity_session._pass_over_refused_level = lambda _clear, res, **_kwargs: res
+                try:
+                    ticket = env.director.create_ticket(
+                        title="Rated level 3", body="Hard work.", state="analysis", assignee="director",
+                        complexity=3, complexity_reason="Hard.",
+                    )["ticket"]["id"]
+                    env.director.route(ticket, state="in_progress", assignee=AUTHOR)
+                    env.tick(8, pause=0.1)
+                finally:
+                    complexity_session._pass_over_refused_level = kept
+                delivered = [m for t, m in env.sent if t == TARGETS[AUTHOR] and f"{ticket} --" in m]
+                check(len(delivered) == 1, f"{label}: the ticket reaches the role: {env.sent}; the helper: {calls}")
+                director = "\n".join(m for t, m in env.sent if t == TARGETS["director"])
+                check("restart-role" not in director, f"{label}: nobody is asked to restart a healthy pane: {director}")
+                applied = env.reader.get_ticket(ticket)["complexity"]["applied"]
+                check(applied["applied"] is False and applied["model"] == own_model,
+                      f"{label}: recorded as run on the role's own model: {applied}")
+                if label in ("unset", "yes"):
+                    check(calls == [], f"{label}: the level is passed over, so nothing is switched: {calls}")
+                else:
+                    answer = calls[0][2] if calls else {}
+                    check(len(calls) == 1 and answer["status"] == "refused" and answer["pane_killed"] is False
+                          and "a Chinese company" in answer["detail"], f"{label}: the helper's answer: {calls}")
+            finally:
+                model_policy.REGISTRY_DIR, model_policy.TRUSTED_OWNER_UIDS = saved
+
+
 def main() -> int:
     test_g1_hermes_and_copilot_no_relaunch_loop()
     test_g2_and_g3_background_backoff_failure_stop_and_director_recovery()
     test_audit_r2_mutation_pins_resume_and_shared_audit_windows()
+    test_a_level_the_project_may_not_use_never_holds_the_ticket()
     print(f"ticket_complexity_bg_switch_test: {CHECKS} checks ok")
     return 0
 

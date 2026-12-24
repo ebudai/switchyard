@@ -71,6 +71,9 @@ class ProjectDesignArtifact:
     #: The roles that run as Hermes on the host's local model service (SYRD-692); empty is none, which is what
     #: every earlier artifact means. Their runtime must be hermes; the profile comes from the service's record.
     local_qwen_roles: tuple[str, ...] = ()
+    #: Whether the project could make money (SYRD-1092); None, what every earlier artifact means, leaves
+    #: `switchyard new` to its default, yes.
+    commercial: bool | None = None
 
 
 def _role_cli_map(role_clis: Sequence[tuple[str, str]]) -> dict[str, str]:
@@ -107,6 +110,7 @@ def project_design_artifact_payload(artifact: ProjectDesignArtifact) -> dict[str
             **({"benches": {"ephemeral": True, "concurrency": int(dict(artifact.benches)["concurrency"])}}
                if artifact.benches else {}),
             **({"local_qwen_roles": list(artifact.local_qwen_roles)} if artifact.local_qwen_roles else {}),
+            **({} if artifact.commercial is None else {"commercial": artifact.commercial}),
             "push_policy": artifact.push_policy,
             "gates": artifact.gates,
             "capability_grants": artifact.capability_grants,

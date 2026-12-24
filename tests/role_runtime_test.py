@@ -574,7 +574,9 @@ def test_a_detached_role_switches_without_a_slot_to_reconnect() -> None:
         runner = RuntimeRunner()
         role_runtime._readiness_blockers = _ready
 
-        result = _switch(config_path, role="research", runtime="hermes", board=board, runner=runner)
+        # SYRD-1092: named, because Hermes's own default has no known maker, and porter records no commercial setting.
+        result = _switch(config_path, role="research", runtime="hermes", board=board, runner=runner,
+                         model="anthropic/claude-sonnet-5-6")
 
         assert result.configured_changed and result.runtime == "hermes"
         assert result.live_session_changed, "the detached role was running and should be restarted"

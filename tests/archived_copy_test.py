@@ -47,6 +47,7 @@ VERBS = {
     "research-stage": ["enable", "--project", SLUG], "plan-gate": ["enable", "--project", SLUG],
     "onboarding-readiness": [SLUG], "teardown": [SLUG, "--yes"], "validate-models": [SLUG],
     "adopt-conversation": [SLUG, "main", "0" * 36], "local-model": ["status", SLUG],
+    "set-commercial": [SLUG, "no", "--reason", "x"],  # SYRD-1092
 }
 #: Take no project, so naming one here is only a stray word; refused all the same, and no exact command is owed.
 NO_PROJECT = {"board-skill", "approve-desktop", "install-shared-release", "database-auth", "agy-credential",
@@ -55,7 +56,7 @@ NO_PROJECT = {"board-skill", "approve-desktop", "install-shared-release", "datab
 SUDO, PKEXEC, PANE = " ".join(VM), " ".join([*VM, "pkexec"]), f"run it in {SLUG}'s Director pane:"
 ROUTES = {
     "adopt-workflow": PKEXEC, "break-glass": PKEXEC, "migrate-workflow": PKEXEC, "rebind-director": PKEXEC,
-    "rebind-workflow-panes": PKEXEC, "repair-boundary": PKEXEC,
+    "rebind-workflow-panes": PKEXEC, "repair-boundary": PKEXEC, "set-commercial": PKEXEC,
     "adopt-conversation": PANE, "design-stage": PANE, "documentation-gate": PANE, "ephemeral": PANE,
     "finish-upgrade": PANE, "plan-gate": PANE, "present": PANE, "privileged-action": PANE, "publisher": PANE,
     "research-stage": PANE, "role-prompt": PANE, "router-role": PANE, "set-role-runtime": PANE, "worker-pool": PANE,

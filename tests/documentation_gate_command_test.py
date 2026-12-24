@@ -48,6 +48,9 @@ from scripts.ticket_board import documentation_gate as gate  # noqa: E402
 from scripts.ticket_board.documentation_gate import (  # noqa: E402
     LIBRARIAN_PROMPT, candidate_ref, with_documentation_gate, without_documentation_gate)
 from scripts.ticket_board.workflow_config import validate  # noqa: E402
+from model_policy_fixture import not_commercial  # noqa: E402
+
+not_commercial("cerulean")  # SYRD-1092: its fixtures name made-up models
 from temporary_cluster import temporary_cluster  # noqa: E402
 
 SHIPPED = json.loads((ROOT / "examples/workflows/inspection.json").read_text())

@@ -172,6 +172,20 @@ def model_args_for_role(role: RoleConfig, *, path: str | None = None) -> list[st
     return [role.model_arg, role.model]
 
 
+def started_model(role: RoleConfig) -> str:
+    """The model the role's pane command asks for: its own, unless an argument of its own names another."""
+    model, words = str(role.model or ""), [*role.cli[1:], *role.extra_args]
+    for index, word in enumerate(words):
+        following = words[index + 1] if index + 1 < len(words) else ""
+        if word in {"--model", "-m"}:
+            model = following
+        elif word.startswith("--model="):
+            model = word[len("--model="):]
+        elif word in {"-c", "--config"} and following.startswith("model="):
+            model = following[len("model="):].strip("\"'")
+    return model
+
+
 def _resume_args_for_role(role: RoleConfig, session_id: str) -> list[str]:
     if not session_id:
         return []
@@ -323,8 +337,16 @@ def cli_command_for_role(
         from scripts import agy_compaction
 
         env[agy_compaction.ENV] = agy_compaction.launch_value(role)
-    from scripts.ticket_board import api_credits
+    from scripts.ticket_board import api_credits, model_policy
 
+    # SYRD-1092: a start is refused only on a project root records as commercial; one that records nothing keeps
+    # running what it was configured with, and `switchyard status` names it.
+    policy = model_policy.read_policy(str(env.get("TICKET_BOARD_PROJECT") or ""))
+    if policy.declared:
+        refused = model_policy.refusal(policy, cli_name, started_model(role),
+                                       local=getattr(role, "hermes_local", None) is not None)
+        if refused:
+            raise SystemExit(f"switchyard: {role.role} is not started: {refused}")
     role_billing = str(role.env.get(api_credits.ROLE_BILLING_ENV) or "").strip().lower()
     if cli_name in ("claude", "claude-sdk"):
         refuse_zai_settings(role, session_dir)

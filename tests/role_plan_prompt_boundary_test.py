@@ -349,7 +349,9 @@ def run_case(t: object, holder: object, spec: dict, reached: set) -> dict:
         try:
             with contextlib.redirect_stdout(Stdout()):
                 if call == "plan":
-                    kwargs = {"input_func": ask, "print_func": show}
+                    # SYRD-1092: the baselines predate the model-maker rule, and name Hermes with no model; its
+                    # re-asking is commercial_project_test's.
+                    kwargs = {"input_func": ask, "print_func": show, "commercial": False}
                     if "runner" in spec:
                         kwargs["runner"] = runner
                     if "owner" in spec:
@@ -491,7 +493,7 @@ def test_either_import_order_gives_one_set_of_objects_and_the_defaults() -> None
                         "[[(k, v.default) for k, v in p.items() if v.default is not inspect.Parameter.empty and k not in ('input_func', 'print_func')] for p in ps], "
                         "not hasattr(m, 'launcher') and not hasattr(m, 'RoleSelection') and not hasattr(m, 'Field'))")
         check(result.stdout.strip() == "True True [[('configured', None), ('runner', None), ('owner_args', ()), ('unverified_because', ''), ('interactive', True)], "
-                                       "[('runner', None), ('owner_user', ''), ('owner_home', None), ('ask_benches', True)], []] True",  # SYRD-915
+                                       "[('runner', None), ('owner_user', ''), ('owner_home', None), ('ask_benches', True), ('commercial', True)], []] True",  # SYRD-915, SYRD-1092
               f"{' then '.join(order)}: {result.stdout}{result.stderr[-600:]}")
     check(m.pwd is pwd and m.subprocess is subprocess and m.Path is Path, "the standard-library names are the module's own; `pwd` is the one module every patch reaches")
     # SYRD-929: ops is in neither -- every new project has it, as it has a Director.
@@ -512,7 +514,8 @@ def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
         imports = [ast.unparse(x) for x in ast.walk(node) if isinstance(x, (ast.Import, ast.ImportFrom))]
         first = 1 if ast.get_docstring(node) is not None else 0
         # SYRD-599: the role plan asks the Router question from its own module, inside the owner-catalog guard.
-        later = (["from scripts import router_onboarding", "from scripts import documentation_onboarding",  # and SYRD-624's gate
+        later = (["from scripts.ticket_board import model_policy",  # SYRD-1092: a choice the project may not make is asked again
+                  "from scripts import router_onboarding", "from scripts import documentation_onboarding",  # and SYRD-624's gate
                   "from scripts import research_onboarding",  # and SYRD-842's research stage
                   "from scripts import plan_onboarding",  # and SYRD-843's plan gate
                   "from scripts import benches_onboarding"]  # and SYRD-915's ephemeral benches

@@ -34,6 +34,14 @@ def _build_switchyard_new_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project-name", help="human project name; prompted when omitted")
     parser.add_argument("--project-path", type=Path, help="project working directory; prompted when omitted")
     parser.add_argument("--from", dest="from_artifact", type=Path, help="project artifact emitted by the design session")
+    # SYRD-1092: asked when neither flag nor artifact says; yes is the default.
+    commercial = parser.add_mutually_exclusive_group()
+    commercial.add_argument(
+        "--non-commercial", dest="commercial", action="store_false", default=None,
+        help="this project will not make money: it may use models made by Chinese companies (default: commercial)")
+    commercial.add_argument(
+        "--commercial", dest="commercial", action="store_true", default=None,
+        help="this project could make money, whatever the --from artifact says")
     parser.add_argument("--source-repo", type=Path, help="Switchyard source checkout or exported release to deploy")
     parser.add_argument(
         "--commit-git-dir",
@@ -477,6 +485,7 @@ def _build_switchyard_add_role_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--audit", action="store_true", help="add the role as an auditor instead of an implementer")
+    parser.add_argument("--model", default="", help="the role's model (default: the runtime's own)")
     parser.add_argument("--slot", type=int, help="visible layout slot; generated layouts append automatically when omitted")
     parser.add_argument("--detached", action="store_true", help="start the role as a headless tmux session")
     parser.add_argument("--relayout", action="store_true", help="replace the existing layout with a generated layout when adding a visible role")

@@ -134,6 +134,15 @@ def check_repair(
             problem = session_problem(config, role, runner=runner) if role is not None else ""
             if problem and problem not in problems:
                 problems.append(problem)
+    if not problems:  # SYRD-1092: also for '' , the runtime's own default
+        from scripts.ticket_board import model_policy
+
+        entry = launcher._role_by_name(config, role_name)
+        refused = model_policy.project_refusal(
+            config.project, runtime, model,
+            local=runtime == "hermes" and getattr(entry, "hermes_local", None) is not None)
+        if refused:
+            problems.append(refused)
     if not problems and model:
         refusal = launcher.runtime_catalog.retired_model_refusal(runtime, model)
         if refusal:

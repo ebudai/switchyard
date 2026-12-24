@@ -721,6 +721,13 @@ def confirm_unknown_models_with_owner(
             print_func(f"switchyard: {role}'s model was left as {model!r}.")
             unresolved.append((role, cli, model, available))
             continue
+        from scripts.ticket_board import model_policy
+
+        refused = model_policy.project_refusal(config.project, cli, chosen, where=f"role {role}")
+        if refused:  # SYRD-1092: left for the launch gate, as a choice it cannot make
+            print_func(f"switchyard: {refused}. {role}'s model was left as {model!r}.")
+            unresolved.append((role, cli, model, available))
+            continue
         config = record_role_model(
             config, config_path=config_path, role_name=role, model=chosen, runner=runner
         )

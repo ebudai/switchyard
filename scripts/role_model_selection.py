@@ -821,6 +821,16 @@ def reconcile_role_models_command(
         selections = {
             drift.role: drift.running_selection() if keep == KEEP_RUNNING else (None, None) for drift in drifts
         }
+    # SYRD-1092: what it records is a choice, the running model's included.
+    from scripts.ticket_board import model_policy
+
+    refused = model_policy.violations(model_policy.read_policy(config.project), [
+        model_policy.Choice(launcher._role_cli_name(known[name]), chosen_model, where=f"role {name}",
+                            local=getattr(known[name], "hermes_local", None) is not None)
+        for name, (chosen_model, _effort) in selections.items() if chosen_model
+    ])
+    if refused:
+        raise SystemExit(f"switchyard: {'; '.join(refused)}. Nothing was changed.")
     for role_name, chosen in selections.items():
         kept = " and ".join(f"{name} {value}" for name, value in zip(("model", "effort"), chosen) if value)
         print_func(f"switchyard: {'would record' if dry_run else 'recorded'} {role_name}'s "

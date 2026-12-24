@@ -48,6 +48,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
+from scripts.ticket_board import model_policy
 from scripts.ticket_board.tmux_target import exact_tmux_target
 
 DIRECTOR = "director"
@@ -205,6 +206,8 @@ def plan_rebind(config: Any, *, config_path: Path, get: Callable[[str], Any], ho
         blockers.extend(eligible[runtime])
     if model and runtime not in held:
         blockers.extend(_model_problems(config, runtime, model, runner=runner))
+    if runtime not in held and (refused := model_policy.project_refusal(config.project, runtime, model)):
+        blockers.append(refused)  # SYRD-1092
     return Plan(project=config.project, hold=hold, held_runtime=this["runtime"], runtime=runtime, model=model,
                 packet=packet, revision=revision, document=document, declared=declared, registration=registration,
                 eligible=eligible, config_sha256=hashlib.sha256(config_text.encode()).hexdigest(),

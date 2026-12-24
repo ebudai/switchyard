@@ -6,6 +6,13 @@ on one plan never holds the other, and a GLM implementer counts as another model
 
 `switchyard new` does not offer it. A role is moved to it with `switchyard set-role-runtime`.
 
+GLM is made by a Chinese company, so it is only for a project that is not commercial. The User sets that first, or every
+step below is refused ([the commercial setting](syrd-1092-commercial-setting.md)):
+
+```bash
+pkexec switchyard set-commercial syrd no --reason "the code is public"
+```
+
 ## The endpoint and the model
 
 | | Where it is declared | For z.ai |

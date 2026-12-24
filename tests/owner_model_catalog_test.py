@@ -46,6 +46,10 @@ from team_launcher_test_helpers import (  # noqa: E402
     load_project_config,
 )
 
+from model_policy_fixture import not_commercial  # noqa: E402
+
+not_commercial("otto")  # SYRD-1092: its fixtures name made-up models
+
 CHECKS = 0
 
 #: The slug in the screenshot, and what the tenant owner's `agy` actually lists.

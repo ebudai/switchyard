@@ -318,7 +318,8 @@ def test_switchyard_status_lists_registered_projects_from_process_snapshot() -> 
             == 0
         )
 
-    assert lines == [
+    # SYRD-1092: what each commercial line says of its board and record depends on this host; its setting does not.
+    assert [line for line in lines if not line.startswith("switchyard:   ")] == [
         "NAME            SLUG     STATE    PANES  VIEWER",
         "Otto Scheduler  otto     running  1/3    otto-viewer",
         "PGU             pgu      running  2/2    pgu-viewer",
@@ -328,6 +329,10 @@ def test_switchyard_status_lists_registered_projects_from_process_snapshot() -> 
         "switchyard: reports: otto: not recorded; check it with `sudo switchyard upgrade otto --only upstream-report --dry-run`",
         "switchyard: reports: pgu: not recorded; check it with `sudo switchyard upgrade pgu --only upstream-report --dry-run`",
         "switchyard: reports: stopped: not recorded; check it with `sudo switchyard upgrade stopped --only upstream-report --dry-run`",
+        "",
+        *(f"switchyard: {slug} commercial: yes, not set (counts as yes; the User sets it with "
+          f"`pkexec switchyard set-commercial {slug} no --reason-file PATH`, or yes)"
+          for slug in ("otto", "pgu", "stopped")),
     ]
 
 def test_switchyard_status_json_reports_same_project_facts() -> None:
@@ -383,6 +388,9 @@ def test_switchyard_status_json_reports_same_project_facts() -> None:
         )
         payload = json.loads("\n".join(lines))
 
+    # SYRD-1092: each project's commercial setting, read from its record; the rest depends on this host.
+    commercial = payload.pop("commercial")["atlas"]
+    assert (commercial["setting"], commercial["declared"]) == ("commercial: yes, not set", False)
     assert payload == {
         "projects": [
             {
@@ -521,11 +529,15 @@ def test_switchyard_status_ignores_tmux_server_new_session_argv_with_pane_target
             == 0
         )
 
-    assert lines == [
+    # SYRD-1092: and its commercial setting; the detail under it depends on this host.
+    assert [line for line in lines if not line.startswith("switchyard:   ")] == [
         "NAME   SLUG   STATE    PANES  VIEWER",
         "Atlas  atlas  stopped  0/1    atlas-viewer",
         "",  # SYRD-674's reports footer (SYRD-812)
         "switchyard: reports: atlas: not recorded; check it with `sudo switchyard upgrade atlas --only upstream-report --dry-run`",
+        "",
+        "switchyard: atlas commercial: yes, not set (counts as yes; the User sets it with "
+        "`pkexec switchyard set-commercial atlas no --reason-file PATH`, or yes)",
     ]
 
 def test_switchyard_status_default_probe_asks_the_owners_tmux_server() -> None:

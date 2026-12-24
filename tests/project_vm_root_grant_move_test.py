@@ -97,6 +97,7 @@ def move(direction: str, guest: InVM, there: str = "none") -> tuple[list[str], l
     with Patched(migrate, preflight=lambda slug, d, say, **_k: (safety.T, host, guest, [], there),
                  ensure_accounts=step("accounts"), carry_provision_record=step("record"), copy_files=step("copy"),
                  provision_in_vm=step("provision"), stop=step("stop"), copy_origin=step("origin"),
+                 carry_commercial=step("commercial"),  # SYRD-1092: its own suite
                  ready=step("ready", (True, [])), lacking_clis=step("clis", []), quiesce=step("quiet"),
                  carry_board=step("board"), verify=step("verify", []), unarchive=step("unarchive"),
                  serve_origin=step("serve"), unserve_origin=step("unserve"), start=step("start", "started"),

@@ -51,6 +51,9 @@ SWITCHYARD_COMMANDS = (
     # Replaces a Director whose provider account is under a safety hold with a fresh one on another runtime, given
     # the board's recovery packet; an operator's decision, through pkexec (SYRD-738).
     "rebind-director",
+    # Says whether a project could make money, which decides the models it may use; the User's decision, through
+    # pkexec, with a recorded reason (SYRD-1092).
+    "set-commercial",
     # Starts a temporary role on another provider that may make one board operation, enforced by the board, for a
     # provider safety hold, then ends it and hands back; an operator's decision, through pkexec (SYRD-739).
     "break-glass",
@@ -235,6 +238,7 @@ Commands:
   board-skill      install or verify the portable board skill for every agent CLI
   new              create and provision a new project
   register         register an existing project config
+  set-commercial   say whether a project could make money, which decides the models it may use (the User's)
   upgrade          update generated project artifacts and report release drift
   repair-boundary  apply the reviewed repository boundary to a registered tenant
   approve-desktop  record, show or withdraw this host's standing desktop approval

@@ -708,6 +708,9 @@ def disable(board: Board) -> None:
 
 
 #: The command test's project: a slug no host registers, so the launcher resolves this test's own configuration.
+from model_policy_fixture import not_commercial  # noqa: E402
+
+not_commercial("rsx842", "rsx843")  # SYRD-1092: its fixtures name made-up models; rsx843 is the plan gate suite's
 SLUG = "rsx842"
 
 

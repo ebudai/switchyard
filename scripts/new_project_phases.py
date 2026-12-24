@@ -118,6 +118,8 @@ class NewProjectChoices:
     selected_plan: tuple[tuple[str, str], ...]
     #: The ephemeral benches' record, `(("concurrency", "<N>"),)`, or () for off (SYRD-915).
     selected_benches: tuple[tuple[str, str], ...]
+    #: Whether the project could make money (SYRD-1092).
+    selected_commercial: bool
     stages: ProvisioningStages
     #: Where its Switchyard reports go, decided before anything exists (SYRD-674).
     upstream_report: ReportChoice
@@ -152,6 +154,8 @@ def _resolve_new_project_choices(
     no_upstream_report: bool,
     benches: tuple[tuple[str, str], ...] | None,
     workflow_config: Path | None,
+    #: --commercial / --non-commercial (SYRD-1092); None asks, or keeps the artifact's.
+    commercial: bool | None,
 ) -> NewProjectChoices:
     from scripts import team_launcher as launcher
 
@@ -284,6 +288,14 @@ def _resolve_new_project_choices(
         no_upstream_report=no_upstream_report, registry_dir=registry_dir, yes=yes,
         ask=new_project_questions.report_board_asker(resolved_slug, input_func=input_func, print_func=print_func),
     )
+    # SYRD-1092: whether the project could make money, before the role questions, since it decides what they may
+    # choose.
+    from scripts import project_commercial
+
+    selected_commercial = project_commercial.chosen_for_new(
+        commercial, getattr(artifact, "commercial", None) if from_artifact is not None else None,
+        ask=from_artifact is None and role_clis is None and not yes, input_func=input_func, print_func=print_func)
+    policy = project_commercial.new_policy(resolved_slug, selected_commercial)
     selected_role_models: dict[str, str] = {}
     selected_role_efforts: dict[str, str] = {}
     if from_artifact is None:
@@ -301,6 +313,7 @@ def _resolve_new_project_choices(
                 input_func=input_func,
                 print_func=print_func,
                 **({"ask_benches": False} if benches is not None else {}),  # SYRD-915: the flags chose
+                **({} if selected_commercial else {"commercial": False}),
             )
             from scripts import router_onboarding
 
@@ -368,6 +381,14 @@ def _resolve_new_project_choices(
     from scripts import benches_onboarding
 
     print_func(benches_onboarding.summary_line(selected_benches))  # SYRD-915
+    # SYRD-1092: every model the plan chooses, whichever way it arrived, before anything exists.
+    print_func(f"switchyard: {policy.setting}")
+    project_commercial.require_allowed_plan(policy, project_commercial.new_plan_choices(
+        selected_role_clis,
+        dict(getattr(artifact, "role_models", ())) if from_artifact is not None else selected_role_models,
+        records={"Router": selected_router, "documentation gate": selected_documentation,
+                 "research stage": selected_research, "plan gate": selected_plan},
+        local_roles=getattr(artifact, "local_qwen_roles", ()) if from_artifact is not None else ()))
     benches_onboarding.require_audit(selected_benches, include_audit=include_audit)
     # Where its reports go, said before the confirmation (SYRD-674).
     print_func(upstream_report_sinks.choice_summary(resolved_slug, upstream_report, registry_dir=registry_dir))
@@ -432,6 +453,7 @@ def _resolve_new_project_choices(
         selected_research=selected_research,
         selected_plan=selected_plan,
         selected_benches=selected_benches,
+        selected_commercial=selected_commercial,
         stages=stages,
         upstream_report=upstream_report,
     )
@@ -626,6 +648,7 @@ def _prepare_new_project_accounts(
     selected_benches: tuple[tuple[str, str], ...],
     selected_role_efforts: dict[str, str],
     selected_role_models: dict[str, str],
+    selected_commercial: bool,
     stages: ProvisioningStages,
     effective_source_repo: Path,
     precheck_plan: ProjectBoardProvision,
@@ -749,6 +772,7 @@ def _prepare_new_project_accounts(
             research=selected_research,
             plan=selected_plan,
             benches=selected_benches,
+            commercial=selected_commercial,
         )
         launcher._chown_switchyard_project_files(owner_user=owner_user, project_dir=project_dir, runner=runner)
         # Looked at by descriptor, never through a link at the name or above it, and handed over only as the

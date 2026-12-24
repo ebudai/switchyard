@@ -31,6 +31,10 @@ from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 
 isolate_tmux_bus()
 
+from model_policy_fixture import not_commercial  # noqa: E402
+
+not_commercial("pgu")  # SYRD-1092: GLM is a Chinese company's model
+
 import psycopg  # noqa: E402
 
 import provider_fallback_ranked_test as walk  # noqa: E402

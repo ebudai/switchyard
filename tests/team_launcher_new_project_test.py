@@ -16,7 +16,7 @@ import re
 import stat
 from unittest.mock import patch
 
-from team_launcher_test_helpers import *
+from team_launcher_test_helpers import *; __import__("model_policy_fixture").no_records()  # noqa: E702,F403 - SYRD-1092: reads no record of the host's
 from root_tree_stand_in import roots_own
 
 def test_new_project_dry_run_writes_board_and_launcher_artifacts() -> None:

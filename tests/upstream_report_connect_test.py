@@ -239,7 +239,7 @@ def new_until_sign_in(h, tmp: Path, **kwargs) -> tuple[object, list[str]]:
         "include_audit", "include_designer", "owner_shell", "project_dir",
         "resolved_agy_credential_source", "resolved_project_name", "runner", "selected_audit_roles",
         "selected_desktop_policy", "selected_implementer_roles", "selected_role_clis", "selected_role_efforts",
-        "selected_role_models", "selected_router", "selected_documentation", "selected_research", "selected_plan", "selected_benches", "upstream_report")}, resolved_slug="mefp", owner_user="mefp-agent", stages=SimpleNamespace(begin=lambda _name: None))
+        "selected_role_models", "selected_router", "selected_documentation", "selected_research", "selected_plan", "selected_benches", "selected_commercial", "upstream_report")}, resolved_slug="mefp", owner_user="mefp-agent", stages=SimpleNamespace(begin=lambda _name: None))
     preflight = SimpleNamespace(effective_source_repo=None, precheck_plan=None, selected_role_clis=None, selected_router=(), selected_documentation=(),
                                 selected_research=(), selected_plan=(), worktree_branch=None)
 
@@ -296,9 +296,16 @@ def test_new_connects_before_the_first_launch() -> None:
             check((args.project, args.only, args.upstream_report_url) == ("mefp", "upstream-report", ""), remedy)
 
         with host(Path(tempfile.mkdtemp(dir=raw))) as h:
-            before = tree(Path(h.config_path).parent)
+            record = h.registry / "mefp.json"
+            before, recorded = tree(Path(h.config_path).parent), json.loads(record.read_text())
             config, _said = new_until_sign_in(h, tmp)
-            check(not config.upstream_report_url and tree(Path(h.config_path).parent) == before,
+            # SYRD-1092: `new` records the commercial answer in that registry record, and that is its only change.
+            written = json.loads(record.read_text())
+            check(written.pop("commercial")["value"] is True and written == recorded, f"only the setting: {written}")
+            key = str(record.relative_to(Path(h.config_path).parent))
+            check(not config.upstream_report_url
+                  and {k: v for k, v in tree(Path(h.config_path).parent).items() if k != key}
+                  == {k: v for k, v in before.items() if k != key},
                   "without the flag, new connects nothing")
 
 

@@ -634,6 +634,13 @@ def switchyard_status_command(
         switchyard_install_path=switchyard_install_path,
     )
     supervised = supervised_board_entries()
+    from scripts import project_commercial
+
+    # SYRD-1092: each project's commercial setting from root's record, and what breaks its rules.
+    loaded = {config.project: config for config in configs}
+    commercial = {status.slug: project_commercial.project_report(status.slug, loaded.get(status.slug),
+                                                                  registry_dir=registry_dir)
+                  for status in statuses}
     postgres_warning = _postgres_warning(runner)
     desktop_warnings = _desktop_runtime_warnings(configs)
     if json_output:
@@ -653,6 +660,7 @@ def switchyard_status_command(
         payload["reports"] = upstream_report_sinks.report_status(
             [status.slug for status in statuses], registry_dir=registry_dir)
         # SYRD-756: each project's pause switch, as its own board answers; absent where the board cannot say.
+        payload["commercial"] = commercial
         payload["work_pauses"] = {config.project: answer for config in configs
                                   if (answer := work_pause_reader(config)) is not None}
         payload["role_providers"] = provider_fallback_status.status_json(configs); payload["complexity_report"] = complexity_status.status_json(configs)  # SYRD-1025/1036
@@ -723,6 +731,11 @@ def switchyard_status_command(
     if report_lines:
         print_func("")
         for line in report_lines:
+            print_func(line)
+    commercial_lines = project_commercial.status_lines(commercial)
+    if commercial_lines:
+        print_func("")
+        for line in commercial_lines:
             print_func(line)
     # SYRD-756: a paused project says so, with who, why, since when and how to resume.
     pause_lines = [line for config in configs for line in work_pause_lines(config.project, work_pause_reader(config))]

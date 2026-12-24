@@ -47,6 +47,7 @@ DIRECTORS_PANE = frozenset({
 #: Verbs that are an operator's decision, and refuse any elevation but pkexec's.
 THROUGH_PKEXEC = frozenset({
     "repair-boundary", "rebind-workflow-panes", "rebind-director", "break-glass", "adopt-workflow", "migrate-workflow",
+    "set-commercial",
 })
 
 

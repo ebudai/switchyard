@@ -353,6 +353,9 @@ def load_project_design_artifact(path: Path, *, expected_project: str | None = N
 
     local_qwen_roles = hermes_local_profile.artifact_roles(project_raw.get("local_qwen_roles"), path=artifact_path,
                                                          role_clis=role_clis)
+    commercial = project_raw.get("commercial")  # SYRD-1092
+    if commercial is not None and not isinstance(commercial, bool):
+        raise SystemExit(f"{artifact_path} field 'project.commercial' must be a JSON boolean")
     return launcher.ProjectDesignArtifact(
         project=slug,
         project_name=project_name,
@@ -380,4 +383,5 @@ def load_project_design_artifact(path: Path, *, expected_project: str | None = N
         plan=plan,
         **({"benches": benches} if benches else {}),
         **({"local_qwen_roles": local_qwen_roles} if local_qwen_roles else {}),
+        **({} if commercial is None else {"commercial": commercial}),
     )

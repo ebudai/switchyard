@@ -590,7 +590,7 @@ def test_nothing_of_the_destination_runs_until_its_copy_is_checked() -> None:
                      carry_provision_record=step("record"), provision_in_vm=step("provision"),
                      port_freed=step("port"), copy_origin=step("origin"), serve_origin=step("serve"),
                      unserve_origin=step("unserve"), quiesce=step("quiet"), ready=step("ready", (True, [])),
-                     root_grant=step("grant")):
+                     root_grant=step("grant"), carry_commercial=step("commercial")):
             try:
                 (migrate.to_vm if direction == "to-vm" else migrate.to_host)("mig", lambda _s: None)
             except migrate.MigrationRefusal:
@@ -601,14 +601,15 @@ def test_nothing_of_the_destination_runs_until_its_copy_is_checked() -> None:
     back = flow("to-host", "live")
     check(back.index("unarchive:host") > verified(back)
           and back[back.index("unarchive:host") - 1:] == ["unserve:host", "unarchive:host", "sh:['_clear', 'mig']",
-                                                          "port", "start:host", "archive:VM"]
+                                                          "commercial:VM", "port", "start:host", "archive:VM"]  # SYRD-1092
           and [s for s in back if s.startswith("origin")] == ["origin:VM", "origin:VM"]
           and back.index("origin:VM") < back.index("stop:VM") < verified(back),
           f"to-host: the host copy is unlocked and lingering only once the copy is checked, its mark cleared so the "
           f"VM's listener steps aside, and started once the port is free: {back}")
     again = flow("to-vm", "archived")
     check(again.index("unarchive:VM") > verified(again)
-          and again[again.index("unarchive:VM"):again.index("unarchive:VM") + 3] == ["unarchive:VM", "serve:host",
+          and again[again.index("unarchive:VM"):again.index("unarchive:VM") + 4] == ["unarchive:VM", "serve:host",
+                                                                                     "commercial:host",  # SYRD-1092
                                                                                      "start:VM"]
           and again.count("origin:VM") == 2
           and again[-1] == "archive:host", f"to-vm again: the same in the VM: {again}")

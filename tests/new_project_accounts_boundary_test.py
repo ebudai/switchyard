@@ -60,7 +60,7 @@ PARAMETERS = ("from_artifact", "output_dir", "home_base", "git_init", "print_fun
 FROM_P0 = ("agy_source_origin", "artifact_path", "design_document", "director_onboarding", "include_audit",
            "include_designer", "owner_shell", "owner_user", "project_dir", "resolved_agy_credential_source",
            "resolved_project_name", "resolved_slug", "runner", "selected_audit_roles", "selected_desktop_policy",
-           "selected_implementer_roles", "selected_benches", "selected_role_efforts", "selected_role_models", "stages")
+           "selected_implementer_roles", "selected_benches", "selected_role_efforts", "selected_role_models", "selected_commercial", "stages")  # SYRD-1092: commercial
 FROM_P1 = ("effective_source_repo", "precheck_plan", "selected_role_clis", "selected_router", "selected_documentation", "selected_research", "selected_plan", "worktree_branch")  # SYRD-599: Router, as P1 settled it; SYRD-624: the documentation gate; SYRD-1030: the plan gate
 OWNER = "syrd371-agent"
 
@@ -168,6 +168,7 @@ def inputs(tmp: Path, world: World, said: list, **overrides: object) -> dict:
                   selected_implementer_roles=("main",), selected_role_efforts={"main": "high"},
                   selected_role_models={"main": "opus"}, selected_router=(("runtime", "claude"),),
                   selected_documentation=(("gate", "director"),), selected_research=(), selected_plan=(), selected_benches=(),
+                  selected_commercial=False,  # SYRD-1092: not the default, so a dropped hand-over shows
                   stages=Stages(world.log),
                   effective_source_repo=tmp / "source", precheck_plan=SimpleNamespace(service_user="s371-board"),
                   selected_role_clis=(("director", "claude"), ("main", "codex")), worktree_branch="trunk")
@@ -418,7 +419,7 @@ def test_the_fresh_branch() -> None:
         identity = dict(implementer_roles="selected_implementer_roles", role_clis="selected_role_clis", role_models="selected_role_models",
                         role_efforts="selected_role_efforts", audit_roles="selected_audit_roles", router="selected_router",
                         documentation="selected_documentation", research="selected_research", plan="selected_plan",
-                        benches="selected_benches")
+                        benches="selected_benches", commercial="selected_commercial")  # SYRD-1092: commercial
         check(all(written[k] is values[v] for k, v in identity.items()), "roles, models, efforts and audit roles, the very objects")
         check(written == dict(project_name=values["resolved_project_name"], slug="s371", owner_user=OWNER, project_dir=tmp / "project",
                               artifact_path=values["artifact_path"], design_document=values["design_document"], owner_shell="fish",
@@ -430,7 +431,8 @@ def test_the_fresh_branch() -> None:
                               documentation=values["selected_documentation"],  # SYRD-624: and the documentation gate
                               research=values["selected_research"],  # SYRD-842: and the research stage
                               plan=values["selected_plan"],  # SYRD-843: and the plan gate
-                              benches=values["selected_benches"]),  # SYRD-915: and the ephemeral benches
+                              benches=values["selected_benches"],  # SYRD-915: and the ephemeral benches
+                              commercial=values["selected_commercial"]),  # SYRD-1092: and the commercial setting
               f"and every other field of the initial artifact: {written}")
         check(next(e[1] for e in world.log if e[0] == "chown-files") == dict(owner_user=OWNER, project_dir=tmp / "project", runner=values["runner"]),
               "the project's files given to the owner")

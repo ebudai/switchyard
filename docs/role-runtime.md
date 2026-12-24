@@ -5,6 +5,10 @@ role from one agent CLI to another. It is a Director command and needs no root:
 the board authorizes the workflow change by caller role, and everything else it
 touches belongs to the project owner.
 
+A commercial project uses no model made by a Chinese company, and no model whose maker is not known: such a `--cli` or
+`--model` is refused, as is such a fallback or complexity level. Only the User changes that setting
+([the commercial setting](syrd-1092-commercial-setting.md)).
+
 ```bash
 switchyard set-role-runtime syrd audit --cli agy --dry-run   # every check, no change
 switchyard set-role-runtime syrd audit --cli agy

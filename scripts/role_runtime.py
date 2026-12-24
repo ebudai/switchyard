@@ -50,7 +50,7 @@ from scripts.runtime_handover import (
     prove_worker,
     slot_binding_problem,
 )
-from scripts.ticket_board import runtime_catalog
+from scripts.ticket_board import model_policy, runtime_catalog
 from scripts.tmux_session_argv import tmux_current_command_args
 from scripts.ticket_board.write_client import DEFAULT_BOARD_URL, TicketBoardWriteClient
 
@@ -498,6 +498,14 @@ def preflight(
     )
     retired_refusal = runtime_catalog.retired_model_refusal(runtime, model) if model else ""
     blockers: list[str] = [retired_refusal] if retired_refusal else []
+    # SYRD-1092: a new runtime or model is a new choice, checked as the role would then run.
+    chosen_model = current_model if model is None else model
+    if current != runtime or chosen_model != current_model or unfinished:
+        refused = model_policy.project_refusal(
+            config.project, runtime, chosen_model,
+            local=runtime == "hermes" and getattr(role, "hermes_local", None) is not None)
+        if refused:
+            blockers.append(refused)
     if changing:
         blockers.extend(_readiness_blockers(config, role, runtime, runner=runner))
         blockers.extend(_verifiable_projection_blockers(config_path, role_name, runtime, model=model, owner_user=owner, **chosen))

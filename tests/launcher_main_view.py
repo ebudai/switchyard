@@ -28,7 +28,9 @@ DISPATCHERS = {
              ["from scripts import archived_copy"]),  # SYRD-1085: the copy a move left behind, refused
     "switchyard_main": ("scripts/switchyard_dispatch.py", "scripts.switchyard_dispatch", [("switchyard_main", None)],
                         ["from scripts import archived_copy",  # SYRD-1085: every verb, before any loads a project
-                         "from scripts import benches_onboarding", "from scripts.ticket_board import privileged_front_door",
+                         "from scripts import benches_onboarding",
+                         "from scripts import project_commercial",  # SYRD-1092: `set-commercial`'s own module
+                         "from scripts.ticket_board import privileged_front_door",
                          "from scripts import ephemeral_command", "from scripts import board_skill_cli",
                          "from scripts import onboarding_readiness", "from scripts import paste_image",
                          "from scripts import workflow_manage",

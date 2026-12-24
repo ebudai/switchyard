@@ -388,7 +388,9 @@ def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
         check(through == expected, f"{name}: each launcher name read through it exactly as often as before: {through}")
         imports = [ast.unparse(x) for x in ast.walk(node) if isinstance(x, (ast.Import, ast.ImportFrom))]
         first = 1 if ast.get_docstring(node) is not None else 0
-        check(imports == (["from scripts import team_launcher as launcher"] if expected else []) and (not expected or ast.unparse(node.body[first]) == imports[0]),
+        # SYRD-1092: the commercial answer is recorded by its own module, imported where it is used.
+        later = ["from scripts import project_commercial"] if name == "switchyard_new_command" else []
+        check(imports == (["from scripts import team_launcher as launcher"] if expected else []) + later and (not expected or ast.unparse(node.body[first]) == imports[0]),
               f"{name}: the launcher imported first thing when it reads one, and nothing otherwise: {imports}")
         skip = {id(y) for part in [node.returns, *(a.annotation for a in node.args.args + node.args.kwonlyargs), *[d for d in node.args.kw_defaults if d]]
                 if part is not None for y in ast.walk(part)}
@@ -465,7 +467,7 @@ def with_the_report_choice(label: str, gold: dict) -> dict:
                        if c[0] in ("switchyard_new_command", "_prepare_new_project_board")), None)
             if wc is None and given.get("workflow_config") is not None:
                 wc = f"PATH {given['workflow_config']}"
-            kwargs.update(benches=given.get("benches", None),
+            kwargs.update(benches=given.get("benches", None), commercial=given.get("commercial", None),  # SYRD-1092
                           workflow_config=wc,
                           upstream_report_url=given.get("upstream_report_url", ""), upstream_report_board="",
                           no_upstream_report=False)
@@ -473,6 +475,7 @@ def with_the_report_choice(label: str, gold: dict) -> dict:
             kwargs.update(selected_plan="resolve_new_project_choices.selected_plan")
         elif name == "_prepare_new_project_accounts":
             kwargs.update(selected_benches="resolve_new_project_choices.selected_benches",
+                          selected_commercial="resolve_new_project_choices.selected_commercial",  # SYRD-1092
                           selected_plan="check_new_project_preflight.selected_plan")
         elif name == "_prepare_new_project_board":
             kwargs.update(upstream_report="resolve_new_project_choices.upstream_report")
@@ -530,6 +533,18 @@ def test_the_rules_hold_in_the_measured_record() -> None:
           "each phase gets what the earlier ones settled, the later value replacing the earlier")
     check(result("switchyard new, every option") == 0 and result("switchyard new, the board refuses") == 4
           and "switchyard_new_command" in [c[0] for c in GOLDEN["switchyard new, bare"]["calls"]], "switchyard new dispatches to the launcher's name")
+
+
+def test_the_commercial_answer_recorded_is_the_one_chosen() -> None:
+    from scripts import project_commercial
+
+    spec = CASES["new: nothing given: every default"]
+    for holder in (m, t):
+        recorded: list = []
+        with patched(project_commercial, record_new=lambda slug, value, **_k: recorded.append((slug, value))):
+            run(holder, spec)
+        check(recorded == [("resolve_new_project_choices.resolved_slug", "resolve_new_project_choices.selected_commercial")],
+              f"{holder.__name__}: the choices phase's own answer is what is recorded (SYRD-1092): {recorded}")
 
 
 def test_benches_reaches_the_choices_phase() -> None:

@@ -1,0 +1,349 @@
+"""The launcher's side of a project's `commercial` setting (SYRD-1092).
+
+`scripts/ticket_board/model_policy.py` holds the rules and the one check; this is where the setting is chosen, kept,
+changed and shown: `switchyard new`'s question and its check of the whole plan, root's record of the answer,
+`switchyard set-commercial` (the User's alone), and what `switchyard status` and `upgrade` say about it.
+
+The setting is kept in root's registry record (/etc/switchyard/projects/<slug>.json), which no role can write. In a
+project VM every role can become root (SYRD-906), so there the record is only as protected as the VM is.
+
+This module imports `team_launcher` only inside functions, when they run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import grp
+import json
+import os
+import pwd
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from scripts.ticket_board import model_policy
+
+SERVICE_USER = "boardsvc"
+QUESTION = "Could this project make money?"
+FOLLOWS = "switchyard: a project that could make money is commercial: it uses no model made by a Chinese company."
+BOARD_TIMEOUT_SECONDS = 5.0
+
+
+def chosen_for_new(flag: bool | None, from_artifact: bool | None, *, ask: bool,
+                   input_func: Callable[[str], str], print_func: Callable[[str], None]) -> bool:
+    """`switchyard new`'s answer: the flag, else the artifact's, else the question, else yes."""
+    from scripts import team_launcher as launcher
+
+    if flag is not None:
+        return flag
+    if from_artifact is not None:
+        return from_artifact
+    if not ask:
+        return True
+    print_func(FOLLOWS)
+    return launcher._prompt_bool(QUESTION, default=True, input_func=input_func)
+
+
+def new_policy(slug: str, commercial: bool) -> model_policy.Policy:
+    return model_policy.Policy(commercial=commercial, declared=True, project=slug)
+
+
+def new_plan_choices(
+    role_clis: Sequence[tuple[str, str]],
+    role_models: Mapping[str, str],
+    *,
+    records: Mapping[str, Sequence[tuple[str, str]]],
+    local_roles: Sequence[str] = (),
+) -> list[model_policy.Choice]:
+    """Every model a new project's plan chooses: each role's, and each optional stage's own record."""
+    out = [model_policy.Choice(cli, role_models.get(role, ""), where=f"role {role}", local=role in set(local_roles))
+           for role, cli in role_clis]
+    for name, record in records.items():
+        chosen = dict(record)
+        if chosen.get("runtime"):
+            out.append(model_policy.Choice(chosen["runtime"], chosen.get("model", ""), where=f"the {name}"))
+    return out
+
+
+def require_allowed_plan(policy: model_policy.Policy, choices: Sequence[model_policy.Choice]) -> None:
+    refused = model_policy.violations(policy, choices)
+    if refused:
+        raise SystemExit("switchyard: " + "\nswitchyard: ".join(refused) + "\nswitchyard: Nothing was created.")
+
+
+def _registry_path(slug: str, registry_dir: Path | None) -> Path:
+    from scripts import team_launcher as launcher
+
+    return Path(registry_dir or launcher.switchyard_registry_dir()) / f"{slug}.json"
+
+
+def record(slug: str, block: Mapping[str, Any], *, registry_dir: Path | None = None) -> str:
+    """Write the setting into root's registry record of `slug`; '' or why it was not."""
+    from scripts.board_ui_record import REGISTRY_SCHEMA, _write_atomically
+
+    path = _registry_path(slug, registry_dir)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return f"{path} cannot be read ({exc})"
+    if not isinstance(payload, dict) or payload.get("schema") != REGISTRY_SCHEMA:
+        return f"{path} is not a project registry record"
+    payload[model_policy.SETTING_KEY] = dict(block)
+    try:
+        _write_atomically(path, payload)
+    except OSError as exc:
+        return f"{path} cannot be written ({exc.strerror or exc})"
+    return ""
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def record_new(slug: str, commercial: bool, *, registry_dir: Path | None = None,
+               print_func: Callable[[str], None] = print) -> None:
+    """Record `switchyard new`'s answer, once the project is registered."""
+    from scripts.ticket_board.rollout_journal import resolve_operator
+
+    if not _registry_path(slug, registry_dir).is_file():
+        return  # not registered: the run stopped, or never gets that far; an unrecorded setting counts as yes
+    commercial = commercial is not False  # only a clear no is recorded as one
+    block = model_policy.setting_block(commercial, reason="chosen in switchyard new",
+                                       by=resolve_operator().name, at=_now())
+    problem = record(slug, block, registry_dir=registry_dir)
+    if problem:
+        print_func(f"switchyard: the commercial setting was not recorded, so {slug} counts as commercial: {problem}. "
+                   f"Record it with: {model_policy.change_command(slug, 'yes' if commercial else 'no')}")
+
+
+def configured_choices(config: Any) -> list[model_policy.Choice]:
+    """Each configured role's model, as it would be started."""
+    from scripts import role_command, team_launcher as launcher
+
+    return [model_policy.Choice(launcher._role_cli_name(role), role_command.started_model(role),
+                                where=f"role {role.role}", local=getattr(role, "hermes_local", None) is not None)
+            for role in config.roles]
+
+
+def _entry_choices(text: str) -> list[model_policy.Choice]:
+    """Each role's runtime and model in a launcher configuration's text."""
+    try:
+        roles = json.loads(text).get("roles") if text else []
+    except (ValueError, AttributeError):
+        return []
+    out = []
+    for entry in roles if isinstance(roles, list) else []:
+        cli = entry.get("cli") if isinstance(entry, dict) else None
+        if isinstance(cli, list) and cli:
+            out.append(model_policy.Choice(Path(str(cli[0])).name, str(entry.get("model") or ""),
+                                           where=f"role {entry.get('role')}", local=bool(entry.get("hermes_local"))))
+    return out
+
+
+def projected_refusals(slug: str, before: str, after: str) -> list[str]:
+    """Why a change to a project's launcher configuration is refused: each role it creates or gives another runtime
+    or model that the project may not use. A role it leaves as it was is not a choice."""
+    chosen = model_policy.introduced(_entry_choices(after), _entry_choices(before))
+    return model_policy.violations(model_policy.read_policy(slug), chosen) if chosen else []
+
+
+def _board_get(config: Any, path: str) -> Any:
+    """`path` as the project's board answers it. As root, only the board root's own unit names, over a connection
+    that board's process holds; as anyone else, the configured socket (SYRD-766)."""
+    if os.geteuid() == 0:
+        from scripts.ticket_board import board_identity
+
+        return board_identity.board_get_for(config.project)("", path)
+    from scripts.ticket_board.write_client import UnixHTTPConnection
+
+    connection = UnixHTTPConnection(config.board_socket, timeout=BOARD_TIMEOUT_SECONDS)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        body = response.read().decode("utf-8", errors="replace")
+    finally:
+        connection.close()
+    if response.status != 200:
+        raise OSError(f"{path} answered {response.status}")
+    return json.loads(body)
+
+
+def board_choices(config: Any, *, get: Callable[[Any, str], Any] = _board_get) -> tuple[list[model_policy.Choice], str]:
+    """(the board's declared fallbacks and level mappings, '' or why the board could not say)."""
+    try:
+        document = (get(config, "/api/workflow") or {}).get("document")
+        found = model_policy.workflow_choices(document)
+        report = get(config, "/api/complexity-report") or {}
+        found += model_policy.mapping_choices((report.get("config") or {}).get("mappings"))
+    except Exception as exc:  # noqa: BLE001 - a board that cannot answer is said, never fatal
+        return [], f"its board did not answer ({type(exc).__name__})"
+    return found, ""
+
+
+def project_report(slug: str, config: Any | None, *, registry_dir: Path | None = None,
+                   get: Callable[[Any, str], Any] = _board_get) -> dict[str, Any]:
+    """The setting, what breaks its rules, and the roles served locally; `unchecked` says what could not be read."""
+    policy = model_policy.read_policy(slug, registry_dir=registry_dir)
+    found: dict[str, Any] = {"commercial": policy.commercial, "declared": policy.declared, "setting": policy.setting,
+                             "violations": [], "local": [], "unchecked": [policy.problem] if policy.problem else []}
+    if config is None:
+        found["unchecked"].append("its configuration could not be read, so its roles were not checked")
+        return found
+    choices = configured_choices(config)
+    found["local"] = [f"{c.where} runs {c.model} (local)" for c in choices if c.local]
+    if policy.commercial:
+        declared, why = board_choices(config, get=get)
+        if why:
+            found["unchecked"].append(f"fallbacks and complexity levels were not checked: {why}")
+        found["violations"] = model_policy.violations(policy, [*choices, *declared])
+    return found
+
+
+def status_lines(reports: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    lines: list[str] = []
+    for slug, found in reports.items():
+        head = f"switchyard: {slug} {found['setting']}"
+        if not found["declared"]:
+            head += f" (counts as yes; the User sets it with `{model_policy.change_command(slug)}`, or yes)"
+        lines.append(head)
+        lines.extend(f"switchyard:   breaks a rule: {why}" for why in found["violations"])
+        lines.extend(f"switchyard:   {why}" for why in found["local"])
+        lines.extend(f"switchyard:   {why}" for why in found["unchecked"])
+    return lines
+
+
+def upgrade_advice(slug: str, *, registry_dir: Path | None = None) -> list[str]:
+    """What `switchyard upgrade` says about a registered project that records no setting."""
+    policy = model_policy.read_policy(slug, registry_dir=registry_dir)
+    if policy.declared or not (Path(registry_dir or model_policy.REGISTRY_DIR) / f"{slug}.json").is_file():
+        return []  # set already, or not registered: there is no record the User could set
+    return [f"switchyard: {slug} records no commercial setting, so every new choice of model treats it as commercial "
+            "(no model made by a Chinese company). Running roles are left as they are.",
+            f"switchyard:   the User sets it: {model_policy.change_command(slug, 'yes')}   (or no)"]
+
+
+# -- set-commercial: the User's alone ------------------------------------------------------------------------------
+def not_the_user(operator: str, configs: Sequence[tuple[Any, Path]], *,
+                 getpwnam: Callable[[str], Any] = pwd.getpwnam, getgrnam: Callable[[str], Any] = grp.getgrnam) -> str:
+    """Why `operator` is an account of a project or the board service, never the User; '' otherwise."""
+    from scripts.ticket_board.provision_role_accounts import roles_group_name
+
+    never = {SERVICE_USER: "the board service"}
+    for config, config_path in configs:
+        never[str(config.run_as_user or "")] = f"{config.project}'s project account"
+        try:  # the file's owner is the tenant account whatever the file says
+            never[pwd.getpwuid(Path(config_path).lstat().st_uid).pw_name] = f"{config.project}'s project account"
+        except (OSError, KeyError):
+            pass
+        for role in config.roles:
+            never[str(getattr(role, "run_as_user", "") or "")] = f"a role account of {config.project}"
+        try:
+            for member in getgrnam(roles_group_name(config.project)).gr_mem:
+                never[member] = f"a role account of {config.project}"
+        except KeyError:
+            pass
+    never.pop("", None)
+    never.pop("root", None)  # a root shell is the User's
+    return never.get(operator, "")
+
+
+def command(slug: str, value: bool, *, reason: str, registry_dir: Path | None = None,
+            config_dir: Path | None = None, euid_getter: Callable[[], int] = os.geteuid,
+            operator_resolver: Callable[[], Any] | None = None, journal_root: Path | None = None,
+            get: Callable[[Any, str], Any] = _board_get, print_func: Callable[[str], None] = print) -> int:
+    from scripts import team_launcher as launcher
+    from scripts.ticket_board.rollout_journal import Attempt, resolve_operator
+
+    word = "yes" if value else "no"
+    again = model_policy.change_command(slug, word)
+    if euid_getter() != 0:
+        print_func(f"switchyard: the commercial setting is root's record, and only the User changes it. Run: {again}")
+        return 1
+    operator = (operator_resolver or resolve_operator)()
+    if getattr(operator, "source", "") != "pkexec" or not getattr(operator, "known", False):
+        print_func("switchyard: changing the commercial setting is the User's decision and has to be authorized as "
+                   f"one. This run was elevated by {getattr(operator, 'source', None) or 'nothing that names a person'}. "
+                   f"Run: {again}")
+        return 1
+    reason = " ".join(reason.split())
+    if not reason:
+        print_func("switchyard: changing the commercial setting needs a reason (--reason or --reason-file). "
+                   "Nothing was changed.")
+        return 1
+    entry = launcher._resolve_switchyard_project(slug, config_dir=config_dir, registry_dir=registry_dir)
+    configs: list[tuple[Any, Path]] = []
+    config = None
+    for other in launcher._switchyard_entries(config_dir=config_dir, registry_dir=registry_dir):
+        try:
+            loaded = launcher.load_project_config(other.slug, other.config_path)
+        except (OSError, ValueError, SystemExit) as exc:
+            if other.slug == entry.slug:
+                print_func(f"switchyard: {other.config_path} cannot be read ({exc}), so this cannot say whose "
+                           "accounts are the project's. Nothing was changed.")
+                return 1
+            continue
+        configs.append((loaded, other.config_path))
+        if other.slug == entry.slug:
+            config = loaded
+    if config is None:
+        print_func(f"switchyard: {entry.slug}'s configuration was not found. Nothing was changed.")
+        return 1
+    refused = not_the_user(operator.name, configs)
+    if refused:
+        print_func(f"switchyard: {operator.name} is {refused}; a role or the Director never changes the commercial "
+                   f"setting. The User runs: {again}. Nothing was changed.")
+        return 1
+    before = model_policy.read_policy(entry.slug, registry_dir=registry_dir)
+    attempt = Attempt(entry.slug, ["switchyard", "set-commercial", entry.slug, word], operator=operator.name,
+                      root=journal_root)
+    attempt.operator = operator
+    attempt.open()
+    attempt.write("stdout", json.dumps({"was": before.setting, "now": f"commercial: {word}", "reason": reason},
+                                       sort_keys=True) + "\n")
+    block = model_policy.setting_block(value, reason=reason, by=operator.name, at=_now())
+    problem = record(entry.slug, block, registry_dir=registry_dir)
+    attempt.close(status="failed" if problem else "succeeded", exit_status=1 if problem else 0,
+                  detail=problem or f"commercial: {word}")
+    if problem:
+        print_func(f"switchyard: {problem}. Nothing was changed.")
+        return 1
+    print_func(f"switchyard: {entry.slug} is now commercial: {word} (was {before.setting}); recorded as "
+               f"{operator.name}'s: {reason}")
+    if value:
+        found = project_report(entry.slug, config, registry_dir=registry_dir, get=get)
+        for why in found["violations"]:
+            print_func(f"switchyard:   no longer fits: {why}")
+        for why in [*found["local"], *found["unchecked"]]:
+            print_func(f"switchyard:   {why}")
+        if found["violations"]:
+            print_func("switchyard: nothing was stopped. Each role above is refused at its next start, and a fallback "
+                       "or level above is passed over; change them when ready.")
+        elif not found["unchecked"]:
+            print_func("switchyard:   every role, fallback and complexity level fits.")
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    built = argparse.ArgumentParser(
+        prog="switchyard set-commercial",
+        description="Say whether a project could make money. A commercial project uses no model made by a Chinese "
+                    "company. The User's decision, through pkexec, with a reason that is recorded.")
+    built.add_argument("project", help="project name or slug")
+    built.add_argument("value", choices=("yes", "no"))
+    why = built.add_mutually_exclusive_group()
+    why.add_argument("--reason", default="", help="why, recorded with the change")
+    why.add_argument("--reason-file", type=Path, help="the same, read from a file")
+    return built
+
+
+def main(argv: Sequence[str]) -> int:
+    args = parser().parse_args(list(argv))
+    reason = args.reason
+    if args.reason_file is not None:
+        try:
+            reason = args.reason_file.read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"switchyard: cannot read {args.reason_file}: {exc.strerror}. Nothing was changed.", file=sys.stderr)
+            return 1
+    return command(args.project, args.value == "yes", reason=reason)

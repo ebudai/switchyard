@@ -42,6 +42,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Pause all work in a project (drain, or stop now) and resume it | [Director guide: pausing all work](onboarding/switchyard-director-guide.md#pausing-all-work-drain-or-stop-now); roles: [board guide: when work is paused](onboarding/switchyard-board-guide.md#when-work-is-paused) | `ticket-board-read pause`; `ticket-board-write pause-work --help`; `ticket-board-write resume-work --help` |
 | Handle provider quota or a quiet role | [Director guide: quota-safe monitoring](onboarding/switchyard-director-guide.md#after-routing-yield-quota-safe-monitoring) | `ticket-board-read holds`, `cohorts`, `leases` and `stall` |
 | Spend Anthropic monthly API credits first with `claude-sdk` and fall back to plan quota | [Anthropic monthly API credits](anthropic-api-credits.md) | `claude-sdk --version`; `curl -s "$TICKET_BOARD_URL/api/provider-fallbacks"` |
+| Say whether a project could make money, or classify a model's maker | [The commercial setting](syrd-1092-commercial-setting.md) | `switchyard status`; `pkexec switchyard set-commercial --help` |
 | Run a role on GLM with `claude-glm` | [GLM through Claude Code](glm-coding-plan.md) | `claude-glm --check-auth`; `ticket-board-read holds` |
 | Diagnose an incident | [Fresh-machine incident settings](fresh-machine-install.md#host-settings-for-diagnosing-an-incident), then the affected service guide | `switchyard status --json`; `switchyard release-status`; service journals |
 | Upgrade, deploy or roll back your own tenant without a password prompt | [Privileged actions](privileged-actions.md), and [rolling one tenant back](privileged-actions.md#rolling-one-tenant-back) | `switchyard privileged-action --help`; `switchyard upgrade <project> --dry-run` |
@@ -102,6 +103,7 @@ changes.
 | [Fresh-machine install](fresh-machine-install.md) and [host dependencies](switchyard-new-host-dependencies.md) | Host preparation and installation |
 | [Role runtime](role-runtime.md), [runtime presentation](runtime-presentation.md), and [desktop access](desktop-access.md) | Agent runtime, display slots and desktop policy |
 | [Anthropic monthly API credits](anthropic-api-credits.md) | `claude-sdk` runtime install, `~/.config/switchyard/anthropic-api-credits.key` setup, credit-first fallback, refill probe, and parity gaps |
+| [The commercial setting](syrd-1092-commercial-setting.md) | `commercial: yes` or `no`, the model-maker rule, classifying a model, what is checked where |
 | [GLM through Claude Code](glm-coding-plan.md) | `claude-glm`: the endpoint and model a role declares, what to buy, where the key goes, turning a role on and off, usage, limits, and how it is kept apart from the Claude login |
 | [Privileged actions](privileged-actions.md) | Which privileged actions a tenant runs without a prompt, for whom, and why that stays safe |
 | [User notifications](user-notifications.md) | User phone notification setup and operation |

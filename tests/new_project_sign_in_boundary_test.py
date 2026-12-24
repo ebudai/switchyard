@@ -289,7 +289,11 @@ def test_the_command_calls_it_and_returns_its_stops() -> None:
     body = command_def().body
     at = next(i for i, s in enumerate(body) if isinstance(s, ast.Assign) and ast.unparse(s.targets[0]) == "new_project_sign_in")
     # SYRD-674: P3's last read-back is now its report summary, which P5 says.
-    check(ast.unparse(body[at - 1]) == "report_summary = new_project_board.report_summary", "right after P3's read-backs")
+    # SYRD-1092: between them, the commercial answer recorded, before any role is signed in or started.
+    check(ast.unparse(body[at - 3]) == "report_summary = new_project_board.report_summary"
+          and ast.unparse(body[at - 2]) == "from scripts import project_commercial"
+          and ast.unparse(body[at - 1]).startswith("project_commercial.record_new(resolved_slug, selected_commercial, "),
+          "right after P3's read-backs and the record of the commercial answer")
     call = body[at].value
     check(ast.unparse(call.func) == "_run_new_project_sign_in" and not call.args
           and [(k.arg, ast.unparse(k.value)) for k in call.keywords] == [(n, n) for n in PARAMETERS + FROM_P0 + FROM_P3],

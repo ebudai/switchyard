@@ -131,6 +131,7 @@ def _add_role_payload(
     detached: bool,
     slot: int | None,
     directorctl: str = "",
+    model: str = "",
 ) -> dict[str, Any]:
     from scripts import team_launcher as launcher
 
@@ -144,7 +145,7 @@ def _add_role_payload(
     }
     # A Claude role is configured with the catalog's Claude default, as `switchyard new` configures one, rather than
     # left to whatever the installed claude picks (SYRD-886). Other runtimes keep their own default.
-    model = launcher.runtime_catalog.default_model(cli)
+    model = model or launcher.runtime_catalog.default_model(cli)
     if model:
         payload["model"] = model
     if directorctl:
@@ -211,6 +212,7 @@ def _write_added_role_config(
     relayout: bool = False,
     audit_role: bool = False,
     runner: Callable[..., subprocess.CompletedProcess[Any]],
+    model: str = "",
 ) -> tuple[ProjectConfig, bool]:
     from scripts import team_launcher as launcher
 
@@ -273,6 +275,7 @@ def _write_added_role_config(
             detached=detached,
             slot=slot,
             directorctl=directorctl,
+            **({"model": model} if model else {}),
         )
     )
     launcher._write_json_atomic(config_path, raw_config, owner_user=config.run_as_user)
@@ -366,6 +369,8 @@ def add_project_role_command(
     input_func: Callable[[str], str] = input,
     #: SYRD-692: add it as Hermes on the host's local model service, exactly as the service's record pins it.
     local_qwen: bool = False,
+    #: The model it runs, instead of the runtime's default (SYRD-1092).
+    model: str = "",
 ) -> int:
     from scripts import team_launcher as launcher
 
@@ -405,6 +410,19 @@ def add_project_role_command(
         return 1
     existing_role = next((candidate for candidate in config.roles if candidate.role == role), None)
     recovering_existing_role = existing_role is not None
+    model = model.strip()
+    if model and (profile is not None or recovering_existing_role):
+        print_func(f"switchyard: {role} {'runs the local model' if profile is not None else 'is already configured'}; "
+                   "drop --model. Nothing was changed.")
+        return 1
+    if not recovering_existing_role and profile is None:  # SYRD-1092: a new role's model is a new choice
+        from scripts.ticket_board import model_policy, runtime_catalog
+
+        refused = runtime_catalog.retired_model_refusal(cli_name, model) or model_policy.project_refusal(
+            config.project, cli_name, model or runtime_catalog.default_model(cli_name), where=f"role {role}")
+        if refused:
+            print_func(f"switchyard: {refused}. Nothing was changed.")
+            return 1
     if recovering_existing_role:
         updated_config = config
         regenerated_layout = False
@@ -419,6 +437,7 @@ def add_project_role_command(
             relayout=relayout,
             audit_role=audit_role,
             runner=runner,
+            **({"model": model} if model else {}),
         )
     if profile is not None:
         # Written before anything outside the config, so the role's first start is already on its profile.

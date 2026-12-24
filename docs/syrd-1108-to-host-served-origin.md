@@ -46,8 +46,10 @@ stays.
 board's units, linger and the accounts' logins. Neither waits for the daemon. The one wait on the VM's side is
 `to_host`'s.
 
-## Not measured
+## Measured since
 
-No move was run between a host and a real VM for this change. `tests/project_vm_move_origin_test.py` holds the unit,
-the redirection and the processes as state and runs the real `to_host`, `quiesce`, `leftovers`, `unserve_origin` and
-`restore_guest` over them. The batch VM run should include one round trip with a served origin.
+`tests/vm_kit/vm_kit.py check-move` (SYRD-1145) runs these moves between a host and a real VM: a round trip with a
+served origin, and two moves back that fail after the daemon was stopped ([the review VM](syrd-857-test-vm.md)).
+When this change was made, none had been run: `tests/project_vm_move_origin_test.py` holds the unit, the redirection
+and the processes as state and runs the real `to_host`, `quiesce`, `leftovers`, `unserve_origin` and `restore_guest`
+over them.

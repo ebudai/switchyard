@@ -173,6 +173,9 @@ it for a change to served board or listener code, or to install and deploy tooli
 tests/vm_kit/vm_kit.py check --commit <candidate> --keep-logs <dir>
 ```
 
+A change to how projects move into their own VMs and back, and each batch check, also runs
+`tests/vm_kit/vm_kit.py check-move --commit <candidate> --keep-logs <dir>`.
+
 Every VM is powered off at the end and proved gone. `tests/vm_kit/vm_kit.py --help`
 lists the commands for a VM of your own; [the review VM](syrd-857-test-vm.md) is
 the procedure and why it is safe.

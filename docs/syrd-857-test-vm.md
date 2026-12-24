@@ -40,6 +40,54 @@ tests/vm_kit/vm_kit.py down review1
 long each has left. The first run downloads the Arch cloud image and checks it
 against the mirror's published SHA-256 (`fetch-image` does just that).
 
+## A project moved into its own VM and back (SYRD-1145)
+
+```sh
+tests/vm_kit/vm_kit.py check-move --commit <candidate> --keep-logs <dir>
+```
+
+**When to run it:**
+- for a candidate that changes how projects move or how their VMs run:
+  `scripts/switchyard-project-vm-migrate`, `vm_migrate_acl.py`, `tenant_placement.py`,
+  `project_vm*.py`, `vm_placement.py`, `vm_root_grant.py`, or what `switchyard start` and
+  `stop` do;
+- in each batch check, beside `check`, so also before each release.
+
+Allow 10 to 30 minutes, depending on the host's load (28 minutes with it above 100), with both
+prepared images (below) already built. Building one adds about 5 minutes. Most of the time is the
+moves themselves: each carries the board's tables over some 180 ssh connections. The waits only
+catch a hang, and the VM's lifetime is three hours here.
+
+The kit VM plays the host, and the project's VM is nested in it. Everything is the release's
+own: `./install` in both, `switchyard new`, `switchyard-project-vm create` and
+`switchyard-project-vm-migrate`. The tenant has a bare origin on the host. The steps, and what
+each one requires:
+1. **`to-vm`, then a commit pushed in the VM.** The project runs in its VM, and
+   `switchyard-origin-<slug>.service` serves the origin. The host's git reads the new commit by
+   the origin's own path, while the copy on the host's disk does not have it.
+2. **Two `to-host` runs that fail after the origin's daemon was stopped.** In the first the host's
+   Postgres is down, so the board's rows cannot come back. In the second the owner's user
+   manager is masked, so unlocking the host copy fails halfway. After each one the VM copy runs,
+   the VM serves the origin (a further commit pushed there is read on the host), and the host
+   copy is archived. A `to-host` that fails for any other reason, or before the daemon
+   was stopped, ends the run, with what it said.
+3. **`to-host` to the end.** The project runs on the host. Its origin there has the commit
+   from step 1 and the last one pushed, git is no longer redirected, and a push on the host works.
+   The VM copy is archived and serves nothing.
+
+On each side the Director also makes a ticket from its live pane and the listener delivers it, and the
+ticket made in the VM is on the host's board afterwards. A ticket made while a notice is being typed
+can pass the client's 10-second limit and land later (SYRD-1149). The check then says so, waits for that
+ticket and does not make another.
+
+`--keep-logs` keeps the output of every move, each state as it was read from both sides, and
+the logs of both VMs, of a failed run too. Like `check`, it always ends with `down`, and the
+nested VM goes with the kit VM.
+
+What it does not cover: a repository inside its owner's home, a project with no origin or a network
+one, real CLIs resuming their conversations, a second `to-vm`, and a hostile guest (SYRD-912's
+own proof did the last three).
+
 ## Prepared images for nested proofs (SYRD-927)
 
 A nested proof (a kit VM playing the host, a project VM inside it) spent
@@ -57,8 +105,8 @@ tests/vm_kit/vm_kit.py remove-image --stale # or by name, or --all
 
 - **What each one is:**
   - `outer` is the Arch cloud image plus `./install`'s prerequisites,
-    `qemu-base`, `libisoburn`, `rsync`, `libcap` and `oniguruma`, and the agent
-    CLIs.
+    `qemu-base`, `libisoburn`, `rsync`, `libcap`, `oniguruma`, `passt` and
+    `nftables`, and the agent CLIs.
   - `guest` is the image a project VM is created from
     (`switchyard-project-vm create --image`). It holds the same prerequisites,
     `rsync`, `libcap`, `oniguruma` and the CLIs, on an 8 GiB disk, so any
@@ -130,7 +178,7 @@ tests/vm_kit/vm_kit.py remove-image --stale # or by name, or --all
 - **A supervisor owns each VM.** `boot` starts it in a session of its own, and
   qemu runs as its child. qemu gets a parent-death signal, so it never outlives
   the supervisor.
-- **Each VM has a lifetime,** one hour by default (`--lifetime`). A VM with
+- **Each VM has a lifetime,** one hour by default, three for `check-move` (`--lifetime`). A VM with
   none is refused. At the lifetime, the supervisor presses the virtual power
   button, gives the guest 90 seconds, then stops qemu.
 - **Cleanup does not depend on how qemu ended.** Either way, the supervisor
@@ -229,6 +277,11 @@ pane"). So `run --role <slug>/<role>` has `role_run.py` type the command into
 the pane as a `!` line, as a CLI's shell escape takes one, and the stand-in runs
 it as its own child. Its output and exit status come back to the caller.
 
+The line is typed in one step, after clearing whatever the pane's prompt held, so a notice the
+listener is typing at that moment cannot land inside it. The stand-in draws no composer. A
+notice that wraps in its pane is never seen whole, and the listener leaves it unsent: prove a delivery
+with a notice shorter than the pane is wide.
+
 ## What the Director's attempt found
 
 The Director's ad hoc run stopped at the sign-in step, and the tenant then
@@ -325,5 +378,10 @@ the release layout. The VM is the check of the whole install.
     down. The clean-up moves journald off the disk before removing the journal;
   - `install` on a prepared image runs `pacman -S --needed` with no sync, and
     `boot --prepared` makes its overlay on the current image.
+- **`tests/vm_kit_move_test.py`** (no KVM): what `check-move` accepts and refuses. The script
+  that reads a side runs over real git repositories; each state is refused for every
+  single thing that is not as wanted; and over a model of both sides, a move that
+  refuses as it did before SYRD-1108, undoes too little or loses the pushed commit ends the
+  run, with the host mended, the logs kept and the VM taken down.
 - **`tests/vm_kit_test.py`** (`sweep_requirements`: KVM and the network): the
   whole `check` on the tree's HEAD in a real VM, and nothing left behind.

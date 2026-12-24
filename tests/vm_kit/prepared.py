@@ -2,7 +2,8 @@
 
 Two kinds, each the Arch cloud image plus what doesn't depend on the commit under test:
 - **outer**, for a kit VM that plays the host of a nested proof: the release's prerequisites (vm_kit.PACKAGES), what
-  running and migrating project VMs needs (qemu-base, libisoburn, rsync, libcap, oniguruma), and the agent CLIs;
+  running and migrating project VMs needs (qemu-base, libisoburn, rsync, libcap, oniguruma, passt, nftables), and
+  the agent CLIs;
 - **guest**, for the project VM inside it (`switchyard-project-vm create --image`): the release's prerequisites,
   rsync, libcap, oniguruma and the same CLIs, on an 8 GiB disk so any `--disk-gib` the runner takes fits.
 
@@ -37,7 +38,7 @@ from pathlib import Path
 RECIPE_VERSION = 1
 KINDS = ("outer", "guest")
 #: Beyond vm_kit.PACKAGES (./install's prerequisites): the outer plays a host that runs and migrates project VMs.
-EXTRA_PACKAGES = {"outer": ("qemu-base", "libisoburn", "rsync", "libcap", "oniguruma"),
+EXTRA_PACKAGES = {"outer": ("qemu-base", "libisoburn", "rsync", "libcap", "oniguruma", "passt", "nftables"),
                   "guest": ("rsync", "libcap", "oniguruma")}
 #: The disk the image is built on. The guest's is the project VM runner's smallest, since a disk only grows.
 DISK_GIB = {"outer": 20, "guest": 8}

@@ -92,8 +92,11 @@ def main(argv: list[str]) -> int:
     out, status = scratch / "out", scratch / "status"
     line = f"!{shlex.join(command)} >{shlex.quote(str(out))} 2>&1 </dev/null; echo $? >{shlex.quote(str(status))}"
     account = ["setpriv", f"--reuid={uid}", f"--regid={os.stat(f'/proc/{pid}').st_gid}", "--init-groups"]
-    subprocess.run([*account, "tmux", "-S", socket_path, "send-keys", "-t", target, "-l", line], check=True)
-    subprocess.run([*account, "tmux", "-S", socket_path, "send-keys", "-t", target, "Enter"], check=True)
+    # One tmux command sequence: a notice the listener is typing cannot land inside the line, and one it left unsent
+    # in the composer is cleared first (Ctrl-U). Either would make the line no command (SYRD-1145).
+    keys = ["send-keys", "-t", target]
+    subprocess.run([*account, "tmux", "-S", socket_path, *keys, "C-u", ";", *keys, "-l", line, ";", *keys, "Enter"],
+                   check=True)
     deadline = time.monotonic() + timeout
     while not status.exists() or not status.read_text().strip():
         if time.monotonic() > deadline:

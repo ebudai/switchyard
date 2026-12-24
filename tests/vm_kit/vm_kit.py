@@ -15,6 +15,7 @@
     tests/vm_kit/vm_kit.py list
     tests/vm_kit/vm_kit.py check [--repo DIR] [--commit REV] [--keep-logs DEST] [--slug SLUG] [--lifetime SECONDS]
                                  [--prepared KIND]
+    tests/vm_kit/vm_kit.py check-move [--repo DIR] [--commit REV] [--keep-logs DEST] [--slug SLUG] [--lifetime SECONDS]
 
 Everything runs as the invoking account, never root, and nothing on the host is changed but the kit's own directory
 (`$XDG_CACHE_HOME/switchyard-test-vm`, or `--state-dir`). Inside the VM the kit is root, so `./install` and
@@ -56,6 +57,7 @@ import urllib.request
 from pathlib import Path
 
 import prepared  # tests/vm_kit/prepared.py, beside this file (SYRD-927); it imports nothing of the kit
+import project_move  # `check-move` (SYRD-1145), beside this file; it is handed the kit, and imports nothing of it
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -66,6 +68,7 @@ IMAGE_NAME = "Arch-Linux-x86_64-cloudimg.qcow2"
 MARKER = "/etc/switchyard-test-vm"
 MARKER_TEXT = "switchyard-test-vm: a disposable review VM; stand-in agent CLIs are allowed here\n"
 DEFAULT_LIFETIME = 3600
+MOVE_LIFETIME = 3 * 3600  # check-move: two VMs and four moves, and a loaded host makes each many times longer
 #: A fresh Arch image's packages before ./install: scripts/install-switchyard-prereqs's own pacman list (it asks
 #: before installing a missing one), and bc for the kit's timing.
 PACKAGES = ("python", "postgresql", "tmux", "git", "curl", "python-pillow", "python-psycopg", "acl", "polkit", "bc")
@@ -930,16 +933,12 @@ def delivery_probe(directory: Path, info: dict, slug: str, *, wait: float = 180)
     raise KitError(f"{info['name']}: no delivery of {ticket} to main's pane within {wait:.0f}s ({listener_log(slug)})")
 
 
-def check(root: Path, *, repo: Path, commit: str, name: str, slug: str, image: str | None, keep_logs: Path | None,
-          lifetime: int, prepared_kind: str | None = None) -> int:
-    """Boot, install the commit, create a tenant, then prove: an active declared workflow, `research-stage enable
-    --dry-run` from the Director's pane, a notification the listener really delivered, and (SYRD-895) a Director pane
-    with no real-time priority and no negative nice though the user who launched it had both. It always ends with
-    `down` for a VM it created, however it ends -- qemu dying during boot included -- and never touches a VM of the
-    same name that was there before it."""
+def boot_to_check(root: Path, name: str, **how) -> None:
+    """`boot` for a check: whatever it had made is taken down when it fails, and a VM of that name that was there
+    before is left exactly as it was."""
     directory = vm_dir(root, name)
     try:
-        boot(root, name, image=image, cpus=4, mem=8192, lifetime=lifetime, prepared_kind=prepared_kind)
+        boot(root, name, **how)
     except NameTaken:
         raise  # not ours: left exactly as it was
     except BaseException:
@@ -949,6 +948,16 @@ def check(root: Path, *, repo: Path, commit: str, name: str, slug: str, image: s
             except BaseException as cleanup:  # said as well as the boot's own error, never instead of it
                 print(f"vm_kit: {name}: and taking it down failed too: {cleanup}", file=sys.stderr, flush=True)
         raise
+
+
+def check(root: Path, *, repo: Path, commit: str, name: str, slug: str, image: str | None, keep_logs: Path | None,
+          lifetime: int, prepared_kind: str | None = None) -> int:
+    """Boot, install the commit, create a tenant, then prove: an active declared workflow, `research-stage enable
+    --dry-run` from the Director's pane, a notification the listener really delivered, and (SYRD-895) a Director pane
+    with no real-time priority and no negative nice though the user who launched it had both. It always ends with
+    `down` for a VM it created, however it ends -- qemu dying during boot included -- and never touches a VM of the
+    same name that was there before it."""
+    boot_to_check(root, name, image=image, cpus=4, mem=8192, lifetime=lifetime, prepared_kind=prepared_kind)
     try:
         sha = install(root, name, repo=repo, commit=commit)
         grant_realtime(root, name)
@@ -1065,6 +1074,14 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--prepared", choices=prepared.KINDS, help="boot the current prepared image of this kind")
     p.add_argument("--keep-logs", type=Path, help="copy the VM's logs into this directory before powering off")
     p.add_argument("--lifetime", type=int, default=DEFAULT_LIFETIME, help="seconds before it powers off regardless")
+    p = command("check-move", "move a project into its own VM and back, its origin served from there, with two moves "
+                "back that fail on the way; power off")
+    commit_options(p)
+    p.add_argument("--name", help="the VM's name (default move-<pid>)")
+    p.add_argument("--slug", default="vmt", help="the test tenant's slug")
+    p.add_argument("--keep-logs", type=Path, help="keep every move's output, each state read and both VMs' logs here, "
+                   "passed or failed")
+    p.add_argument("--lifetime", type=int, default=MOVE_LIFETIME, help="seconds before it powers off regardless")
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["_supervise"] and len(argv) == 2:  # boot's own detached supervisor: not a command for people
         if os.geteuid() == 0:
@@ -1131,6 +1148,11 @@ def main(argv: list[str] | None = None) -> int:
                      slug=args.slug,
                      image=args.image, keep_logs=args.keep_logs.resolve() if args.keep_logs else None,
                      lifetime=args.lifetime, prepared_kind=args.prepared)
+    elif args.command == "check-move":
+        return project_move.check_move(sys.modules[__name__], root, repo=args.repo.resolve(), commit=args.commit,
+                                       name=args.name or f"move-{os.getpid()}", slug=args.slug,
+                                       keep_logs=args.keep_logs.resolve() if args.keep_logs else None,
+                                       lifetime=args.lifetime)
     return 0
 
 

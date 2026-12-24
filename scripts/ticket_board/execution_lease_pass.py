@@ -7,8 +7,9 @@ leaving out what the provider started while it was still starting up, before
 any notice could start a turn (SYRD-589).
 
 * **Leases.** A session is recorded once it has run `MIN_AGE_SECONDS`, or at
-  once when `switchyard-bounded` declared it. Its ticket is the role's active
-  work when first recorded, and its turn the pane hook's `turn_started_at`.
+  once when `switchyard-bounded` declared it. Its ticket is the one of the
+  role's it was started for, as `role_ticket` can tell when it is first
+  recorded, and its turn the pane hook's `turn_started_at`.
   Each look adds a little evidence (CPU ticks, bytes read and written, member
   count): evidence for a person, never proof of progress.
 * **Expiry.** Past its deadline -- the default observation threshold from its
@@ -16,8 +17,9 @@ any notice could start a turn (SYRD-589).
   once for that deadline, with the commands to inspect, extend or interrupt
   it. Nothing is stopped: only `switchyard-bounded` enforces a hard deadline,
   on its own group.
-* **Stale.** When the lease's ticket stops being the role's active work, the
-  lease is stale at once and the Director is told once, through SYRD-583's
+* **Stale.** When the lease's ticket is no longer the role's, or has ended, the
+  lease is stale at the next look, never at the one that first records it
+  (SYRD-1120), and the Director is told once, through SYRD-583's
   per-child record. SYRD-583's lease reads the lease's ticket first
   (`background_child.origins`), so a stale command holds no later delivery.
 * **Clearing.** A new turn clears an alert; an exit ends the lease and clears
@@ -115,27 +117,51 @@ def _present(listener: Any, conn: Any) -> bool:
     return present
 
 
-def role_ticket(conn: Any, role: str, terminal: set[str]) -> str:
-    """The role's active work: its serial focus, else its most recently changed open ticket; "" when none."""
-    active = _one(conn, "SELECT active_ticket FROM ticket_board.serial_queue() WHERE implementer = %s "
-                        "AND active_ticket <> '' LIMIT 1", (role,))
-    if active:
-        return _text(active)
-    return _text(_one(conn, "SELECT id FROM ticket_board.tickets WHERE assignee = %s AND NOT (state = ANY(%s::text[])) "
-                            "ORDER BY updated_at DESC LIMIT 1", (role, sorted(terminal))))
+def role_ticket(conn: Any, role: str, terminal: set[str], holder: background_child.Holder | None = None) -> str:
+    """The ticket of the role's that a command under its pane is for, or, with no command given, the role's active work;
+    "" when that is not known.
+
+    The role's open ticket whose worktree the command runs in or names; else the role's active ticket. A ticket the role
+    submitted keeps its serial slot while it is in review, and is not the role's work any more (SYRD-1120): only a command
+    that was already running when it left is that ticket's. A later one is for the one other ticket the role had by then;
+    with several, nothing says which.
+    """
+    own = [(_text(row["id"]), _epoch(row["assigned_at"]) if row["assigned_at"] is not None else 0.0) for row in _rows(
+        conn, "SELECT t.id, ns.current_assignment_at AS assigned_at FROM ticket_board.tickets t LEFT JOIN "
+              "ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id WHERE t.assignee = %s "
+              "AND NOT (t.state = ANY(%s::text[])) ORDER BY t.updated_at DESC", (role, sorted(terminal)))]
+    mine = {ticket for ticket, _ in own}
+    named = next((ticket for ticket in holder.candidate_tickets() if ticket in mine), "") if holder else ""
+    if named:
+        return named
+    active = _text(_one(conn, "SELECT active_ticket FROM ticket_board.serial_queue() WHERE implementer = %s "
+                              "AND active_ticket <> '' LIMIT 1", (role,)))
+    if not active:
+        return own[0][0] if own else ""
+    if active in mine or (holder and holder.started_at < _left_at(conn, role, active)):
+        return active
+    had = [ticket for ticket, assigned in own if holder is None or assigned <= holder.started_at]
+    return had[0] if len(had) == 1 else ""
+
+
+def _left_at(conn: Any, role: str, ticket: str) -> float:
+    """When the ticket left the role: the first notice traced for it after the last one that found it with the role. Its
+    present assignment, which can only be later, when the trace does not say."""
+    left = _one(conn, "SELECT coalesce((SELECT min(gone.ts) FROM ticket_board.notification_trace gone "
+                      "WHERE gone.ticket_id = ns.ticket_id AND gone.ts > (SELECT max(had.ts) FROM ticket_board.notification_trace had "
+                      "WHERE had.ticket_id = ns.ticket_id AND had.ticket_assignee_at_event = %s)), ns.current_assignment_at) "
+                      "FROM ticket_board.ticket_notification_state ns WHERE ns.ticket_id = %s", (role, ticket))
+    return _epoch(left) if left is not None else 0.0
 
 
 def still_role_work(conn: Any, role: str, ticket: str, terminal: set[str]) -> tuple[bool, dict[str, str]]:
-    """Whether `ticket` is still `role`'s active work, and the ticket as the board has it."""
+    """Whether `ticket` is still `role`'s, and the ticket as the board has it. As `background_child.lapsed` reads it: a
+    ticket the role still has is its work, also while another one is active (SYRD-1120)."""
     rows = _rows(conn, "SELECT id, state, assignee FROM ticket_board.tickets WHERE id = %s", (ticket,))
     if not rows:
         return False, {"id": ticket, "state": "gone", "assignee": ""}
     found = {key: _text(rows[0][key]) for key in ("id", "state", "assignee")}
-    if found["assignee"] != role or found["state"] in terminal:
-        return False, found
-    active = _one(conn, "SELECT active_ticket FROM ticket_board.serial_queue() WHERE implementer = %s "
-                        "AND active_ticket <> '' LIMIT 1", (role,))
-    return (not active or _text(active) == ticket), found
+    return not background_child.lapsed(found, role, terminal), found
 
 
 def _anchor(conn: Any, role: str, ticket: str, terminal: set[str]) -> str:
@@ -323,13 +349,13 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
     open_leases = {_text(row["child"]): row for row in _rows(
         conn, "SELECT * FROM ticket_board.execution_leases WHERE role = %s AND ended_at IS NULL", (role,))}
     told = 0
-    ticket_now: str | None = None
     for key, holder in holders.items():
         ticks = lease.start_ticks(holder.pid, proc_root)
         declared = lease.declaration(directory, holder.session, ticks, now=now) if ticks else None
         row = open_leases.get(key)
         if row is None and declared is None and now - holder.started_at < MIN_AGE_SECONDS:
             continue
+        first_look = row is None
         recorded = folded(row)
         fold = [(number, ticks) for number, ticks in recorded
                 if lease_session({"pid": number, "start_ticks": ticks}, table, proc_root) is not None]
@@ -337,13 +363,12 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
                  for number in sorted(nested.get(holder.session, set()) - {number for number, _ in fold})]
         if (row is None or now - seen_at.get(f"{role}:{key}", 0.0) >= OBSERVE_EVERY_SECONDS or declared is not None
                 or fold != recorded):
-            if ticket_now is None:
-                ticket_now = role_ticket(conn, role, terminal)
+            ticket = role_ticket(conn, role, terminal, holder) if first_look else ""  # the board keeps the one it has
             deadline = declared["deadline"] if declared else holder.started_at + observe_seconds
             observed = _one(conn, "SELECT ticket_board.observe_execution_lease(%s, %s, %s, %s, %s, to_timestamp(%s), %s, "
                                   "%s, to_timestamp(%s), to_timestamp(%s), %s, %s, %s)",
                             (role, key, holder.pid, holder.pgid, ticks, holder.started_at, holder.summary,
-                             ticket_now or None, turn, deadline, declared["source"] if declared else "default",
+                             ticket or None, turn, deadline, declared["source"] if declared else "default",
                              bool(declared and declared["hard"]),
                              Jsonb(evidence(table, holder.session, proc_root, now)
                                    | ({"folded": [list(item) for item in fold]} if fold else {}))))
@@ -351,7 +376,7 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
             seen_at[f"{role}:{key}"] = now
         if row is None:
             continue
-        told += _decide(conn, row, holder, role, turn, terminal, directory, table, proc_root, now)
+        told += _decide(conn, row, holder, role, turn, terminal, directory, table, proc_root, now, first_look=first_look)
     for key, row in open_leases.items():
         # SYRD-1024: a legacy open lease on Claude's own background-session daemon is not ticket work; end it cleanly
         # so it neither invites interrupt-lease nor blocks restart-role.
@@ -368,12 +393,12 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
 
 
 def _decide(conn: Any, row: dict[str, Any], holder: background_child.Holder, role: str, turn: float | None,
-            terminal: set[str], directory: Path, table: list, proc_root: Path, now: float) -> int:
+            terminal: set[str], directory: Path, table: list, proc_root: Path, now: float, *, first_look: bool = False) -> int:
     lease_id = int(row["id"])
     if row.get("interrupt"):
         return 0  # carry_out_interrupts' (SYRD-740)
     ticket = _text(row.get("ticket_id"))
-    if ticket and _text(row.get("state")) != "stale":
+    if ticket and not first_look and _text(row.get("state")) != "stale":
         current, found = still_role_work(conn, role, ticket, terminal)
         if not current:
             owner = found["assignee"] or "unassigned"

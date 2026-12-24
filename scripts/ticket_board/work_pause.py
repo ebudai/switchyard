@@ -370,8 +370,8 @@ def _report_background(listener: Any, conn: Any, gate: Any, pause_id: int, role:
     if not holders:
         return
     terminal = listener.activity_hold._terminal_states()
-    ticket = execution_lease_pass.role_ticket(conn, role, terminal)
-    commands = [{"pid": h.pid, **({"pgid": h.pgid} if h.pgid > 0 else {}), "command": h.summary, "ticket": ticket}
+    commands = [{"pid": h.pid, **({"pgid": h.pgid} if h.pgid > 0 else {}), "command": h.summary,
+                 "ticket": execution_lease_pass.role_ticket(conn, role, terminal, h)}
                 for h in holders]
     if _one(conn, "SELECT ticket_board.report_work_pause_background(%s, %s, %s::jsonb)",
             (pause_id, role, json.dumps(commands))):

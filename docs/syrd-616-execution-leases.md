@@ -52,7 +52,13 @@ the end. A declared budget is a claim by the role, so it is capped
 `execution_leases` (migration pgu1008) holds one row per role and child: a
 process group and its leader's start time, SYRD-583's key, so a reused pid is
 a new lease. Each row records:
-- the ticket that was the role's active work when it was first recorded;
+- the ticket it was started for, as far as the board can tell when it is first
+  recorded (SYRD-1120):
+  - the role's open ticket whose worktree it runs in or names;
+  - else the role's active ticket;
+  - else, when that ticket is in review and only keeps its author's slot: that
+    ticket for a command that was running before it was submitted; for a later
+    one, the one other ticket the role had by then, or no ticket;
 - the turn generation (the hook's `turn_started_at`);
 - pid and process group, and the start time;
 - a command summary that keeps only what is provably safe. Environment and
@@ -137,9 +143,13 @@ Ended leases are kept a week.
   Nothing is stopped. A hard deadline is the wrapper's to enforce, so it is
   reported only if the command is still running a minute after it.
 - **Who is told.** Only the Director. The role is never told in the same wave.
-- **Stale.** When the lease's ticket stops being the role's active work
-  (another assignee, a terminal state, or another ticket in the role's serial
-  focus), the lease is stale at once:
+- **Stale.** When the lease's ticket is no longer the role's (another assignee,
+  or a terminal state), the lease is stale at the next look. The look that first
+  records a lease never calls it stale. Another ticket in the role's serial slot
+  is no reason: work for a ticket the role still has is not left over
+  (SYRD-1120; the one alert that rule had raised on syrd was about such work).
+  - each command filed under a ticket in review used to be reported as soon as
+    it was recorded;
   - the Director is told once, with the targeted stop, through SYRD-583's
     `background_child_alerts` row and dedupe key, so SYRD-583's and SYRD-636's
     reports do not name the child again;

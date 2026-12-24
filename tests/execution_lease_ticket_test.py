@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""SYRD-1120: a long command is filed under the ticket it was started for, and is stale only when that ticket is gone.
+
+On sapi, 2026-12-23, ops had SAPI-241 in review and worked on SAPI-242. A ticket in review keeps its author's serial slot,
+so each command for SAPI-242 was filed under SAPI-241 and, as Audit had that one, reported at once as having outlived it.
+
+A real board (its triggers, serial queue and notice trace), the listener's own lease functions, and real processes: this
+suite's own process is App's pane, and what it starts in a session of its own is a tool's command.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+for extra in (str(ROOT), str(ROOT / "tests")):
+    if extra not in sys.path:
+        sys.path.insert(0, extra)
+
+from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+
+isolate_tmux_bus()
+
+import psycopg  # noqa: E402
+import router_role_board_test as rrt  # noqa: E402
+from execution_lease_nested_test import Gate  # noqa: E402
+from publisher_board_test import example, short  # noqa: E402
+from temporary_cluster import temporary_cluster  # noqa: E402
+from scripts.ticket_board import background_child, execution_lease, execution_lease_pass as lp, notify_listener as nl, work_pause  # noqa: E402
+from scripts.ticket_board.pane_activity_gate import read_process_table  # noqa: E402
+
+CHECKS = 0
+TERMINAL = {"done", "cancelled"}
+#: Past the second a process's start time may be rounded by.
+APART = 1.2
+
+
+def check(condition: object, detail: object) -> None:
+    global CHECKS
+    if not condition:
+        raise AssertionError(f"FAILED CHECK: {detail}")
+    CHECKS += 1
+
+
+class Pane:
+    """App's pane, the board, and one look of the lease pass at it."""
+
+    def __init__(self, board: rrt.Board, root: Path) -> None:
+        self.board, self.root, self.number = board, root, 800
+        self.gate = Gate(root)
+        self.gate._pane_pid = lambda _target: os.getpid()
+        # What the board's fixture started before this is the pane's start-up, which holds no lease.
+        started = next(float(row[4]) for row in read_process_table() if int(row[0]) == os.getpid())
+        self.gate.LAUNCHER_SEED_SETTLE_SECONDS = time.time() - started
+        self.jobs: list[subprocess.Popen] = []
+        self.conn = psycopg.connect(board.listener_url, autocommit=True)
+
+    def routed(self, to: str = "app") -> str:
+        self.number += 1
+        ticket = f"PGU-{self.number}"
+        rrt.fixture.seed_postgres_ticket(self.board.admin, ticket, title=ticket, state="analysis", assignee="director",
+                                         commit_exempt=True)
+        self.did(ticket, "route", "director", state="in_progress", assignee=to)
+        return ticket
+
+    def did(self, ticket: str, operation: str, actor: str, **payload) -> None:
+        answer = self.board.act(ticket, operation, actor, **payload)
+        check(short(answer) == "ok", f"{actor}: {operation} {ticket}: {short(answer)}")
+
+    def submitted(self, ticket: str) -> None:
+        self.did(ticket, "submit_to_audit_without_commit", "app", reason="nothing to change")
+        check(self.board.sql("SELECT DISTINCT active_ticket FROM ticket_board.serial_queue() WHERE implementer = 'app';") == ticket,
+              f"{ticket} is Audit's, and still has App's serial slot")
+
+    def started(self, cwd: Path | None = None) -> int:
+        """A command started now, a moment after whatever happened before, and before whatever happens next."""
+        time.sleep(APART)
+        job = subprocess.Popen(["sleep", "1120"], cwd=cwd or self.root, start_new_session=True, stdin=subprocess.DEVNULL)
+        self.jobs.append(job)
+        time.sleep(APART)
+        return job.pid
+
+    def look(self) -> int:
+        """One pass; how many alerts it raised."""
+        listener = SimpleNamespace(logger=logging.getLogger("syrd1120"))
+        with mock.patch.multiple(lp, MIN_AGE_SECONDS=0.0, OBSERVE_EVERY_SECONDS=0.0):
+            return lp._role_pass(listener, self.conn, self.gate, nl, "app", "pgu-app:0.0", os.getpid(), list(read_process_table()),
+                                 Path("/proc"), execution_lease.lease_dir(self.root), TERMINAL, 3600.0, {}, time.time())
+
+    def lease(self, pid: int) -> tuple[str, str]:
+        """The lease's ticket and its state."""
+        row = json.loads(self.board.sql("SELECT json_build_array(coalesce(ticket_id, ''), state)::text FROM "
+                                        f"ticket_board.execution_leases WHERE pid = {pid};"))
+        return row[0], row[1]
+
+    def told(self, pid: int) -> list[str]:
+        return [text for text in json.loads(self.board.sql(
+            "SELECT coalesce(json_agg(message ORDER BY id), '[]')::text FROM ticket_board.ticket_notification_queue "
+            "WHERE target_role = 'director' AND payload->>'kind' = 'execution_lease';")) if f"pid {pid} " in text]
+
+    def holder(self, pid: int) -> background_child.Holder:
+        sample = nl.descendant_work_sample(os.getpid(), list(read_process_table()))
+        return next(h for h in background_child.describe(sample, sample.detached, (), proc_root=Path("/proc")) if h.pid == pid)
+
+    def lapsed(self, pid: int) -> bool:
+        """Whether a hand-over goes past this command, as background_child decides it."""
+        holder = self.holder(pid)
+        return background_child.lapsed(background_child.origins(self.conn, [holder]).get(holder.key), "app", TERMINAL)
+
+    def clear(self) -> None:
+        for job in self.jobs:
+            job.kill()
+            job.wait(timeout=10)
+        self.jobs = []
+        self.look()
+        self.board.sql("SET session_replication_role = replica; UPDATE ticket_board.tickets SET state = 'done', assignee = 'unassigned';"
+                       "DELETE FROM ticket_board.serial_focus; DELETE FROM ticket_board.ticket_notification_queue;")
+
+
+def worktree(root: Path, ticket: str) -> Path:
+    """A real git worktree named for the ticket, as a role cuts one."""
+    repo = root / "repo"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    if not repo.exists():
+        subprocess.run([*git, "init", "-q", str(repo)], check=True)
+        subprocess.run([*git, "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "first"], check=True)
+    path = root / ticket.lower()
+    subprocess.run([*git, "-C", str(repo), "worktree", "add", "-q", "--detach", str(path)], check=True)
+    return path
+
+
+def one_in_review_and_the_next(pane: Pane) -> None:
+    first = pane.routed()
+    during = pane.started()
+    second = pane.routed()
+    before = pane.started()
+    pane.submitted(first)
+    after = pane.started()
+    check(pane.look() == 0 and pane.told(before) == pane.told(after) == [], "no lease is stale at the look that first records it")
+    check((pane.lease(during), pane.lease(before), pane.lease(after)) == ((first, "running"), (first, "running"), (second, "running")),
+          f"what ran when {first} was submitted is its; what started later is {second}'s: "
+          f"{pane.lease(during)} {pane.lease(before)} {pane.lease(after)}")
+    check(pane.lapsed(before) and not pane.lapsed(after), f"only {first}'s command lets a hand-over past at once")
+    alerts = [pane.look(), pane.look()]
+    check(alerts == [2, 0], f"the next look reports the two left over, once: {alerts} {pane.told(during)} {pane.told(before)}")
+    check(len(pane.told(before)) == 1 and f"for {first}, which is now audit (assigned to audit)" in pane.told(before)[0]
+          and pane.lease(before) == (first, "stale"), f"the Director hears of what outlived {first}: {pane.told(before)}")
+    check(pane.told(after) == [] and pane.lease(after) == (second, "running"), f"and nothing of {second}'s command: {pane.told(after)}")
+    # The first comes back and is active again: the second is still App's.
+    pane.did(first, "audit_kick_back", "audit", reason="one thing", problems=1, review_effort="normal")
+    pane.look()
+    check(pane.board.sql("SELECT DISTINCT active_ticket FROM ticket_board.serial_queue() WHERE implementer = 'app';") == first
+          and pane.lease(after) == (second, "running") and pane.told(after) == [], f"{first} is active again, and {second}'s command is not stale")
+    # With somebody else, it is.
+    pane.did(second, "reassign", "director", assignee="ops", reason="ops has it")
+    check(pane.look() == 1 and "in_progress (assigned to ops)" in pane.told(after)[0], f"{second} went to ops: {pane.told(after)}")
+
+
+def later_stages_of_the_review(pane: Pane) -> None:
+    """The submitted ticket moved on in review since: that is not when it left App."""
+    first, second = pane.routed(), pane.routed()
+    pane.submitted(first)
+    after = pane.started()
+    pane.did(first, "audit_sign_off", "audit", problems=0, review_effort="normal")
+    check(pane.board.sql(f"SELECT assignee FROM ticket_board.tickets WHERE id = '{first}';") == "director", f"{first} is in Final Sign-Off")
+    pane.look()
+    pane.look()
+    check(pane.lease(after) == (second, "running") and pane.told(after) == [], f"a command started while Audit had {first}: {pane.lease(after)}")
+
+
+def no_trace_of_it(pane: Pane) -> None:
+    """The board kept no notice of the submitted ticket: it knows only since when its present owner has it."""
+    first, second = pane.routed(), pane.routed()
+    before = pane.started()
+    pane.submitted(first)
+    pane.board.sql(f"DELETE FROM ticket_board.notification_trace WHERE ticket_id = '{first}';")
+    after = pane.started()
+    pane.look()
+    check((pane.lease(before)[0], pane.lease(after)[0]) == (first, second), f"{pane.lease(before)} {pane.lease(after)}")
+
+
+def no_guess(pane: Pane) -> None:
+    first = pane.routed()
+    pane.submitted(first)
+    alone = pane.started()
+    second = pane.routed()
+    pane.look()
+    check(pane.lease(alone) == ("", "running"), f"started before {second} was App's: no ticket: {pane.lease(alone)}")
+    third = pane.routed()
+    either, named = pane.started(), pane.started(worktree(pane.root, third))
+    pane.look()
+    check(pane.lease(either) == ("", "running"), f"{second} or {third}, nothing says which: {pane.lease(either)}")
+    check(pane.lease(named) == (third, "running"), f"it runs in {third}'s worktree: {pane.lease(named)}")
+    with mock.patch.object(work_pause, "_one", side_effect=lambda _conn, _sql, params: json.loads(params[2])) as report:
+        work_pause._report_background(SimpleNamespace(activity_hold=SimpleNamespace(_terminal_states=lambda: TERMINAL),
+                                                      logger=logging.getLogger("syrd1120")), pane.conn, pane.gate, 1, "app", "pgu-app:0.0")
+    said = {c["pid"]: c["ticket"] for c in json.loads(report.call_args.args[2][2])}
+    check(said == {alone: "", either: "", named: third}, f"a pause's report names each command's own ticket: {said}")
+    pane.look()
+    check(all(pane.told(pid) == [] for pid in (alone, either, named)), "none of them is stale")
+    # A worktree of a ticket App no longer has says nothing about what App has.
+    pane.did(third, "reassign", "director", assignee="ops", reason="ops has it")
+    stray = pane.started(pane.root / third.lower())
+    pane.look()
+    check(pane.lease(stray) == (second, "running"), f"{second} is the one App has: {pane.lease(stray)}")
+
+
+def the_active_ticket(pane: Pane) -> None:
+    """Nothing in review: as before, but for a command in another of App's worktrees."""
+    first, second = pane.routed(), pane.routed()
+    plain, other = pane.started(), pane.started(worktree(pane.root, second))
+    pane.look()
+    check((pane.lease(plain), pane.lease(other)) == ((first, "running"), (second, "running")),
+          f"the active ticket's, and the one its worktree names: {pane.lease(plain)} {pane.lease(other)}")
+    pane.submitted(first)
+    pane.look()
+    check(len(pane.told(plain)) == 1 and pane.told(other) == [], f"only what outlived {first} is reported: {pane.told(other)}")
+    # Its last ticket ended while a command ran on.
+    pane.did(second, "force_move", "director", state="done", assignee="unassigned")
+    pane.look()
+    check(len(pane.told(other)) == 1 and f"for {second}, which is now done (unassigned)" in pane.told(other)[0], f"{pane.told(other)}")
+
+
+def main() -> int:
+    for key in [k for k in os.environ if k.startswith(("TICKET_BOARD_", "PGU_TICKET_BOARD_", "DIRECTORCTL"))]:
+        os.environ.pop(key)
+    chosen = [name for name in os.environ.get("SYRD1120_CASES", "").split(",") if name]
+    with temporary_cluster(prefix="syrd1120-", shutdown="immediate") as cluster, tempfile.TemporaryDirectory(prefix="syrd1120.") as tmp:
+        board = rrt.Board(cluster, "leases", example())
+        pane = Pane(board, Path(tmp))
+        try:
+            for case in (one_in_review_and_the_next, later_stages_of_the_review, no_trace_of_it, no_guess, the_active_ticket):
+                if not chosen or case.__name__ in chosen:
+                    case(pane)
+                    pane.clear()
+        finally:
+            for job in pane.jobs:
+                job.kill()
+                job.wait(timeout=10)
+            pane.conn.close()
+            board.close()
+    print(f"execution_lease_ticket_test: {CHECKS} checks ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

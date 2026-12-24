@@ -1032,4 +1032,12 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.mark_review_trial_ticket(text, text, boolean),
     ticket_board.review_trial_facts() TO ticket_board_service;
 
+-- SYRD-1101 (pgu1106): the results per model are the Director's; the function checks who asks. The listener names a round's models.
+REVOKE ALL ON FUNCTION
+    ticket_board.model_results_stage(text),
+    ticket_board.model_results_facts(),
+    ticket_board.record_ticket_round_models(text, text, integer, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.model_results_facts() TO ticket_board_service;
+GRANT EXECUTE ON FUNCTION ticket_board.record_ticket_round_models(text, text, integer, jsonb) TO ticket_board_listener;
+
 COMMIT;

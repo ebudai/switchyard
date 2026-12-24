@@ -1326,6 +1326,57 @@ from before the board measured. Nothing is estimated.
 someone who looks for it. All roles run under one account, and a ticket's own history often
 names the model that did the work. The source and this guide say that trials exist.
 
+## Results per model
+
+Which model gets which complexity level, and the fallback order, should come from results, not
+impressions. `ticket-board-read model-results` shows them (SYRD-1101); `--json` adds every
+ticket's own figures. It is for you alone: other roles are refused, and nothing of it is in a
+ticket or on the board page.
+
+There is one block for each **model, effort and CLI** at each complexity level:
+
+| Figure | What it is |
+| --- | --- |
+| Passed Audit first time | Audit's first look at the work signed it off. A kick-back only for a rebase or for documentation does not count against the work |
+| Review rounds | Audit's looks at the work, on average. The approval of what the Publisher had returned, because it could not be published as it was, is not a round |
+| Sent back after sign-off | the share of tickets that came back to an implementer after Audit had signed off, by you or the User. A return by the Publisher does not count; a ticket you took back for any reason does |
+| Time to first submission | from the hand-over until the work was first handed in. Waiting in a queue is not counted; nights, pauses and waits on somebody are |
+| Tokens | the implementer's and Audit's, for the whole ticket |
+| API credits used, Paid by | what a `claude-sdk` ticket used in dollars, and who pays. Free is said in words beside what was used; it is never a zero |
+| Audit on the rating | too low, right or too high for the level |
+| Audited by | the model that reviewed it |
+
+- **Every figure says how many tickets are behind it.** What the board does not know is left out
+  of the average and counted as left out. agy reports no tokens, so its tokens are not known.
+- **Who really worked counts**, not what is configured: the models named in the conversation, or
+  what the role was handed the ticket with where the CLI writes none down. A ticket built by several
+  models, through a fallback, a complexity switch or a hand-over, is listed apart and credited to
+  none. So is one whose first work was before the board recorded models. A round that went on in a second
+  conversation, after a restart of the pane, counts every model that answered in either; its tokens are not known.
+- **The level is the one it was built at.** If Audit raised the ticket after a kick-back, it still
+  counts at the level it had before.
+- **Cancelled tickets and tickets without a commit do not count.**
+- **Older tickets**, from before the board measured reviews, count by the verdicts Audit gave together
+  with its judgement of the rating. If a ticket went to Audit more often than that, its passes and rounds are not
+  known. That record cannot tell a kick-back for a rebase from another, so there it counts as one. The
+  block says how many of its tickets are like that.
+
+**Reading a difference.** Under 10 tickets the report says "too few to judge": do not decide on
+those. "Which models differ" names two models only when the difference is larger than chance
+explains (Fisher's exact test for first-time passes, Wilcoxon's rank sum test for the rest, p
+below 0.05 after Holm's correction for the number of comparisons). It compares only tickets of
+the same level, reviewed by the same model and measured the same way, finished within 14 days of
+the time both were in use; tokens only within one model family. Two shares that look different and
+are not named there are not a finding. Nor is "no difference" proof that two models are equal.
+
+"Per auditing model" shows how often a ticket came back after that model had signed it off, and how
+many problems had been missed in those that did. You are asked for that number only when you return a
+ticket from Final Sign-Off, so for every other return it is not known.
+
+**What to do with it.** The report changes nothing. When a difference is named, propose the change
+of the level mapping or the fallback order to the User, with the figures, the number of tickets
+and what is not known.
+
 ## Reports to other boards
 
 Your project files reports to its **report parent**: the board root declared for it, and

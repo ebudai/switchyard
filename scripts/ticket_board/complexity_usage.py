@@ -108,6 +108,12 @@ def _started_at(path: Path) -> float | None:
     return None
 
 
+def _name_model(models: list[dict[str, str]], model: str, effort: str) -> None:
+    """Add a model that answered in the round, once for each effort. A line without its effort adds nothing to one that says."""
+    if not any(m["model"] == model and effort in ("", m["effort"]) for m in models):
+        models[:] = [m for m in models if m != {"model": model, "effort": ""}] + [{"model": model, "effort": effort}]
+
+
 def parse_claude_usage(
     path: Path,
     *,
@@ -124,6 +130,7 @@ def parse_claude_usage(
     anon_idx = 0
     last_model = ""
     last_effort = ""
+    models: list[dict[str, str]] = []
     any_ts = False
     windowed = since is not None or until is not None
     raw_entries: list[tuple[float | None, str, str, str, dict[str, Any]]] = []
@@ -172,6 +179,7 @@ def parse_claude_usage(
             continue
         if mod:
             last_model = mod
+            _name_model(models, mod, eff)
         if eff:
             last_effort = eff
         by_msg[msg_id] = usage
@@ -197,6 +205,7 @@ def parse_claude_usage(
         "reasoning_tokens": reasoning,
         "total_tokens": total,
         "model_calls": len(by_msg),
+        "models": models,
         "allowance_bucket": "",
         "usage_source": "claude_jsonl",
     }
@@ -213,6 +222,7 @@ def parse_codex_usage(
     latest_usage: dict[str, Any] | None = None
     last_model = ""
     last_effort = ""
+    models: list[dict[str, str]] = []
     calls = 0
     last_total: Any = None
     windowed = since is not None or until is not None
@@ -253,6 +263,8 @@ def parse_codex_usage(
                         if tot_u.get("total_tokens") != last_total:  # it is also written again with the same total
                             last_total = tot_u.get("total_tokens")
                             calls += 1
+                            if last_model:
+                                _name_model(models, last_model, last_effort)
     except OSError:
         return None
     if latest_usage is None:
@@ -280,6 +292,7 @@ def parse_codex_usage(
         "reasoning_tokens": reasoning,
         "total_tokens": total,
         "model_calls": calls,
+        "models": models,
         "allowance_bucket": "",
         "usage_source": "codex_jsonl",
     }
@@ -351,6 +364,7 @@ def usage_for_session(
             "reasoning_tokens": None,
             "total_tokens": None,
             "model_calls": None,
+            "models": None,
             "allowance_bucket": f"agy:{bucket}",
             "usage_source": "allowance",
         }
@@ -457,34 +471,64 @@ def _second_conversation(
     A restart or a lost pane leaves part of a round in a second one. No row says when the pane moved on from it to other
     work, so the round's count is not added to but left unknown (SYRD-1100).
     """
-    rt, role = rec["runtime"], rec["role"]
-    own = evidence.session_dir(conn, role)
-    if own is None:
-        return ""
     skew = session_context.CLEAR_SKEW_SECONDS
-    handed = rec["recorded_epoch"]
     end = rec["following_epoch"] - skew if rec["following_epoch"] is not None else None
-    held_then, taken_up = evidence.held_sessions(own, handed=handed, until=end if end is not None else float("inf"))
-    # One held at the hand-over may be the last ticket's, still finishing. One taken up since counts even if a later round
-    # names it: what it answered before that round's row was still in this one.
-    others = [one for one in held_then if not _session_attached_elsewhere(conn, role, rec["ticket_id"], one)] + taken_up
-    for one in dict.fromkeys(others):
-        if one == sid:
-            continue
-        used = usage_for_session(rt, rec["model"], one, home=home, since=handed - skew, until=end, allow_untimed=False,
-                                 cache=searched)
+    for one in _others_held(conn, rec, sid):
+        used = usage_for_session(rec["runtime"], rec["model"], one, home=home, since=rec["recorded_epoch"] - skew, until=end,
+                                 allow_untimed=False, cache=searched)
         if used and used["model_calls"]:
             return one
     return ""
 
 
-def _record_partial(listener: Any, conn: Any, rec: dict[str, Any], sid: str) -> bool:
-    """Say that a round's count cannot be established, over anything counted for it earlier. It stays so."""
+def _others_held(conn: Any, rec: dict[str, Any], sid: str) -> list[str]:
+    """The conversations besides `sid` that the pane held in the round's time and that may be this round's."""
+    role = rec["role"]
+    own = evidence.session_dir(conn, role)
+    if own is None:
+        return []
+    end = rec["following_epoch"] - session_context.CLEAR_SKEW_SECONDS if rec["following_epoch"] is not None else None
+    held_then, taken_up = evidence.held_sessions(own, handed=rec["recorded_epoch"], until=end if end is not None else float("inf"))
+    # One held at the hand-over may be the last ticket's, still finishing. One taken up since counts even if a later round
+    # names it: what it answered before that round's row was still in this one.
+    others = [one for one in held_then if not _session_attached_elsewhere(conn, role, rec["ticket_id"], one)] + taken_up
+    return [one for one in dict.fromkeys(others) if one != sid]
+
+
+def _models_of_all(
+    conn: Any, rec: dict[str, Any], sid: str, *, home: Path | None, cache: dict[Any, Any],
+) -> list[dict[str, str]] | None:
+    """Every model that answered in the round, in whichever conversation (SYRD-1101); None when the round's own cannot be
+    read. Its count stays unknown, but who worked on it does not have to."""
+    skew = session_context.CLEAR_SKEW_SECONDS
+    end = rec["following_epoch"] - skew if rec["following_epoch"] is not None else None
+    named: dict[str, list[dict[str, str]]] = cache.setdefault(("named", rec["id"]), {})
+    read = cache.setdefault(("read", rec["id"]), {})
+    for one in [sid, *_others_held(conn, rec, sid)]:
+        used = usage_for_session(rec["runtime"], rec["model"], one, home=home, since=rec["recorded_epoch"] - skew, until=end,
+                                 allow_untimed=False, cache=read)
+        if used:  # None for an unchanged one, which is named already
+            named[one] = used["models"] or []
+    if sid not in named:
+        return None
+    models: list[dict[str, str]] = []
+    for found in named.values():
+        for each in found:
+            _name_model(models, each["model"], each["effort"])
+    return models
+
+
+def _record_partial(listener: Any, conn: Any, rec: dict[str, Any], sid: str, models: list[dict[str, str]] | None) -> bool:
+    """Say that a round's count cannot be established, over anything counted for it earlier. It stays so. The models named
+    for it earlier were only the first conversation's, so they go with the count: `models` is all of them, or not known."""
     if not _has_fn(conn, _PARTIAL_FN):
         return False
     try:
-        conn.execute("SELECT ticket_board.record_ticket_usage_partial(%s::text, %s::text, %s::integer, %s::text, %s::text, %s::text)",
-                     (rec["ticket_id"], rec["role"], rec["round_no"], rec["stage"], rec["runtime"], sid))
+        with conn.transaction():
+            conn.execute("SELECT ticket_board.record_ticket_usage_partial(%s::text, %s::text, %s::integer, %s::text, %s::text, %s::text)",
+                         (rec["ticket_id"], rec["role"], rec["round_no"], rec["stage"], rec["runtime"], sid))
+            if _has_fn(conn, _MODELS_FN):
+                conn.execute(_NAME_MODELS, _named(rec, models))
     except Exception as exc:
         listener.logger.warning("could not mark %s/%s partly counted: %s", rec["ticket_id"], rec["role"], exc)
         return False
@@ -604,13 +648,14 @@ _RECORD = "ticket_board.record_ticket_token_usage"
 _PARTIAL_FN = "ticket_board.record_ticket_usage_partial(text,text,integer,text,text,text)"
 _REBIND_FN = "ticket_board.rebind_ticket_role_session(bigint,text)"
 _COST_FN = "ticket_board.record_ticket_token_cost(text,text,integer,numeric)"
+_MODELS_FN = "ticket_board.record_ticket_round_models(text,text,integer,jsonb)"
 _RECORD_TYPES = ("text,text,integer,text,text,text,text,integer,text,"
                  "bigint,bigint,bigint,bigint,bigint,bigint,text,text")
 
 
 def _rounds(conn: Any, *, past_but: set[int] | None = None) -> list[dict[str, Any]]:
     """The rounds of open and just finished tickets, oldest first; or, given the past rounds already looked for, the
-    newest of the other past ones whose model calls are not recorded.
+    newest of the other past ones whose model calls, or models, are not recorded.
 
     A round is numbered among all of its ticket's, not only those read here. It ends where the role's next one begins in
     the same session, or in one the board has no name for yet.
@@ -619,9 +664,11 @@ def _rounds(conn: Any, *, past_but: set[int] | None = None) -> list[dict[str, An
     if past_but is None:
         chosen, parameters = f"{is_open} ORDER BY s.id", ()
     else:
+        counted = ("(u.model_calls IS NOT NULL OR u.usage_source = 'partial') AND u.models IS NOT NULL"
+                   if _has_fn(conn, _MODELS_FN) else "u.model_calls IS NOT NULL")
         chosen = (f"NOT {is_open} AND s.runtime = ANY(%s) AND NOT s.id = ANY(%s) AND NOT EXISTS ("
                   "SELECT FROM ticket_board.ticket_token_usage u WHERE u.ticket_id = s.ticket_id AND u.role = s.role "
-                  f"AND u.round = s.round_no AND u.model_calls IS NOT NULL) ORDER BY s.id DESC LIMIT {BACKFILL_LOOKUPS}")
+                  f"AND u.round = s.round_no AND {counted}) ORDER BY s.id DESC LIMIT {BACKFILL_LOOKUPS}")
         parameters = (sorted(TRANSCRIPT_RUNTIMES), sorted(past_but))
     try:
         rows = conn.execute(
@@ -667,13 +714,13 @@ def _record_round(
 ) -> bool:
     """Record what one round used, from the part of its session that is its own."""
     if rec["partial"]:
-        return False
+        return _name_partial(listener, conn, rec, home=home, cache=cache)
     rt, role = rec["runtime"], rec["role"]
     # Kept apart from the recording cache, which would take the same window for one already recorded.
     sid, found = _conversation_of(listener, conn, rec, home=home, searched=cache.setdefault(("searched",), {}))
     if sid and rt in TRANSCRIPT_RUNTIMES and _second_conversation(
             conn, rec, sid, home=home, searched=cache.setdefault(("second", rec["id"]), {})):
-        return _record_partial(listener, conn, rec, sid)
+        return _record_partial(listener, conn, rec, sid, _models_of_all(conn, rec, sid, home=home, cache=cache))
     since: float | None = None
     until: float | None = None
     if sid and rt in TRANSCRIPT_RUNTIMES:
@@ -706,8 +753,37 @@ def _record_round(
     except Exception as exc:
         listener.logger.warning("token usage record failed for %s/%s: %s", rec["ticket_id"], role, exc)
         return False
+    _record_models(listener, conn, rec, usage["models"])
     _record_cost(listener, conn, rec, sid, since=since, until=until, cache=cache)
     return True
+
+
+def _name_partial(listener: Any, conn: Any, rec: dict[str, Any], *, home: Path | None, cache: dict[Any, Any]) -> bool:
+    """Keep the models of a round without a count up to date: its second conversation may switch, and a third may follow."""
+    sid = rec["session_id"]
+    models = _models_of_all(conn, rec, sid, home=home, cache=cache) if sid and _has_fn(conn, _MODELS_FN) else None
+    if models is None or cache.get(("said", rec["id"])) == models:
+        return False
+    _record_models(listener, conn, rec, models)
+    cache[("said", rec["id"])] = models
+    return True
+
+
+_NAME_MODELS = "SELECT ticket_board.record_ticket_round_models(%s::text, %s::text, %s::integer, %s::jsonb)"
+
+
+def _named(rec: dict[str, Any], models: list[dict[str, str]] | None) -> tuple[Any, ...]:
+    return rec["ticket_id"], rec["role"], rec["round_no"], None if models is None else json.dumps(models)
+
+
+def _record_models(listener: Any, conn: Any, rec: dict[str, Any], models: list[dict[str, str]] | None) -> None:
+    """Record every model that answered in the round (SYRD-1101): a switch in the middle leaves more than one."""
+    if models is None or not _has_fn(conn, _MODELS_FN):
+        return
+    try:
+        conn.execute(_NAME_MODELS, _named(rec, models))
+    except Exception as exc:
+        listener.logger.warning("model record failed for %s/%s: %s", rec["ticket_id"], rec["role"], exc)
 
 
 def _record_cost(

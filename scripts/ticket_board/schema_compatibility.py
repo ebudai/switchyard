@@ -278,6 +278,9 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1105_syrd1091_openrouter_free_allowance.sql": OlderCode(
         True, "replaces provider_allowance, provider_target_hold_until and end_provider_holds_on_account with the same "
         "signatures; only a Hermes role on a `:free` model gets another answer, and older code records no hold for one"),
+    "pgu1106_syrd1101_model_results.sql": OlderCode(
+        True, "adds a nullable column to ticket_token_usage, the listener-only record_ticket_round_models and the "
+        "Director's model_results_facts, none of which older code reads, writes or calls"),
 }
 
 

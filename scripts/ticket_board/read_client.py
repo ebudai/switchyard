@@ -515,6 +515,9 @@ def _build_parser() -> argparse.ArgumentParser:
     from . import review_trials
 
     review_trials.add_read_parser(subparsers)  # SYRD-1082
+    from . import model_results
+
+    model_results.add_read_parser(subparsers)  # SYRD-1101
     ancestors = subparsers.add_parser(
         "report-ancestors", help="list where this project can file reports: its report parent and every ancestor, "
                                  "nearest first, with identity, reachability and credential (SYRD-721)")
@@ -599,6 +602,11 @@ def main(argv: list[str] | None = None) -> int:
             from . import review_trials
 
             return review_trials.run_read(None if args.board_url == DEFAULT_BOARD_URL else args.board_url, args.name,
+                                          command_wants_json(args))
+        if command == "model-results":  # SYRD-1101: the same way
+            from . import model_results
+
+            return model_results.run_read(None if args.board_url == DEFAULT_BOARD_URL else args.board_url,
                                           command_wants_json(args))
         if command == "ticket":
             ticket = client.get_ticket(args.ticket_id)

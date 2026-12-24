@@ -3114,6 +3114,16 @@ BEGIN
     FROM ticket_board.ticket_notification_queue q
     WHERE q.id = p_notification_id;
 
+    -- SYRD-1105: an owner's nudge dropped because the owner is being prompted never happened: its nudge interval and
+    -- count are given back, unless something has spent them again since.
+    UPDATE ticket_board.ticket_notification_state ns
+       SET last_nudged_at = (q.payload #>> '{spent,last_nudged_at}')::timestamptz,
+           nudge_count = (q.payload #>> '{spent,nudge_count}')::integer
+      FROM ticket_board.ticket_notification_queue q
+     WHERE q.id = p_notification_id AND ns.ticket_id = q.ticket_id AND q.kind = 'nudge'
+       AND ns.last_nudged_at = (q.payload #>> '{spent,at}')::timestamptz
+       AND ticket_board.owner_stall_prompting(q.ticket_id, q.target_role);
+
     DELETE FROM ticket_board.ticket_notification_queue
     WHERE id = p_notification_id;
 END;
@@ -17020,6 +17030,21 @@ BEGIN
 END;
 $$;
 
+-- SYRD-1105: whether the board is already prompting this role about an unresolved turn on this ticket -- an open stall
+-- episode it owns, in either phase, or its repair prompt on the way (this round's, as delivery reads it). Such an owner
+-- is sent no idle nudge beside it (SYRD-595).
+CREATE OR REPLACE FUNCTION ticket_board.owner_stall_prompting(p_ticket_id text, p_role text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM ticket_board.role_stall_episodes e
+                   WHERE e.ticket_id = p_ticket_id AND e.owner_role = p_role AND e.closed_at IS NULL)
+        OR EXISTS (SELECT FROM ticket_board.ticket_notification_queue q
+                   LEFT JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id = q.ticket_id
+                   WHERE q.ticket_id = p_ticket_id AND q.target_role = p_role AND q.kind = 'unresolved_turn_repair'
+                     AND q.dead_lettered_at IS NULL
+                     AND q.created_at >= coalesce((to_jsonb(ns)->>'current_assignment_at')::timestamptz, q.created_at));
+$$;
+REVOKE ALL ON FUNCTION ticket_board.owner_stall_prompting(text, text) FROM PUBLIC;
+
 -- Delivery asks this as well: what an open episode's phase does not allow is not typed. Only one recipient
 -- is ever being told about a stall: the owner while it is being prompted, the Director once it was escalated.
 CREATE OR REPLACE FUNCTION ticket_board.role_stall_notice_is_current(p_ticket_id text, p_target_role text, p_payload jsonb)
@@ -17053,6 +17078,8 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_bo
                                -- a board without the SYRD-514 column readable: no column, no bound.
                                AND q.created_at >= coalesce((to_jsonb(ns)->>'current_assignment_at')::timestamptz,
                                                             q.created_at)))
+        -- Nor the owner's idle nudge beside that prompt, or during its episode (SYRD-1105).
+        AND NOT (p_payload->>'kind' = 'nudge' AND ticket_board.owner_stall_prompting(p_ticket_id, p_target_role))
         AND NOT EXISTS (
             SELECT FROM ticket_board.role_stall_episodes e
             WHERE e.ticket_id = p_ticket_id AND e.closed_at IS NULL
@@ -24524,6 +24551,7 @@ BEGIN
                   p_cadence
               )
               AND NOT ticket_board.nudge_owner_held(ticket_board.nudge_target_role(t.state, t.assignee), p_now)  -- SYRD-974
+              AND NOT ticket_board.owner_stall_prompting(t.id, ticket_board.nudge_target_role(t.state, t.assignee))  -- SYRD-1105
               -- SYRD-962: and, as there, not on top of a resume notice within a cadence of it.
               AND NOT EXISTS (
                   SELECT 1 FROM ticket_board.work_pause_roles wr
@@ -24623,6 +24651,8 @@ BEGIN
         ELSE
             payload := jsonb_build_object(
                 'kind', 'nudge',
+                'spent', jsonb_build_object('at', p_now, 'last_nudged_at', candidate.last_nudged_at,
+                                            'nudge_count', candidate.nudge_count),
                 'id', candidate.id,
                 'title', candidate.title,
                 'state', candidate.state,
@@ -25078,6 +25108,7 @@ BEGIN
                   p_cadence
               )
               AND NOT ticket_board.nudge_owner_held(ticket_board.nudge_target_role(t.state, t.assignee), p_now)  -- SYRD-974
+              AND NOT ticket_board.owner_stall_prompting(t.id, ticket_board.nudge_target_role(t.state, t.assignee))  -- SYRD-1105
               -- SYRD-962: a role a resume told to carry on (SYRD-951) is not nudged as well within a cadence of it.
               AND NOT EXISTS (
                   SELECT 1 FROM ticket_board.work_pause_roles wr
@@ -25185,6 +25216,8 @@ BEGIN
         ELSE
             payload := jsonb_build_object(
                 'kind', 'nudge',
+                'spent', jsonb_build_object('at', p_now, 'last_nudged_at', candidate.last_nudged_at,
+                                            'nudge_count', candidate.nudge_count),
                 'id', candidate.id,
                 'title', candidate.title,
                 'state', candidate.state,

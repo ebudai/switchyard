@@ -82,6 +82,12 @@ recipients.
   `escalation`. The permission-prompt alert is kept. The owner's second
   automatic reminder (`idle_reminder`) is not delivered either: the repair
   prompt is the one prompt.
+  Nor is the idle `nudge` to the owner (SYRD-1105, pgu1099). Both nudge
+  producers skip a ticket whose owner is being prompted about it (an open
+  episode in either phase, or a repair prompt on its way), so the owner's
+  nudge interval and count are not spent, and the nudge comes when due once
+  that is over. A nudge queued before the prompting began is dropped at
+  delivery, and `discard_notification` gives back what queuing it spent.
 - **Escalated** when every attempt has gone and the turn after the last ended
   unresolved too (or none came within the grace), or at once for a still busy
   pane, which cannot be prompted.
@@ -92,7 +98,7 @@ recipients.
     the one it replaced), and the ways out.
   - **The payload:** the attempts, each with the generation it reached.
   - **Then phase `director`:** no automatic prompt to the owner (repair, idle
-    reminder, capacity retry) and no second Director stall notice.
+    reminder, idle nudge, capacity retry) and no second Director stall notice.
 - **A new owner phase**, recorded with its reason:
   - a Director comment on the ticket after the escalation hands it back;
   - the owner's runtime being replaced (a new registration generation) starts

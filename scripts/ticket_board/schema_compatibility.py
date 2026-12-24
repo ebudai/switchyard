@@ -246,6 +246,10 @@ DECLARED: dict[str, OlderCode] = {
         "WHERE r.definition->>'runtime' = 'claude-glm' "
         "OR r.definition ? 'endpoint')",
         "no role declares the claude-glm runtime or an endpoint"),
+    "pgu1099_syrd1105_no_nudge_while_prompting.sql": OlderCode(
+        True, "adds owner_stall_prompting and replaces role_stall_notice_is_current, discard_notification and the two "
+        "nudge producers with the same signatures; they queue and type no owner nudge while the owner is being prompted, "
+        "and a nudge payload gains a key older listeners ignore"),
 }
 
 

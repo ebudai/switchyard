@@ -792,13 +792,9 @@ def main() -> int:
         return (f"NUDGE {ticket} -- Work whose turn {mode}: it is yours in in_progress and your pane has been idle on it. "
                 "Carry on from where you last recorded it on the ticket, or record on the ticket why you cannot.")
 
-    # KNOWN FAULT, SYRD-1105: in "quotes" mode the board is prompting the owner about the turn, so the owner is due no
-    # second reminder (SYRD-595), but the board does not hold SYRD-962's nudge back. Recorded as it happens today, so
-    # the fix fails this check: then "quotes" expects no NUDGE.
-    print("codex_capacity_retry_test: KNOWN FAULT SYRD-1105: an owner being prompted about an unresolved turn is "
-          "nudged as well (SYRD-595)", flush=True)
-    nudges = {"quota": [nudge("PGU-906", "quota")],  # idle and unprompted: right
-              "quotes": [nudge("PGU-905", "quotes")]}  # SYRD-1105
+    # SYRD-1105: in "quotes" mode the board is prompting the owner about the turn, so it is nudged no second time.
+    nudges = {"quota": [nudge("PGU-906", "quota")],  # idle and unprompted: nudged
+              "quotes": []}
     for mode, owed in nudges.items():
         said = [m for _p, m, _a in after[mode]["told"]]
         was = [m.replace(" or on the User", "") for _p, m, _a in before[mode]["told"] if " is waiting in your " not in m]
@@ -806,7 +802,7 @@ def main() -> int:
               and [m for m in said if not m.startswith("NUDGE ")] == was,
               f"{mode}: no capacity episode, and the pane told what it was before, idle reminders aside: {after[mode]}")
         check([m for m in said if m.startswith("NUDGE ")] == owed,
-              f"{mode}: the NUDGE, exactly (quotes records the SYRD-1105 fault; fixed, it is none): {after[mode]['told']}")
+              f"{mode}: the NUDGE, exactly -- none while the owner is being prompted: {after[mode]['told']}")
 
     # What a pass reports: the failed turn only while the hook says it is running and the screen ends on the
     # error; a turn the runtime ended; working otherwise; nothing for a pane that is not Codex's.

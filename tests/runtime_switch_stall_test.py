@@ -348,6 +348,7 @@ def function_cases(fixture, admin, base, sql, nl, psycopg, listener_url, registe
             "director nudge": ("director", {"kind": "nudge"}),
             "director escalation": ("director", {"kind": "escalation"}),
             "director permission prompt": ("director", {"kind": "escalation", "reason": "permission_prompt"}),
+            "owner nudge": ("main", {"kind": "nudge"}),
             "owner idle_reminder": ("main", {"kind": "idle_reminder"}),
             "owner repair": ("main", {"kind": "unresolved_turn_repair", "turn_id": after}),
             "owner capacity_retry": ("main", {"kind": "capacity_retry"}),
@@ -512,6 +513,7 @@ def function_cases(fixture, admin, base, sql, nl, psycopg, listener_url, registe
         seen["withdrawn"] = [opened, stall_now(), nudge_current()]
         fixture.post_json(base, "/api/tickets/PGU-974/actions/force_move", {"state": "done", "assignee": "unassigned"},
                           caller="director")
+        seen["owner_nudges"] = owner_nudge_cases(fixture, admin, base, sql, as_listener)
     # Who may run it, and a board built from schema.sql alone installs the same.
     functions = ("note_role_stall(jsonb, integer, interval, timestamp with time zone, interval)",
                  "role_stall_notice_is_current(text, text, jsonb)", "close_role_stall(bigint, text)",
@@ -530,6 +532,125 @@ def function_cases(fixture, admin, base, sql, nl, psycopg, listener_url, registe
     except AssertionError as exc:  # BEFORE has none
         seen["grantees"] = seen["service_refused"] = f"unavailable: {str(exc)[-120:]}"
     return seen
+
+
+def owner_nudge_cases(fixture, admin, base, sql, as_listener) -> dict:
+    """SYRD-1105: what both nudge producers queue for an owner being prompted, and what that costs its nudge interval."""
+    fixture.seed_postgres_ticket(admin, "PGU-975", title="Nudge case", state="analysis", assignee="director",
+                                 commit_exempt=True)
+    fixture.post_json(base, "/api/tickets/PGU-975/actions/route", {"state": "in_progress", "assignee": "app"},
+                      caller="director")
+    later = sql("SELECT (clock_timestamp() + interval '2 hours')::text;")
+    idle = sql("SELECT clock_timestamp()::text;")
+
+    def clear() -> None:
+        sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-975';")
+
+    def spent() -> list:
+        return json.loads(sql("SELECT json_build_array(last_nudged_at IS NOT NULL, nudge_count) FROM "
+                              "ticket_board.ticket_notification_state WHERE ticket_id = 'PGU-975';"))
+
+    def unspend() -> None:
+        sql("UPDATE ticket_board.ticket_notification_state SET last_nudged_at = NULL, nudge_count = 0 "
+            "WHERE ticket_id = 'PGU-975';")
+
+    def queued() -> str:
+        return sql("SELECT coalesce(max(id)::text, '') FROM ticket_board.ticket_notification_queue "
+                   "WHERE ticket_id = 'PGU-975' AND kind = 'nudge' AND target_role = 'app';")
+
+    def idle_stall() -> None:
+        as_listener("SELECT ticket_board.notify_idle_stall_nudges(%s::jsonb, %s::timestamptz, '45 seconds'::interval, "
+                    "'30 minutes'::interval, 3, '{}'::jsonb)", (json.dumps({"app": idle}), later))
+
+    def backstop() -> None:
+        sql(f"SELECT ticket_board.notify_due_nudges('{later}'::timestamptz);")
+
+    def episode(phase: str, ticket: str = "PGU-975", role: str = "app") -> None:
+        sql("INSERT INTO ticket_board.role_stall_episodes (ticket_id, owner_role, ticket_state, ticket_assignee, round_at, "
+            f"phase, phase_no, phase_started_at, max_attempts, opened_at) VALUES ('{ticket}', '{role}', 'in_progress', "
+            f"'{role}', NULL, '{phase}', 1, clock_timestamp(), 3, clock_timestamp());")
+
+    def close() -> None:
+        # As the board ends one: the row stays, with closed_at set.
+        sql("SELECT ticket_board.close_role_stall(id, 'progress') FROM ticket_board.role_stall_episodes "
+            "WHERE closed_at IS NULL AND ticket_id IN ('PGU-970', 'PGU-975');")
+
+    def repair_on_its_way(ticket: str = "PGU-975", role: str = "app", kind: str = "unresolved_turn_repair") -> None:
+        sql(f"SELECT ticket_board.enqueue_notification('{ticket}', '{kind}', '{role}', 'm', "
+            f"'{{\"kind\": \"{kind}\", \"id\": \"{ticket}\"}}'::jsonb, 'probe-repair:{ticket}');")
+
+    def earlier_rounds_repair() -> None:
+        repair_on_its_way()
+        sql("UPDATE ticket_board.ticket_notification_state SET current_assignment_at = clock_timestamp() "
+            "WHERE ticket_id = 'PGU-975';")
+
+    def dead_lettered_repair() -> None:
+        repair_on_its_way()
+        sql("UPDATE ticket_board.ticket_notification_queue SET dead_lettered_at = clock_timestamp() "
+            "WHERE ticket_id = 'PGU-975' AND kind = 'unresolved_turn_repair';")
+
+    # What looks like a prompting but is not this owner's, on this ticket, now: it holds no nudge. PGU-970 is done.
+    others = {
+        "finished episode": lambda: (episode("role"), close()),
+        "another role's episode": lambda: episode("role", role="main"),
+        "another ticket's episode": lambda: episode("role", ticket="PGU-970"),
+        "an earlier round's repair": earlier_rounds_repair,
+        "a dead-lettered repair": dead_lettered_repair,
+        "another role's repair": lambda: repair_on_its_way(role="main"),
+        "another ticket's repair": lambda: repair_on_its_way(ticket="PGU-970"),
+        "another kind of notice": lambda: repair_on_its_way(kind="transition"),
+    }
+
+    out: dict = {}
+    clear()
+    for name, produce in (("idle_stall", idle_stall), ("backstop", backstop)):
+        held = []
+        for start, stop in ((lambda: episode("role"), close), (lambda: episode("director"), close),
+                            (repair_on_its_way, clear)):
+            unspend()
+            start()
+            produce()
+            held.append([queued(), spent()])
+            stop()
+        # Over, or never begun: the nudge comes when it is due, which the skipped passes did not put off.
+        produce()
+        out[name] = {"held": held, "after": [bool(queued()), spent()]}
+        clear()
+        unprompted = {}
+        for label, arrange in others.items():
+            unspend()
+            arrange()
+            produce()
+            unprompted[label] = [bool(queued()), spent()]
+            close()
+            sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id IN ('PGU-970', 'PGU-975');")
+        out[name]["unprompted"] = unprompted
+        # Queued before the prompting began, then dropped: what queuing it spent comes back. Dropped for any other
+        # reason it stays spent, and so does one whose interval something has spent again since.
+        drops = []
+        for prompting, respent in ((True, False), (False, False), (True, True)):
+            unspend()
+            produce()
+            nudge = queued()
+            if prompting:
+                episode("role")
+            if respent:
+                sql("UPDATE ticket_board.ticket_notification_state SET last_nudged_at = clock_timestamp(), "
+                    "nudge_count = 2 WHERE ticket_id = 'PGU-975';")
+            # Another ticket nudged by the same pass keeps what it spent.
+            sql("UPDATE ticket_board.ticket_notification_state SET nudge_count = 7, last_nudged_at = "
+                f"(SELECT (payload #>> '{{spent,at}}')::timestamptz FROM ticket_board.ticket_notification_queue "
+                f"WHERE id = {nudge or 0}) WHERE ticket_id = 'PGU-970';")
+            as_listener("SELECT ticket_board.discard_notification(%s::bigint, 'probe')::text", (int(nudge or 0),))
+            drops.append([bool(nudge), queued(), spent(), sql(
+                "SELECT coalesce(max(nudge_count), 0)::text FROM ticket_board.ticket_notification_state "
+                "WHERE ticket_id = 'PGU-970';")])
+            close()
+        out[name]["dropped"] = drops
+    clear()
+    fixture.post_json(base, "/api/tickets/PGU-975/actions/force_move", {"state": "done", "assignee": "unassigned"},
+                      caller="director")
+    return out
 
 
 def tree_at(commit: str, into: Path) -> Path:
@@ -551,8 +672,12 @@ def schema_parity(root: Path) -> dict:
 
     functions = ("note_role_stall(jsonb, integer, interval, timestamp with time zone, interval)",
                  "role_stall_notice_is_current(text, text, jsonb)", "close_role_stall(bigint, text)",
-                 "role_generation_at(text, timestamp with time zone)", "redeliver_replaced_work(jsonb, timestamp with time zone)")
-    digest = (" || ".join(f"md5(pg_get_functiondef('ticket_board.{f}'::regprocedure))" for f in functions)
+                 "role_generation_at(text, timestamp with time zone)", "redeliver_replaced_work(jsonb, timestamp with time zone)",
+                 "owner_stall_prompting(text, text)", "discard_notification(bigint, text)",
+                 "notify_due_nudges(timestamp with time zone, interval, integer)",
+                 "notify_idle_stall_nudges(jsonb, timestamp with time zone, interval, interval, integer, jsonb)")
+    # One a tree does not have reads as absent, so an older tree fails the checks by name rather than here.
+    digest = (" || ".join(f"coalesce(md5(pg_get_functiondef(to_regprocedure('ticket_board.{f}'))), 'absent')" for f in functions)
               + " || (SELECT md5(string_agg(attname || ' ' || format_type(atttypid, atttypmod), ', ' ORDER BY attnum)) "
                 "FROM pg_attribute WHERE attrelid = 'ticket_board.role_stall_episodes'::regclass AND attnum > 0 AND NOT attisdropped)")
     with temporary_cluster(prefix="s595p", shutdown="immediate") as cluster:
@@ -766,14 +891,17 @@ def main() -> int:
           f"a repair prompt about the retired runtime's turn is not typed into the new one: {fb['retired_repair']} / "
           f"{f['retired_repair']}")
     check(f["role_phase"] == {"director unresolved_turn": False, "director nudge": False, "director escalation": False,
-                              "director permission prompt": True, "owner idle_reminder": False, "owner repair": True,
+                              "director permission prompt": True, "owner nudge": False, "owner idle_reminder": False,
+                              "owner repair": True,
                               "owner capacity_retry": True, "owner transition": True},
           f"while the owner is being prompted, none of the Director's stall notices go: {f['role_phase']}")
     check(f["director_phase"] == {"director unresolved_turn": False, "director nudge": False, "director escalation": False,
-                                  "director permission prompt": True, "owner idle_reminder": False, "owner repair": False,
+                                  "director permission prompt": True, "owner nudge": False, "owner idle_reminder": False,
+                                  "owner repair": False,
                                   "owner capacity_retry": False, "owner transition": True},
           f"once escalated, no automatic prompt to the owner and no second Director stall notice: {f['director_phase']}")
-    check(f["pending_repair"] == dict(f["no_episode"], **{"director nudge": False, "director escalation": False}),
+    check(f["pending_repair"] == dict(f["no_episode"], **{"director nudge": False, "director escalation": False,
+                                                         "owner nudge": False}),
           f"no episode yet, the owner's prompt on its way: the Director's nudge and escalation do not go; the handoff "
           f"about a prompt still undelivered after the grace still does (SYRD-584): {f['pending_repair']}")
     check(f["escalation_current"] == [True, False, False, False] and all(f["no_episode"].values()) and f["fourth_repair"] is False,
@@ -794,6 +922,20 @@ def main() -> int:
     check(f["busy"] == [0, 0, 1] and f["escalation_resolved"] == [True, False],
           f"a busy pane is escalated only past the grace and for a turn the handoff started; an escalation is not "
           f"typed while its ticket is resolved for now: {f['busy']}, {f['escalation_resolved']}")
+    for producer, got in f["owner_nudges"].items():
+        check(got["held"] == [["", [False, 0]]] * 3,
+              f"{producer}: an owner being prompted (either phase, or its repair prompt on the way) is queued no nudge, "
+              f"and its interval and count are not spent: {got['held']}")
+        check(got["after"] == [True, [True, 1]],
+              f"{producer}: once that is over, or with no prompting at all, the nudge comes when due: {got['after']}")
+        held_by = {name: row for name, row in got["unprompted"].items() if row != [True, [True, 1]]}
+        check(len(got["unprompted"]) == 8 and not held_by,
+              f"{producer}: an episode that is over, another role's or ticket's, a repair prompt of an earlier round, "
+              f"dead-lettered, another role's or ticket's, or another kind of notice holds no nudge: {held_by}")
+        check(got["dropped"] == [[True, "", [False, 0], "7"], [True, "", [True, 1], "7"], [True, "", [True, 2], "7"]],
+              f"{producer}: a nudge queued before the prompting began gives its interval back when dropped; dropped "
+              f"otherwise, or spent again since, it stays spent, and another ticket's is untouched: {got['dropped']}")
+    check(sorted(f["owner_nudges"]) == ["backstop", "idle_stall"], f"both producers were asked: {sorted(f['owner_nudges'])}")
     pane = after["panes"]
     check(pane["still"] is True and pane["within grace"] is False and pane["moving"] is False and pane["idle"] is False
           and pane["report busy"]["busy_still"] is True

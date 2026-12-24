@@ -275,6 +275,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds a cost column, a notice column, report helpers, three listener-only functions and a trigger that queues "
         "an ordinary Director notice, and replaces the two report functions with the same signatures; it blanks token "
         "counts an older listener simply writes again"),
+    "pgu1105_syrd1091_openrouter_free_allowance.sql": OlderCode(
+        True, "replaces provider_allowance, provider_target_hold_until and end_provider_holds_on_account with the same "
+        "signatures; only a Hermes role on a `:free` model gets another answer, and older code records no hold for one"),
 }
 
 

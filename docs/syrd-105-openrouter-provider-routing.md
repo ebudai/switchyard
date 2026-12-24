@@ -1,5 +1,8 @@
 # SYRD-105: OpenRouter provider routing, before we rely on it
 
+> Since SYRD-1091 a Hermes role on a `:free` model does go through a proxy of Switchyard's own, which keeps it on that
+> model. The provider is still the runtime's choice. See [Free OpenRouter models through Hermes](openrouter-free-models.md).
+
 Design spike. The question is whether Switchyard should let role agents run on
 OpenRouter-routed models, and under what contract. Source of the risk list: Mo
 Moustafa, ["So you want to use OpenRouter?"][article] (2026-09-07), as summarised

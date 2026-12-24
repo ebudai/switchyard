@@ -17,11 +17,9 @@ With anything missing it says so and exits: it never falls back to the account's
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import shutil
-import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -30,9 +28,9 @@ from typing import Any, Mapping, Sequence
 sys.dont_write_bytecode = True
 
 try:
-    from scripts.ticket_board import api_credits, zai_plan, zai_proxy
+    from scripts.ticket_board import api_credits, pane_proxy, zai_plan, zai_proxy
 except ImportError:
-    from ticket_board import api_credits, zai_plan, zai_proxy
+    from ticket_board import api_credits, pane_proxy, zai_plan, zai_proxy
 
 CONFIG_DIR_NAME = ".claude-glm"
 #: GLM-5.4's context (docs.z.ai): Claude Code takes it for a model it does not know from the `[1m]` name and these.
@@ -61,9 +59,6 @@ OTHER_SERVICES = (
 )
 DROPPED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_", "AWS_BEARER_TOKEN")
 DROPPED_ENV = frozenset({"CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH"})
-
-PR_SET_PDEATHSIG = 1
-PR_SET_DUMPABLE = 4
 
 
 class LaunchError(RuntimeError):
@@ -226,52 +221,13 @@ def pinned_settings(pinned: Mapping[str, str]) -> str:
     }, sort_keys=True)
 
 
-def _prctl(option: int, value: int) -> None:
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(option, value, 0, 0, 0) != 0:
-        raise OSError(ctypes.get_errno(), f"prctl {option}")
-
-
-def _serve(owner_pid: int, key_file: Path, upstream: str, model: str, report: int) -> None:
-    """The proxy process: reads the key, says its port and token once, and lives exactly as long as the pane's CLI."""
-    try:
-        for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP, signal.SIGHUP):
-            signal.signal(signum, signal.SIG_IGN)  # the terminal's keys are the CLI's
-        _prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
-        _prctl(PR_SET_DUMPABLE, 0)  # no other process of this account reads its memory
-        if os.getppid() != owner_pid:
-            return
-        proxy = zai_proxy.ZaiProxy(key=zai_plan.read_key(key_file), upstream=upstream, owner_pid=owner_pid, model=model)
-        proxy.start()
-        answer = {"port": proxy.port, "token": proxy.proxy_token}
-    except (api_credits.CredentialError, OSError, ValueError) as exc:
-        answer = {"error": str(exc)}
-    null = os.open(os.devnull, os.O_RDWR)
-    for stream in (0, 1, 2):
-        os.dup2(null, stream)
-    os.write(report, json.dumps(answer).encode("utf-8"))
-    os.close(report)
-    while "port" in answer:
-        signal.pause()
-
-
 def start_proxy(key_file: Path, upstream: str, model: str) -> tuple[int, str]:
     """`(port, token)` of a proxy that serves this process and ends with it."""
-    owner = os.getpid()
-    read_end, write_end = os.pipe()
-    if os.fork() == 0:
-        try:
-            os.close(read_end)
-            _serve(owner, key_file, upstream, model, write_end)
-        finally:
-            os._exit(1)
-    os.close(write_end)
-    with os.fdopen(read_end, "rb") as pipe:
-        raw = pipe.read()
-    answer = json.loads(raw) if raw else {"error": "the proxy did not start"}
-    if "error" in answer:
-        raise LaunchError(answer["error"])
-    return int(answer["port"]), str(answer["token"])
+    try:
+        return pane_proxy.serve_beside(lambda owner_pid: zai_proxy.ZaiProxy(
+            key=zai_plan.read_key(key_file), upstream=upstream, owner_pid=owner_pid, model=model))
+    except pane_proxy.ProxyError as exc:
+        raise LaunchError(str(exc)) from None
 
 
 def check_account(environ: Mapping[str, str]) -> str:

@@ -85,15 +85,20 @@ def close_ticket_boundary(document: dict) -> dict:
             "agent": {**agent, "disabled_toolsets": [*disabled, *(t for t in TICKET_BOUNDARY_TOOLSETS if t not in disabled)]}}
 
 
+def switchyard_marks() -> tuple[str, ...]:
+    """The first line of every `config.yaml` Switchyard writes into a role's home: any of them may replace another."""
+    from scripts import hermes_local_profile, hermes_openrouter
+
+    return HERMES_ROLE_CONFIG_MARK, hermes_local_profile.CONFIG_MARK, hermes_openrouter.CONFIG_MARK
+
+
 def _ours(path: Path) -> bool:
     if path.is_symlink() or not path.is_file():
         return False
-    from scripts.hermes_local_profile import CONFIG_MARK as LOCAL_PROFILE_MARK
-
     try:
         with path.open(encoding="utf-8") as handle:
             # A local profile's config (SYRD-692) is Switchyard's too: a role leaving its profile gets it replaced.
-            return handle.readline().rstrip("\n") in (HERMES_ROLE_CONFIG_MARK, LOCAL_PROFILE_MARK)
+            return handle.readline().rstrip("\n") in switchyard_marks()
     except (OSError, UnicodeDecodeError):
         return False
 
@@ -114,6 +119,13 @@ def prepare_hermes_role_config(role: RoleConfig, *, hermes_home: Path, shared_ho
 
         notice = write_role_home(hermes_home, profile, shared_home=shared_home, effort=role.effort,
                                  fresh_per_ticket=starts_each_ticket_fresh(role))
+        return not notice, notice
+    from scripts import hermes_openrouter
+
+    if hermes_openrouter.is_free_role(role, shared_home):
+        # A free OpenRouter model (SYRD-1091): private too, with every model request on the role's own proxy.
+        notice = hermes_openrouter.write_role_home(role, hermes_home, shared_home=shared_home,
+                                                   fresh_per_ticket=starts_each_ticket_fresh(role))
         return not notice, notice
     fresh = starts_each_ticket_fresh(role)
     what = " and ".join(([f"effort {role.effort!r}"] if role.effort else []) + (["its ticket boundary"] if fresh else []))

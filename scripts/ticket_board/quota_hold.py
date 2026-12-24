@@ -13,6 +13,9 @@ Each listener pass, for every role with a registered provider process:
     normally. Its time is that turn's start, so the same old line under the
     same turn is never new.
 
+  - Hermes on a free OpenRouter model: what the pane's own proxy recorded of
+    the refusal (openrouter_free, SYRD-1091). Its time is the refusal's.
+
   `note_provider_quota` begins, repeats or renews the role's hold from it, and
   refuses evidence that is not from the registered process or not newer than
   the hold's last release.
@@ -35,7 +38,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from . import agy_menu_recovery, agy_usage, api_credits, provider_prompt, provider_quota, provider_refusal, ticket_size, zai_plan
+from . import agy_menu_recovery, agy_usage, api_credits, openrouter_free, provider_prompt, provider_quota, provider_refusal, ticket_size, zai_plan
 from .tmux_target import exact_tmux_target
 
 GRACE_ENV = "TICKET_BOARD_QUOTA_HOLD_GRACE_SECONDS"
@@ -237,12 +240,22 @@ def _registered_process(record: Any, registration: dict[str, Any]) -> bool:
         return False
 
 
+def _openrouter_record(gate: Any, target: str, registration: dict[str, Any]) -> dict[str, Any] | None:
+    """What the registered Hermes process's own OpenRouter proxy recorded; None for every other pane (SYRD-1091)."""
+    folder = getattr(getattr(gate, "state_store", None), "state_dir", None) if registration["runtime"] == openrouter_free.RUNTIME else None
+    return openrouter_free.of_process(openrouter_free.read_record(folder, target), registration) if folder else None
+
+
 def evidence_for(gate: Any, role: str, target: str, state: Any, registration: dict[str, Any],
                  *, model: str = "", status: dict[str, bool] | None = None,
                  captured: tuple[list[str] | None, int | None] | None = None,
                  role_billing: str = "") -> dict[str, Any] | None:
     """The quota evidence this pane offers now, as the board takes it; None when there is none."""
     runtime = registration["runtime"]
+    if (record := _openrouter_record(gate, target, registration)) is not None:
+        return openrouter_free.evidence(
+            record, registration, target=target, session=pane_session(state)[0],
+            grace=_seconds(GRACE_ENV, DEFAULT_GRACE_SECONDS), recheck=_seconds(RECHECK_ENV, DEFAULT_RECHECK_SECONDS))
     found: dict[str, Any] | None = None
     observed: float | None = None
     turn = ""
@@ -340,16 +353,18 @@ def account_of(state: Any, registration: dict[str, Any]) -> str:
     return ""
 
 
-def shared_evidence(role: str, target: str, state: Any, registration: dict[str, Any], held: dict[str, Any]) -> dict[str, Any]:
+def shared_evidence(role: str, target: str, state: Any, registration: dict[str, Any], held: dict[str, Any],
+                    account: str) -> dict[str, Any]:
     """`role`'s evidence that its account is the held role's: that hold's own failure, said for `role`'s registration
     (SYRD-735). Its time is the failure's, so it renews nothing the role has answered since."""
     session = pane_session(state)[0]
     return {
         "runtime": registration["runtime"], "generation": registration["generation"], "pid": registration["pid"],
         "start_time": registration["start_time"], "session": str(session or ""), "target": target,
-        "source": SHARED_SOURCE, "observed_at": held["observed_at"], "turn": f"shared:{held['role']}:{held['turn']}",
+        "source": openrouter_free.SHARED_SOURCE if registration["runtime"] == openrouter_free.RUNTIME else SHARED_SOURCE,
+        "observed_at": held["observed_at"], "turn": f"shared:{held['role']}:{held['turn']}",
         "message": plain(f"shares {held['role']}'s account: {held['message']}"), "limit": held["limit"],
-        "account": account_of(state, registration),
+        "account": account,
         "reset_at": held["reset_at"], "grace_seconds": _seconds(GRACE_ENV, DEFAULT_GRACE_SECONDS),
         "recheck_seconds": _seconds(RECHECK_ENV, DEFAULT_RECHECK_SECONDS),
     }
@@ -678,7 +693,7 @@ def run(listener: Any, conn: Any) -> dict[str, Any]:
         row = conn.execute("SELECT ticket_board.reconcile_provider_quota_holds(%s::jsonb, clock_timestamp())",
                            (json.dumps(facts, sort_keys=True, ensure_ascii=False),)).fetchone()
         reconciled = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
-        _end_answered_accounts(listener, conn, registrations, states)
+        _end_answered_accounts(listener, conn, gate, registrations, states)
         noted.update(_share(conn, gate, registrations, states))  # after reconcile: only holds still standing share
         _dismiss_usage_menus(listener, conn, gate, registrations)
 
@@ -725,7 +740,7 @@ def _held(conn: Any, where: str) -> list[dict[str, Any]]:
              for key, value in zip(keys, row.values() if isinstance(row, dict) else row)} for row in rows]
 
 
-def _end_answered_accounts(listener: Any, conn: Any, registrations: dict[str, Any], states: dict[str, Any]) -> None:
+def _end_answered_accounts(listener: Any, conn: Any, gate: Any, registrations: dict[str, Any], states: dict[str, Any]) -> None:
     """End every role's hold on an account that has answered a turn since: the User used a limit reset, or added credit
     (SYRD-1126). Until now a role's hold ended early only on its own turn, which a held or switched role never takes.
 
@@ -748,7 +763,9 @@ def _end_answered_accounts(listener: Any, conn: Any, registrations: dict[str, An
 
     idle = sorted(role for role, state in states.items() if state.state == "idle")
     for role, state in sorted(states.items()):
-        answered = answered_on_account(state, registrations[role]) if role in registrations else None
+        record = _openrouter_record(gate, gate.role_targets[role], registrations[role]) if role in registrations else None
+        answered = openrouter_free.answered(record) if record is not None else answered_on_account(
+            state, registrations[role]) if role in registrations else None
         if answered is None or answered[0] not in held:
             continue
         row = conn.execute("SELECT ticket_board.end_provider_holds_on_account(%s, %s::timestamptz, %s, %s, %s::text[])", (
@@ -775,14 +792,20 @@ def _share(conn: Any, gate: Any, registrations: dict[str, Any], states: dict[str
         account = held["account"]  # as its own refusal named it: what that pane showed since says nothing of it
         for role, state in sorted(states.items()):
             registration = registrations.get(role)
-            if not account or role == "director" or account_of(state, registration) != account:
+            record = _openrouter_record(gate, gate.role_targets[role], registration) if registration else None
+            own = str(record.get("account") or "") if record is not None else account_of(state, registration)
+            if not account or role == "director" or own != account:
                 continue
             from .pane_activity_gate import IDLE_TURN_END_SOURCES
 
-            if state.state == "idle" and state.source in IDLE_TURN_END_SOURCES and state.updated_at > float(held["observed_epoch"]):
+            if record is not None:  # a turn's end says nothing here: it may have waited, or been refused too
+                answered = openrouter_free.answered(record)
+                if answered is not None and answered[1] > float(held["observed_epoch"]):
+                    continue
+            elif state.state == "idle" and state.source in IDLE_TURN_END_SOURCES and state.updated_at > float(held["observed_epoch"]):
                 continue
             row = conn.execute("SELECT ticket_board.note_provider_quota(%s, %s::jsonb)", (role, json.dumps(
-                shared_evidence(role, gate.role_targets[role], state, registration, held), sort_keys=True,
+                shared_evidence(role, gate.role_targets[role], state, registration, held, account), sort_keys=True,
                 ensure_ascii=False))).fetchone()
             noted[role] = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
     return noted

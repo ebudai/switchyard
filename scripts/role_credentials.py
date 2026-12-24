@@ -327,7 +327,9 @@ def hermes_credential_target(config: ProjectConfig, role: RoleConfig, artifact: 
     return base / relative
 
 
-def select_hermes_provider_env(text: str) -> tuple[str, list[str], str]:
+def select_hermes_provider_env(
+    text: str, *, keys: frozenset[str] = HERMES_PROVIDER_ENV_KEYS
+) -> tuple[str, list[str], str]:
     """Build a role .env holding only inference-provider authentication.
 
     Returns (content, omitted_keys, problem). The source is parsed, not copied:
@@ -349,7 +351,7 @@ def select_hermes_provider_env(text: str) -> tuple[str, list[str], str]:
             return "", [], f"line {number} is not KEY=value"
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             return "", [], f"line {number} does not name a valid environment variable"
-        if name in HERMES_PROVIDER_ENV_KEYS:
+        if name in keys:
             kept.append(f"{name}={value.strip()}")
         else:
             omitted.append(name)
@@ -455,12 +457,18 @@ def _role_credential_target(
             else launcher.home_dir_for_user(account) or Path("/home") / account
         )
     if artifact.cli == "hermes":
+        from scripts import hermes_openrouter
+        from scripts.provider_resume import hermes_shared_home_for_session_dir
+
         # Always expressed relative to the role's home so every component is
         # created and anchored under it, whatever base is in use. The home is
         # the one the role runs with -- its own store under role-state
         # isolation -- not the project-wide tree, which no entry point reads
         # (SYRD-563).
         hermes_home = launcher.role_hermes_home(config, role)
+        # SYRD-1091: on a free OpenRouter model only the role's proxy may read the key, so not in Hermes's own file.
+        name = hermes_openrouter.KEY_FILE if hermes_openrouter.is_free_role(
+            role, hermes_shared_home_for_session_dir(launcher.role_session_dir(config, role))) else ".env"
         state_root = launcher._home_from_session_dir(launcher.role_session_dir(config, role)) / ".local" / "state"
         try:
             # Anchored on the `.local/state` component itself: a store outside
@@ -469,8 +477,8 @@ def _role_credential_target(
         except ValueError:
             # A session store outside any home: the file goes in the role's
             # HERMES_HOME itself, never in a tree the role does not run from.
-            return hermes_home, Path(Path(artifact.relative_path).name)
-        return role_home, relative_home / Path(artifact.relative_path).name
+            return hermes_home, Path(name)
+        return role_home, relative_home / name
     return role_home, Path(artifact.relative_path)
 
 
@@ -730,11 +738,15 @@ def seed_role_credential(
                 f"switchyard: {owner_user}'s {artifact.relative_path} {state_problem}; refusing "
                 "to seed it"
             )
-        if artifact.cli == "hermes" and target_relative.name == ".env":
+        if artifact.cli == "hermes":
+            from scripts import hermes_openrouter
+
             # Filtered from the bytes of the descriptor that was just validated,
             # never from a fresh read of the name.
             content, omitted, problem = select_hermes_provider_env(
-                _read_fd_bytes(source_fd).decode("utf-8", errors="replace")
+                _read_fd_bytes(source_fd).decode("utf-8", errors="replace"),
+                keys=frozenset({hermes_openrouter.KEY_NAME}) if target_name == hermes_openrouter.KEY_FILE
+                else HERMES_PROVIDER_ENV_KEYS,
             )
             if problem:
                 raise SystemExit(

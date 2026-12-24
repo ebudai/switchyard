@@ -30815,6 +30815,9 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
                      OR lower(coalesce(p_model, '')) LIKE '%orchestrator%' THEN 'gemini'
                 ELSE ''
             END
+        -- SYRD-1091: a free OpenRouter model's requests are the account's own daily allowance.
+        WHEN lower(btrim(coalesce(p_runtime, ''))) = 'hermes'
+             AND lower(btrim(coalesce(p_model, ''))) LIKE '%/%:free' THEN 'openrouter_free'
         ELSE ''
     END;
 $$;
@@ -31289,6 +31292,8 @@ BEGIN
                OR lower(coalesce(h.evidence->>'limit', '')) = ''
                OR lower(coalesce(h.evidence->>'limit', '')) = v_al
            )
+           -- SYRD-1091: spent free OpenRouter requests hold neither a local nor a paid Hermes model.
+           AND (v_rt <> 'hermes' OR lower(coalesce(h.evidence->>'limit', '')) = v_al)
          ORDER BY h.deadline DESC, h.id DESC
          LIMIT 1;
     END IF;
@@ -37600,7 +37605,7 @@ BEGIN
      WHERE h.evidence->>'account' = p_account
        AND (h.state IN ('held', 'released')
             OR (h.state = 'ended' AND h.end_reason = 'fallback_switched' AND h.deadline > v_now))
-       AND (lower(coalesce(h.evidence->>'limit', '')) IN ('', 'five_hour', 'seven_day')
+       AND (lower(coalesce(h.evidence->>'limit', '')) IN ('', 'five_hour', 'seven_day', 'openrouter_free')
             OR EXISTS (SELECT FROM unnest(ARRAY['opus', 'sonnet', 'haiku', 'fable']) family
                        WHERE strpos(lower(h.evidence->>'limit'), family) > 0 AND strpos(v_model, family) > 0));
     IF v_ids IS NULL OR v_newest >= p_turn_started THEN RETURN v_ended; END IF;

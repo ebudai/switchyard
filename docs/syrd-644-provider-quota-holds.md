@@ -81,6 +81,9 @@ answer (the SessionStart race).
     after it, was refused before the reset and renews nothing.
   - A renewal also needs one more quota line on the screen than the hold last
     saw, because a turn id can move before the screen is redrawn.
+- **Hermes on a free OpenRouter model** (since SYRD-1091). The pane's own proxy records each refusal with its time and
+  the reset OpenRouter gave, stamped with the pane's process
+  ([guide](openrouter-free-models.md)). Other Hermes roles still have no signal.
 
 ## The hold
 

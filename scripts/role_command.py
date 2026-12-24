@@ -399,11 +399,17 @@ def cli_command_for_role(
     command.extend(role.extra_args)
     command = copilot_root_prestart(role, command, str(env.get("TICKET_BOARD_PROJECT") or "").strip())
     local = getattr(role, "hermes_local", None)
+    from scripts import hermes_openrouter, provider_resume
+
+    free = hermes_openrouter.is_free_role(role, provider_resume.hermes_shared_home_for_session_dir(session_dir))
+    if local is not None or free:
+        from scripts import hermes_local_profile
     if local is not None:
         # SYRD-692: Hermes starts only once its local endpoint serves exactly the declared model, with no hosted key.
-        from scripts import hermes_local_profile
-
         command = hermes_local_profile.pane_command(role.role, local, command)
+    elif free:
+        # SYRD-1091: Hermes starts beside the proxy that holds the key and forwards only this free model.
+        command = hermes_openrouter.pane_command(role.role, started_model(role).strip(), command)
     elif api_credits.is_api_credits_role(cli_name, role_billing):
         # SYRD-1032: Load ANTHROPIC_API_KEY from the tenant-uid-only key file at process start so it
         # reaches only this API-billed role's process and never appears in argv, tmux commands, or logs.
@@ -414,7 +420,7 @@ def cli_command_for_role(
         *launcher._env_unset_prefix(
             (*launcher.PANE_TARGET_ENV_KEYS, *launcher.PRESENTATION_HANDOFF_ENV_KEYS, *role.unset_env,
              *claude_unset,
-             *(hermes_local_profile.unset_keys() if local is not None else ()))
+             *(hermes_local_profile.unset_keys() if local is not None or free else ()))
         ),
         *launcher._env_prefix(env),
     ]

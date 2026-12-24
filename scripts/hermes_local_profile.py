@@ -324,12 +324,21 @@ def _scrubbed(value: Any) -> Any:
 def render_config(shared: Mapping[str, Any] | None, profile: LocalProfile, *, effort: str = "",
                   fresh_per_ticket: bool = False) -> dict[str, Any]:
     """The role's whole config: the shared document's settings, on the local endpoint and nowhere else."""
+    return pinned_config(shared, model=profile.model, base_url=profile.base_url, api_key=NO_KEY, context=profile.context,
+                         effort=effort, fresh_per_ticket=fresh_per_ticket)
+
+
+def pinned_config(shared: Mapping[str, Any] | None, *, model: str, base_url: str, api_key: str, context: int | None,
+                  effort: str = "", fresh_per_ticket: bool = False) -> dict[str, Any]:
+    """The shared document's settings with everything Hermes asks a model for -- its main agent, its subagents, every
+    auxiliary task -- on one endpoint and one model, and no credential in it."""
     document = _scrubbed(dict(shared or {}))
     for key in ("providers", "custom_providers", "fallback_model"):
         document.pop(key, None)
-    local = {"provider": "custom", "model": profile.model, "base_url": profile.base_url, "api_key": NO_KEY}
-    document["model"] = {"provider": "custom", "default": profile.model, "base_url": profile.base_url,
-                         "api_key": NO_KEY, "api_mode": "chat_completions", "context_length": profile.context}
+    local = {"provider": "custom", "model": model, "base_url": base_url, "api_key": api_key}
+    document["model"] = {"provider": "custom", "default": model, "base_url": base_url,
+                         "api_key": api_key, "api_mode": "chat_completions",
+                         **({} if context is None else {"context_length": context})}
     document["fallback_providers"] = []
     delegation = document.get("delegation") if isinstance(document.get("delegation"), dict) else {}
     # Empty means a subagent inherits the parent's provider: the local endpoint.
@@ -393,7 +402,7 @@ def _home_fd(hermes_home: Path, *, create: bool = True) -> int:
             except ValueError:
                 continue
         else:
-            raise ProfileRefusal(f"{hermes_home} is not inside {named}, this account's home; the local profile is not "
+            raise ProfileRefusal(f"{hermes_home} is not inside {named}, this account's home; its Hermes config is not "
                                  "written there")
         if any(part in ("", ".", "..") for part in relative.parts):
             raise ProfileRefusal(f"{hermes_home} is not a plain path below {anchor}")
@@ -444,7 +453,17 @@ def _head(fd: int, name: str) -> str:
 
 def write_role_home(hermes_home: Path, profile: LocalProfile, *, shared_home: Path, effort: str = "",
                     fresh_per_ticket: bool = False) -> str:
-    """Give a local role's home its config and drop its credential links; any notice, or "" when done.
+    """Give a local role's home its config and drop its credential links; any notice, or "" when done."""
+    return write_pinned_home(
+        hermes_home, shared_home=shared_home, what="the local profile",
+        render=lambda document: (CONFIG_MARK, _profile_line(profile), render_config(
+            document, profile, effort=effort, fresh_per_ticket=fresh_per_ticket)), fresh_per_ticket=fresh_per_ticket)
+
+
+def write_pinned_home(hermes_home: Path, *, shared_home: Path, what: str,
+                      render: Callable[[Mapping[str, Any]], tuple[str, str, dict[str, Any]]],
+                      fresh_per_ticket: bool = False) -> str:
+    """Write a home's config -- `render`'s mark, second line and document -- and drop its credential links.
 
     A `config.yaml` of the role's own that Switchyard did not write is left alone and said; the start check
     then refuses, because the config is not this profile's.
@@ -452,7 +471,7 @@ def write_role_home(hermes_home: Path, profile: LocalProfile, *, shared_home: Pa
     try:
         import yaml
     except ImportError:
-        return "PyYAML is not available, so the local profile's config.yaml cannot be written"
+        return f"PyYAML is not available, so {what}'s config.yaml cannot be written"
     fd = _home_fd(hermes_home)
     try:
         for name in CREDENTIAL_ENTRIES:
@@ -460,25 +479,25 @@ def write_role_home(hermes_home: Path, profile: LocalProfile, *, shared_home: Pa
             if found is not None and stat.S_ISLNK(found.st_mode):
                 os.unlink(name, dir_fd=fd)  # the link only: whatever it named is untouched
         found = _entry(fd, CONFIG_NAME)
-        if found is not None and not stat.S_ISLNK(found.st_mode) and not is_ours(_head(fd, CONFIG_NAME)):
-            from scripts.hermes_role_config import HERMES_ROLE_CONFIG_MARK
+        if found is not None and not stat.S_ISLNK(found.st_mode):
+            from scripts.hermes_role_config import switchyard_marks
 
-            # The effort-only config (SYRD-546) is Switchyard's too, and this one replaces it.
-            if _head(fd, CONFIG_NAME).split("\n", 1)[0] != HERMES_ROLE_CONFIG_MARK:
-                return (f"{hermes_home / CONFIG_NAME} is the role's own, not Switchyard's; the local profile is not "
+            # Whatever Switchyard wrote here for another setting of the role (SYRD-546), this one replaces.
+            if _head(fd, CONFIG_NAME).split("\n", 1)[0] not in switchyard_marks():
+                return (f"{hermes_home / CONFIG_NAME} is the role's own, not Switchyard's; {what} is not "
                         "written over it, so the role will not start -- move it aside to use the profile")
         shared = shared_home / CONFIG_NAME
         try:
             document = yaml.safe_load(shared.read_text(encoding="utf-8")) if shared.is_file() else {}
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-            return f"cannot read {shared} for the local profile: {exc}"
+            return f"cannot read {shared} for {what}: {exc}"
         if document is not None and not isinstance(document, dict):
             document = {}
         from scripts.ticket_board.hermes_ticket_boundary import TICKET_BOUNDARY_MARK
 
-        text = "\n".join((CONFIG_MARK, _profile_line(profile), *([TICKET_BOUNDARY_MARK] if fresh_per_ticket else []),
-                          yaml.safe_dump(render_config(document, profile, effort=effort,
-                                                       fresh_per_ticket=fresh_per_ticket), sort_keys=False)))
+        mark, line, pinned = render(document or {})
+        text = "\n".join((mark, line, *([TICKET_BOUNDARY_MARK] if fresh_per_ticket else []),
+                          yaml.safe_dump(pinned, sort_keys=False)))
         temp = f".{CONFIG_NAME}.{os.getpid()}.tmp"
         handle = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
         try:
@@ -642,11 +661,18 @@ def start_problems(profile: LocalProfile, *, environ: Mapping[str, str], record:
                    get: Callable[[str, float], Any] = _get_json) -> list[str]:
     """Everything that stops this role starting Hermes on its profile now: the endpoint's answer, and the role's
     own environment and home. Empty when it may."""
-    found = endpoint_problems(profile, record=record, get=get)
+    return [*endpoint_problems(profile, record=record, get=get),
+            *home_problems(environ, (CONFIG_MARK, _profile_line(profile)), who="a local role")]
+
+
+def home_problems(environ: Mapping[str, str], lines: tuple[str, str], *, who: str) -> list[str]:
+    """What in the role's own environment and home could take Hermes to another provider: a hosted key or sign-in, or
+    a config that does not begin with `lines`."""
+    found = []
     leaked = sorted(key for key, value in environ.items()
                     if value.strip() and (key in CLOUD_ENV_KEYS or key.endswith("_API_KEY")))
     if leaked:
-        found.append(f"the environment carries {', '.join(leaked)}, which a local role must not have")
+        found.append(f"the environment carries {', '.join(leaked)}, which {who} must not have")
     home = Path(environ.get("HERMES_HOME") or "")
     if not str(home) or not home.is_absolute():
         found.append("HERMES_HOME is not set to the role's own home")
@@ -657,8 +683,7 @@ def start_problems(profile: LocalProfile, *, environ: Mapping[str, str], record:
             head = stream.read(8192).decode("utf-8", errors="replace")
     except OSError:
         pass
-    lines = head.split("\n")
-    if lines[0] != CONFIG_MARK or len(lines) < 2 or lines[1] != _profile_line(profile):
+    if tuple(head.split("\n")[:2]) != lines:
         found.append(f"{home / CONFIG_NAME} is not this profile's config, so Hermes could use another provider")
     keys = []
     try:
@@ -669,9 +694,9 @@ def start_problems(profile: LocalProfile, *, environ: Mapping[str, str], record:
     except OSError:
         pass
     if keys:
-        found.append(f"{home / '.env'} holds {', '.join(sorted(keys))}; a local role must have no hosted key -- move it aside")
+        found.append(f"{home / '.env'} holds {', '.join(sorted(keys))}; {who} must have no hosted key -- move it aside")
     if os.path.lexists(home / "auth.json"):
-        found.append(f"{home / 'auth.json'} holds hosted-provider sign-ins; a local role must have none -- move it aside")
+        found.append(f"{home / 'auth.json'} holds hosted-provider sign-ins; {who} must have none -- move it aside")
     return found
 
 

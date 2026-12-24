@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import (agy_usage, api_credits, demand_start, model_policy, provider_fallback_ranked as ranked, provider_quota, quota_hold,
+from . import (agy_usage, api_credits, demand_start, model_policy, openrouter_free, provider_fallback_ranked as ranked, provider_quota, quota_hold,
                switch_outcome, ticket_size, zai_plan)
 from .provider_fallback_ranked import (
     DEFAULT_PROVIDER_RANKING,
@@ -102,6 +102,8 @@ def provider_allowance(runtime: str, model: str = "", billing: str = "") -> str:
         return api_credits.API_CREDITS_ALLOWANCE
     if low_r == "agy":
         return provider_quota._allowance_from_text(model or "")
+    if low_r == openrouter_free.RUNTIME and openrouter_free.is_free_model(model):
+        return openrouter_free.ALLOWANCE
     return ""
 
 

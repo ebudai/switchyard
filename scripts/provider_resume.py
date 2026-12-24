@@ -223,11 +223,14 @@ def prepare_hermes_home_for_role(role: RoleConfig, *, session_dir: Path) -> Path
     if not _uses_hermes(role):
         return None
     hermes_home = hermes_home_for_role(role, session_dir=session_dir)
-    # A local model service role's home is made and written only by descriptor, never by pathname (SYRD-692).
-    local = getattr(role, "hermes_local", None) is not None
+    shared_home = hermes_shared_home_for_session_dir(session_dir)
+    from scripts import hermes_openrouter
+
+    # The home of a role on the local model service, or on a free OpenRouter model (SYRD-1091), is made and written only
+    # by descriptor, never by pathname (SYRD-692).
+    local = getattr(role, "hermes_local", None) is not None or hermes_openrouter.is_free_role(role, shared_home)
     if not local:
         launcher._ensure_private_dir(hermes_home)
-    shared_home = hermes_shared_home_for_session_dir(session_dir)
     # Hermes takes its effort only from config.yaml: a role with one gets its
     # own copy of the shared document instead of the link (SYRD-546).
     from scripts.hermes_role_config import HERMES_CONFIG_NAME, prepare_hermes_role_config
@@ -235,7 +238,7 @@ def prepare_hermes_home_for_role(role: RoleConfig, *, session_dir: Path) -> Path
     private_config, notice = prepare_hermes_role_config(role, hermes_home=hermes_home, shared_home=shared_home)
     if notice:
         print(f"team-launcher: {notice}", file=sys.stderr)
-    # A role on the local model service gets no hosted credential or sign-in (SYRD-692).
+    # Neither gets a hosted credential or sign-in (SYRD-692).
     from scripts.hermes_local_profile import CREDENTIAL_ENTRIES, link_shared
 
     linked: list[str] = []

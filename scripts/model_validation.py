@@ -42,7 +42,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
-from scripts import model_menu, role_command
+from scripts import hermes_openrouter, model_menu, role_command
 from scripts.role_command import YOLO_ARGS_BY_CLI
 from scripts.ticket_board import runtime_catalog, terminal_select
 from scripts.ticket_board.prompt_schema import KIND_SINGLE, Choice, Field, with_existing_value
@@ -251,7 +251,8 @@ class _ModelProbeWorkspace:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
-def _model_validation_command(role: RoleConfig, workspace: Path | None = None) -> list[str] | None:
+def _model_validation_command(role: RoleConfig, workspace: Path | None = None, *,
+                              shared_hermes_home: Path | None = None) -> list[str] | None:
     from scripts import team_launcher as launcher
 
     cli = launcher._role_cli_name(role)
@@ -281,7 +282,11 @@ def _model_validation_command(role: RoleConfig, workspace: Path | None = None) -
     if cli in {"agy", "claude", "copilot"}:
         return [*role.cli, *model_args, *pane_args, "-p", MODEL_VALIDATION_PROMPT]
     if cli == "hermes":
-        return [*role.cli, *model_args, *pane_args, "-z", MODEL_VALIDATION_PROMPT]
+        command = [*role.cli, *model_args, *pane_args, "-z", MODEL_VALIDATION_PROMPT]
+        if hermes_openrouter.is_free_role(role, shared_hermes_home or Path.home() / ".hermes"):
+            # SYRD-1091: the question too goes through the proxy that forwards only the free model.
+            return hermes_openrouter.probe_command(role_command.started_model(role).strip(), command)
+        return command
     return None
 
 
@@ -541,7 +546,7 @@ def validate_role_models(
     try:
         for role in roles:
             cli = launcher._role_cli_name(role)
-            command = _model_validation_command(role, workspace.root)
+            command = _model_validation_command(role, workspace.root, shared_hermes_home=owner_home / ".hermes")
             if command is None:
                 continue
             named_model = role.model or f"{cli}'s default model"

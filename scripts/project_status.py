@@ -770,7 +770,7 @@ def switchyard_status_command(
         print_func("")
         for line in pause_lines:
             print_func(line)
-    from scripts import agy_token_use, complexity_status, hermes_local_profile, provider_fallback_status, waiting_notices
+    from scripts import agy_token_use, complexity_status, hermes_local_profile, hermes_openrouter, provider_fallback_status, waiting_notices
 
     # SYRD-1089: a role whose notice waits for its pane, and why.
     if waiting_lines := waiting_notices.status_lines(configs):
@@ -779,6 +779,7 @@ def switchyard_status_command(
             print_func(line)
     # SYRD-1025/1036: actual runtime, model, fallback state, and per-level complexity & usage from each running board.
     for block in (provider_fallback_status.status_lines(configs), complexity_status.status_lines(configs), hermes_local_profile.status_lines(configs),
+                  hermes_openrouter.status_lines(configs),  # SYRD-1091: the free requests left today
                   agy_token_use.status_lines(configs, runner=runner)):  # SYRD-1067: agy's own counters, per role
         if block:
             print_func("")

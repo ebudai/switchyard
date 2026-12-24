@@ -305,6 +305,12 @@ for the runtime's default), while neither the Director nor that role has a
 session, and the board is not written. See
 [SYRD-593](syrd-593-stopped-project-model-repair.md).
 
+## Hermes on a free OpenRouter model
+
+A Hermes role whose model ends in `:free` runs behind a proxy of its own: it can reach that model only, never a paid one,
+and is held when the account's free requests for the day are used up. See
+[Free OpenRouter models through Hermes](openrouter-free-models.md).
+
 ## Hermes on the local model service
 
 `--local-qwen` puts a role on Hermes against the host's local model service, as

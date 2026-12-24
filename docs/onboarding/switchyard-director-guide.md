@@ -523,6 +523,10 @@ Router gives the size in the same `router-assign` as the complexity (`--size sma
 - **Review-independence demotion**: a provider in the reviewer's live model family (or the implementer's live family when a reviewer switches) is **tried last, never excluded**, preserving cross-model review whenever another family is free without stranding the role if only that family is unheld.
 - **Returning to primary**: if a role is on a fallback that gets held and the ranked walk reaches the primary's own provider while it is free again, the listener restores it to its primary on the primary's own model rather than recording it as `fallback 1` (a higher-ranked free provider is still taken first, and an excluded or unlisted primary is never reached this way).
 - **When a switch fails**, the notice says what is left of the role: nothing running, a replacement that was ended, or one STILL RUNNING that could not be ended. It names the `restart-role` command to use. A refusal that says a CLI "has not been told to trust" a worktree leaves the old pane alone: have the User open that CLI there once and answer it.
+- **A Hermes role on a free OpenRouter model** (`:free`) is held when the account's free requests for the day are used up,
+  until OpenRouter's reset. A hold whose notice says a person has to look at the account's balance has no reset: tell the
+  User, it is tried again every 30 minutes. `switchyard status` shows the requests left
+  ([guide](../openrouter-free-models.md)).
 - **After a limit reset or added credit, clear nothing by hand** for Claude roles: the first turn answered on the account, yours included, ends the hold of every role on it.
 
 To change `provider_ranking`, `fallbacks`, `exclude`, or `fallback_level`, use `ticket-board-workflow` so the board, project files (`workflow.json` / launcher config), and rollback journal stay in sync (one supported command per step, with `CONFIG` set to the project's launcher config):

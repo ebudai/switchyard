@@ -64,7 +64,8 @@ IDLE_TURN_END_SOURCES = frozenset(
 #: claude.StopFailure is written idle only for an exhausted quota, its provider waiting at its prompt (SYRD-644): idle,
 #: but not a turn end any reminder acts on.
 TRUSTED_IDLE_SOURCES = IDLE_TURN_END_SOURCES | frozenset({"claude.Notification.idle_prompt", "listener.stale_codex_busy_recovery",
-    "claude-glm.Notification.idle_prompt", "claude.StopFailure", "claude-sdk.StopFailure", "claude-glm.StopFailure"})
+    "claude-glm.Notification.idle_prompt", "claude.StopFailure", "claude-sdk.StopFailure", "claude-glm.StopFailure",
+    "hermes.StopFailure"})  # openrouter_free.DEAD_TURN_SOURCE: OpenRouter ended the turn (SYRD-1091)
 DEFAULT_ROLE_RUNTIMES = {
     "director": "claude",
     "main": "codex",

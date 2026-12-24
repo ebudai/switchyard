@@ -44,6 +44,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Spend Anthropic monthly API credits first with `claude-sdk` and fall back to plan quota | [Anthropic monthly API credits](anthropic-api-credits.md) | `claude-sdk --version`; `curl -s "$TICKET_BOARD_URL/api/provider-fallbacks"` |
 | Say whether a project could make money, or classify a model's maker | [The commercial setting](syrd-1092-commercial-setting.md) | `switchyard status`; `pkexec switchyard set-commercial --help` |
 | Run a role on GLM with `claude-glm` | [GLM through Claude Code](glm-coding-plan.md) | `claude-glm --check-auth`; `ticket-board-read holds` |
+| Run a role on a free OpenRouter model, and see the requests left today | [Free OpenRouter models through Hermes](openrouter-free-models.md) | `switchyard status`; `ticket-board-read holds` |
 | Diagnose an incident | [Fresh-machine incident settings](fresh-machine-install.md#host-settings-for-diagnosing-an-incident), then the affected service guide | `switchyard status --json`; `switchyard release-status`; service journals |
 | Upgrade, deploy or roll back your own tenant without a password prompt | [Privileged actions](privileged-actions.md), and [rolling one tenant back](privileged-actions.md#rolling-one-tenant-back) | `switchyard privileged-action --help`; `switchyard upgrade <project> --dry-run` |
 | Configure desktop, clipboard or screenshots | [Desktop access](desktop-access.md) | `switchyard approve-desktop --help`; `switchyard paste-image --help` |
@@ -108,6 +109,7 @@ changes.
 | [The commercial setting](syrd-1092-commercial-setting.md) | `commercial: yes` or `no`, the model-maker rule, classifying a model, what is checked where |
 | [The model list](syrd-1096-model-list.md) | The numbered model question of `switchyard new` and `set-role-runtime`: what Enter takes, where each list comes from, what is left out |
 | [GLM through Claude Code](glm-coding-plan.md) | `claude-glm`: the endpoint and model a role declares, what to buy, where the key goes, turning a role on and off, usage, limits, and how it is kept apart from the Claude login |
+| [Free OpenRouter models through Hermes](openrouter-free-models.md) | A Hermes role on a `:free` model: turning it on, the daily limit and its hold, busy providers, no credit, and how paid models are kept out |
 | [Privileged actions](privileged-actions.md) | Which privileged actions a tenant runs without a prompt, for whom, and why that stays safe |
 | [User notifications](user-notifications.md) | User phone notification setup and operation |
 | [Local model service](local-model-service.md) | The opt-in host-wide local model service: approval, installation, GPU memory, idle stop, qualification and removal |

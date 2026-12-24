@@ -17,8 +17,9 @@ Claude but not running.
 * Clearing: refused to an implementer, and without a reason; the Director's clear records who and why, and only then
   does main's waiting work go. The refusal still on the screen afterwards holds nothing again; a new turn's does.
 * Claude refuses app: the claude account holds app, ops, the Director and the declared-but-stopped roles. The
-  Director's own account is held, so the Director is told nothing and the operator's event is the one notice; no
-  refused text is kept anywhere. The User clears it.
+  Director's own account is held, so the Director is told nothing and the operator's event is the one notice; an
+  ordinary notice to the Director waits on that account until it is cleared (SYRD-1078); no refused text is kept
+  anywhere. The User clears it.
 * Quota, overload, authentication and Codex's capacity error make no account hold.
 * By hand: the Director or the User holds an account on a suspicion; repeating it changes nothing.
 """
@@ -342,10 +343,28 @@ def scenario_claude_refusal_holds_the_directors_own_account(rig: Rig) -> None:
     rig.passes_n(4)
     check(rig.to("ops", mark) == [] and rig.to("app", mark) == [] and rig.to("director", mark) == [],
           f"nothing reaches any role on the account, the Director included: {[(r, m[:60]) for _t, r, m in rig.sends if _t >= mark]}")
+    # SYRD-1078: an ordinary notice to the Director, about a ticket no held role owns (PGU-4 is the Director's, in
+    # analysis), waits on the Director's own held account: queued, with the hold as its reason, and not sent.
+    rig.store.write(TARGETS["director"], "idle", source="claude.Stop")
+    s644.fixture.seed_postgres_ticket(rig.admin, "PGU-4", title="PGU-4", state="analysis", assignee="director",
+                                      commit_exempt=True)
+    rig.sql("SELECT ticket_board.enqueue_notification('PGU-4', 'ticket_update', 'director', 'PGU-4 has a new comment from "
+            "the User.', jsonb_build_object('kind', 'ticket_update', 'id', 'PGU-4', 'target_role', 'director'), "
+            "'syrd1078-ordinary');")
+    waiting = ("SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE dedupe_key = 'syrd1078-ordinary' "
+               "AND last_error = 'provider_account_hold: director''s provider account is held';")
+    rig.passes_until(lambda: rig.sql(waiting) == "1")
+    rig.passes_n(3)
+    check(rig.sql(waiting) == "1" and not any("new comment from the User" in m for m in rig.to("director", mark)),
+          f"an ordinary notice to the Director waits on its own held account, queued with the hold as its reason, and "
+          f"is not sent: {rig.to('director', mark)}")
     # The Director cannot be asked; the operator clears it.
     cleared = rig.may("clear_provider_account_hold", "user", runtime="claude",
                       reason="operator reviewed the refused request and the account")
     check(cleared.get("cleared_by") == "user", f"the User's clear is recorded as the User's: {cleared}")
+    rig.passes_until(lambda: any("new comment from the User" in m for m in rig.to("director", mark)))
+    check(sum("new comment from the User" in m for m in rig.to("director", mark)) == 1,
+          f"after the clear, the waiting ordinary notice is delivered to the Director, once: {rig.to('director', mark)}")
     rig.store.write(TARGETS["ops"], "idle", source="claude.Stop")
     rig.passes_until(lambda: any("PGU-3" in m for m in rig.to("ops", mark)))
     check(any("PGU-3" in m for m in rig.to("ops", mark)), f"cleared: ops hears about its comment: {rig.to('ops', mark)}")

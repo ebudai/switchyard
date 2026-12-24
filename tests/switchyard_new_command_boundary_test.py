@@ -479,6 +479,8 @@ def with_the_report_choice(label: str, gold: dict) -> dict:
                           selected_plan="check_new_project_preflight.selected_plan")
         elif name == "_prepare_new_project_board":
             kwargs.update(upstream_report="resolve_new_project_choices.upstream_report")
+        elif name == "_run_new_project_sign_in":
+            kwargs.update(yes=given.get("yes", False))  # SYRD-1097: with --yes it asks about no account
         elif name in ("_launch_new_project_panes", "the rebound panes phase"):
             kwargs.update(report_summary="prepare_new_project_board.report_summary")
     if isinstance(out["result"], dict) and "NewProjectBoard" in out["result"]:

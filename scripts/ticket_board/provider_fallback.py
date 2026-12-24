@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import (agy_usage, api_credits, demand_start, model_policy, openrouter_free, provider_fallback_ranked as ranked, provider_quota, quota_hold,
-               switch_outcome, ticket_size, zai_plan)
+               switch_outcome, ticket_size, training_policy, zai_plan)
 from .provider_fallback_ranked import (
     DEFAULT_PROVIDER_RANKING,
     RANKED_PROVIDERS,
@@ -1113,7 +1113,9 @@ def run(
                                 agy_models_reader=_nonblocking_agy_reader,
                                 model_family_fn=model_family,
                             )
-                            if entry is None or model_policy.refusal(policy, entry["runtime"], entry["model"]):
+                            if entry is None or model_policy.refusal(
+                                    policy, entry["runtime"], entry["model"],
+                                    accounts=training_policy.own_accounts(entry["runtime"]), held=entry["runtime"] == cur_runtime):
                                 continue
                             valid_idx += 1
                             chosen = (valid_idx, entry)
@@ -1149,7 +1151,9 @@ def run(
                         fb_rt = str(entry["runtime"])
                         fb_model = str(entry["model"])
                         fb_billing = str(entry.get("billing") or "")
-                        if model_policy.refusal(policy, fb_rt, fb_model) or limits.refuse(entry.get("max_size"), f"{fb_rt} / {fb_model}"):
+                        if (model_policy.refusal(policy, fb_rt, fb_model, accounts=training_policy.own_accounts(fb_rt),
+                                                 held=fb_rt == cur_runtime)
+                                or limits.refuse(entry.get("max_size"), f"{fb_rt} / {fb_model}")):
                             continue
                         fb_al = provider_allowance(fb_rt, fb_model, fb_billing)
                         cur_billing = str(role_def.get("billing") or "") if active_fb is None else ""

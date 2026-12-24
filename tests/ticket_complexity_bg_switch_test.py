@@ -722,6 +722,8 @@ def test_a_level_the_project_may_not_use_never_holds_the_ticket() -> None:
         ("yes-helper", True, own, chinese, "high", False),
         # A level that changes only the effort of a role whose own model the record now refuses.
         ("yes-own", True, "qwen-max", "qwen-max", "low", True),
+        # A project that is not commercial uses the level (SYRD-1097): the listener has to read this project's record.
+        ("no", False, own, chinese, "high", True),
     )
     for label, record, own_model, level_model, level_effort, pass_over in cases:
         saved = (model_policy.REGISTRY_DIR, model_policy.TRUSTED_OWNER_UIDS)
@@ -757,6 +759,11 @@ def test_a_level_the_project_may_not_use_never_holds_the_ticket() -> None:
                     env.tick(8, pause=0.1)
                 finally:
                     complexity_session._pass_over_refused_level = kept
+                if label == "no":
+                    check(calls and calls[0][:2] == (chinese, "high")
+                          and "past the model check" in calls[0][2]["detail"],
+                          f"no: the role is switched to the level's model, which the helper allows: {calls}")
+                    continue
                 delivered = [m for t, m in env.sent if t == TARGETS[AUTHOR] and f"{ticket} --" in m]
                 check(len(delivered) == 1, f"{label}: the ticket reaches the role: {env.sent}; the helper: {calls}")
                 director = "\n".join(m for t, m in env.sent if t == TARGETS["director"])

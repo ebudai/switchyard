@@ -1023,6 +1023,7 @@ def _run_new_project_sign_in(
     input_func: Callable[[str], str],
     print_func: Callable[[str], None],
     interactive: bool | None,
+    yes: bool,
     first_run_runner: Callable[..., subprocess.CompletedProcess[Any]] | _NoRunnerInjected,
     owner_user: str,
     project_dir: Path,
@@ -1032,7 +1033,7 @@ def _run_new_project_sign_in(
     config: ProjectConfig,
     config_path: Path,
 ) -> NewProjectSignIn | int:
-    from scripts import team_launcher as launcher
+    from scripts import team_launcher as launcher, training_accounts
 
     # No live model probe here, deliberately. This used to ask every configured
     # role's model to read a file and prove it had, once per role and again when
@@ -1087,6 +1088,10 @@ def _run_new_project_sign_in(
         owned_roots=launcher._control_repository_owned_roots(config),
         runner=runner,
     )
+    # SYRD-1097: whether each account's provider trains on what it is sent, which only the User can say, now that the
+    # accounts are signed in and before a role starts.
+    training_accounts.ask_for_new(resolved_slug, config, yes=yes, interactive=interactive, input_func=input_func,
+                                  print_func=print_func)
     # A newly provisioned project declares per-role accounts that the operator
     # has not created yet, so its roles cannot start with their own identities.
     # Provisioning itself succeeded; the launch is deferred rather than failed,

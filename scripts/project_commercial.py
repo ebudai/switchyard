@@ -26,7 +26,8 @@ from scripts.ticket_board import model_policy
 
 SERVICE_USER = "boardsvc"
 QUESTION = "Could this project make money?"
-FOLLOWS = "switchyard: a project that could make money is commercial: it uses no model made by a Chinese company."
+FOLLOWS = ("switchyard: a project that could make money is commercial: it uses no model made by a Chinese company, and "
+           "nothing that trains on its code.")
 BOARD_TIMEOUT_SECONDS = 5.0
 
 
@@ -89,7 +90,11 @@ def record(slug: str, block: Mapping[str, Any], *, registry_dir: Path | None = N
         return f"{path} cannot be read ({exc})"
     if not isinstance(payload, dict) or payload.get("schema") != REGISTRY_SCHEMA:
         return f"{path} is not a project registry record"
-    payload[model_policy.SETTING_KEY] = dict(block)
+    # The User's answers about its accounts (SYRD-1097) outlive a change of the setting itself. Even with none, the
+    # list says the setting was made since they are asked about: from then on a role's start needs an answer.
+    held = payload.get(model_policy.SETTING_KEY)
+    answers = held.get("accounts") if isinstance(held, dict) else None
+    payload[model_policy.SETTING_KEY] = {"accounts": answers if isinstance(answers, list) else [], **block}
     try:
         _write_atomically(path, payload)
     except OSError as exc:
@@ -119,10 +124,11 @@ def record_new(slug: str, commercial: bool, *, registry_dir: Path | None = None,
 
 def configured_choices(config: Any) -> list[model_policy.Choice]:
     """Each configured role's model, as it would be started."""
-    from scripts import role_command, team_launcher as launcher
+    from scripts import role_command, team_launcher as launcher, training_accounts
 
     return [model_policy.Choice(launcher._role_cli_name(role), role_command.started_model(role),
-                                where=f"role {role.role}", local=getattr(role, "hermes_local", None) is not None)
+                                where=f"role {role.role}", local=getattr(role, "hermes_local", None) is not None,
+                                accounts=training_accounts.of_role(config, role))
             for role in config.roles]
 
 
@@ -172,8 +178,11 @@ def _board_get(config: Any, path: str) -> Any:
 def board_choices(config: Any, *, get: Callable[[Any, str], Any] = _board_get) -> tuple[list[model_policy.Choice], str]:
     """(the board's declared fallbacks and level mappings, '' or why the board could not say)."""
     try:
+        from scripts import training_accounts
+
         document = (get(config, "/api/workflow") or {}).get("document")
-        found = model_policy.workflow_choices(document)
+        found = [training_accounts.with_accounts(choice, training_accounts.of_owner(config, choice.runtime))
+                 for choice in model_policy.workflow_choices(document)]
         report = get(config, "/api/complexity-report") or {}
         found += model_policy.mapping_choices((report.get("config") or {}).get("mappings"))
     except Exception as exc:  # noqa: BLE001 - a board that cannot answer is said, never fatal
@@ -186,12 +195,17 @@ def project_report(slug: str, config: Any | None, *, registry_dir: Path | None =
     """The setting, what breaks its rules, and the roles served locally; `unchecked` says what could not be read."""
     policy = model_policy.read_policy(slug, registry_dir=registry_dir)
     found: dict[str, Any] = {"commercial": policy.commercial, "declared": policy.declared, "setting": policy.setting,
-                             "violations": [], "local": [], "unchecked": [policy.problem] if policy.problem else []}
+                             "violations": [], "local": [], "training": [],
+                             "unchecked": [policy.problem] if policy.problem else []}
     if config is None:
         found["unchecked"].append("its configuration could not be read, so its roles were not checked")
         return found
     choices = configured_choices(config)
     found["local"] = [f"{c.where} runs {c.model} (local)" for c in choices if c.local]
+    from scripts import training_accounts
+
+    found["training"] = training_accounts.described(training_accounts.looked_at(choices),
+                                                    model_policy.confirmed_accounts(registry_dir=registry_dir))
     if policy.commercial:
         declared, why = board_choices(config, get=get)
         if why:
@@ -208,6 +222,7 @@ def status_lines(reports: Mapping[str, Mapping[str, Any]]) -> list[str]:
             head += f" (counts as yes; the User sets it with `{model_policy.change_command(slug)}`, or yes)"
         lines.append(head)
         lines.extend(f"switchyard:   breaks a rule: {why}" for why in found["violations"])
+        lines.extend(f"switchyard:   training: {known}" for known in found["training"])
         lines.extend(f"switchyard:   {why}" for why in found["local"])
         lines.extend(f"switchyard:   {why}" for why in found["unchecked"])
     return lines
@@ -215,11 +230,18 @@ def status_lines(reports: Mapping[str, Mapping[str, Any]]) -> list[str]:
 
 def upgrade_advice(slug: str, *, registry_dir: Path | None = None) -> list[str]:
     """What `switchyard upgrade` says about a registered project that records no setting."""
+    from scripts.ticket_board import training_policy
+
     policy = model_policy.read_policy(slug, registry_dir=registry_dir)
+    if policy.declared and policy.commercial and not policy.accounts_asked:
+        return [f"switchyard: {slug} is commercial, and nobody has been asked whether the accounts its roles use are "
+                "trained on. Its roles are left as they are; `switchyard status` lists the accounts.",
+                f"switchyard:   the User answers: {training_policy.confirm_command(slug)}"]
     if policy.declared or not (Path(registry_dir or model_policy.REGISTRY_DIR) / f"{slug}.json").is_file():
         return []  # set already, or not registered: there is no record the User could set
     return [f"switchyard: {slug} records no commercial setting, so every new choice of model treats it as commercial "
-            "(no model made by a Chinese company). Running roles are left as they are.",
+            "(no model made by a Chinese company, no free offer that trains on its code). Running roles are left as they "
+            "are.",
             f"switchyard:   the User sets it: {model_policy.change_command(slug, 'yes')}   (or no)"]
 
 
@@ -248,15 +270,19 @@ def not_the_user(operator: str, configs: Sequence[tuple[Any, Path]], *,
     return never.get(operator, "")
 
 
-def command(slug: str, value: bool, *, reason: str, registry_dir: Path | None = None,
+def command(slug: str, value: bool | None, *, reason: str = "", registry_dir: Path | None = None,
             config_dir: Path | None = None, euid_getter: Callable[[], int] = os.geteuid,
             operator_resolver: Callable[[], Any] | None = None, journal_root: Path | None = None,
-            get: Callable[[Any, str], Any] = _board_get, print_func: Callable[[str], None] = print) -> int:
-    from scripts import team_launcher as launcher
+            get: Callable[[Any, str], Any] = _board_get, print_func: Callable[[str], None] = print,
+            input_func: Callable[[str], str] | None = None) -> int:
+    """Change the setting to `value`; with None, only ask about the project's accounts (SYRD-1097). `input_func` is
+    None when nobody is there to answer."""
+    from scripts import team_launcher as launcher, training_accounts
+    from scripts.ticket_board import training_policy
     from scripts.ticket_board.rollout_journal import Attempt, resolve_operator
 
     word = "yes" if value else "no"
-    again = model_policy.change_command(slug, word)
+    again = training_policy.confirm_command(slug) if value is None else model_policy.change_command(slug, word)
     if euid_getter() != 0:
         print_func(f"switchyard: the commercial setting is root's record, and only the User changes it. Run: {again}")
         return 1
@@ -267,7 +293,10 @@ def command(slug: str, value: bool, *, reason: str, registry_dir: Path | None = 
                    f"Run: {again}")
         return 1
     reason = " ".join(reason.split())
-    if not reason:
+    if value is None and input_func is None:
+        print_func(f"switchyard: this asks a question, so run it in a terminal: {again}. Nothing was changed.")
+        return 1
+    if value is not None and not reason:
         print_func("switchyard: changing the commercial setting needs a reason (--reason or --reason-file). "
                    "Nothing was changed.")
         return 1
@@ -295,10 +324,25 @@ def command(slug: str, value: bool, *, reason: str, registry_dir: Path | None = 
                    f"setting. The User runs: {again}. Nothing was changed.")
         return 1
     before = model_policy.read_policy(entry.slug, registry_dir=registry_dir)
-    attempt = Attempt(entry.slug, ["switchyard", "set-commercial", entry.slug, word], operator=operator.name,
+
+    def ask(again: bool) -> tuple[int, dict[str, str]]:
+        return training_accounts.ask_and_keep(
+            entry.slug, [*configured_choices(config), *board_choices(config, get=get)[0]], by=operator.name, at=_now(),
+            again=again, registry_dir=registry_dir, input_func=input_func, print_func=print_func)
+
+    attempt = Attempt(entry.slug, ["switchyard", "set-commercial", entry.slug,
+                                   "--confirm-accounts" if value is None else word], operator=operator.name,
                       root=journal_root)
     attempt.operator = operator
     attempt.open()
+    if value is None:
+        unsettled, answers = ask(True)
+        attempt.write("stdout", json.dumps({"training": answers}, sort_keys=True) + "\n")
+        attempt.close(status="failed" if unsettled else "succeeded", exit_status=1 if unsettled else 0,
+                      detail=f"{unsettled} accounts not confirmed" if unsettled else "every account confirmed")
+        if not answers and not unsettled:
+            print_func(f"switchyard: {entry.slug} uses no account that has to be asked about.")
+        return 1 if unsettled else 0
     attempt.write("stdout", json.dumps({"was": before.setting, "now": f"commercial: {word}", "reason": reason},
                                        sort_keys=True) + "\n")
     block = model_policy.setting_block(value, reason=reason, by=operator.name, at=_now())
@@ -311,6 +355,8 @@ def command(slug: str, value: bool, *, reason: str, registry_dir: Path | None = 
     print_func(f"switchyard: {entry.slug} is now commercial: {word} (was {before.setting}); recorded as "
                f"{operator.name}'s: {reason}")
     if value:
+        if input_func is not None:
+            ask(False)
         found = project_report(entry.slug, config, registry_dir=registry_dir, get=get)
         for why in found["violations"]:
             print_func(f"switchyard:   no longer fits: {why}")
@@ -328,9 +374,12 @@ def parser() -> argparse.ArgumentParser:
     built = argparse.ArgumentParser(
         prog="switchyard set-commercial",
         description="Say whether a project could make money. A commercial project uses no model made by a Chinese "
-                    "company. The User's decision, through pkexec, with a reason that is recorded.")
+                    "company, and nothing that trains on its code. The User's decision, through pkexec, with a "
+                    "reason that is recorded.")
     built.add_argument("project", help="project name or slug")
-    built.add_argument("value", choices=("yes", "no"))
+    built.add_argument("value", choices=("yes", "no"), nargs="?")
+    built.add_argument("--confirm-accounts", action="store_true",
+                       help="change nothing else: ask whether training is off for each account the project uses")
     why = built.add_mutually_exclusive_group()
     why.add_argument("--reason", default="", help="why, recorded with the change")
     why.add_argument("--reason-file", type=Path, help="the same, read from a file")
@@ -339,6 +388,11 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str]) -> int:
     args = parser().parse_args(list(argv))
+    if (args.value is None) != args.confirm_accounts:
+        parser().error("give yes or no, or --confirm-accounts alone")
+    asker = input if sys.stdin.isatty() else None
+    if args.confirm_accounts:
+        return command(args.project, None, input_func=asker)
     reason = args.reason
     if args.reason_file is not None:
         try:
@@ -346,4 +400,4 @@ def main(argv: Sequence[str]) -> int:
         except OSError as exc:
             print(f"switchyard: cannot read {args.reason_file}: {exc.strerror}. Nothing was changed.", file=sys.stderr)
             return 1
-    return command(args.project, args.value == "yes", reason=reason)
+    return command(args.project, args.value == "yes", reason=reason, input_func=asker)

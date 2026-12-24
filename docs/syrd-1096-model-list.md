@@ -64,8 +64,8 @@ account exists, a typed name is taken as written, as before.
 ## What is left out
 
 - Retired models.
-- On a commercial project, models it may not use ([the commercial setting](syrd-1092-commercial-setting.md)), with one
-  line saying how many and why.
+- On a commercial project, models it may not use ([the commercial setting](syrd-1092-commercial-setting.md)), free
+  ones included ([the training check](syrd-1097-training-check.md)), with one line saying how many and why.
 
 ## Code
 

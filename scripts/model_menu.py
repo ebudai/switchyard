@@ -211,19 +211,22 @@ def allowed(runtime: str, choices: Sequence[Choice]) -> tuple[tuple[Choice, ...]
     if policy is None:
         return tuple(choices), ""
     kept: list[Choice] = []
-    chinese = unknown = 0
+    chinese = unknown = free = 0
     for choice in choices:
         if not model_policy.refusal(policy, runtime, choice.value):
             kept.append(choice)
         elif (maker := model_policy.maker_of(runtime, choice.value)) is None:
             unknown += 1
-        else:
-            chinese += maker.chinese
+        elif maker.chinese:
+            chinese += 1
+        else:  # the other rule: what is left of it here is an offer, since a list looks at no account
+            free += 1
     left_out = len(choices) - len(kept)
     if not left_out:
         return tuple(kept), ""
     reasons = [text for count, text in ((chinese, f"{chinese} made by Chinese companies"),
-                                        (unknown, f"{unknown} of unknown maker")) if count]
+                                        (unknown, f"{unknown} of unknown maker"),
+                                        (free, f"{free} free with terms that allow training")) if count]
     return tuple(kept), (f"{left_out} model{'s' if left_out != 1 else ''} not shown, because "
                          f"{policy.project or 'this project'} is commercial: {', '.join(reasons)}")
 

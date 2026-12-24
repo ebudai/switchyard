@@ -27,7 +27,9 @@ Buying the 10 credits does not make a role here spend them: the role reaches fre
 1. The account that runs the project needs Hermes, and an OpenRouter key in `~/.hermes/.env` as `OPENROUTER_API_KEY`.
    `hermes model` puts it there. As a second barrier, set a low credit limit on the key itself, on
    <https://openrouter.ai/settings/keys>.
-2. Some makers are allowed only in a project that is not commercial ([the commercial setting](syrd-1092-commercial-setting.md)).
+2. The project has to be recorded as not commercial ([the commercial setting](syrd-1092-commercial-setting.md)). On any
+   other a free model is refused, whoever made it, because its terms can allow training on what it is sent
+   ([the training check](syrd-1097-training-check.md)). A role already on one keeps running where nothing is recorded.
 3. Move the role:
 
 ```bash

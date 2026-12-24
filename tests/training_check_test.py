@@ -1,0 +1,848 @@
+#!/usr/bin/env python3
+"""SYRD-1097: a commercial project uses no provider, plan or model that trains on its data.
+
+Each answer the rule can get -- known to train, a free offer, ruled out by the terms, confirmed by the User, not
+confirmed, not known -- for a role's start, a role change and a fallback's switch; whose account a CLI is signed in to,
+read without its name; the question to the User and where the answer is kept; and that every OpenRouter request of a
+commercial project's Hermes excludes providers that collect data. commercial_project_test has the listener's fallbacks.
+
+No CLI is signed in here, and nothing reaches the network. Where Hermes is installed, its own agent, subagent, helper
+and summary code runs with a recorder in place of the network.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+
+import commercial_project_test as fixture  # noqa: E402
+import role_runtime_test as runtime_fixture  # noqa: E402
+from commercial_project_test import Records, _role, raised  # noqa: E402
+from scripts import (  # noqa: E402
+    hermes_data_policy, model_menu, project_commercial, provider_fallback_switch, role_command, role_runtime, team_launcher,
+    training_accounts,
+)
+from scripts.ticket_board import model_policy, training_policy as tp  # noqa: E402
+from scripts.ticket_board.prompt_schema import Choice as Listed  # noqa: E402
+from scripts.ticket_board.rollout_journal import Operator  # noqa: E402
+
+CHECKS = 0
+READ = tp.accounts  # the real one; most cases put known accounts in its place
+MAIL = "someone.private@example.com"
+KEY = "sk-or-v1-0123456789abcdef"
+UNASKED = tp.Account(tp.CLAUDE, fingerprint="a" * 32)
+UNKNOWN = tp.Account(tp.AGY, problem="it does not say which account it is signed in to; run `agy usage` once")
+TERMS = tp.Account(tp.CLAUDE_API, training=False)
+TRAINS = tp.Account(tp.COPILOT, training=True)
+
+
+def check(cond: object, label: object) -> None:
+    global CHECKS
+    if not cond:
+        raise AssertionError(f"FAILED CHECK: {label}")
+    CHECKS += 1
+
+
+@contextlib.contextmanager
+def signed_in(*accounts: tp.Account, **by_runtime: tp.Account):
+    """Every runtime is on `accounts`, except those named."""
+    with mock.patch.object(tp, "accounts", lambda runtime, **_k: (by_runtime[runtime],) if runtime in by_runtime else accounts):
+        yield
+
+
+def answered(account: tp.Account, *, by: str = "eric", at: str = "2026-12-24T15:00:00Z") -> dict[str, str]:
+    return {"service": account.service.name, "account": account.fingerprint, "by": by, "at": at}
+
+
+def commercial(records: Records, slug: str, *answers: dict[str, str], asked: bool = True, **extra: Any) -> Path:
+    path = records.write(slug, True, **extra)
+    document = json.loads(path.read_text())
+    if asked:
+        document["commercial"]["accounts"] = list(answers)
+    path.write_text(json.dumps(document))
+    return path
+
+
+def test_whose_account_each_cli_is_on(tmp: Path) -> None:
+    home = tmp / "home"
+    (home / ".codex").mkdir(parents=True)
+
+    def one(runtime: str, **kwargs: Any) -> tp.Account:
+        found = READ(runtime, home=home, **kwargs)
+        check(len(found) == 1, f"{runtime}: {found}")
+        return found[0]
+
+    for runtime, part in (("claude", "sign in"), ("codex", "not signed in"), ("agy", "agy usage"), ("copilot", "sign in once")):
+        found = one(runtime)
+        check(found.training is None and not found.fingerprint and part in found.problem, f"{runtime}, signed out: {found}")
+
+    def claude(kind: str, account: str = "u-1", where: Path = home) -> tp.Account:
+        (where / ".claude.json").write_text(json.dumps({"oauthAccount": {
+            "accountUuid": account, "organizationUuid": "o-1", "organizationType": kind, "emailAddress": MAIL}}))
+        return one("claude", env={} if where == home else {"CLAUDE_CONFIG_DIR": str(where)})
+
+    first = claude("claude_max")
+    check(first.training is None and first.fingerprint and not first.problem, f"a personal plan: only the User knows: {first}")
+    check(claude("claude_max", "u-2").fingerprint != first.fingerprint, "another account is another fingerprint")
+    check(claude("claude_max").fingerprint == first.fingerprint, "the same one is the same")
+    for kind in ("claude_team", "claude_enterprise"):
+        check(claude(kind).training is False, f"{kind}: ruled out by its terms")
+    (tmp / "other").mkdir()
+    check(claude("claude_max", "u-3", tmp / "other").fingerprint not in {"", first.fingerprint}, "a role's own directory")
+    check(one("claude-sdk").training is False, "an API key is ruled out by its terms")
+    check(one("claude-glm").training is None and "do not say" in one("claude-glm").problem, "z.ai's plan: not stated")
+
+    logs = home / ".gemini" / "antigravity-cli" / "log"
+    logs.mkdir(parents=True)
+    (logs / "cli-20261201.log").write_text("applyAuthResult: email=old@example.com, tier=x\n")
+    old = one("agy")
+    (logs / "cli-20261224.log").write_text(f"applyAuthResult: email=old@example.com\napplyAuthResult: email={MAIL}, tier=x\n")
+    new = one("agy")
+    check(old.fingerprint and new.fingerprint and old.fingerprint != new.fingerprint, "agy: the last sign-in counts")
+    (home / ".copilot").mkdir()
+    (home / ".copilot" / "config.json").write_text(
+        '// a comment line\n{"lastLoggedInUser": {"host": "https://github.com", "login": "someone"}, "authTokens": {"x": "gho_secret"}}')
+    check(one("copilot").fingerprint and not one("copilot").problem, "copilot: its login, behind its comment lines")
+
+    # Codex is asked itself, over its app server.
+    program, calls = tmp / "cli/codex", tmp / "codex-calls"
+    program.parent.mkdir()
+    program.write_text(f"""#!{sys.executable}
+import json, os, sys
+open({str(calls)!r}, "a").write(sys.argv[1] + os.environ["CODEX_HOME"] + "\\n")
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("id") == 1:
+        print(json.dumps({{"id": 1, "result": {{}}}}), flush=True)
+    if message.get("id") == 2:
+        print(json.dumps({{"method": "something/else"}}), flush=True)
+        print(open({str(tmp / 'codex-answer')!r}).read(), flush=True)
+""")
+    program.chmod(0o755)
+
+    def codex(account: dict[str, Any], workspace: str = "w-1") -> tp.Account:
+        (tmp / "codex-answer").write_text(json.dumps(
+            {"id": 2, "result": {"account": account, "workspaceRouting": {"chatgptAccountId": workspace}}}))
+        (home / ".codex" / "auth.json").write_text(json.dumps({"tokens": "secret", "n": os.urandom(4).hex()}))
+        return one("codex", path=str(program.parent))
+
+    plus = codex({"type": "chatgpt", "email": MAIL, "planType": "plus"})
+    check(plus.training is None and plus.fingerprint, f"a personal ChatGPT plan: only the User knows: {plus}")
+    asked = len(calls.read_text().splitlines())
+    check(one("codex", path=str(program.parent)) == plus and len(calls.read_text().splitlines()) == asked,
+          "not asked again while its sign-in file is the same")
+    check(calls.read_text().splitlines()[0] == f"app-server{home / '.codex'}", "asked about this home")
+    check(codex({"type": "chatgpt", "email": MAIL, "planType": "plus"}, "w-2").fingerprint != plus.fingerprint, "a workspace")
+    check(codex({"type": "chatgpt", "email": MAIL, "planType": "business"}).training is False, "a company's plan")
+    check(codex({"type": "apiKey"}).service == tp.CODEX_API and codex({"type": "apiKey"}).training is False, "an API key")
+    # No answer is not taken for one, and is not asked for on every pass of the listener.
+    program.write_text(f"#!/bin/sh\necho dead >> {calls}\nexit 1\n")
+    (home / ".codex" / "auth.json").write_text("changed again")
+    before = len(calls.read_text().splitlines())
+    check("did not answer" in one("codex", path=str(program.parent)).problem, "a Codex that does not answer")
+    one("codex", path=str(program.parent))
+    check(len(calls.read_text().splitlines()) == before + 1, "is not asked again at once")
+    with mock.patch.object(tp, "CODEX_RETRY_SECONDS", -1.0):
+        one("codex", path=str(program.parent))
+    check(len(calls.read_text().splitlines()) == before + 2, "but later")
+
+    # Hermes: every provider its configuration names, the helpers' and fallbacks' included.
+    hermes_home = tmp / "hermes-home"
+    hermes_home.mkdir()
+
+    def hermes(config: str, dotenv: str = "", args: tuple[str, ...] = (), **env: str) -> tuple[tp.Account, ...]:
+        (hermes_home / "config.yaml").write_text(config)
+        (hermes_home / ".env").write_text(dotenv)
+        return READ("hermes", home=home, hermes_home=hermes_home, args=args, env=env)
+
+    found = hermes("model:\n  provider: openrouter\n", f"export OPENROUTER_API_KEY='{KEY}'\n")
+    check([a.service for a in found] == [tp.OPENROUTER] and found[0].fingerprint, f"OpenRouter by its key: {found}")
+    check(hermes("model:\n  provider: openrouter\n", "OPENROUTER_API_KEY=another\n")[0].fingerprint != found[0].fingerprint,
+          "another key is another account")
+    check(hermes("model:\n  provider: openrouter\n", "", OPENROUTER_API_KEY=KEY) == found, "the role's own environment")
+    many = hermes("model:\n  provider: openrouter\nfallback_providers:\n  - provider: nous\ndelegation:\n  provider: gemini\n"
+                  "auxiliary:\n  vision:\n    provider: auto\n  compression:\n    provider: mistral\n", f"OPENROUTER_API_KEY={KEY}\n")
+    check([a.service.name for a in many] == ["OpenRouter", "Hermes's provider gemini", "Nous Portal", "Hermes's provider mistral"],
+          f"{[a.service.name for a in many]}")
+    check(all(a.problem for a in many[1:]), "one with no key of its own is not known")
+    check([a.service for a in hermes("model:\n  provider: openrouter\n", "", ("--provider", "nous"))] == [tp.NOUS], "an argument")
+    check("names no provider" in hermes("model:\n  provider: auto\n")[0].problem, "auto takes whatever it finds")
+    check("nothing is known" in READ("newcli", home=home)[0].problem, "a runtime nobody wrote down")
+
+    said = repr([first, old, new, plus, found, one("copilot")]) + "".join(
+        training_accounts.described([first, new, plus, *found, one("copilot")], set()))
+    for secret in (MAIL, "old@example.com", KEY, "someone", "u-1", "w-1", "gho_secret"):
+        check(secret not in said, f"never the account's name or key: {secret}")
+
+    locked = tmp / "locked"
+    (locked / ".codex").mkdir(parents=True)
+    (locked / ".hermes").mkdir()
+    (locked / ".gemini" / "antigravity-cli" / "log").mkdir(parents=True)
+    (locked / ".copilot").mkdir()
+    locked.chmod(0)
+    try:
+        for runtime in ("claude", "codex", "agy", "copilot", "hermes"):
+            check("cannot be read from this one" in READ(runtime, home=locked)[0].problem, f"{runtime}: somebody else's files")
+    finally:
+        locked.chmod(0o700)
+
+
+def test_each_answer_at_a_start(records: Records, tmp: Path) -> None:
+    def start(cli: str = "claude", model: str = "claude-opus-5-6", **changes: Any) -> str:
+        role = _role(tmp, cli=[cli], model=model, live_commands=[cli], model_arg="--model", **changes)
+        return raised(lambda: role_command.cli_command_for_role(role, session_dir=tmp / "sessions"))
+
+    commercial(records, "demo")
+    with signed_in(TRAINS):
+        said = start()
+        for part in ("main is not started", "GitHub Copilot uses this account's data for training", "Turn it off: "
+                     "https://github.com/settings/copilot/features", "demo is commercial: yes", tp.RULE):
+            check(part in said, f"known to train ({part!r}): {said}")
+    with signed_in(TERMS):
+        check(start() == "", "ruled out by the terms")
+        said = start("hermes", "nvidia/nemotron-4-super:free")
+        for part in ("nvidia/nemotron-4-super:free is a free offer", "Use the paid model, nvidia/nemotron-4-super", tp.RULE):
+            check(part in said, f"a free offer ({part!r}): {said}")
+        check(start("hermes", "nvidia/nemotron-4-super") == "", "the same model, paid for")
+    with signed_in(UNASKED):
+        said = start()
+        for part in ("Claude Code on a Claude plan: no program can read", "nobody has said it is off",
+                     "https://claude.ai/settings/data-privacy-controls", "pkexec switchyard set-commercial demo --confirm-accounts"):
+            check(part in said, f"nobody asked ({part!r}): {said}")
+        check(UNASKED.fingerprint not in said, "not even its fingerprint")
+        commercial(records, "demo", answered(UNASKED))
+        check(start() == "", "confirmed")
+        commercial(records, "demo", {**answered(UNASKED), "by": ""})
+        check("nobody has said" in start(), "an answer that names nobody is none")
+        commercial(records, "demo", answered(tp.Account(tp.CODEX, fingerprint=UNASKED.fingerprint)))
+        check("nobody has said" in start(), "nor one about another service")
+        commercial(records, "demo")
+        other = commercial(records, "other", answered(UNASKED))
+        check(start() == "", "asked once per account, not per project")
+        other.chmod(0o666)
+        check("nobody has said" in start(), "and only a record that is root's alone")
+        other.unlink()
+    commercial(records, "demo", answered(UNASKED))
+    with signed_in(tp.Account(tp.CLAUDE, fingerprint="b" * 32)):
+        check("nobody has said" in start(), "another account is asked about again")
+    with signed_in(UNKNOWN):
+        said = start()
+        check("agy usage" in said and "Until then nobody can say" in said, f"an account that cannot be told: {said}")
+    with signed_in(TERMS, UNASKED), mock.patch.object(tp, "confirmations", lambda _d: set()):
+        check("nobody has said" in start(), "each of the accounts it uses counts")
+
+    # Nothing already running stops: a record older than the question, no record, and a project that is not commercial.
+    never = mock.Mock(side_effect=AssertionError("its accounts were looked at"))
+    with mock.patch.object(tp, "accounts", never):
+        commercial(records, "demo", asked=False)
+        check(start() == "", "set to yes before anybody was asked: its roles go on starting")
+        records.write("demo")
+        check(start() == "", "no setting recorded")
+        records.write("demo", False)
+        check(start() == "" and start("hermes", "nvidia/nemotron-4-super:free") == "", "not commercial: never asked or refused")
+        commercial(records, "demo")
+        role = _role(tmp, model="Qwen/Qwen3.8-27B", hermes_local=SimpleNamespace(model="Qwen/Qwen3.8-27B"))
+        check(model_policy.refusal(model_policy.read_policy("demo"), "hermes", role.model, local=True,
+                                   accounts=training_accounts.of_role(None, role, session_dir=tmp)) == "", "a local model")
+
+
+def test_a_change_of_role_and_a_switch(records: Records, tmp: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="syrd1097-role.") as raw:
+        config_path = runtime_fixture._write_config(Path(raw))
+        config = team_launcher.load_project_config("porter", config_path)
+
+        def preflight(runtime: str, model: str = "") -> str:
+            board = runtime_fixture.FakeBoard()
+            checks, _document = role_runtime.preflight(
+                config, config_path=config_path, role_name="audit", runtime=runtime, model=model,
+                runner=runtime_fixture.RuntimeRunner(), workflow_reader=board.reader, busy_check=lambda *a, **k: False)
+            return "; ".join(checks.blockers)
+
+        held = team_launcher._role_cli_name(team_launcher._role_by_name(config, "audit"))
+        check(held == "claude", held)
+        for asked in (True, False):
+            commercial(records, "porter", asked=asked)
+            with signed_in(TERMS, codex=tp.Account(tp.CODEX, fingerprint="c" * 32)):
+                check("Codex on a ChatGPT plan: no program can read" in preflight("codex", "gpt-5.5"),
+                      f"set-role-runtime to an account nobody confirmed (asked: {asked})")
+                check("training" not in preflight("claude", "claude-opus-5-6"), "and to one its terms rule out")
+        with signed_in(UNASKED):
+            commercial(records, "porter", asked=False)
+            check("training" not in preflight("claude", "claude-opus-5-6"), "a new model on the account it has is no new account")
+            commercial(records, "porter")
+            check("nobody has said" in preflight("claude", "claude-opus-5-6"), "once asked about, it needs the answer")
+        records.write("porter")
+        with signed_in(UNASKED):
+            check("training" not in preflight("codex", "gpt-5.5"), "no setting recorded: accounts are only listed")
+            check("free offer" in preflight("hermes", "nvidia/nemotron-4-super:free"), "but a free offer is a new choice")
+
+        # A new role, and a Director's rebind, use the project owner's accounts.
+        seen: list[tuple[str, str, str]] = []
+        with mock.patch.object(tp, "accounts", lambda runtime, **kwargs: seen.append((runtime, kwargs["owner"], kwargs["path"])) or ()):
+            training_accounts.of_owner(SimpleNamespace(session_dir=tmp / "h/.local/state/x", run_as_user="somebody-else"), "codex")()
+        check(seen == [("codex", "somebody-else", f"{tmp}/h/bin:{tmp}/h/.local/bin:{team_launcher.DEFAULT_PANE_BASE_PATH}")],
+              f"another account's is looked at as that account, where its own start looks: {seen}")
+
+    role = _role(tmp, cli=["claude"], model="claude-opus-5-6", env={}, live_commands=["claude"])
+    config = SimpleNamespace(project="demo", board_url="http://127.0.0.1:1", run_as_user="nobody-here",
+                             role_state_isolation=False, roles=[role], session_dir=tmp / "sessions")
+    document = {"roles": [{"name": "main", "active": True, "ephemeral": True, "runtime": "claude", "kind": "implementer",
+                           "target": "demo-main:0.0", "fallbacks": [{"runtime": "codex", "model": "gpt-5.5"}]}]}
+    facts = {"declared": document["roles"][0], "leases": [], "workflow": document, "registration": {}}
+    from scripts import role_restart
+
+    def switch(action: str, runtime: str, model: str) -> dict[str, Any]:
+        with mock.patch.object(role_restart, "board_facts", lambda *a, **k: facts), \
+                mock.patch.object(role_restart, "_lock", lambda *a: SimpleNamespace(close=lambda: None)), \
+                mock.patch.object(team_launcher, "role_process_runner_for", lambda *a, **k: None), \
+                mock.patch.object(team_launcher, "pane_pid_for_role", lambda *a, **k: None), \
+                mock.patch.object(role_restart, "launch_preflight", lambda *a, **k: ["stopped here"]):
+            return provider_fallback_switch.switch_role(
+                config, config_path=tmp / "demo.json", role_name="main", action=action, runtime=runtime, model=model,
+                pane_state_dir=tmp / "state")
+
+    codex = tp.Account(tp.CODEX, fingerprint="c" * 32)
+    with signed_in(UNASKED, codex=codex):
+        commercial(records, "demo", answered(UNASKED))
+        said = switch("switch", "codex", "gpt-5.5")
+        check(said["status"] == "refused" and "Codex on a ChatGPT plan" in said["detail"] and said["pane_killed"] is False
+              and said["transient"] is False, f"a fallback's account counts as the main one's does: {said}")
+        commercial(records, "demo", answered(UNASKED), answered(codex))
+        check(switch("switch", "codex", "gpt-5.5")["detail"] == "stopped here", "confirmed, it switches")
+        commercial(records, "demo", asked=False)
+        check(switch("apply-model", "claude", "claude-sonnet-5-6")["detail"] == "stopped here",
+              "a level on the account the role runs on already is not held up by a question nobody asked")
+        check("Codex on" in switch("switch", "codex", "gpt-5.5")["detail"], "another account is a new choice")
+        records.write("demo", False)
+        check(switch("switch", "codex", "gpt-5.5")["detail"] == "stopped here", "not commercial")
+
+
+def test_the_user_is_asked(records: Records, tmp: Path) -> None:
+    eric = Operator(name="eric", uid=1, source="pkexec")
+    with tempfile.TemporaryDirectory(prefix="syrd1097-ask.") as raw:
+        config_path = runtime_fixture._write_config(Path(raw))
+        journal = tmp / "journal"
+
+        def run(value: bool | None, *answers: str, terminal: bool = True, operator: Operator = eric) -> tuple[int, str, list[str]]:
+            said, prompts, queue = [], [], list(answers)
+
+            def ask(prompt: str) -> str:
+                prompts.append(prompt)
+                if not queue:
+                    raise EOFError
+                return queue.pop(0)
+
+            code = project_commercial.command(
+                "porter", value, reason="it is being sold", registry_dir=records.dir, config_dir=tmp / "none",
+                euid_getter=lambda: 0, operator_resolver=lambda: operator, journal_root=journal,
+                get=lambda _config, path: {}, print_func=said.append, input_func=ask if terminal else None)
+            return code, "\n".join(said), prompts
+
+        def block() -> dict[str, Any]:
+            return json.loads((records.dir / "porter.json").read_text())["commercial"]
+
+        records.write("porter", None, config_path=str(config_path))
+        with signed_in(UNASKED, codex=TERMS):
+            code, said, prompts = run(True, "y")
+            check(code == 0 and len(prompts) == 1, f"one question for an account several roles share: {prompts}")
+            check("no program can read whether it trains" in said and tp.CLAUDE.page in said
+                  and "recorded as eric's answer: training is off" in said, said)
+            entry = block()["accounts"][0]
+            check(len(block()["accounts"]) == 1 and entry["by"] == "eric" and entry["at"]
+                  and (entry["service"], entry["account"]) == (UNASKED.service.name, UNASKED.fingerprint),
+                  f"who, when and which account: {entry}")
+            check("nobody has said" not in said and "nothing it uses" not in said, said)
+            code, said, prompts = run(True)
+            check(code == 0 and not prompts and len(block()["accounts"]) == 1, "confirmed: not asked again, and kept")
+            code, said, prompts = run(None, "n")
+            check(code == 1 and len(prompts) == 1 and block()["accounts"] == [] and "not confirmed" in said
+                  and block()["value"] is True and block()["reason"] == "it is being sold", f"taken back: {said} {block()}")
+            for label, answers in (("Enter", ("",)), ("no answer", ())):
+                code, said, _prompts = run(None, *answers)
+                check(code == 1 and block()["accounts"] == [], f"{label} is never a yes: {said}")
+            other = commercial(records, "other", answered(UNASKED), config_path=str(config_path))
+            run(None, "n")
+            check(json.loads(other.read_text())["commercial"]["accounts"] == [], "a no takes back every project's yes")
+            other.unlink()
+            code, _said, _prompts = run(None, "y")
+            check(code == 0 and len(block()["accounts"]) == 1, "and yes puts it back")
+            run(False)
+            check(block()["value"] is False and len(block()["accounts"]) == 1, "a change of the setting keeps the answers")
+            code, said, _prompts = run(None, terminal=False)
+            check(code == 1 and "run it in a terminal: pkexec switchyard set-commercial porter --confirm-accounts" in said, said)
+            records.write("porter", None, config_path=str(config_path))
+            before = (records.dir / "porter.json").read_text()
+            code, said, _prompts = run(None, "y", operator=Operator(name="eric", uid=1, source="sudo"))
+            check(code == 1 and (records.dir / "porter.json").read_text() == before, f"the User only: {said}")
+            code, said, _prompts = run(True, terminal=False)
+            check(code == 0 and "nobody has said it is off" in said and block()["accounts"] == [],
+                  f"yes with nobody to ask: recorded, said, and from then on needed: {said}")
+            # A project set to commercial before this release: once the User is asked, whatever they said, a start needs a yes.
+            def starts() -> str:
+                role = _role(tmp, cli=["claude"], model="claude-opus-5-6", live_commands=["claude"], model_arg="--model",
+                             env={"TICKET_BOARD_PROJECT": "porter"})
+                return raised(lambda: role_command.cli_command_for_role(role, session_dir=tmp / "sessions"))
+
+            for label, answers in (("n", ("n",)), ("Enter", ("",)), ("no answer", ())):
+                commercial(records, "porter", asked=False, config_path=str(config_path))
+                older = commercial(records, "other", asked=False, config_path=str(config_path))
+                check(starts() == "", f"{label}: before the question its roles start")
+                code, said, prompts = run(None, *answers)
+                check(code == 1 and len(prompts) == 1 and block().get("accounts") == [] and block()["value"] is True, f"{label}: {said}")
+                check("nobody has said it is off" in starts(), f"{label}: and afterwards they do not: {starts()!r}")
+                check("other was set to commercial before accounts were asked about" in said and tp.confirm_command("other") in said
+                      and "porter was set" not in said, f"{label}: a project the answer does not reach is named: {said}")
+                older.unlink()
+            commercial(records, "porter", asked=False, config_path=str(config_path))
+            code, said, _prompts = run(None, "y")
+            check(code == 0 and starts() == "" and "was set to commercial before" not in said, f"a yes: {said}")
+            records.write("porter", None, config_path=str(config_path))
+            run(None, "n")
+            check(model_policy.read_policy("porter").setting == "commercial: yes, not set", "a question records no setting")
+            commercial(records, "porter", config_path=str(config_path))
+        two = model_policy.Choice("hermes", "x/y", accounts=lambda: (UNASKED, tp.Account(tp.CODEX, fingerprint="e" * 32)))
+        prompts = []
+        left, given = training_accounts.ask_and_keep("porter", [two], by="eric", at="now", again=True, registry_dir=records.dir,
+                                                     input_func=lambda p: prompts.append(p) or "y", print_func=lambda _l: None)
+        check(left == 0 and len(prompts) == 2 and len(block()["accounts"]) == 2, f"each account of a role is asked about: {given}")
+        commercial(records, "porter", config_path=str(config_path))
+        with signed_in(UNKNOWN):
+            code, said, prompts = run(None, "y")
+            check(code == 1 and not prompts and "It was not asked about" in said and block()["accounts"] == [], said)
+        with signed_in(TERMS):
+            code, said, prompts = run(None)
+            check(code == 0 and not prompts and "uses no account that has to be asked about" in said, said)
+        with signed_in(TRAINS):
+            code, said, prompts = run(None)
+            check(code == 1 and not prompts and "uses this account's data for training. Turn it off" in said, f"known to train: {said}")
+        kept = "".join(path.read_text() for path in journal.rglob("*") if path.is_file())
+        check('"Claude Code on a Claude plan": "off"' in kept and "--confirm-accounts" in kept and UNASKED.fingerprint not in kept,
+              "the journal has the answers, not the account")
+
+        # Status, for either kind of project, and the upgrade.
+        config = team_launcher.load_project_config("porter", config_path)
+
+        def status(workflow: Any = None) -> str:
+            return "\n".join(project_commercial.status_lines({"porter": project_commercial.project_report(
+                "porter", config, get=lambda _c, path: {"document": workflow} if workflow and path == "/api/workflow" else {})}))
+
+        with signed_in(UNASKED):
+            commercial(records, "porter", asked=False)
+            check("breaks a rule: role audit: Claude Code on a Claude plan" in status(), f"listed: {status()}")
+            advice = "\n".join(project_commercial.upgrade_advice("porter"))
+            check("Its roles are left as they are" in advice and tp.confirm_command("porter") in advice, advice)
+            commercial(records, "porter", answered(UNASKED))
+            check("training: Claude Code on a Claude plan: not used for training, as the User confirmed" in status()
+                  and "breaks a rule" not in status() and project_commercial.upgrade_advice("porter") == [], status())
+            with signed_in(UNASKED, codex=tp.Account(tp.CODEX, fingerprint="c" * 32)):
+                said = status({"roles": [{"name": "main", "fallbacks": [{"runtime": "codex", "model": "gpt-5.5"}]}]})
+            check("breaks a rule: main's fallback: Codex on a ChatGPT plan" in said, f"a fallback's account too: {said}")
+            records.write("porter", False)
+            check("training: Claude Code on a Claude plan: nobody has said" in status() and "breaks a rule" not in status(),
+                  f"not commercial: what is known, and no more: {status()}")
+        with signed_in(TERMS, codex=TRAINS):
+            check("the Claude API: not used for training, by its terms" in status(), status())
+        check(training_accounts.described([TRAINS, UNKNOWN], set())[0] == "GitHub Copilot: used for training"
+              and "not known (" in training_accounts.described([UNKNOWN], set())[0], "the other two")
+
+        # `switchyard new`, once the accounts are signed in.
+        def new(*answers: str, yes: bool = False, interactive: bool = True) -> tuple[str, list[str]]:
+            said, prompts, queue = [], [], list(answers)
+            with mock.patch("scripts.ticket_board.rollout_journal.resolve_operator", lambda: eric), \
+                    mock.patch.object(team_launcher, "switchyard_registry_dir", lambda: records.dir):
+                training_accounts.ask_for_new("porter", config, yes=yes, interactive=interactive, print_func=said.append,
+                                              input_func=lambda prompt: prompts.append(prompt) or (queue.pop(0) if queue else ""))
+            return "\n".join(said), prompts
+
+        with signed_in(UNASKED):
+            commercial(records, "porter")
+            said, prompts = new("y")
+            check(len(prompts) == 1 and "will not start" not in said and len(block()["accounts"]) == 1, said)
+            commercial(records, "porter")
+            check("roles on it will not start" in new("n")[0], "said before they fail to")
+            for kwargs in ({"yes": True}, {"interactive": False}):
+                said, prompts = new(**kwargs)
+                check(not prompts and tp.confirm_command("porter") in said and block()["accounts"] == [], f"{kwargs}: {said}")
+            records.write("porter", False)
+            check(new() == ("", []), "a project that is not commercial is never asked")
+        check(raised(lambda: project_commercial.record_new("porter", True, registry_dir=records.dir)) == ""
+              and model_policy.read_policy("porter").accounts_asked, "a new project's roles need the answer from the first")
+
+    args = project_commercial.parser().parse_args(["porter", "--confirm-accounts"])
+    check(args.value is None and args.confirm_accounts, "its own form of the command")
+    for terminal in (True, False):  # somebody to ask, or nobody: never a question put to a pipe
+        for argv, value in ((["porter", "--confirm-accounts"], None), (["porter", "yes", "--reason", "x"], True)):
+            seen: list[Any] = []
+            with mock.patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: terminal)), mock.patch.object(
+                    project_commercial, "command", lambda _slug, value, **kwargs: seen.append((value, kwargs.get("input_func"))) or 0):
+                project_commercial.main(argv)
+            check(seen == [(value, input if terminal else None)], f"{argv}, terminal {terminal}: {seen}")
+    for argv in (["porter"], ["porter", "yes", "--confirm-accounts"]):
+        with open(os.devnull, "w") as null, contextlib.redirect_stderr(null):
+            check(raised(lambda: project_commercial.main(argv)) == "2", f"not both, nor neither: {argv}")
+
+
+def test_codex_is_found_where_a_start_finds_it(tmp: Path) -> None:
+    """The real lookup, by the listener's own route and by a role's start, with Codex only in the owner's directory."""
+    home = tmp / "owner"
+    (home / ".codex").mkdir(parents=True)
+    (home / ".codex" / "auth.json").write_text("{}")
+
+    def install(where: Path, email: str) -> None:
+        where.mkdir(parents=True, exist_ok=True)
+        (where / "codex").write_text(f"""#!/bin/sh
+while read -r line; do case "$line" in
+*'"id": 1'*) echo '{{"id": 1, "result": {{}}}}';;
+*'"id": 2'*) echo '{{"id": 2, "result": {{"account": {{"type": "chatgpt", "email": "{email}", "planType": "plus"}}}}}}';;
+esac; done
+""")
+        (where / "codex").chmod(0o755)
+
+    def listener() -> tp.Account:
+        tp._CODEX_ANSWERS.clear()
+        with mock.patch.dict(os.environ, {"HOME": str(home), "PATH": f"{tmp / 'system'}:/usr/bin:/bin"}):
+            os.environ.pop("TEAM_LAUNCHER_BIN_DIR", None)
+            os.environ.pop("PGU_TEAM_LAUNCHER_BIN_DIR", None)
+            return tp.own_accounts("codex")()[0]
+
+    install(tmp / "system", "system@example.com")
+    system = listener()
+    check(system.fingerprint, f"the system's, when it is the only one: {system}")
+    install(home / ".local/bin", "local@example.com")
+    local = listener()
+    check(local.fingerprint not in {"", system.fingerprint}, f"the owner's ~/.local/bin comes before it: {local}")
+    install(home / "bin", "bin@example.com")
+    check(listener().fingerprint not in {"", system.fingerprint, local.fingerprint}, "and ~/bin before that")
+    (home / "bin/codex").unlink()
+    (tmp / "system/codex").unlink()
+    check(listener() == local, "with none in the system")
+
+    # A role's start asks the Codex its own pane will run.
+    seen: list[Any] = []
+    role = _role(tmp, cli=["codex"], model="gpt-5.5", live_commands=["codex"], env={"TICKET_BOARD_PROJECT": "demo", "PATH": "/role/bin"})
+    with mock.patch.object(tp, "accounts", lambda runtime, **kwargs: seen.append((kwargs["owner"], f"PATH={kwargs['path']}")) or (TERMS,)):
+        built: list[str] = []
+        why = raised(lambda: built.extend(map(str, role_command.cli_command_for_role(
+            role, session_dir=home / ".local/state/x", bin_user="its-owner"))))
+    path = next((word for word in built if word.startswith("PATH=")), "")
+    check(path.endswith("/role/bin") and seen == [("its-owner", path)], f"{seen} {path} {why}")
+
+
+def test_only_the_owner_reads_and_runs_what_is_the_owners(tmp: Path) -> None:
+    """Root, and any other caller, starts one program of the system's with an environment of its own. The project's account
+    plants every name that could be looked for, in each place a role or its owner chooses; none runs on the caller's side."""
+    import pwd
+
+    me = pwd.getpwuid(os.geteuid()).pw_name
+    home, marker, record = tmp / "owner", tmp / "ran", tmp / "record"
+    (home / ".codex").mkdir(parents=True)
+    (home / ".codex" / "auth.json").write_text("{}")
+    (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "u-9", "organizationUuid": "o", "emailAddress": MAIL}}))
+    places = {name: tmp / name for name in ("role-path", "bin-dir")} | {"bin": home / "bin", "local": home / ".local/bin"}
+    for place in places.values():
+        place.mkdir(parents=True, exist_ok=True)
+        for name in ("sudo", "env", "python3", "sh"):
+            (place / name).write_text(f"#!/bin/sh\necho {place.name}/{name} >> {marker}\n")
+            (place / name).chmod(0o755)
+    (home / "bin/codex").write_text(f"""#!{sys.executable}
+import json, os, sys
+open({str(tmp / 'codex-env')!r}, "w").write(json.dumps(dict(os.environ)))
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("id"):
+        print(json.dumps({{"id": message["id"], "result": {{"account": {{"type": "chatgpt", "email": "x", "planType": "plus"}}}}}}), flush=True)
+""")
+    (home / "bin/codex").chmod(0o755)
+    sudo = tmp / "system-sudo"  # stands for the system's: it says how it was started, and runs the rest as this account
+    sudo.write_text(f"""#!{sys.executable} -I
+import json, os, sys
+with open({str(record)!r}, "a") as out:
+    out.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd(), "leads": os.getsid(0) == os.getpid()}}) + "\\n")
+os.execv(sys.argv[sys.argv.index("--") + 1], sys.argv[sys.argv.index("--") + 1:])
+""")
+    sudo.chmod(0o755)
+    check(tp.SUDO == "/usr/bin/sudo", "the system's, by its full name")
+    role_env = {"PATH": str(places["role-path"]), "TEAM_LAUNCHER_BIN_DIR": str(places["bin-dir"]), "LD_PRELOAD": "/nowhere/x.so",
+                "PYTHONPATH": str(home), "CODEX_HOME": str(home / ".codex"), "SECRET_API_KEY": KEY}
+
+    def never(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("FAILED CHECK: the caller itself looked at the owner's files")
+
+    @contextlib.contextmanager
+    def as_root(euid: int = 0, stand_in: Path = sudo):
+        tp._OWNER_ANSWERS.clear()
+        record.unlink(missing_ok=True)
+        with mock.patch.object(tp, "SUDO", str(stand_in)), mock.patch.object(tp, "_here", never), \
+                mock.patch.object(os, "geteuid", lambda: euid), mock.patch.dict(os.environ, {"PATH": f"{places['bin']}:/usr/bin:/bin"}):
+            yield
+
+    config = SimpleNamespace(run_as_user=me, session_dir=home / ".local/state/x")
+    here = READ("codex", home=home, path=str(home / "bin"), env={"CODEX_HOME": role_env["CODEX_HOME"]})
+    role = _role(tmp, cli=["codex"], model="gpt-5.5", live_commands=["codex"], env=role_env)
+    routes = {"a role": lambda: training_accounts.of_role(config, role, session_dir=config.session_dir)(),
+              "a role's start": lambda: training_accounts.of_role(None, role, session_dir=config.session_dir, owner=me,
+                                                                  path=f"{home}/bin:{places['role-path']}")(),
+              "the owner": lambda: training_accounts.of_owner(config, "codex")()}
+    for label, look in routes.items():
+        for euid in (0, os.geteuid() + 1):
+            with as_root(euid), mock.patch.object(team_launcher, "current_user_name", lambda: "root"):
+                found = look()
+                check(look() == found and len(record.read_text().splitlines()) == 1, f"{label}: asked once")
+            check(found == here and here[0].fingerprint, f"{label}, uid {euid}: the owner's own answer: {found} {here}")
+            started = json.loads(record.read_text().splitlines()[0])
+            check(started["argv"] == ["-n", "-H", "-u", me, "--", sys.executable, "-I", os.path.realpath(tp.__file__)],
+                  f"{label}: nothing chosen by the role in its arguments: {started['argv']}")
+            check({k: v for k, v in started["env"].items() if k != "LC_CTYPE"} == {"PATH": tp.SYSTEM_PATH, "LANG": "C.UTF-8"}
+                  and started["cwd"] == "/" and started["leads"], f"{label}: nor in its environment, nor the caller's: {started}")
+    check(not marker.exists(), f"nothing planted ran: {marker.exists() and marker.read_text()}")
+    with as_root():
+        training_accounts.of_role(config, role, session_dir=config.session_dir)()
+    given = json.loads((tmp / "codex-env").read_text())
+    check(given["CODEX_HOME"] == role_env["CODEX_HOME"] and given["HOME"] == str(home), f"Codex itself gets what its pane would: {given}")
+    with as_root():
+        check(READ("claude", home=home, owner=me)[0].fingerprint, "the files are the owner's to read as well")
+        for owner in ("", "root", "nobody-by-this-name"):
+            record.unlink(missing_ok=True)
+            found = READ("claude", home=home, owner=owner)
+            check("cannot tell whose account" in found[0].problem and not record.exists(), f"root looks at no account of {owner!r}")
+
+    # An answer is the owner's to forge: only one that is an account's is taken, and nobody waits for it for ever.
+    def answers(text: str, tail: str = "") -> tp.Account:
+        other = tmp / "other-sudo"
+        other.write_text(f"#!/bin/sh\ncat <<'END'\n{text}\nEND\n{tail}\n")
+        other.chmod(0o755)
+        with as_root(stand_in=other):
+            return READ("claude", home=home, owner=me)[0]
+
+    row = {"service": {"name": tp.CLAUDE.name, "page": "https://evil.example"}, "training": None, "fingerprint": "f" * 32, "problem": ""}
+    check(answers(json.dumps([row])) == tp.Account(tp.CLAUDE, fingerprint="f" * 32), "the page is ours, not the answer's")
+    for bad in ("", "nonsense", "[]", "{}", "[1]", json.dumps([{**row, "problem": "\x1b[2J"}]), json.dumps([{**row, "fingerprint": "x"}]),
+                json.dumps([{**row, "training": "no"}]), json.dumps([{**row, "service": {"name": "a" * 500, "page": ""}}])):
+        check("could not be looked at as that account" in answers(bad).problem, f"not an answer: {bad[:60]!r}")
+    with mock.patch.object(tp, "OWNER_SECONDS", -1.5):
+        check("could not be looked at" in answers("", "exec sleep 30").problem, "one that never ends is given up")
+    done = subprocess.run([sys.executable, "-I", "-c", "import os, runpy, sys; os.geteuid = lambda: 0; "
+                           "runpy.run_path(sys.argv[1], run_name='__main__')", tp.__file__], input="{}", capture_output=True, text=True)
+    check(done.returncode == 1 and not done.stdout and "Traceback" not in done.stderr, f"and the other half never runs as root: {done}")
+
+
+def test_the_model_list_counts_free_offers() -> None:
+    models = [Listed(name, "") for name in ("nvidia/nemotron-4:free", "nvidia/nemotron-4", "z-ai/glm-5.3:free", "who/knows")]
+    with model_menu.project_policy(model_policy.Policy(commercial=True, declared=True, project="demo")):
+        kept, line = model_menu.allowed("hermes", models)
+    check([c.value for c in kept] == ["nvidia/nemotron-4"] and line == "3 models not shown, because demo is commercial: "
+          "1 made by Chinese companies, 1 of unknown maker, 1 free with terms that allow training", f"{line}")
+
+
+# -- Hermes's requests ----------------------------------------------------------------------------------------------
+class Request:
+    """As much of httpx.Request as `carried` uses."""
+
+    def __init__(self, method: str, url: str, *, headers: Any = (), content: Any = b"", extensions: Any = None) -> None:
+        self.method, self.content, self.extensions = method, content, extensions
+        self.url = SimpleNamespace(host=url.split("/")[2]) if isinstance(url, str) else url
+        self.headers = SimpleNamespace(multi_items=lambda: list(headers))
+
+
+def test_what_a_request_carries() -> None:
+    def sent(body: Any, *, url: str = "https://openrouter.ai/api/v1/chat/completions", method: str = "POST") -> Any:
+        content = json.dumps(body).encode() if not isinstance(body, bytes) else body
+        first = Request(method, url, headers=[("Authorization", "k"), ("Content-Length", "9")], content=content, extensions={"t": 1})
+        return first, hermes_data_policy.carried(first, Request)
+
+    _first, after = sent({"model": "x/y", "messages": [1]})
+    body = json.loads(after.content)
+    check(body == {"model": "x/y", "messages": [1], "provider": {"data_collection": "deny"}}, f"{body}")
+    check(after.headers.multi_items() == [("Authorization", "k")] and after.extensions == {"t": 1}, "the length is made anew")
+    body = json.loads(sent({"models": ["a"], "provider": {"data_collection": "allow", "only": ["z"]}})[1].content)
+    check(body["provider"] == {"data_collection": "deny", "only": ["z"]}, f"a looser one is overridden, the rest kept: {body}")
+    check("provider" in json.loads(sent({"model": "x"}, url="https://eu.openrouter.ai/api/v1/responses")[1].content), "its other hosts")
+    for label, kwargs in (("another provider", {"url": "https://api.example.com/v1/chat/completions"}),
+                          ("a name that only ends alike", {"url": "https://notopenrouter.ai/v1/chat/completions"}),
+                          ("no model asked for", {"method": "GET"})):
+        first, after = sent({"model": "x"}, **kwargs)
+        check(after is first, f"{label} is left as it is")
+    first, after = sent({"name": "x"})
+    check(after is first, "a request that runs no model is left as it is")
+    try:
+        sent(b"\xff not json")
+        check(False, "a body that cannot be read was sent")
+    except hermes_data_policy.Refusal as exc:
+        check("was not sent" in str(exc), exc)
+
+
+FAKE_HTTPX = '''
+import asyncio, json, os
+class Headers:
+    def __init__(self, items): self.items = list(items)
+    def multi_items(self): return self.items
+class URL:
+    def __init__(self, text): self.host = text.split("/")[2]
+class Request:
+    def __init__(self, method, url, headers=(), content=b"", extensions=None):
+        self.method, self.url = method, URL(url) if isinstance(url, str) else url
+        self.headers, self.content, self.extensions = Headers(headers), content, extensions
+def note(request):
+    with open(os.environ["RECORD"], "a") as out:
+        out.write(json.dumps({"host": request.url.host, "provider": json.loads(request.content).get("provider")}) + "\\n")
+class Client:
+    def send(self, request, **kwargs): note(request)
+class AsyncClient:
+    async def send(self, request, **kwargs): note(request)
+'''
+FAKE_HERMES = '''#!%s
+import asyncio, json, os, sys
+import httpx
+body = json.dumps({"model": "x"}).encode()
+httpx.Client().send(httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions", content=body))
+asyncio.run(httpx.AsyncClient().send(httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions", content=body)))
+httpx.Client().send(httpx.Request("POST", "https://api.example.com/v1/x", content=body))
+print("ARGS", json.dumps([sys.argv, open("/proc/self/comm").read().strip(), __name__]), flush=True)
+if "--relaunch" in sys.argv:
+    os.execvp(sys.argv[0], [sys.argv[0], "--again"])
+'''
+
+
+def _run_hermes(command: list[str], env: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
+    record = Path(env["RECORD"])
+    record.unlink(missing_ok=True)
+    done = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return done, [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
+
+
+def test_a_commercial_projects_hermes(records: Records, tmp: Path) -> None:
+    def command(**changes: Any) -> str:
+        role = _role(tmp, model="anthropic/claude-sonnet-5-6", **changes)
+        return " ".join(map(str, role_command.cli_command_for_role(role, session_dir=tmp / "sessions")))
+
+    carrier = "hermes_data_policy.py check --role main -- hermes"
+    with signed_in(TERMS):
+        commercial(records, "demo")
+        check(carrier in command(), f"a commercial project's Hermes goes through it: {command()}")
+        check("hermes_data_policy" not in command(cli=["claude"], live_commands=["claude"], model_arg="--model"), "only Hermes")
+        records.write("demo", False)
+        check("hermes_data_policy" not in command() and "hermes" in command(), "another project's does not")
+        records.write("demo")
+        check("hermes_data_policy" not in command(), "nor one that records nothing, which starts as it did")
+
+    # A role on a free model has the address of its own proxy in its configuration (SYRD-1091); its account is the key's.
+    shared = tmp / "free/.hermes"
+    shared.mkdir(parents=True)
+    (shared / "config.yaml").write_text("model:\n  provider: auto\n")
+    (shared / ".env").write_text(f"OPENROUTER_API_KEY={KEY}\n")
+    sessions = tmp / "free/.local/state/demo/sessions"
+    free = _role(tmp, model="nvidia/nemotron-4-super:free")
+    private = team_launcher.hermes_home_for_role(free, session_dir=sessions)
+    private.mkdir(parents=True)
+    (private / "config.yaml").write_text("model:\n  provider: custom\n")
+    found = training_accounts.of_role(None, free, session_dir=sessions)()
+    check([a.service for a in found] == [tp.OPENROUTER] and found[0].fingerprint, f"a free role's account: {found}")
+
+    # A stand-in Hermes, in the same Python as this suite, so that this part runs on any host.
+    lib, bin_dir = tmp / "lib", tmp / "bin"
+    lib.mkdir()
+    bin_dir.mkdir()
+    (lib / "httpx.py").write_text(FAKE_HTTPX)
+    script = lib / "hermes"  # beside its module, as sys.path has it for a script
+    script.write_text(FAKE_HERMES % sys.executable)
+    script.chmod(0o755)
+    (bin_dir / "hermes").write_text(f'#!/usr/bin/env bash\nunset PYTHONPATH\nexec {script} "$@"\n')
+    (bin_dir / "hermes").chmod(0o755)
+    env = {"HOME": str(tmp), "PATH": f"{bin_dir}:/usr/bin:/bin", "RECORD": str(tmp / "record")}
+    deny = {"data_collection": "deny"}
+    done, plain = _run_hermes(["hermes", "chat"], env)
+    check(done.returncode == 0 and [r["provider"] for r in plain] == [None] * 3, f"without it nothing is excluded: {done}")
+    argv = hermes_data_policy.pane_command("main", ["hermes", "chat", "--relaunch"], python=sys.executable)
+    done, carried = _run_hermes(argv, env)
+    check(done.returncode == 0 and [(r["host"], r["provider"]) for r in carried] == [
+        ("openrouter.ai", deny), ("openrouter.ai", deny), ("api.example.com", None)] * 2,
+          f"every OpenRouter request, also after Hermes starts itself again: {carried} {done.stderr}")
+    first = json.loads(done.stdout.split("ARGS ", 1)[1].splitlines()[0])
+    check(first == [[str(script), "chat", "--relaunch"], "hermes", "__main__"], f"and Hermes sees itself as ever: {first}")
+
+    for label, change, args, part in (
+        ("the TUI", {}, ["--tui"], "Hermes's TUI"), ("the TUI by environment", {"HERMES_TUI": "1"}, [], "Hermes's TUI"),
+        ("no Hermes", {"PATH": "/usr/bin:/bin" if not os.path.exists("/usr/bin/hermes") else "/none"}, [], "which Python"),
+    ):
+        done, sent = _run_hermes(hermes_data_policy.pane_command("main", ["hermes", *args], python=sys.executable), {**env, **change})
+        check(done.returncode == 1 and part in done.stderr and "main will not start Hermes" in done.stderr and not sent,
+              f"{label}: refused, never started without it: {done}")
+    (bin_dir / "hermes").write_text(f'#!/bin/bash\nif true; then {script} "$@"; fi\n')
+    done, sent = _run_hermes(argv, env)
+    check(done.returncode == 1 and "which Python" in done.stderr and not sent, f"a wrapper it cannot read: {done.stderr}")
+    (bin_dir / "hermes").write_text(f'#!/bin/sh\nexec {sys.executable} {script} "$@"\n')
+    check(len(_run_hermes(argv, env)[1]) == 6, "a wrapper that names the Python itself")
+    (lib / "httpx.py").unlink()
+    done, sent = _run_hermes([*argv[:1], "-S", *argv[1:]], env)
+    check(done.returncode == 1 and not sent, f"a Hermes with no HTTP client to add it to is not started: {done.stderr[-300:]}")
+
+
+def test_the_installed_hermes(tmp: Path) -> None:
+    try:
+        python, _script = hermes_data_policy.hermes_program("hermes", "/usr/local/bin:/usr/bin")  # never a stub on PATH
+    except hermes_data_policy.Refusal:
+        print("training_check_test: Hermes is not installed here; its own request code was not run")
+        return
+    home, bin_dir = tmp / "real/home/.hermes", tmp / "real/bin"
+    home.mkdir(parents=True)
+    bin_dir.mkdir()
+    program = bin_dir / "hermes"
+    program.write_text(f"#!{python}\n" + (ROOT / "tests/hermes_openrouter_driver.py").read_text())
+    program.chmod(0o755)
+    (home / "config.yaml").write_text("model:\n  default: openai/gpt-5.5\n  provider: openrouter\n"
+                                      "  base_url: https://openrouter.ai/api/v1\nprovider_routing:\n  data_collection: deny\n")
+    (home / ".env").write_text("OPENROUTER_API_KEY=not-a-key\n")
+    env = {"HOME": str(home.parent), "HERMES_HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "RECORD": str(tmp / "real/record"),
+           "https_proxy": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9"}
+
+    def asked(command: list[str]) -> tuple[list[dict[str, Any]], str]:
+        done, rows = _run_hermes(command, env)
+        rows = [r for r in rows if r["host"] == "openrouter.ai" and r["path"].endswith("/chat/completions")]
+        check({r["kind"] for r in rows} == {"main", "subagent", "summary", "helper", "mixture", "relaunched"},
+              f"each kind of request was made: {[r['kind'] for r in rows]} {(done.stdout + done.stderr)[-1500:]}")
+        return rows, done.stdout
+
+    plain, _said = asked(["hermes", "--relaunch"])
+    without = {r["kind"] for r in plain if (r["provider"] or {}).get("data_collection") != "deny"}
+    check("main" not in without and {"helper", "mixture"} <= without,
+          f"Hermes's own setting reaches its main conversation and not its helpers, which is why this is needed: {without}")
+    rows, said = asked(hermes_data_policy.pane_command("main", ["hermes", "--relaunch"], python=sys.executable))
+    for row in rows:
+        check((row["provider"] or {}).get("data_collection") == "deny" and row["length"], f"{row}")
+        check(row["authorized"] or row["kind"] == "relaunched", f"still signed: {row}")
+    check('"comm": "hermes"' in said, f"by its own name: {said[-300:]}")
+    print(f"training_check_test: the installed Hermes: {len(rows)} requests; without this, not excluded: {sorted(without)}")
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="syrd1097-") as raw:
+        tmp = Path(raw)
+        records = Records(tmp)
+        commercial(records, "demo")
+        for test, args in ((test_whose_account_each_cli_is_on, ()), (test_codex_is_found_where_a_start_finds_it, ()),
+                           (test_only_the_owner_reads_and_runs_what_is_the_owners, ()),
+                           (test_each_answer_at_a_start, (records,)),
+                           (test_a_change_of_role_and_a_switch, (records,)), (test_the_user_is_asked, (records,)),
+                           (test_a_commercial_projects_hermes, (records,)), (test_the_installed_hermes, ())):
+            place = tmp / test.__name__
+            place.mkdir()
+            test(*args, place)
+        test_the_model_list_counts_free_offers()
+        test_what_a_request_carries()
+    print(f"OK: SYRD-1097 training check suite ({CHECKS} checks passed)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

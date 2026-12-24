@@ -3,8 +3,9 @@
 A project says whether it is `commercial` -- could it make money -- in root's record of it
 (/etc/switchyard/projects/<slug>.json), which no role can write. A project that does not say counts as commercial.
 `RULES` holds what follows from the setting; the first is that a commercial project uses no model made by a Chinese
-company. The rules go by who made a model, never by who hosts it, so GLM on an American host is still GLM, and a
-model whose maker is not known is refused.
+company. It goes by who made a model, never by who hosts it, so GLM on an American host is still GLM, and a model
+whose maker is not known is refused. The second is that it uses no provider, plan or model that trains on the project's
+data (`training_policy`, SYRD-1097).
 
 Callers: `refusal` for one choice, `violations` for several, `read_policy` for a project's setting. The launcher, the
 board service and the listener all import this module, so it imports nothing of theirs.
@@ -18,7 +19,9 @@ import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+from . import training_policy
 
 #: Where root's records are. Fixed: `SWITCHYARD_PROJECT_REGISTRY_DIR` is a caller's to set, and is not believed here.
 REGISTRY_DIR = Path("/etc/switchyard/projects")
@@ -45,6 +48,9 @@ class Policy:
     declared: bool = False
     project: str = ""
     problem: str = ""  # why the record could not be read, or ''
+    #: Whether the setting was recorded since accounts are asked about (SYRD-1097). One recorded before keeps running
+    #: on the accounts it has, until the User is asked.
+    accounts_asked: bool = False
 
     @property
     def setting(self) -> str:
@@ -60,6 +66,9 @@ class Choice:
     model: str = ""
     where: str = ""
     local: bool = False  # served on this host by the local model service: no code leaves it
+    #: Whose accounts it would use, looked at only when a rule asks; None where nobody can look, as in the board service.
+    accounts: Callable[[], Sequence[training_policy.Account]] | None = None
+    held: bool = False  # the role runs on those accounts already, so using them is no new choice
 
 
 ALIBABA = Maker("Alibaba", True)
@@ -206,7 +215,7 @@ def maker_of(runtime: str, model: str = "") -> Maker | None:
     return classified(wanted)
 
 
-def _no_chinese_maker(choice: Choice, maker: Maker | None) -> str:
+def _no_chinese_maker(_policy: Policy, choice: Choice, maker: Maker | None) -> str:
     named = choice.model or f"{choice.runtime}'s own default model"
     if maker is None:
         if not choice.model:
@@ -220,30 +229,45 @@ def _no_chinese_maker(choice: Choice, maker: Maker | None) -> str:
     return ""
 
 
+def _no_training(policy: Policy, choice: Choice, _maker: Maker | None) -> str:
+    """An offer known to allow training is refused everywhere. An account is held to its answer only where root's
+    record says yes: a project that records nothing keeps the accounts it runs on, as does a role of one whose record is
+    older than the question, and `switchyard status` lists them."""
+    why = training_policy.offer(choice.model)
+    if why or not policy.declared or choice.accounts is None or (choice.held and not policy.accounts_asked):
+        return why
+    confirmed = confirmed_accounts()
+    return next(filter(None, (training_policy.unsettled(account, confirmed, policy.project)
+                              for account in choice.accounts())), "")
+
+
 @dataclass(frozen=True)
 class Rule:
-    """One thing that follows from a commercial project: `why(choice, maker)` is '' when the choice keeps it."""
+    """One thing that follows from a commercial project: `why(policy, choice, maker)` is '' when the choice keeps it."""
 
     text: str
-    why: Callable[[Choice, Maker | None], str]
+    why: Callable[[Policy, Choice, Maker | None], str]
 
 
 #: What a commercial project may not do. A further rule is one more entry here; every caller then applies it.
-RULES: tuple[Rule, ...] = (Rule("a commercial project uses no model made by a Chinese company", _no_chinese_maker),)
+RULES: tuple[Rule, ...] = (Rule("a commercial project uses no model made by a Chinese company", _no_chinese_maker),
+                           Rule(training_policy.RULE, _no_training))
 
 
 def change_command(project: str, value: str = "no") -> str:
     return f'pkexec switchyard set-commercial {project or "<project>"} {value} --reason-file PATH'
 
 
-def refusal(policy: Policy, runtime: str, model: str = "", *, local: bool = False, where: str = "") -> str:
+def refusal(policy: Policy, runtime: str, model: str = "", *, local: bool = False, where: str = "",
+            accounts: Callable[[], Sequence[training_policy.Account]] | None = None, held: bool = False) -> str:
     """Why this choice is refused on this project, naming the setting and the rule, or "" when it is allowed."""
     if not policy.commercial or local:  # a local model is outside the rules until the User decides otherwise
         return ""
-    choice = Choice(runtime=(runtime or "").strip().lower(), model=(model or "").strip(), where=where, local=local)
+    choice = Choice(runtime=(runtime or "").strip().lower(), model=(model or "").strip(), where=where, local=local,
+                    accounts=accounts, held=held)
     maker = maker_of(choice.runtime, choice.model)
     for rule in RULES:
-        why = rule.why(choice, maker)
+        why = rule.why(policy, choice, maker)
         if why:
             setting = policy.setting + ("" if policy.declared else ", which counts as yes")
             return (f"{where + ': ' if where else ''}{why}. {policy.project or 'This project'} is {setting}, and "
@@ -253,7 +277,7 @@ def refusal(policy: Policy, runtime: str, model: str = "", *, local: bool = Fals
 
 def violations(policy: Policy, choices: Iterable[Choice]) -> list[str]:
     """A refusal for each choice this project's rules do not allow."""
-    found = (refusal(policy, c.runtime, c.model, local=c.local, where=c.where) for c in choices)
+    found = (refusal(policy, c.runtime, c.model, local=c.local, where=c.where, accounts=c.accounts) for c in choices)
     return [why for why in found if why]
 
 
@@ -265,13 +289,24 @@ def read_policy(project: str, *, registry_dir: Path | None = None) -> Policy:
     document, problem = _trusted_json(Path(registry_dir or REGISTRY_DIR) / f"{slug}.json")
     block = document.get(SETTING_KEY) if isinstance(document, Mapping) else None
     if isinstance(block, Mapping) and isinstance(block.get("value"), bool):
-        return Policy(commercial=block["value"], declared=True, project=slug)
+        return Policy(commercial=block["value"], declared=True, project=slug,
+                      accounts_asked=isinstance(block.get("accounts"), list))
     return Policy(project=slug, problem=problem)
 
 
-def project_refusal(project: str, runtime: str, model: str = "", *, local: bool = False, where: str = "") -> str:
+def confirmed_accounts(*, registry_dir: Path | None = None) -> set[tuple[str, str]]:
+    """Every account the User said is not trained on, from root's records of all the projects here (SYRD-1097)."""
+    try:
+        names = sorted(entry.name for entry in os.scandir(registry_dir or REGISTRY_DIR) if entry.name.endswith(".json"))
+    except OSError:
+        return set()
+    return training_policy.confirmations(_trusted_json(Path(registry_dir or REGISTRY_DIR) / name)[0] for name in names)
+
+
+def project_refusal(project: str, runtime: str, model: str = "", *, local: bool = False, where: str = "",
+                    accounts: Callable[[], Sequence[training_policy.Account]] | None = None, held: bool = False) -> str:
     """`refusal` for a new choice on a project, by the setting root's record holds now."""
-    return refusal(read_policy(project), runtime, model, local=local, where=where)
+    return refusal(read_policy(project), runtime, model, local=local, where=where, accounts=accounts, held=held)
 
 
 def refuse_introduced(project: str, new: Iterable[Choice], existing: Iterable[Choice]) -> None:

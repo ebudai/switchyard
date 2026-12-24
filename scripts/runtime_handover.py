@@ -374,7 +374,8 @@ def worker_problem(
 def provider_command(config: team_launcher.ProjectConfig, role: team_launcher.RoleConfig) -> str:
     """The provider command the pane runs, to start by hand and read its own error."""
     try:
-        argv = team_launcher.cli_command_for_role(role, session_dir=team_launcher.role_session_dir(config, role))
+        argv = team_launcher.cli_command_for_role(role, session_dir=team_launcher.role_session_dir(config, role),
+                                                  bin_user=config.run_as_user)
         if "--" in argv:
             argv = argv[argv.index("--") + 1:]
         else:

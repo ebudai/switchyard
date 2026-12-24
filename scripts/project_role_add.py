@@ -416,10 +416,12 @@ def add_project_role_command(
                    "drop --model. Nothing was changed.")
         return 1
     if not recovering_existing_role and profile is None:  # SYRD-1092: a new role's model is a new choice
+        from scripts import training_accounts
         from scripts.ticket_board import model_policy, runtime_catalog
 
         refused = runtime_catalog.retired_model_refusal(cli_name, model) or model_policy.project_refusal(
-            config.project, cli_name, model or runtime_catalog.default_model(cli_name), where=f"role {role}")
+            config.project, cli_name, model or runtime_catalog.default_model(cli_name), where=f"role {role}",
+            accounts=training_accounts.of_owner(config, cli_name))
         if refused:
             print_func(f"switchyard: {refused}. Nothing was changed.")
             return 1

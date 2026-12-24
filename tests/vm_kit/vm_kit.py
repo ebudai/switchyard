@@ -727,6 +727,8 @@ def tenant_artifact(slug: str, workflow: dict) -> dict:
             "owner_user": f"{slug}-agent", "repository": f"/srv/{slug}", "roles": implementers,
             "audit_roles": reviewers, "role_clis": {r["name"]: "codex" for r in active},
             "include_designer": False, "include_audit": bool(reviewers),
+            # A stand-in CLI is signed in to no account anybody could confirm training is off for (SYRD-1097).
+            "commercial": False,
         },
     }
 

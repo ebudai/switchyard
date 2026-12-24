@@ -56,6 +56,7 @@ from scripts.ticket_board import (  # noqa: E402
     notify_listener as nl,
     pane_activity_gate as gate_mod,
     provider_fallback,
+    training_policy,
     workflow_config,
 )
 
@@ -100,6 +101,12 @@ class Records:
         path.write_text(json.dumps(payload), encoding="utf-8")
         path.chmod(0o644)
         return path
+
+
+def nobody_confirmed() -> Any:
+    """Every account a personal one the User has not been asked about (SYRD-1097)."""
+    return mock.patch.object(training_policy, "accounts", lambda *_a, **_k: (
+        training_policy.Account(training_policy.CODEX, fingerprint="d" * 32),))
 
 
 def test_makers_and_the_record(records: Records) -> None:
@@ -275,6 +282,11 @@ def test_add_role(records: Records) -> None:
         check(result == "reached the write" and "model" not in wrote[-1], f"claude's default is Anthropic's: {result}")
         result, _ = add(cli="hermes", model="anthropic/claude-sonnet-5-6")
         check(result == "reached the write" and wrote[-1]["model"] == "anthropic/claude-sonnet-5-6", result)
+        with nobody_confirmed():
+            count = len(wrote)
+            result, _ = add(cli="codex", model="gpt-5.5")
+            check("role perf: Codex on a ChatGPT plan: no program can read" in result and len(wrote) == count,
+                  f"nor on an account nobody confirmed (SYRD-1097): {result}")
         records.write("porter", False)
         result, _ = add(cli="hermes", model=CHINESE)
         check(result == "reached the write" and wrote[-1]["model"] == CHINESE, f"not commercial: {result}")
@@ -320,6 +332,12 @@ def test_the_switch_helper(records: Records, tmp: Path) -> None:
         said = switch("apply-model", "hermes", "qwen-max", effort=effort)
         check(said["detail"] == "stopped here", f"a project that records nothing keeps running its own model: {said}")
     check("made by Alibaba" in switch("apply-model", "hermes", "qwen-plus")["detail"], "another one is a new choice")
+    # A role whose own model is named in its arguments, not in its `model` (SYRD-1097).
+    configured, config.roles = config.roles, [_role(tmp, model="", extra_args=["--model", "qwen-max"])]
+    said = switch("apply-model", "hermes", "qwen-max")
+    check(said["detail"] == "stopped here", f"the model its arguments name is the role's own: {said}")
+    check("made by Alibaba" in switch("apply-model", "hermes", "qwen-plus")["detail"], "and another is still a choice")
+    config.roles = configured
     check("made by Alibaba" in switch("apply-model", "codex", "qwen-max")["detail"], "as is the same on another runtime")
     records.write("demo", True)
     said = switch("apply-model", "hermes", "qwen-max")
@@ -666,18 +684,23 @@ def test_a_rebind_an_unknown_model_and_status(records: Records) -> None:
         config_path = runtime_fixture._write_config(tmp)
         config = team_launcher.load_project_config("porter", config_path)
 
-        def rebind() -> tuple[str, ...]:
+        def rebind(runtime: str = "claude-glm") -> tuple[str, ...]:
             packet = {"hold": {"director_held": True, "runtime": "codex"}, "other_holds": []}
             with mock.patch.object(director_rebind, "board_facts", lambda *a, **k: (packet, {}, 1, {})), \
                     mock.patch.object(director_rebind, "_declared", lambda _document: {}), \
                     mock.patch.object(runtime_projection, "required_text", lambda *a, **k: "{}"):
                 return director_rebind.plan_rebind(
-                    config, config_path=config_path, get=lambda _path: {}, hold=1, runtime="claude-glm", model="",
-                    runner=runtime_fixture.RuntimeRunner(), eligible_for=lambda *a, **k: {"claude-glm": []}).blockers
+                    config, config_path=config_path, get=lambda _path: {}, hold=1, runtime=runtime, model="",
+                    runner=runtime_fixture.RuntimeRunner(), eligible_for=lambda *a, **k: {runtime: []}).blockers
 
         records.write("porter")
         blockers = rebind()
         check(len(blockers) == 1 and "made by Z.ai" in blockers[0], f"a Director rebind is refused: {blockers}")
+        records.write("porter", True)
+        with nobody_confirmed():
+            blockers = rebind("claude")
+            check(len(blockers) == 1 and "nobody has said it is off" in blockers[0], f"nor to an unconfirmed account: {blockers}")
+        check(rebind("claude") == (), "one its terms rule out is taken")
         records.write("porter", False)
         check(rebind() == (), "and not on a project that is not commercial")
 
@@ -889,6 +912,44 @@ def test_the_board_and_the_listener(records: Records, cluster: Any, tmp: Path) -
             records.write("pgu")
             got = pick(4000.0)
             check(got[0] != "codex" and got == ("claude", "claude-sonnet-5-6"), f"commercial: the next one: {got}")
+
+            # The same for an account nobody confirmed is not trained on (SYRD-1097), listed and ranked.
+            accounts = {"codex": training_policy.Account(training_policy.CODEX, fingerprint="c" * 32)}
+            terms = training_policy.Account(training_policy.CLAUDE_API, training=False)
+            confirmed = {"service": training_policy.CODEX.name, "account": "c" * 32, "by": "eric", "at": "now"}
+
+            def declared(*answers: dict[str, str]) -> None:
+                path = records.write("pgu", True)
+                path.write_text(json.dumps({"slug": "pgu", "commercial": {"value": True, "accounts": list(answers)}}))
+
+            records.write("pgu", False)
+            app_complexity(app, {})
+            with mock.patch.object(training_policy, "accounts", lambda runtime, **_k: (accounts.get(runtime, terms),)):
+                for at, listing in ((5000.0, "ranked"), (9000.0, [{"runtime": "codex", "model": "gpt-5.5"}, listed[1]])):
+                    records.write("pgu", False)
+                    check(apply(with_fallbacks(listing)) == "", "the fallbacks")
+                    listener.refresh_workflow(lconn)
+                    check(pick(at)[0] == "codex", "not commercial: the first, whatever its account")
+                    declared()
+                    check(pick(at + 1000)[0] == "claude", f"an account nobody confirmed is passed over: {switched}")
+                    declared(confirmed)
+                    check(pick(at + 2000)[0] == "codex", f"and taken once confirmed: {switched}")
+                    records.write("pgu")
+                    check(pick(at + 3000)[0] == "codex", f"no setting recorded: its accounts are only listed: {switched}")
+
+                # Another model on the account the role runs on already is no new choice for a project set to commercial
+                # before accounts were asked about; another provider's is, listed and ranked.
+                nobody = {name: training_policy.Account(training_policy.AGY, fingerprint=name) for name in ("agy", "codex", "claude")}
+                accounts.update(nobody)
+                same = [{"runtime": "codex", "model": "gpt-5.5"}, {"runtime": "agy", "model": "claude-opus-5-5"}]
+                for at, listing in ((13000.0, same), (17000.0, "ranked")):
+                    records.write("pgu", False)
+                    check(apply(with_fallbacks(listing)) == "", "the fallbacks")
+                    listener.refresh_workflow(lconn)
+                    check(pick(at)[0] == "codex", f"not commercial: the first: {switched}")
+                    records.write("pgu", True)
+                    got = pick(at + 1000)
+                    check(got[0] == "agy" and got[1].startswith("claude-"), f"the account it runs on: {got}")
     finally:
         server.shutdown()
 
@@ -963,6 +1024,9 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="syrd1092-") as raw:
         tmp = Path(raw)
         records = Records(tmp)
+        # Every account here is one whose terms rule training out; training_check_test has that rule (SYRD-1097).
+        training_policy.accounts = lambda *_args, **_kwargs: (
+            training_policy.Account(training_policy.CLAUDE_API, training=False),)
         test_makers_and_the_record(records)
         test_a_role_start(records, tmp)
         test_set_role_runtime(records)

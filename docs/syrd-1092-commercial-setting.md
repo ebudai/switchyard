@@ -1,11 +1,14 @@
 # The commercial setting, and the models a commercial project may use
 
 Every project records whether it could make money: `commercial: yes` or `commercial: no`. Rules about which models a
-project may use follow from that answer. There is one rule today:
+project may use follow from that answer. There are two rules:
 
 > A commercial project uses no model made by a Chinese company.
+>
+> A commercial project uses no provider, plan or model that uses the project's data for training.
 
-It goes by who made the model, not by who hosts it. GLM on an American host is still GLM.
+The second has [a page of its own](syrd-1097-training-check.md). The first goes by who made the model, not by
+who hosts it. GLM on an American host is still GLM.
 
 ## For the User
 
@@ -80,8 +83,8 @@ may name the model that service serves.
 
 ## Where it is checked
 
-`model_policy.refusal` is the one check, and `model_policy.RULES` is where another rule goes. The second rule, no
-provider that trains on the project's data, is a ticket of its own.
+`model_policy.refusal` is the one check, and `model_policy.RULES` is where another rule goes. The table is for the first
+rule; [the second](syrd-1097-training-check.md#what-happens) also looks at the account a role would use.
 
 | Where a model is chosen | On a commercial project |
 | --- | --- |

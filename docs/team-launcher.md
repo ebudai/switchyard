@@ -1824,7 +1824,8 @@ sudo switchyard new
 `new` also asks **Could this project make money?** (default yes; `--non-commercial` answers no). A commercial project
 uses no model made by a Chinese company, and only the User changes the setting afterwards, with
 `pkexec switchyard set-commercial <project> yes|no --reason "..."`
-([the commercial setting](syrd-1092-commercial-setting.md)).
+([the commercial setting](syrd-1092-commercial-setting.md)). For one, `new` also asks, once per account and after the
+sign-ins, whether training is off there ([the training check](syrd-1097-training-check.md)).
 
 `new` prompts for project name first, then derived-but-editable slug, agent
 name, project path, and the team roles:

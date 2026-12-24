@@ -128,7 +128,8 @@ def expected_board_environment(config: Any, role: Any) -> dict[str, str]:
     """The TICKET_BOARD_* variables the launcher gives this role's pane now, from its own command."""
     from scripts import team_launcher as launcher
 
-    command = launcher.cli_command_for_role(role, session_dir=launcher.role_session_dir(config, role))
+    command = launcher.cli_command_for_role(role, session_dir=launcher.role_session_dir(config, role),
+                                            bin_user=str(getattr(config, "run_as_user", "") or ""))
     found: dict[str, str] = {}
     words = iter(command[1:] if command[:1] == ["env"] else [])
     for word in words:  # `env -u NAME ... KEY=VALUE ... program ...`

@@ -41,6 +41,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import team_launcher as t  # noqa: E402
 from scripts import new_project_phases as m  # noqa: E402
+from scripts import training_accounts  # noqa: E402
 
 from launcher_main_view import launcher_body  # noqa: E402
 
@@ -51,7 +52,7 @@ SEAMS = {"_control_repository_owned_roots": 1, "_owner_home_for_auth": 1, "_owne
          "report_models_were_not_probed": 1, "role_isolation_gaps": 1, "run_first_run_auth_phase": 1,
          "stop_before_launch_for_missing_owner_clis": 1, "stop_before_launch_for_unauthenticated_providers": 1,
          "stop_before_launch_for_unknown_models": 1}
-PARAMETERS = ("home_base", "euid_getter", "input_func", "print_func", "interactive")
+PARAMETERS = ("home_base", "euid_getter", "input_func", "print_func", "interactive", "yes")
 FROM_P0 = ("first_run_runner", "owner_user", "project_dir", "resolved_slug", "runner", "stages")
 FROM_P3 = ("config", "config_path")
 OUTPUTS = ("config", "first_run_auth_report", "launch_deferred", "launch_runner")
@@ -154,7 +155,7 @@ class World:
 
 def inputs(tmp: Path, world: World, said: list, **overrides: object) -> dict:
     values = dict(home_base=tmp / "homes", euid_getter=lambda: 0, input_func=refuse("the terminal"), print_func=said.append,
-                  interactive=False, first_run_runner=SimpleNamespace(name="as the caller passed it"), owner_user=OWNER,
+                  interactive=False, yes=False, first_run_runner=SimpleNamespace(name="as the caller passed it"), owner_user=OWNER,
                   project_dir=tmp / "project", resolved_slug="s373", runner=lambda *a, **k: None, stages=Stages(world.log),
                   config=SimpleNamespace(project="s373-before"), config_path=tmp / "provision" / "s373.json")
     values.update(overrides)
@@ -162,7 +163,8 @@ def inputs(tmp: Path, world: World, said: list, **overrides: object) -> dict:
 
 
 def run(world: World, values: dict) -> object:
-    with patched(t, **world.seams()):
+    ask = lambda slug, config, **kw: world.step("training", slug, config, kw)  # noqa: E731
+    with patched(t, **world.seams()), patched(training_accounts, ask_for_new=ask):
         return judged(m._run_new_project_sign_in, **values)
 
 
@@ -246,7 +248,7 @@ def test_either_import_order_gives_one_set_of_objects() -> None:
 
 def test_the_seams_and_nothing_bound_read_through_the_launcher() -> None:
     fn = phase_def()
-    check(ast.unparse(fn.body[0]) == "from scripts import team_launcher as launcher", "the launcher imported first, when it runs")
+    check(ast.unparse(fn.body[0]) == "from scripts import team_launcher as launcher, training_accounts", "the launcher imported first, when it runs")
     through: dict[str, int] = {}
     for node in ast.walk(fn):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "launcher":
@@ -334,7 +336,7 @@ def test_the_sign_in_and_everything_after_it() -> None:
         got = run(world, values)
         check(isinstance(got, m.NewProjectSignIn), f"it goes on: {got!r}")
         check(world.names() == ["begin", "auth-home", "foreground", "auth", "missing-clis", "unauthenticated", "confirm", "unknown-models",
-                                "not-probed", "owned-roots", "git-runner", "isolation"], f"the order: {world.names()}")
+                                "not-probed", "owned-roots", "git-runner", "training", "isolation"], f"the order: {world.names()}")
         check(world.log[0] == ("begin", "provider sign-in and folder trust", {"waits_for_you": True}), "a stage that waits for you")
         check(world.log[1] == ("auth-home", OWNER, tmp / "homes" / OWNER), "the owner's home, falling back under the home base")
         check(world.log[2][1] is values["first_run_runner"], "the watched window chosen from exactly what the caller passed")
@@ -352,7 +354,10 @@ def test_the_sign_in_and_everything_after_it() -> None:
         check(world.log[8][1] is world.confirmed and world.log[9][1] is world.confirmed, "the notice and the roots from the confirmed configuration")
         check(world.log[10][1] == dict(owner_user=OWNER, project_dir=tmp / "project", owned_roots=world.roots, runner=values["runner"]),
               "the launch runner for the owner's project")
-        check(world.log[11][1] is world.confirmed, "isolation of the confirmed configuration")
+        check(world.log[11][1:] == ("s373", world.confirmed, dict(yes=False, interactive=True, input_func=values["input_func"],
+                                                                   print_func=said.append)),
+              f"SYRD-1097: the accounts asked about once signed in, before a role starts: {world.log[11]}")
+        check(world.log[12][1] is world.confirmed, "isolation of the confirmed configuration")
         check((got.config, got.first_run_auth_report, got.launch_runner) == (world.confirmed, world.confirmed_report, world.launch_runner)
               and got.config is world.confirmed and got.first_run_auth_report is world.confirmed_report and got.launch_deferred is False,
               "the confirmation's configuration and report, the launch runner, not deferred")
@@ -396,7 +401,7 @@ def test_a_deferred_launch_and_its_handoff() -> None:
 
 def test_every_refusal_stops_what_follows() -> None:
     order = ["begin", "auth-home", "foreground", "auth", "missing-clis", "unauthenticated", "confirm", "unknown-models",
-             "not-probed", "owned-roots", "git-runner", "isolation", "handoff"]
+             "not-probed", "owned-roots", "git-runner", "training", "isolation", "handoff"]
     for step in order[1:]:
         with tempfile.TemporaryDirectory(prefix="syrd373.") as tmp:
             tmp = Path(tmp)

@@ -7,7 +7,8 @@ touches belongs to the project owner.
 
 A commercial project uses no model made by a Chinese company, and no model whose maker is not known: such a `--cli` or
 `--model` is refused, as is such a fallback or complexity level. Only the User changes that setting
-([the commercial setting](syrd-1092-commercial-setting.md)).
+([the commercial setting](syrd-1092-commercial-setting.md)). Nor does it use an account that is trained on, or that the
+User has not confirmed is not ([the training check](syrd-1097-training-check.md)).
 
 ```bash
 switchyard set-role-runtime syrd audit --cli agy --dry-run   # every check, no change

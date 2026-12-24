@@ -271,6 +271,7 @@ def switchyard_new_command(
         input_func=input_func,
         print_func=print_func,
         interactive=interactive,
+        yes=yes,
         first_run_runner=first_run_runner,
         owner_user=owner_user,
         project_dir=project_dir,

@@ -21,7 +21,7 @@ Two checks close that gap without schema migrations:
   `HELD_NOTICE_MIN_AGE_SECONDS`, append its hold age — e.g. `(held 4m51s while
   the pane was busy)` — so the receiving role can weigh it against work it has
   already done. Immediate deliveries, sub-threshold retries, and pure
-  serial-focus (`finish_current_defer`-only) queue waits are left untouched.
+  serial-focus or open-ticket (`finish_current_defer`-only, SYRD-1132) queue waits are left untouched.
 """
 
 from __future__ import annotations
@@ -182,7 +182,7 @@ WHERE q.id = %s
         if reported_age < min_age_seconds:
             return message
         suffix = f"(held {format_hold_age(reported_age)} while the pane was busy)"
-    elif held_for_finish_current and last_error in ("", "finish current"):
+    elif held_for_finish_current and (last_error in ("", "finish current") or last_error.startswith("open_ticket:")):
         return message
     elif age_seconds >= min_age_seconds:
         suffix = f"(held {format_hold_age(age_seconds)} before delivery)"

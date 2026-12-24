@@ -124,17 +124,21 @@ class WorkflowConnection(lt.FakeConnection):
         cfg: dict[str, Any],
         cleared: set[tuple[str, str]] | None = None,
         queue_identity: tuple[str, str] = ("", ""),
+        open_ticket: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(queue_rows, **kwargs)
         self.cfg = cfg
         self.queue_identity = queue_identity
+        self.open_ticket = open_ticket
         self.cleared: set[tuple[str, str]] = set(cleared or ())
         self.clear_reads: list[tuple[str, str]] = []
         self.clear_writes: list[tuple[str, str]] = []
 
     def execute(self, statement: Any, params: tuple[Any, ...] | None = None) -> lt.FakeResult:
         text = str(statement)
+        if "WITH role_tickets AS" in text:
+            return lt.FakeResult([(self.open_ticket,)] if self.open_ticket else [])
         result = super().execute(statement, params)
         if "to_regclass" in text:
             return lt.FakeResult([("ticket_board.workflow_configuration",)])
@@ -393,6 +397,24 @@ def test_a_durable_handoff_clears_the_awaited_role() -> None:
         ("pgu-ops:0.0", "PGU-507 is waiting on you"),
     ], sent
     assert conn.clear_writes == [("PGU-507", "ops")]
+
+
+def test_only_a_hand_off_waits_for_the_ticket_open_in_the_conversation() -> None:
+    """SYRD-1132: what clears is what waits. A reminder, a comment and a queue announcement go out as before."""
+    for row, identity, waits in (
+        (lt.queue_row(20, "PGU-520"), ("", ""), True),
+        (awaiting_row(21, "PGU-520", target_role="ops"), ("", ""), True),
+        (lt.queue_row(22, "PGU-520", kind="idle_reminder", message="PGU-520 -- still yours?"), ("", ""), False),
+        (lt.queue_row(23, "PGU-520", kind="ticket_update", message="PGU-520 -- new comment"), ("", ""), False),
+        (queue_announcement_row(24, "PGU-520", target_role="ops"), ("ops", "PGU-1"), False),
+    ):
+        sent: list[tuple[str, str]] = []
+        conn = WorkflowConnection([row], cfg=document(ephemeral=("ops",)), queue_identity=identity, open_ticket="PGU-1")
+        with lt.TemporaryStateDir() as tmp_path:
+            assert drive(conn, tmp_path=tmp_path, sent=sent) == (0 if waits else 1), (row, sent)
+        assert (sent == []) == waits, (row, sent)
+        assert [params[2] for _statement, params in conn.requeued] == (
+            ["open_ticket: PGU-1 is still open with ops"] if waits else []), (row, conn.requeued)
 
 
 def test_a_queue_announcement_does_not_clear_the_role_it_reserves() -> None:

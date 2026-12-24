@@ -1786,7 +1786,10 @@ Each role entry contains:
   listener sends the role's CLI its clear command once before the first
   notification that hands it a given ticket, so the role starts that ticket on
   an empty conversation. That reset is not a launcher behaviour: it happens at
-  the ticket boundary in a pane that is already running. Compare
+  the ticket boundary in a pane that is already running, and never while another
+  ticket the role was handed is still open with it: the next one waits (the
+  Director guide's "An ephemeral reviewer finishes one review before it is
+  handed the next"). Compare
   `fresh_session_per_ticket`, which is a launcher behaviour and discards the
   recorded session id instead. What the launcher does with it: a detached
   ephemeral role the board's pull policy names as a claimant is started by

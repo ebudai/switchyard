@@ -49,7 +49,7 @@ from .pane_activity_gate import (
 )
 from .idle_nudges import IdleNudges
 from . import reminder_snooze
-from . import background_authorization, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, complexity_session, delivery_proof, execution_lease_pass, handoff_children, listener_health, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, stall_episode, tool_denials, work_pause
+from . import background_authorization, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, complexity_session, delivery_proof, execution_lease_pass, handoff_children, listener_health, open_ticket_hold, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, stall_episode, tool_denials, work_pause
 from .notification_ledger import NotificationLedger
 from .notification_activity_hold import (
     NotificationActivityHold, ActivityTrace, StartingTrace, SELF_REMINDER_KINDS,
@@ -832,7 +832,8 @@ WHERE (r.definition->>'active')::boolean
             # the background work that owner's turn ended on; nothing else is held
             # (SYRD-538). Afterwards the checks above decide it exactly as before.
             if (self._defer_for_background_work(conn, notification_id, attempts, kind, target_role, payload, "claim")
-                    or quota_hold.hold_delivery(self, conn, notification_id, attempts, kind, target_role, ticket_id, payload, "claim")):  # SYRD-644: a held provider's notices wait
+                    or quota_hold.hold_delivery(self, conn, notification_id, attempts, kind, target_role, ticket_id, payload, "claim")  # SYRD-644: a held provider's notices wait
+                    or open_ticket_hold.hold_delivery(self, conn, notification_id, attempts, kind, target_role, ticket_id, payload, "claim")):  # SYRD-1132
                 continue
             # Pane hook state can outlive its tmux pane. Probe the target once per
             # claimed notification before the activity gate so stale state files
@@ -1051,7 +1052,7 @@ WHERE (r.definition->>'active')::boolean
                 continue
             # The owner can start background work while this waited (SYRD-538).
             if (self._defer_for_background_work(conn, notification_id, attempts, kind, target_role, payload, "pre_send_recheck")
-                    or quota_hold.hold_delivery(self, conn, notification_id, attempts, kind, target_role, ticket_id, payload, "pre_send_recheck")):
+                    or quota_hold.hold_delivery(self, conn, notification_id, attempts, kind, target_role, ticket_id, payload, "pre_send_recheck") or open_ticket_hold.hold_delivery(self, conn, notification_id, attempts, kind, target_role, ticket_id, payload, "pre_send_recheck")):
                 continue
             # Last, deliberately: every gate above decides whether this role is
             # free to be handed this ticket at all, and a clear is only allowed

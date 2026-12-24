@@ -175,6 +175,8 @@ class FakeConnection:
             if current_ticket_id:
                 return FakeResult([(current_ticket_id,)])
             return FakeResult([])
+        if "WITH role_tickets AS" in statement_text:  # SYRD-1132: no other ticket is open in the role's conversation
+            return FakeResult([])
         if "FROM ticket_board.tickets" in statement_text:
             assert params is not None
             row = self.ticket_rows.get(str(params[0]))

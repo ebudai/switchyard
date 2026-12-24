@@ -393,6 +393,23 @@ the ticket says why in one line. That happens when the reviewer:
 If its saved conversation cannot be restored, the board starts a fresh review of the exact candidate by that same
 reviewer, instead of parking it. To have another reviewer take a rework, reassign it.
 
+**An ephemeral reviewer finishes one review before it is handed the next.** Its conversation is
+cleared for each new ticket, so while a review it was handed is still open, the next hand-off waits
+(SYRD-1132). The waiting ticket's delivery says why: `open_ticket: PGU-12 is still open with audit`.
+It goes out in a fresh conversation, within about half a minute of the reviewer being free. The first
+review stops holding it when that ticket:
+- is signed off, kicked back, cancelled, deferred, moved or reassigned;
+- has an unresolved blocker, or a recorded wait on another role;
+- is under your manual control.
+
+What to expect from it:
+- Each reviewer is asked about its own reviews only, so several auditors still work in parallel.
+- No clock ends the wait. If the reviewer goes quiet, it is prompted about the open review, and then
+  you are told. Settle that review, and the next one goes out.
+- The same holds for every ephemeral role: Librarian, Router, and an implementer asked a question
+  about somebody else's ticket (`request-dependency`, `await-role`). The question waits until its own
+  ticket is submitted or waits on somebody.
+
 **A review stage with two owners balances itself, and your placement wins.** A waiting review goes
 to an idle, empty owner of the same stage. Two exceptions:
 - **A review you move stays where you put it.** It is the board's to move only again after it

@@ -69,10 +69,10 @@ The hook stays at the 1250-line ceiling.
 ### One account, one hold
 
 `quota_hold._share` runs on each listener pass, after `reconcile_provider_quota_holds`. For each standing hold, it
-takes the held role's account (`account_of`: from its latest StopFailure, else its latest turn end, but only when the
-record names both the registered process and the pane's current session, its latest SessionStart). Then any other
-role whose own record names the same account, for its own registered process and current session, gets the hold
-too. It is noted through the same `note_provider_quota`:
+takes the account the hold recorded from the held role's own refusal. Then any other role whose own record names the
+same account (`account_of`: from its latest StopFailure, else its latest turn end), for its own registered process and
+current session, gets the hold too. The current session is the newest that its session start, turn end or failure
+names ([SYRD-1126](syrd-1126-fallback-start-check.md)). It is noted through the same `note_provider_quota`:
 - source `claude.shared_account`;
 - the source hold's failure time, reset and message ("shares app's account: …");
 - the role's own registration.

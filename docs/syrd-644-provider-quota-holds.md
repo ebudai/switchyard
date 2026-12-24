@@ -142,6 +142,9 @@ about its work. That is the one fresh attempt.
   another time.
 - **New session** (`new_session`): a new provider session.
 - **Recovery** (`recovered`): a normal turn end after the evidence.
+- **The account answered** (`account_answered`): any role's normal turn on the
+  same provider account, begun after the refusal. See
+  [SYRD-1126](syrd-1126-fallback-start-check.md).
 - **Operator clear** (`cleared: <reason>`):
   `ticket-board-write clear-provider-hold <role> --reason`, the Director's.
 

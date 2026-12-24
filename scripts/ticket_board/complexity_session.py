@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import complexity_recovery as _rec, demand_start, listener_health, model_policy, provider_fallback, role_kinds, session_context, ticket_complexity as tc
+from . import complexity_recovery as _rec, demand_start, listener_health, model_policy, provider_fallback, role_kinds, session_context, switch_outcome, ticket_complexity as tc
 
 SWITCH_SCRIPT = Path(__file__).resolve().parents[1] / "provider_fallback_switch.py"
 USAGE_INTERVAL_SECONDS = 15.0
@@ -606,6 +606,7 @@ def _finalize_switch(
             from_model=cur_model, configured_model=configured_model,
             target_model=target_model, target_effort=target_effort,
             status_val=status or "failed", detail=detail, pane_killed=pane_killed,
+            replacement=switch_outcome.replacement_of(answer),
         )
         if notification_id is not None:
             delay = _rec.backoff_seconds(session_clear.ledger, 1)

@@ -257,6 +257,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces note_role_stall and role_stall_escalation_stale_reason with the same signatures; an older "
         "listener reports no held question and no missing or unreadable pane, so those two are not escalated for it, and it delivers "
         "the new prompt and reason values as it does the ones it knows"),
+    "pgu1102_syrd1126_account_answered.sql": OlderCode(
+        True, "replaces note_provider_quota with the same signature, only keeping an account key older evidence never "
+        "sends, and adds the listener-only end_provider_holds_on_account, which older code never calls; its holds "
+        "end as before"),
 }
 
 

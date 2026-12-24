@@ -20891,6 +20891,9 @@ BEGIN
                                    'limit', coalesce(p_evidence->>'limit', ''),
                                    'message', left(coalesce(p_evidence->>'message', ''), 240),
                                    'reset_given', v_reset IS NOT NULL)
+                  -- SYRD-1126: which account refused, so that account's next answered turn ends this hold too.
+                  || CASE WHEN coalesce(p_evidence->>'account', '') <> ''
+                          THEN jsonb_build_object('account', left(p_evidence->>'account', 64)) ELSE '{}'::jsonb END
                   || CASE WHEN p_evidence ? 'count' THEN jsonb_build_object('count', (p_evidence->>'count')::int)
                           ELSE '{}'::jsonb END;
     SELECT * INTO cur FROM ticket_board.provider_quota_holds h
@@ -37174,3 +37177,58 @@ BEGIN
     ON CONFLICT DO NOTHING;
 END;
 $$;
+
+-- SYRD-1126 (pgu1102): a turn answered on a provider account ends every hold on that account, whoever's it is: the
+-- holds still standing, and those a fallback switch ended but that still keep their role off its primary. Only holds
+-- whose refusal is older than the turn's start, and not while a newer refusal of the same account stands. A limit
+-- that is one model family's is answered only by that family. Returns the holds ended.
+CREATE OR REPLACE FUNCTION ticket_board.end_provider_holds_on_account(
+    p_account text, p_turn_started timestamptz, p_role text, p_model text, p_idle_roles text[])
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    hold ticket_board.provider_quota_holds;
+    v_reason text := 'account_answered';
+    v_model text := lower(coalesce(p_model, ''));
+    v_now timestamptz := clock_timestamp();
+    v_ids bigint[];
+    v_newest timestamptz;
+    v_ended jsonb := '[]'::jsonb;
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('end_provider_holds_on_account');
+    IF coalesce(p_account, '') = '' OR p_turn_started IS NULL THEN RETURN v_ended; END IF;
+    SELECT array_agg(h.id ORDER BY h.id), max(h.evidence_at) INTO v_ids, v_newest
+      FROM ticket_board.provider_quota_holds h
+     WHERE h.evidence->>'account' = p_account
+       AND (h.state IN ('held', 'released')
+            OR (h.state = 'ended' AND h.end_reason = 'fallback_switched' AND h.deadline > v_now))
+       AND (lower(coalesce(h.evidence->>'limit', '')) IN ('', 'five_hour', 'seven_day')
+            OR EXISTS (SELECT FROM unnest(ARRAY['opus', 'sonnet', 'haiku', 'fable']) family
+                       WHERE strpos(lower(h.evidence->>'limit'), family) > 0 AND strpos(v_model, family) > 0));
+    IF v_ids IS NULL OR v_newest >= p_turn_started THEN RETURN v_ended; END IF;
+    FOR hold IN SELECT * FROM ticket_board.provider_quota_holds h WHERE h.id = ANY (v_ids) ORDER BY h.id FOR UPDATE LOOP
+        IF hold.state IN ('held', 'released') THEN
+            -- Its waiting notices are due now; with none waiting, an idle role is told once to continue.
+            PERFORM ticket_board.end_provider_hold_recovered(hold.id, v_reason, hold.role = ANY (coalesce(p_idle_roles, '{}')));
+        ELSIF hold.end_reason = 'fallback_switched' THEN
+            -- The role works on its fallback; this only lets it return at its next fresh session.
+            UPDATE ticket_board.provider_quota_holds h
+               SET end_reason = v_reason,
+                   history = h.history || jsonb_build_array(jsonb_build_object('at', v_now, 'event', 'account_answered',
+                                                                               'reason', v_reason, 'by', p_role))
+             WHERE h.id = hold.id;
+        ELSE
+            CONTINUE;
+        END IF;
+        v_ended := v_ended || jsonb_build_object('hold', hold.id, 'role', hold.role);
+    END LOOP;
+    RETURN v_ended;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.end_provider_holds_on_account(text, timestamptz, text, text, text[]) FROM PUBLIC;
+
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_listener') THEN
+        GRANT EXECUTE ON FUNCTION ticket_board.end_provider_holds_on_account(text, timestamptz, text, text, text[])
+            TO ticket_board_listener;
+    END IF;
+END $$;

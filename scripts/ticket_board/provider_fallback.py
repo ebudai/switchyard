@@ -32,7 +32,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import agy_usage, api_credits, demand_start, model_policy, provider_fallback_ranked as ranked, provider_quota, quota_hold, zai_plan
+from . import (agy_usage, api_credits, demand_start, model_policy, provider_fallback_ranked as ranked, provider_quota, quota_hold,
+               switch_outcome, zai_plan)
 from .provider_fallback_ranked import (
     DEFAULT_PROVIDER_RANKING,
     RANKED_PROVIDERS,
@@ -721,6 +722,7 @@ def _format_failure_message(
     detail: str,
     *,
     pane_killed: bool | None,
+    replacement: str = "",
     held_ticket: str = "",
 ) -> str:
     action = str(meta.get("action") or "switch")
@@ -740,12 +742,7 @@ def _format_failure_message(
     project = str(getattr(listener, "project", "") or "").strip()
     base_cmd = f"switchyard restart-role {project} {role}" if project else f"switchyard restart-role <project> {role}"
     cmd = f"{base_cmd} --while-holding {held_ticket}" if held_ticket else base_cmd
-    if pane_killed is True:
-        stopped = f"The old pane was stopped and no replacement session is running for {role}."
-    elif pane_killed is False:
-        stopped = f"No replacement session is running for {role}."
-    else:
-        stopped = f"The old pane may have been stopped (or a replacement may be running unrecorded) for {role}."
+    stopped = switch_outcome.describe(role, pane_killed, replacement)
     if action == "switch":
         recovery = (
             f"While the primary quota hold stands, `switchyard restart-role` refuses; first clear the hold with "
@@ -854,7 +851,8 @@ def _apply_switch_result(listener: Any, conn: Any, meta: dict[str, Any], answer:
     held_ticket = "" if (status_val == "refused" and pane_killed is not True) else _reserved_ticket(conn, role)
     episode = _failure_episode(meta, status_val)
     message = _format_failure_message(
-        listener, meta, status_val, detail, pane_killed=pane_killed, held_ticket=held_ticket,
+        listener, meta, status_val, detail, pane_killed=pane_killed,
+        replacement=switch_outcome.replacement_of(answer), held_ticket=held_ticket,
     )
     _alert_director_failure(listener, conn, role, episode, message)
     return False

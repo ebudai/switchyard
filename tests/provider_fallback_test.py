@@ -439,7 +439,9 @@ def test_helper_override_and_refusals(tmp: Path) -> None:
             process_table_reader=lambda: [(5000, 1, 1, 5000, 100.0)], runner=pane_runner, ensure=lambda *a, **kw: 2,
             sleep=lambda _: None, clock=iter([0.0, 30.0, 60.0]).__next__)
         check(ans_post_kill_fail["status"] == "failed" and ans_post_kill_fail.get("pane_killed") is True
-              and "exited 2" in ans_post_kill_fail["detail"] and len(kill_calls) == 1,
+              and "exited 2" in ans_post_kill_fail["detail"] and len(kill_calls) == 2
+              # SYRD-1126: this tmux says the session is alive whatever is killed, so the replacement is ended and still there
+              and ans_post_kill_fail.get("replacement") == "running",
               f"post-kill ensure failure: {ans_post_kill_fail} kills={kill_calls}")
         role_restart._await_registration = lambda *a, **kw: None
         ans_no_reg = provider_fallback_switch.switch_role(

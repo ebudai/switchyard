@@ -480,7 +480,7 @@ def test_g2_and_g3_background_backoff_failure_stop_and_director_recovery() -> No
         # G2b + G3: Failed relaunch (pane_killed=True) MUST stop after 1 attempt, alert Director once
         # with `--while-holding <t2>`, pass `role_restart.refusals`, and deliver after Director recovery!
         env.set_ctl(
-            {"status": "failed", "pane_killed": True, "detail": "replacement pane did not register"},
+            {"status": "failed", "pane_killed": True, "replacement": "ended", "detail": "replacement pane did not register"},
             delay=0.1,
         )
         t2 = env.director.create_ticket(
@@ -501,6 +501,7 @@ def test_g2_and_g3_background_backoff_failure_stop_and_director_recovery() -> No
 
         alert = dir_msgs[0]
         expected_cmd = f"switchyard restart-role pgu {AUTHOR} --while-holding {t2}"
+        check("was ended: nothing is running for" in alert, f"SYRD-1126: it says what is left of the pane: {alert}")
         check(expected_cmd in alert, f"G3 alert includes exact --while-holding command ({expected_cmd!r}): {alert}")
 
         # G3: Run real `role_restart.board_facts` + `role_restart.refusals` against the live board!

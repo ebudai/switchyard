@@ -91,6 +91,9 @@ def override_role_config(
     return dataclasses.replace(
         role,
         cli=[runtime],
+        # SYRD-1126: the start check looks for these names, not `cli`. The launcher's entry names the primary's
+        # program, so a pane on another runtime that ran perfectly well was read as never started.
+        live_commands=list(dict.fromkeys([runtime, *(role.live_commands if same_runtime else ())])),
         model=model,
         model_arg=model_arg,
         effort=resolved_effort,
@@ -291,7 +294,9 @@ def switch_role(
 
         session_dir = launcher.role_session_dir(config, target_role)
         preflight = role_restart.launch_preflight(
-            config, target_role, session_dir=session_dir, pane_state_dir=state_dir, role_runner=role_runner
+            config, target_role, session_dir=session_dir, pane_state_dir=state_dir, role_runner=role_runner,
+            # Only a fallback may be a CLI that never opened this worktree; a restore goes back to one that ran there.
+            check_trust=action == "switch",
         )
         if preflight:
             return {"status": "refused", "role": role.role, "transient": False, "detail": "; ".join(preflight)}
@@ -306,20 +311,31 @@ def switch_role(
             return role_runner(launcher.tmux_has_session_args(target_role), stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL).returncode == 0
 
+        def failed(detail: str) -> dict[str, Any]:
+            """A start that failed after the old pane ended: whatever it left behind is ended, and said (SYRD-1126).
+
+            A session nobody recorded has no window slot, no idle state and no notices, so nothing ever reaches it.
+            """
+            replacement = "none"
+            if session_alive():
+                role_runner(launcher.tmux_kill_session_args(target_role), stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+                replacement = "running" if session_alive() else "ended"
+            return {"status": "failed", "role": role.role, "pane_killed": old_pane is not None,
+                    "replacement": replacement, "detail": detail}
+
         with launch_environment.applied():
             rc = (ensure or launcher.ensure_visible_role_session_for_viewer)(
                 target_role, mode="attach-or-start", session_dir=session_dir, pane_state_dir=state_dir,
                 bin_user=config.run_as_user, runner=role_runner,
             )
         if rc != 0:
-            return {"status": "failed", "role": role.role, "pane_killed": old_pane is not None,
-                    "detail": f"replacement start exited {rc}"}
+            return failed(f"replacement start exited {rc}")
         row = role_restart._await_registration(
             config, role.role, old_pane, opener=opener, sleep=sleep, clock=clock, proc_root=root, session_alive=session_alive
         )
         if row is None:
-            return {"status": "failed", "role": role.role, "pane_killed": old_pane is not None,
-                    "detail": "replacement pane did not register"}
+            return failed("replacement pane did not register")
         role_restart.reconnect_slots(
             config, config_path=config_path, role_name=role.role, runner=runner, print_func=lambda _msg: None
         )

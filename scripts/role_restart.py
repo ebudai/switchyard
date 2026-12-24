@@ -447,10 +447,13 @@ def _command_program(command: Sequence[str]) -> tuple[str, str]:
 
 
 def launch_preflight(config: Any, role: Any, *, session_dir: Path, pane_state_dir: Path,
-                     role_runner: Callable[..., Any]) -> list[str]:
+                     role_runner: Callable[..., Any], check_trust: bool = False) -> list[str]:
     """What would make the replacement's start fail, found before the old pane is ended (SYRD-752): a local model
     whose service is stopped, a working directory that is not one, a pane command that cannot be built, or a program
-    it runs that is not on the PATH it runs with -- each as the role's own account sees it."""
+    it runs that is not on the PATH it runs with -- each as the role's own account sees it.
+
+    `check_trust` adds a CLI that has never been told to trust the role's worktree: it stops at its own folder
+    question, which no one sees in a pane the board started by itself (SYRD-1126). Only a person answers that."""
     from scripts import team_launcher as launcher
     from scripts.hermes_local_profile import start_refusal
 
@@ -472,6 +475,13 @@ def launch_preflight(config: Any, role: Any, *, session_dir: Path, pane_state_di
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
         if not found:
             out.append(f"{name}, which its pane runs, is not on the PATH its pane gets ({path or 'none'})")
+    cli = launcher._command_name(role.cli[0])
+    if check_trust and cli in launcher.FIRST_RUN_TRUST_CLIS:
+        owner = config.run_as_user or launcher.current_user_name()
+        if not launcher._workdir_is_trusted(cli, owner_home=launcher._owner_home_for_auth(owner),
+                                            workdir=Path(role.workdir), **launcher._trust_kwargs(cli, role)):
+            out.append(f"{cli} has not been told to trust {role.workdir} and would stop at that question unseen; "
+                       f"open {cli} there once as {owner} and answer it")
     return out
 
 

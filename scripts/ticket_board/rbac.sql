@@ -938,6 +938,11 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.extend_provider_hold(bigint, timestamptz, timestamptz, timestamptz, text),
     ticket_board.note_agy_menu_recovery(text, text, text) TO ticket_board_listener;
 
+-- SYRD-1126 (pgu1102): a turn answered on an account ends the holds on it.
+REVOKE ALL ON FUNCTION ticket_board.end_provider_holds_on_account(text, timestamptz, text, text, text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.end_provider_holds_on_account(text, timestamptz, text, text, text[])
+    TO ticket_board_listener;
+
 -- SYRD-1037 (pgu1091): Router complexity catalog, FTS similar cases, handoff snapshot, and past-cases config.
 REVOKE ALL ON ticket_board.router_handoff_cases FROM PUBLIC;
 REVOKE ALL ON FUNCTION

@@ -442,6 +442,10 @@ project's complexity level table (SYRD-1036).
   rather than recording the primary as `fallback 1`. A higher-ranked free
   provider is still taken first, and an excluded or unlisted primary is never
   reached this way.
+- **The fallback's CLI must already trust the role's worktree** (SYRD-1126).
+  Otherwise it would stop at its folder question in a pane nobody watches, so
+  the switch is refused, the old pane is kept, and the Director is told which
+  CLI to open where. Open each fallback CLI once in the worktree beforehand.
 
 ### Which level each kind of role uses
 

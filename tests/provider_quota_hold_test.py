@@ -373,7 +373,8 @@ def test_parsing_the_providers_own_words() -> None:
     record = {"source": "claude.StopFailure", "error": "rate_limit", "observed_at": 1792900000.0, "session_id": "s-1",
               "quota": {"status": "rejected", "resetsAt": 1792910000, "rateLimitType": "five_hour"}, "message": said,
               "pane_pid": 4242, "pane_start_time": 222}
-    state = SimpleNamespace(provider_error=record, state="idle", source="claude.StopFailure", turn_started_at=None, last_session_start={})
+    state = SimpleNamespace(provider_error=record, state="idle", source="claude.StopFailure", turn_started_at=None,
+                            last_session_start={}, last_checkout=None)
     registered = {"runtime": "claude", "generation": 3, "pid": 4242, "start_time": 222}
     own = quota_hold.evidence_for(None, "app", TARGETS["app"], state, registered)
     other = quota_hold.evidence_for(None, "app", TARGETS["app"], state, dict(registered, pid=4243))
@@ -388,7 +389,8 @@ def test_parsing_the_providers_own_words() -> None:
     gate = SimpleNamespace(cursor_position_runner=lambda *_a, **_k: SimpleNamespace(stdout=f"2 {shown['cursor'][1]} 40"),
                            capture_pane_runner=lambda *_a, **_k: SimpleNamespace(stdout="\n".join(shown["rows"])))
     turn = SimpleNamespace(provider_error=None, state="busy", source="codex.UserPromptSubmit", turn_started_at=1792900000.0,
-                           last_session_start={}, turn_process={"pane_pid": 4242, "pane_start_time": 222})
+                           last_session_start={}, last_checkout=None,
+                           turn_process={"pane_pid": 4242, "pane_start_time": 222})
     codex = dict(registered, runtime="codex")
     taken = quota_hold.evidence_for(gate, "main", TARGETS["main"], turn, codex)
     reused = quota_hold.evidence_for(gate, "main", TARGETS["main"], SimpleNamespace(

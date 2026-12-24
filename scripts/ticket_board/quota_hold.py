@@ -301,18 +301,37 @@ def evidence_for(gate: Any, role: str, target: str, state: Any, registration: di
         "observed_at": provider_quota.iso(observed), "turn": turn,
         "message": plain(api_credits.redact_secrets(found.get("message", ""))),
         "limit": found.get("limit", ""), "reset_at": provider_quota.iso(found.get("reset_at")),
+        "account": account_of(state, registration),
         **({"count": found["count"]} if "count" in found else {}),
         "grace_seconds": _seconds(GRACE_ENV, DEFAULT_GRACE_SECONDS),
         "recheck_seconds": _seconds(RECHECK_ENV, recheck_default) if source != "anthropic.api_credits" else recheck_default,
     }
 
 
+def pane_session(state: Any) -> tuple[str, float]:
+    """The pane's current session, and when a hook last showed it: the newest of its SessionStart, its latest normal
+    turn end and its failure. The SessionStart alone is not enough: a `claude -p` run from the pane's own shell tool
+    announces itself through the same hook, and stood as the pane's session for hours (SYRD-1126)."""
+    def seen(record: Any, session: Any, at: Any) -> tuple[str, float]:
+        try:
+            return (str(session or ""), float(at or 0)) if isinstance(record, dict) else ("", 0.0)
+        except (TypeError, ValueError):
+            return str(session or ""), 0.0
+
+    start, checkout, error = (value if isinstance(value, dict) else {} for value in (
+        state.last_session_start, getattr(state, "last_checkout", None), state.provider_error))
+    account = checkout.get("account") if isinstance(checkout.get("account"), dict) else {}
+    shown = [seen(start, start.get("session_id"), start.get("at")), seen(checkout, account.get("session_id"), checkout.get("at")),
+             seen(error, error.get("session_id"), error.get("observed_at"))]
+    return max((entry for entry in shown if entry[0]), key=lambda entry: entry[1], default=("", 0.0))
+
+
 def account_of(state: Any, registration: dict[str, Any]) -> str:
     """The provider account a pane's current session runs as, as the pane hook read it from that session's own
     session-owner record and hashed it: at its latest StopFailure, else at its latest normal turn end (SYRD-735).
-    "" unless the record names the registered process AND the pane's current session (its latest SessionStart): a
+    "" unless the record names the registered process AND the pane's current session (`pane_session`): a
     replacement's account, or a new session's, is its own to show, and until it does it shares nothing."""
-    session = state.last_session_start.get("session_id") if isinstance(state.last_session_start, dict) else ""
+    session = pane_session(state)[0]
     for holder in (state.provider_error, state.last_checkout):
         record = holder.get("account") if isinstance(holder, dict) else None
         if isinstance(record, dict) and record.get("account") and session and record.get("session_id") == session \
@@ -324,27 +343,49 @@ def account_of(state: Any, registration: dict[str, Any]) -> str:
 def shared_evidence(role: str, target: str, state: Any, registration: dict[str, Any], held: dict[str, Any]) -> dict[str, Any]:
     """`role`'s evidence that its account is the held role's: that hold's own failure, said for `role`'s registration
     (SYRD-735). Its time is the failure's, so it renews nothing the role has answered since."""
-    session = state.last_session_start.get("session_id") if isinstance(state.last_session_start, dict) else ""
+    session = pane_session(state)[0]
     return {
         "runtime": registration["runtime"], "generation": registration["generation"], "pid": registration["pid"],
         "start_time": registration["start_time"], "session": str(session or ""), "target": target,
         "source": SHARED_SOURCE, "observed_at": held["observed_at"], "turn": f"shared:{held['role']}:{held['turn']}",
         "message": plain(f"shares {held['role']}'s account: {held['message']}"), "limit": held["limit"],
+        "account": account_of(state, registration),
         "reset_at": held["reset_at"], "grace_seconds": _seconds(GRACE_ENV, DEFAULT_GRACE_SECONDS),
         "recheck_seconds": _seconds(RECHECK_ENV, DEFAULT_RECHECK_SECONDS),
     }
 
 
 def facts_for(state: Any, *, runtime: str = "", suppress_normal_end: bool = False) -> dict[str, Any]:
-    """What can end a hold early: the pane's provider session, and its latest normal turn end."""
+    """What can end a hold early: the pane's provider session and when it showed, and its latest normal turn end."""
     from .pane_activity_gate import IDLE_TURN_END_SOURCES
 
-    session = state.last_session_start.get("session_id") if isinstance(state.last_session_start, dict) else ""
+    session, shown_at = pane_session(state)
     ended = not suppress_normal_end and state.state == "idle" and state.source in IDLE_TURN_END_SOURCES
     # SYRD-1022: agy fires both PostInvocation and Stop for the same turn; keying normal_end_at on turn_started_at
     # prevents a Stop for the failed turn from exceeding evidence_at, while any subsequent normal turn recovers it.
     end_at = (state.turn_started_at if runtime == "agy" and state.turn_started_at is not None else state.updated_at) if ended else None
-    return {"session": str(session or ""), "normal_end_at": provider_quota.iso(end_at)}
+    return {"session": session, "session_at": shown_at, "normal_end_at": provider_quota.iso(end_at)}
+
+
+def answered_on_account(state: Any, registration: dict[str, Any]) -> tuple[str, float] | None:
+    """The account the pane's latest turn was answered on, and when that turn started; None when it does not show it.
+
+    Only a whole turn: taken and ended by the registered process, ended by the hook's own record of a normal end
+    (`last_checkout`, which a StopFailure never writes) after it started. That record names the account that answered,
+    so it does not matter which session the pane showed since (SYRD-1126)."""
+    checkout = state.last_checkout if isinstance(state.last_checkout, dict) else {}
+    started = state.turn_started_at
+    if state.state != "idle" or state.provider_error or started is None \
+            or not _registered_process(state.turn_process, registration):
+        return None
+    try:
+        ended = float(checkout["at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    record = checkout.get("account")
+    if ended < started or not _registered_process(record, registration) or not record.get("account"):
+        return None
+    return str(record["account"]), started
 
 
 def _text(value: Any) -> str:
@@ -630,9 +671,14 @@ def run(listener: Any, conn: Any) -> dict[str, Any]:
                                    (role, json.dumps(evidence, sort_keys=True, ensure_ascii=False))).fetchone()
                 noted[role] = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
 
+        for held in _held(conn, "h.state IN ('held', 'released')"):
+            # A session the pane showed before the refusal did not replace the one refused (SYRD-1126).
+            if facts.get(held["role"], {}).get("session_at", 0) < float(held["observed_epoch"]):
+                facts.get(held["role"], {}).pop("session", None)
         row = conn.execute("SELECT ticket_board.reconcile_provider_quota_holds(%s::jsonb, clock_timestamp())",
                            (json.dumps(facts, sort_keys=True, ensure_ascii=False),)).fetchone()
         reconciled = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
+        _end_answered_accounts(listener, conn, registrations, states)
         noted.update(_share(conn, gate, registrations, states))  # after reconcile: only holds still standing share
         _dismiss_usage_menus(listener, conn, gate, registrations)
 
@@ -672,11 +718,47 @@ def _held(conn: Any, where: str) -> list[dict[str, Any]]:
         "SELECT h.id, h.role, h.evidence_turn, h.evidence->>'message', h.evidence->>'limit', "
         "to_char(h.evidence_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"'), "
         "to_char(h.reset_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"'), "
-        "extract(epoch FROM h.evidence_at), extract(epoch FROM h.reset_at) "
+        "extract(epoch FROM h.evidence_at), extract(epoch FROM h.reset_at), coalesce(h.evidence->>'account', '') "
         f"FROM ticket_board.provider_quota_holds h WHERE {where} ORDER BY h.id").fetchall()
-    keys = ("id", "role", "turn", "message", "limit", "observed_at", "reset_at", "observed_epoch", "reset_epoch")
+    keys = ("id", "role", "turn", "message", "limit", "observed_at", "reset_at", "observed_epoch", "reset_epoch", "account")
     return [{key: (value if key in {"id", "observed_epoch", "reset_epoch"} or value is None else _text(value))
              for key, value in zip(keys, row.values() if isinstance(row, dict) else row)} for row in rows]
+
+
+def _end_answered_accounts(listener: Any, conn: Any, registrations: dict[str, Any], states: dict[str, Any]) -> None:
+    """End every role's hold on an account that has answered a turn since: the User used a limit reset, or added credit
+    (SYRD-1126). Until now a role's hold ended early only on its own turn, which a held or switched role never takes.
+
+    The Director's turns count, though its pane is never held with the others. The board decides which holds a turn
+    answers for (`end_provider_holds_on_account`), once each: an ended hold is not found again.
+    """
+    row = conn.execute("SELECT to_regprocedure('ticket_board.end_provider_holds_on_account(text, timestamptz, text, text, "
+                       "text[])') IS NOT NULL").fetchone() if not getattr(listener, "_pgu1102_present", False) else None
+    if row is not None:
+        listener._pgu1102_present = bool(next(iter(row.values())) if isinstance(row, dict) else row[0])
+    if not listener._pgu1102_present:
+        return
+    held = {_text(next(iter(r.values())) if isinstance(r, dict) else r[0]) for r in conn.execute(
+        "SELECT DISTINCT h.evidence->>'account' FROM ticket_board.provider_quota_holds h "
+        "WHERE coalesce(h.evidence->>'account', '') <> '' AND (h.state IN ('held', 'released') "
+        "OR (h.state = 'ended' AND h.end_reason = 'fallback_switched' AND h.deadline > clock_timestamp()))").fetchall()}
+    if not held:
+        return
+    from . import listener_health
+
+    idle = sorted(role for role, state in states.items() if state.state == "idle")
+    for role, state in sorted(states.items()):
+        answered = answered_on_account(state, registrations[role]) if role in registrations else None
+        if answered is None or answered[0] not in held:
+            continue
+        row = conn.execute("SELECT ticket_board.end_provider_holds_on_account(%s, %s::timestamptz, %s, %s, %s::text[])", (
+            answered[0], provider_quota.iso(answered[1]), role,
+            listener_health.model_of(registrations[role]["pid"]) or "", idle)).fetchone()
+        ended = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
+        ended = json.loads(_text(ended)) if isinstance(ended, (str, bytes)) else ended
+        if ended:
+            listener.logger.info("Provider quota holds: %s's account answered a turn; ended the holds of %s", role,
+                                 ", ".join(sorted({str(item["role"]) for item in ended})))
 
 
 def _share(conn: Any, gate: Any, registrations: dict[str, Any], states: dict[str, Any]) -> dict[str, Any]:
@@ -690,8 +772,7 @@ def _share(conn: Any, gate: Any, registrations: dict[str, Any], states: dict[str
     """
     noted: dict[str, Any] = {}
     for held in _held(conn, "h.state = 'held'"):
-        source = states.get(held["role"])
-        account = account_of(source, registrations[held["role"]]) if source is not None and held["role"] in registrations else ""
+        account = held["account"]  # as its own refusal named it: what that pane showed since says nothing of it
         for role, state in sorted(states.items()):
             registration = registrations.get(role)
             if not account or role == "director" or account_of(state, registration) != account:

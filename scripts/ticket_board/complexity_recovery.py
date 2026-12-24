@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from typing import Any, Callable, Mapping
 
-from . import provider_fallback
+from . import provider_fallback, switch_outcome
 
 
 def _text(value: Any) -> str:
@@ -77,6 +77,7 @@ def alert_relaunch_failure(
     status_val: str,
     detail: str,
     pane_killed: bool | None,
+    replacement: str = "",
 ) -> None:
     project = project_name(session_clear)
     base_cmd = f"switchyard restart-role {project} {role}" if project else f"switchyard restart-role <project> {role}"
@@ -84,19 +85,17 @@ def alert_relaunch_failure(
         provider_fallback._reserved_ticket(conn, role) or ticket_id
     )
     cmd = f"{base_cmd} --while-holding {held_ticket}" if held_ticket else base_cmd
-    if pane_killed is True:
-        stopped = f"The old pane was stopped and no replacement session is running for {role}."
-    elif pane_killed is False:
+    if pane_killed is False and not replacement:
         stopped = f"The existing pane for {role} was left untouched."
     else:
-        stopped = f"The old pane may have been stopped (or a replacement may be running unrecorded) for {role}."
+        stopped = switch_outcome.describe(role, pane_killed, replacement)
     clean_detail = (detail or "").strip()[-400:] or f"status={status_val or 'unknown'}"
     eff = f" ({target_effort})" if target_effort else ""
     cfg_desc = f"{runtime} / {configured_model or from_model or 'default'}"
     recovery = (
         f"Recover with `{cmd}`, which starts {role} on its configured model ({cfg_desc}) "
         f"and lets {ticket_id} run there without retrying this switch."
-        if pane_killed is not False
+        if pane_killed is not False or replacement
         else f"The existing pane will run {ticket_id} on {runtime} / {from_model or 'default'}."
     )
     msg = (

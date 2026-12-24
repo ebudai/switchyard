@@ -607,7 +607,9 @@ can neither fast-forward nor move goes back to its implementer, with every sign-
 credential, policy, target, journal or helper failure lands in `publication_failed` for
 you, with the exact diagnostic: fix it, then `publication_retry`, or
 `publication_kick_back` to the implementer. It never merges, edits, resolves a conflict,
-force-pushes or waives a gate (SYRD-625). A research finding you accept with
+force-pushes or waives a gate (SYRD-625). It asks the board before the push whether it would
+record the publication, so a refusal, size review's included, reaches you with nothing pushed
+(SYRD-1146). A research finding you accept with
 `publish-finding` goes through the same stage and on to Done; see **Research spikes** for
 its own return and kick-back.
 

@@ -81,8 +81,9 @@ reach the stage it hands on to.
 ## One attempt
 
 The board journals each attempt in `ticket_board.publication_attempts`, through
-four functions only the listener may call (`publisher_pending`,
-`publisher_begin`, `publisher_step`, `publisher_finish`; migration pgu1004).
+functions only the listener may call (`publisher_pending`, `publisher_begin`,
+`publisher_step`, `publisher_finish`; migration pgu1004; and
+`publisher_rehearse`, migration pgu1109).
 
 An attempt belongs to a ticket and its assignment round. A ticket has at most
 one open attempt; within a round a re-run resumes it, and an attempt from an
@@ -140,6 +141,10 @@ The journal steps are `started`, `prepared`, `pushing`, `pushed` and
    documentation pair the board recorded, SYRD-848) whose only parent is the
    public tip, or an earlier tip from which it can be moved as it is (SYRD-1137,
    below).
+   Before anything is pushed, the board is asked whether it would record this
+   publication (`publisher_rehearse`, SYRD-1146): it runs step 9 as it would be
+   after the push, and undoes it. A refusal is escalated with its reason, and
+   nothing is pushed. It is asked again for each new tip a push is tried on.
 6. **Bundle.** A bundle of that one commit is built from the trusted cache, in
    the Publisher's scratch repository under
    `$XDG_STATE_HOME/switchyard/publisher/<project>/`. It must hold one head
@@ -169,7 +174,11 @@ The journal steps are `started`, `prepared`, `pushing`, `pushed` and
    - the journal reached `verified`;
    - the verified commit is the ticket's recorded candidate;
    - every owed sign-off is present;
-   - size review has nothing open.
+   - size review has nothing open. A commit's measurement does not grow old, and
+     a moved commit is measured by the approved one: it is the same change to
+     files main left alone. A finding goes to Done here, and the 10-minute limit
+     on the measurement of a closing commit does not apply to it (SYRD-1146).
+     Any other ticket is measured again when the Director closes it.
 
 ## Where a failure goes
 
@@ -200,6 +209,8 @@ happens twice.
   - a public branch moved by something other than the Publisher
     (`provenance`, SYRD-754);
   - missing sign-offs or unresolved size findings;
+  - anything else for which the board would refuse to record the publication,
+    asked before the push (SYRD-1146);
   - a journal refusal;
   - a git helper failure;
   - a push that reported success while the public branch does not carry the

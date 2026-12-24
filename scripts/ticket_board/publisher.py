@@ -38,8 +38,10 @@ For one ticket the Publisher:
    recorded on it -- each documentation commit's sole parent the one under it,
    one commit, or more after Audit's documentation-only return. Only exactly
    that record; any other shape of several commits is returned as before;
-5. builds a bundle of exactly that one commit (or that pair) from the trusted
-   cache, checks its one head and one prerequisite, and journals its sha256;
+5. asks the board whether it would record this publication
+   (`publisher_rehearse`, SYRD-1146): a refusal is the Director's, and nothing
+   is pushed. Then it builds a bundle of exactly that one commit (or that pair)
+   from the trusted cache, checks its one head and one prerequisite, and journals its sha256;
 6. publishes from a fresh repository holding nothing but the public branch and
    that bundle: a compare-and-swap push leased on the tip it checked
    (`--force-with-lease=refs/heads/<branch>:<tip>`). The candidate's only
@@ -254,7 +256,7 @@ def _value(row: Any) -> Any:
 
 
 class Journal:
-    """The board's side of one attempt: the four listener functions, each its own transaction."""
+    """The board's side of one attempt: the listener functions, each its own transaction."""
 
     def __init__(self, conn: Any):
         self.conn = conn
@@ -285,6 +287,14 @@ class Journal:
                 raise Superseded(str(exc).splitlines()[0]) from None
             raise director("journal", f"the board refused to journal step {step}: "
                                       f"{str(exc).splitlines()[0] if str(exc) else type(exc).__name__}") from None
+
+    def rehearse(self, attempt: int, facts: dict[str, Any]) -> str:
+        """Why the board would refuse to record this publication, asked before the push (SYRD-1146); '' when it would not,
+        or on a board that cannot say yet."""
+        present = _value(self.conn.execute(
+            "SELECT to_regprocedure('ticket_board.publisher_rehearse(bigint,jsonb)') IS NOT NULL").fetchone())
+        return _value(self.conn.execute("SELECT ticket_board.publisher_rehearse(%s, %s::jsonb)",
+                                        (attempt, json.dumps(facts))).fetchone()) if present else ""
 
     def history(self) -> list[dict[str, Any]]:
         """The board's record of what the Publisher did to public branches, oldest first (SYRD-754).
@@ -994,7 +1004,9 @@ def run_attempt(attempt: Attempt) -> str:
     attempt.mark()
     attempt.candidate()
     if info.get("size_review") and info.get("size_problem"):
-        raise director("gate", f"{info['size_problem']}; the Publisher does not waive a gate")
+        measure = (f" (ticket-board-write measure-size {attempt.ticket} --commit {attempt.facts['candidate_full']} "
+                   "measures it)" if "has no measurement" in info["size_problem"] else "")
+        raise director("gate", f"{info['size_problem']}{measure}; the Publisher does not waive a gate")
     work = attempt.workspace()
     for tried in range(1, MOVE_TRIES + 1):
         attempt.lineage(work)
@@ -1007,6 +1019,10 @@ def run_attempt(attempt: Attempt) -> str:
                    or attempt.place(work, tip))
         try:
             if not already:
+                # Asked of exactly what is pushed next, and again when a try starts over: what is public is recorded.
+                refusal = attempt.journal.rehearse(int(info["attempt"]), attempt.facts)
+                if refusal:
+                    raise director("gate", f"the board would refuse to record it: {refusal}")
                 bundle = attempt.bundle(work, tip)
                 attempt.journal_step("prepared", tip)
                 attempt.push(bundle, tip)

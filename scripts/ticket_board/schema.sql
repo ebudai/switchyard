@@ -14789,6 +14789,13 @@ BEGIN
     IF cfg IS NULL THEN
         RETURN NEW;
     END IF;
+    -- SYRD-1146: the Publisher closes a finding that is already on main. publisher_finish, the only way to this move
+    -- (enforce_publisher_window), has just asked publication_size_problem about the approved commit. That commit does
+    -- not change, so how long ago it was measured says nothing; and one the Publisher moved is the same change to files
+    -- main left alone, each as long before it and after it as the approved commit had them.
+    IF action_name = 'finding_published' THEN
+        RETURN NEW;
+    END IF;
     -- Matched on the action and the stage it leaves, never on the declared
     -- destination: an approval can land past it (a gate's skip), and a check
     -- that wanted the two equal would wave exactly that approval through.
@@ -38096,3 +38103,28 @@ DROP TRIGGER IF EXISTS tickets_z_documentation_layer ON ticket_board.tickets;
 CREATE TRIGGER tickets_z_documentation_layer AFTER UPDATE ON ticket_board.tickets
     FOR EACH ROW WHEN (current_setting('ticket_board.moved_candidate', true) IS DISTINCT FROM NEW.id)
     EXECUTE FUNCTION ticket_board.record_documentation_layer();
+
+-- SYRD-1146 (pgu1109): whether the board would record this publication, asked before the push, when a refusal can still
+-- keep the commit off main. It is publisher_finish itself, on the attempt as it will be once verified, and undone: so
+-- whatever can refuse the record, a trigger on any table included, answers here too. Returns the refusal, or ''. An
+-- attempt that is no longer the ticket's is not refused here: the next journal step says so, as before.
+CREATE OR REPLACE FUNCTION ticket_board.publisher_rehearse(p_attempt bigint, p_facts jsonb)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('publisher_rehearse');
+    BEGIN
+        UPDATE ticket_board.publication_attempts SET step = 'verified', facts = facts || coalesce(p_facts, '{}'::jsonb)
+         WHERE id = p_attempt;
+        PERFORM ticket_board.publisher_finish(p_attempt, 'published', 'rehearsal', p_facts, NULL);
+        RAISE EXCEPTION 'rehearsed' USING ERRCODE = 'SY146';
+    EXCEPTION
+        WHEN SQLSTATE 'SY146' THEN
+            RETURN '';
+        WHEN deadlock_detected OR serialization_failure OR lock_not_available THEN
+            RAISE;  -- not the board's answer: the attempt stays open, and the next pass asks again
+        WHEN OTHERS THEN
+            RETURN SQLERRM;
+    END;
+END;
+$$;
+REVOKE EXECUTE ON FUNCTION ticket_board.publisher_rehearse(bigint, jsonb) FROM PUBLIC;

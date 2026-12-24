@@ -428,6 +428,7 @@ REVOKE EXECUTE ON FUNCTION ticket_board.publisher_pending() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.publisher_begin(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.publisher_step(bigint, text, text, jsonb, jsonb) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.publisher_finish(bigint, text, text, jsonb, jsonb) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION ticket_board.publisher_rehearse(bigint, jsonb) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.supersede_publication_attempts(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.publication_attempt_current(bigint) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.publisher_declared(jsonb) FROM PUBLIC;
@@ -440,6 +441,7 @@ GRANT EXECUTE ON FUNCTION ticket_board.publisher_pending() TO ticket_board_liste
 GRANT EXECUTE ON FUNCTION ticket_board.publisher_begin(text) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.publisher_step(bigint, text, text, jsonb, jsonb) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.publisher_finish(bigint, text, text, jsonb, jsonb) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.publisher_rehearse(bigint, jsonb) TO ticket_board_listener;
 -- End of SYRD-625.
 
 -- SYRD-631: the listener holds the rows that decide a notice for its last read and its send.

@@ -285,6 +285,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds publication_attempts.published and ticket_parent_returns, and replaces publisher_finish, "
         "uat_missing_gates, record_review_answers and review_trial_facts with the same signatures; an older "
         "Publisher never names a moved commit and returns the ticket as before, and an older report ignores the new key"),
+    "pgu1109_syrd1146_finding_size_review.sql": OlderCode(
+        True, "adds the listener-only publisher_rehearse, which older code never calls, and replaces enforce_size_review "
+        "with the same signature; only the Publisher's close of a finding, which it had pushed already, gets another answer"),
 }
 
 

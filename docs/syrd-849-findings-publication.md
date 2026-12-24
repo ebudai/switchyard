@@ -82,6 +82,13 @@ The Publisher's code gates therefore apply to a deferred finding that was
 later built as code. `publication_is_finding`'s `needs_research` condition
 stays as a second guard. docs/syrd-852-finding-mark.md has the detail.
 
+**Later (SYRD-1146): findings with size review on.** The board used to refuse a
+finding's close when its measurement was over 10 minutes old, or when the
+Publisher had moved it, after it was already on main. It now records both, and
+the Publisher asks the board before the push whether it would record a
+publication at all. A finding that was left on main unrecorded is recorded by
+`publication_retry`, and nothing is pushed again.
+
 ## Test gaps closed
 
 - **The round-scoped timebox notice** (`research_timebox_notice_is_current`).

@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
 
-from scripts import role_restart, role_runtime, role_self_restart  # noqa: E402
+from scripts import interrupted_switch, role_restart, role_runtime, role_self_restart  # noqa: E402
 from scripts import team_launcher as launcher  # noqa: E402
 
 CHECKS = 0
@@ -233,9 +233,13 @@ def test_another_role_is_restarted_registered_and_current() -> None:
     with project(report_link=True) as (config, path, kernel, base):
         rig = Rig(config, path, kernel, base)
         registered(rig)
-        code = rig.run()
+        ended: list = []
+        with mock.patch.object(interrupted_switch, "settled", lambda _config, **kwargs: ended.append(
+                (kwargs["config_path"], kwargs["role_name"], kwargs["restarted"]))):
+            code = rig.run()
         check(code == 0 and rig.reloads == [("app", "reload")] and rig.armed == [],
               f"one reload, of that role alone, in its own session: {rig.reloads} {rig.said}")
+        check(ended == [(path, "app", True)], f"and a runtime switch of it that was cut off is over (SYRD-1086): {ended}")
         check(any("pid 4200" in s and "replaces 4100" in s and "registered by the board" in s for s in rig.said),
               f"it says the new process replaced the old one and the board registered it: {rig.said}")
         wanted = role_restart.expected_board_environment(config, config.roles[0])

@@ -234,7 +234,7 @@ def scenario(root: Path, work: Path) -> dict:
     out["return"] = start("inspector")
     out["return_again"] = start("inspector")
 
-    # 2. A change of model on the same runtime keeps nothing: it starts fresh, as it always did.
+    # 2. A change of model on the same runtime leaves the role its record: it resumes the conversation (SYRD-1086).
     reset("inspector", "agy")
     recorded(role_now("inspector"), "agy", sid(10))
     switch("inspector", "agy")
@@ -398,8 +398,9 @@ def candidate(out: dict) -> None:
     check(again["resumed"] == [INSPECTOR_CONVERSATION] and again["events"] == ["resumed"],
           f"and resumes it again at the next start: {again}")
     model = out["model_change"]
-    check(model["resumed"] == [] and "no_record" in model["events"] and not any(k.startswith(".runtime-") for k in model["kept"]),
-          f"a change of model on the same runtime keeps nothing, and starts fresh as before: {model}")
+    check(len(model["resumed"]) == 1 and model["events"] == ["resumed"] and model["kept"].get("", [""])[0] == model["resumed"][0]
+          and not any(k.startswith(".runtime-") for k in model["kept"]),
+          f"a change of model on the same runtime resumes the conversation the role is in, kept as its own record: {model}")
     refused, refused_again = out["refused"], out["refused_again"]
     check(refused["resumed"] == [] and refused["events"][:2] == ["adopted_return_record", "foreign_workspace"]
           and refused["kept"].get(".foreign-workspace") == [sid(11), "0o600"] and ".runtime-agy" not in refused["kept"],

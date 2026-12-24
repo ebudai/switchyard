@@ -725,6 +725,9 @@ def restart_role_command(
                    f"{row.get('generation')}) replaces {old[0] or 'nothing'}{', which has ended' if before else ''}, "
                    f"registered by the board, with the current release's hooks, prompt and {len(wanted)} board "
                    f"variable(s); its recorded conversation ({conversation}) resumes where its rules keep it")
+        from scripts.interrupted_switch import settled
+
+        settled(config, config_path=config_path, role_name=role.role, restarted=True, print_func=print_func)
         unbound = reconnect_slots(config, config_path=config_path, role_name=role.role, runner=runner,
                                   print_func=print_func)
         return 1 if unbound else 0

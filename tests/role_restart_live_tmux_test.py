@@ -116,7 +116,7 @@ def main() -> int:
             json.dumps({"target": role.target, "session_id": "conv-750"}))
         # Its transcript, where Claude Code keeps one for this working directory: the launcher resumes only a
         # conversation that still exists, and starts fresh otherwise (its own rule, kept).
-        transcript = Path.home() / ".claude" / "projects" / str(role.workdir).replace("/", "-") / "conv-750.jsonl"
+        transcript = launcher._claude_project_dir_for_workdir(str(role.workdir), home=Path.home()) / "conv-750.jsonl"
         transcript.parent.mkdir(parents=True, exist_ok=True)
         transcript.write_text(json.dumps({"type": "user", "sessionId": "conv-750", "cwd": str(role.workdir)}) + "\n")
 

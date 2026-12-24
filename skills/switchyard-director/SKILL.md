@@ -479,7 +479,12 @@ These reshape the running team rather than a ticket, so they belong to you:
   the project artifact that records the role, so upgrades and reboots keep the
   choice; never hand-edit those files. `--dry-run` runs every check, changes
   nothing, and names each file and field it would write. It refuses while the
-  role is mid-turn; `--force` needs `--reason`, which is recorded. If a step
+  role is mid-turn; `--force` needs `--reason`, which is recorded. A new model or
+  effort keeps the role's conversation; another runtime starts a fresh one, and
+  the command names the conversation either way. For your own role, run it last,
+  as the end of your turn, and without `--force`: a successor ends your pane once
+  the command exits and starts you again. If a switch is cut off, run the same
+  command again, or `switchyard start`, to finish it. If a step
   fails it undoes the rest and says so, and if it cannot undo them it names what
   is left and where the repair journal is - so a blank pane is never reported as
   success.

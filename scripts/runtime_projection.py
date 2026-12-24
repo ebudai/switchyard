@@ -23,6 +23,7 @@ where the role is recorded (`recorded_where`).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -52,6 +53,7 @@ def runtime_projection_files(
     same rule `workflow apply` uses, over the rewritten entry.
     """
     from scripts import role_runtime as rr
+    from scripts.role_model_selection import ROLE_MOVED_KEY, SELECTED_AT_KEY, _now
     from scripts.workflow_launcher import _tenant_json
 
     raw = _tenant_json(config_path, owner_user)
@@ -64,9 +66,22 @@ def runtime_projection_files(
         if not isinstance(entry, dict) or entry.get("role") != role_name:
             continue
         rr.project_role_runtime(entry, runtime=runtime, model=model, **rr._effort_kwargs(effort, compact_at))
+        if model is not None or effort is not None:
+            # A choice, recorded as one: the role's conversation goes on under it, and what that conversation ran
+            # before now is no drift from it (SYRD-1086, `role_model_selection.role_model_drift`).
+            entry[SELECTED_AT_KEY] = _now()
+            entry.pop(ROLE_MOVED_KEY, None)
         break
     else:
         raise rr.RoleRuntimeRefusal(f"switchyard: {config_path} has no role {role_name!r}")
+    return _files_recording(raw, config_path, role_name=role_name, runtime=runtime, document=document, owner_user=owner_user)
+
+
+def _files_recording(raw: dict[str, Any], config_path: Path, *, role_name: str, runtime: str,
+                     document: Mapping[str, Any] | None, owner_user: str) -> dict[Path, str]:
+    """Every tenant file as it reads with the launcher configuration `raw`, whose role runs `runtime`."""
+    from scripts import role_runtime as rr
+
     if not isinstance(raw.get("workflow"), Mapping) or document is None:
         files = {config_path: json.dumps(raw, indent=2, sort_keys=True) + "\n"}
     else:
@@ -258,6 +273,8 @@ def write_runtime_projection(
         # Recorded before the first byte is written, so a crash between files
         # leaves a journal that names every one to put back.
         journal.previous_projection = {str(path): prior_text(path, owner) for path in files}
+        journal.written_projection = {str(path): _digest(text) for path, text in files.items()}
+        journal.role_change = _role_change(journal.previous_projection[str(config_path)], files[config_path], role_name)
         if journal_path is not None:
             journal.write(journal_path)
     apply_files(files, owner_user=owner)
@@ -330,3 +347,71 @@ def restore_projection(journal: Any) -> None:
             remove(path, owner)
         else:
             atomic(path, content, owner_user=owner)
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _entry(raw: Mapping[str, Any] | None, role_name: str) -> dict[str, Any] | None:
+    return next((item for item in (raw or {}).get("roles") or [] if isinstance(item, dict) and item.get("role") == role_name),
+                None)
+
+
+def _role_change(before: str | None, after: str, role_name: str) -> dict[str, list[Any]]:
+    """What a switch changes on the role's launcher entry: each key with its value before and after, None where it has
+    none. It is what tells later whether the role is configured as the switch asked, or as it was (SYRD-1086)."""
+    old = _entry(json.loads(before or "{}"), role_name) or {}
+    new = _entry(json.loads(after), role_name) or {}
+    return {key: [old.get(key), new.get(key)] for key in sorted({*old, *new}) if old.get(key) != new.get(key)}
+
+
+def configured(journal: Any) -> str:
+    """How the journal's role is configured now: "asked", as the switch wrote it; "before", as it was; or "other",
+    because somebody configured it since. When a choice was made does not count, only what was chosen."""
+    from scripts.role_model_selection import ROLE_MOVED_KEY, SELECTED_AT_KEY
+    from scripts.workflow_launcher import _tenant_json
+
+    entry = _entry(_tenant_json(Path(journal.config_path), journal.owner_user), journal.role)
+    if entry is None:
+        return "other"
+    change = {key: values for key, values in journal.role_change.items() if key not in (SELECTED_AT_KEY, ROLE_MOVED_KEY)}
+    for position, name in ((1, "asked"), (0, "before")):
+        if all(entry.get(key) == values[position] for key, values in change.items()):
+            return name
+    return "other"
+
+
+def put_back(journal: Any, document: Mapping[str, Any] | None) -> bool:
+    """Undo what the switch wrote into the tenant's files, and nothing written there since; whether anything was left
+    to undo. `document` is the workflow the board declares.
+
+    Files that still read as the switch left them go back byte for byte. Once one of them has been written since --
+    another role's model, say -- only this role's part goes back, and the files that name it follow from that
+    (SYRD-1086: whole files put back at a later start took the Director's new model with them).
+    """
+    from scripts.workflow_launcher import _tenant_json
+    from scripts.workflow_manage import apply_files
+
+    owner, previous = journal.owner_user, journal.previous_projection
+    now = {name: projection_text(Path(name), owner) for name in previous}
+    if now == previous:
+        return False
+    if all(text == previous[name] or (text is not None and _digest(text) == journal.written_projection.get(name))
+           for name, text in now.items()):
+        restore_projection(journal)
+        return True
+    config_path = Path(journal.config_path)
+    raw = _tenant_json(config_path, owner)
+    entry = _entry(raw, journal.role)
+    if entry is None:
+        return False
+    for key, (before, after) in journal.role_change.items():
+        if entry.get(key) == after:
+            entry.pop(key, None)
+            if before is not None:
+                entry[key] = before
+    files = stale_projection(_files_recording(raw, config_path, role_name=journal.role, runtime=journal.previous_runtime,
+                                              document=document, owner_user=owner))
+    apply_files(files, owner_user=owner)
+    return bool(files)

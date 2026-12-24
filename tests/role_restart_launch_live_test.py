@@ -182,7 +182,7 @@ class Live:
         sessions.mkdir(parents=True, exist_ok=True)
         (sessions / launcher.session_file_name(role.target)).write_text(
             json.dumps({"target": role.target, "session_id": conversation}))
-        transcript = Path.home() / ".claude" / "projects" / str(role.workdir).replace("/", "-") / f"{conversation}.jsonl"
+        transcript = launcher._claude_project_dir_for_workdir(str(role.workdir), home=Path.home()) / f"{conversation}.jsonl"
         transcript.parent.mkdir(parents=True, exist_ok=True)
         transcript.write_text(json.dumps({"type": "user", "sessionId": conversation, "cwd": str(role.workdir)}) + "\n")
 

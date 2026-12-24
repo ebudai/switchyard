@@ -32,8 +32,9 @@ conversation the role had on the runtime it is leaving. It is written only
 when the record's own runtime (from its hook `source`) differs from the role's
 new runtime, and it is replaced only by a later switch away from that same
 runtime.
-- A model change on the same runtime keeps nothing, so it still means a fresh
-  start.
+- A model change on the same runtime kept nothing, so it meant a fresh start.
+  SYRD-1086 changed that: the record stays the role's own, and the role resumes
+  its conversation on the new model.
 - Hermes keeps each role's sessions in its own home, and nothing is kept for
   it.
 - As root for the owner, the record is read and the copy written by
@@ -78,7 +79,7 @@ refuses anything that types into a pane. The before-run is main `d24a15cf`.
 | Claude to agy and back | fresh | resumes the Claude conversation |
 | attach-role after a round trip | fresh | resumes it |
 | attach-role, fresh per ticket, board says fresh; then a launch told to resume what is recorded | n/a | fresh, no record left; the next launch takes nothing old |
-| a model change on the same runtime | fresh | fresh, nothing kept |
+| a model change on the same runtime | fresh | fresh, nothing kept (since SYRD-1086: resumes, its record untouched) |
 | the kept conversation is now filed under another worktree | n/a | refused by SYRD-638 as `foreign-workspace`, fresh, not retried |
 | back with a fresh start asked for | n/a | dropped, and not taken later |
 | back with a record of its own | n/a | that record resumes; the kept one is dropped |

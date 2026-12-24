@@ -60,6 +60,16 @@ from scripts import role_self_restart as _role_self_restart  # noqa: E402
 
 _role_self_restart.caller_pane_root = lambda pid=None, **_kwargs: None
 
+# SYRD-1086: the launch also looks for a runtime switch that was cut off, by its journal. These fixtures have none.
+from scripts import interrupted_switch as _interrupted_switch  # noqa: E402
+
+# What the launch asks of them is kept beside the measured calls, in HOOKS: the two steps, and that each is reached.
+HOOKS: list = []
+_interrupted_switch.before_launch = lambda config, **kwargs: (HOOKS.append(("before", str(kwargs["config_path"])[-9:])) or config,
+                                                              ["PENDING"])
+_interrupted_switch.after_launch = lambda _config, pending, **kwargs: HOOKS.append(
+    ("after", str(kwargs["config_path"])[-9:], pending))
+
 CHECKS = 0
 MOVED = ('launch_project',)
 #: Measured on the baseline launcher: the moved body's call-time reads of launcher globals.
@@ -500,9 +510,10 @@ def test_the_seams_read_through_the_launcher_and_nothing_bound() -> None:
         imports = [ast.unparse(x) for x in ast.walk(node) if isinstance(x, (ast.Import, ast.ImportFrom))]
         first = 1 if ast.get_docstring(node) is not None else 0
         # SYRD-713: launch_project also hands the caller's own role to a successor, from a module that imports only the
-        # standard library at its top; nothing else is nested.
+        # standard library at its top, and first finishes a runtime switch that was cut off (SYRD-1086); nothing else is
+        # nested.
         allowed = ["from scripts import team_launcher as launcher"] + (
-            ["from scripts import role_self_restart"] if name == "launch_project" else [])
+            ["from scripts import interrupted_switch, role_self_restart"] if name == "launch_project" else [])
         check(imports == allowed and ast.unparse(node.body[first]) == imports[0],
               f"{name}: the launcher imported first thing, and nothing else nested (the baseline had no nested import): {imports}")
         skip = {id(y) for part in [node.returns, *(a.annotation for a in node.args.args + node.args.kwonlyargs), *[d for d in node.args.kw_defaults if d]]
@@ -561,8 +572,39 @@ def test_every_answer_is_the_baselines() -> None:
     check(sorted(CASES) == sorted(GOLDEN), "every measured case is asserted, and nothing else")
     for label, spec in CASES.items():
         for holder in (m, t):
+            HOOKS.clear()
             got = run(holder, spec)
             check(got == GOLDEN[label], f"{label} ({holder.__name__}): the baseline's answer, every call in order: {got}")
+            made = {name: (args, kwargs) for name, args, kwargs in got["calls"]}
+            reached, workers = made.get("refuse_restart_on_another_model"), "_report_launch" in made
+            attached = reached is not None and reached[1]["mode"] == "attach"
+            check([hook[0] for hook in HOOKS] == ["before"] * (reached is not None and not attached) + ["after"] * workers
+                  and all(hook[2] == ([] if attached or reached is None else ["PENDING"]) for hook in HOOKS if hook[0] == "after"),
+                  f"{label}: an interrupted switch is settled before any launch that starts roles, and ended after it: {HOOKS}")
+
+
+def test_an_interrupted_switch_is_settled_before_anything_reads_the_configuration() -> None:
+    """The configuration it brings to one side is the one the launch goes on with."""
+    from types import SimpleNamespace
+
+    settled = SimpleNamespace(project="p429", role_state_isolation=False, roles=[])
+    seen: list = []
+
+    class Stop(Exception):
+        pass
+
+    def next_step(config: object, **_kwargs: object) -> bool:
+        seen.append(config)
+        raise Stop
+
+    with patched(_interrupted_switch, before_launch=lambda _config, **_kwargs: (settled, [])), \
+            patched(t, refuse_restart_on_another_model=next_step):
+        try:
+            m.launch_project(SimpleNamespace(project="p429", role_state_isolation=False, roles=[]),
+                             config_path=Path("/nonexistent/p429.json"), mode="start", script_path=Path("/nonexistent/t"))
+        except Stop:
+            pass
+    check(len(seen) == 1 and seen[0] is settled, f"the next step reads the settled configuration: {seen}")
 
 
 def test_the_rules_hold_in_the_measured_record() -> None:

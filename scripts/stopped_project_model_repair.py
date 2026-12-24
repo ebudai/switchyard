@@ -172,28 +172,34 @@ def make_owner_dirs(directory: Path, config_path: Path, *, owner_user: str = "")
         os.chown(path, owner.st_uid, owner.st_gid, follow_symlinks=False)
 
 
-def clear_role_records(config: "ProjectConfig", role: "RoleConfig", *, pane_state_dir: Path) -> None:
+def clear_role_records(config: "ProjectConfig", role: "RoleConfig", *, pane_state_dir: Path,
+                       keep_own: bool = False) -> None:
     """The role's resume record set aside and its pane state cleared: as root for the owner, by descriptor.
 
     `clear_session_record_for_role` and `clear_pane_idle_state_for_role` rename and unlink by path, which as root
     went through any link the tenant left at the store or above it (SYRD-612). A record that cannot be set aside
     fails the switch, which then rolls back; pane state that cannot be cleared is said, as it always was.
+
+    `keep_own` leaves a record the role's own runtime wrote where it is: a new model or effort on the same runtime
+    is taken by the conversation the role is in (SYRD-1086).
     """
     from scripts import owner_writes, tenant_paths
     from scripts import team_launcher as launcher
-    from scripts.runtime_return_records import keep_left_record
+    from scripts.runtime_return_records import is_own_record, keep_left_record
 
     session_dir = launcher.role_session_dir(config, role)
     owner = config.run_as_user or launcher.current_user_name()
     record = session_dir / launcher.session_file_name(role.target)
     if not owner_writes.root_writes_for(owner):
-        keep_left_record(config, role, session_dir, record)  # SYRD-622: a switch back resumes it
-        launcher.clear_session_record_for_role(role, session_dir)
+        if not (keep_own and is_own_record(role, session_dir)):
+            keep_left_record(config, role, session_dir, record)  # SYRD-622: a switch back resumes it
+            launcher.clear_session_record_for_role(role, session_dir)
         launcher.clear_pane_idle_state_for_role(role, pane_state_dir=pane_state_dir)
         return
     account = owner if owner_writes.within_owner_root(owner, record) else launcher.role_run_as_user(config, role) or owner
-    keep_left_record(config, role, session_dir, record, account=account)
-    owner_writes.supersede_owner_record(account, record)
+    if not (keep_own and is_own_record(role, session_dir, account=account)):
+        keep_left_record(config, role, session_dir, record, account=account)
+        owner_writes.supersede_owner_record(account, record)
     pane_state = pane_state_dir / launcher.pane_state_file_name(role.target)
     try:
         tenant_paths.remove_file(owner_writes.owner_root(owner, pane_state), str(pane_state))

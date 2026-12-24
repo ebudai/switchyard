@@ -567,7 +567,14 @@ def _build_switchyard_set_role_runtime_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="switchyard set-role-runtime",
-        description="Change an existing role's agent runtime and reconnect the panes showing it.",
+        description=(
+            "Change an existing role's agent runtime, model or effort, and reconnect the panes showing it. A new model "
+            "or effort on the same runtime keeps the role's conversation: its replacement resumes it. Another runtime "
+            "starts a fresh one, or returns to the one the role last left it with. Either is said, by id, before "
+            "anything changes, --dry-run included. A role may switch itself from its own pane, without --force: a "
+            "successor outside the pane ends it once this command exits, and starts it again. A switch that was cut "
+            "off is finished by `switchyard start`, or by the same command again."
+        ),
     )
     parser.add_argument("project", help="registered project name or slug")
     parser.add_argument("role", help="existing role whose runtime changes")
@@ -615,7 +622,10 @@ def _build_switchyard_set_role_runtime_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="switch even though the role is mid-turn; requires --reason",
+        help=(
+            "switch another role even though it is mid-turn, which ends that turn; requires --reason. The role whose "
+            "own pane runs this command never needs it"
+        ),
     )
     parser.add_argument("--reason", default="", help="why a busy role was interrupted; recorded with the change")
     parser.add_argument("--dry-run", action="store_true",

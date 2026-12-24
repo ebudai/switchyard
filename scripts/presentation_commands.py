@@ -80,6 +80,10 @@ def switchyard_present_command(
         layout=getattr(args, "layout", "default"),
         runner=runner,
     )
+    if args.action == "recover":  # back up after the switch that had stopped it was cut off (SYRD-1086)
+        from scripts.interrupted_switch import settled
+
+        settled(config, config_path=config_path, role_name=args.role, restarted=False, print_func=print_func)
     report = presentation_controller.presentation_report(config, config_path=config_path, runner=runner)
     presentation_controller.print_presentation_report(report, json_output=False, print_func=print_func)
     return 0

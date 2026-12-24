@@ -64,7 +64,7 @@ def launch_project(
     discard_worktree_changes: frozenset[str] = frozenset(),
 ) -> int:
     from scripts import team_launcher as launcher
-    from scripts import role_self_restart
+    from scripts import interrupted_switch, role_self_restart
 
     if mode == "start":
         mode = "attach-or-start"
@@ -82,6 +82,12 @@ def launch_project(
                 f"its running board does not provide project-account process authority ({reason})"
             )
             return 1
+    # First, a runtime switch that was cut off: its configuration is brought to one side before anything starts from
+    # it, and its journal ends once the role runs (SYRD-1086).
+    unfinished: list[Any] = []
+    if not dry_run and mode != "attach":
+        config, unfinished = interrupted_switch.before_launch(config, config_path=config_path, runner=runner,
+                                                              print_func=print_func)
     # Before anything starts: a role whose own session chose another model than
     # its configuration is not put back on the configuration by a flag (SYRD-579).
     if not dry_run and launcher.refuse_restart_on_another_model(
@@ -201,6 +207,7 @@ def launch_project(
     launch_started_at = worker_startup.launch_started_at
     launch_started_ns = worker_startup.launch_started_ns
     resolved_layout_mode = worker_startup.resolved_layout_mode
+    interrupted_switch.after_launch(config, unfinished, config_path=config_path, runner=runner, print_func=print_func)
     # The caller's own role, left running because this process runs in it: its successor, armed before anything
     # changed, is released now that every other role is handled, and ends it once this launch has finished (SYRD-713).
     # One armed but not needed after all is cancelled; a launch that stopped earlier never gets here, and its

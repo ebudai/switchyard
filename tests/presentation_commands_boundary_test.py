@@ -53,6 +53,11 @@ if str(ROOT) not in sys.path:
 from scripts import team_launcher as t  # noqa: E402,I001
 from scripts import presentation_commands as m  # noqa: E402
 from scripts import presentation_controller  # noqa: E402
+from scripts import interrupted_switch as _interrupted_switch  # noqa: E402
+
+# SYRD-1086: a recovered role's interrupted runtime switch is ended by its journal; these fixtures have none.
+SETTLED: list = []
+_interrupted_switch.settled = lambda _config, **kwargs: SETTLED.append((kwargs["role_name"], kwargs["restarted"]))
 
 from launcher_main_view import launcher_body  # noqa: E402
 
@@ -346,6 +351,8 @@ def test_the_seams_read_through_the_launcher_and_the_controller_imported_inside(
         # SYRD-1085: a project moved into its VM is recovered there, and a refusal inside the VM names the host.
         placed = ["from scripts import project_vm_panes, tenant_placement", "from scripts import vm_placement"] \
             if name == "switchyard_recover_display_command" else []
+        # SYRD-1086: a role recovered after its runtime switch was cut off ends that switch's journal.
+        placed += ["from scripts.interrupted_switch import settled"] if name == "switchyard_present_command" else []
         check(imports == wanted + placed and [ast.unparse(s) for s in node.body[first:first + len(wanted)]] == wanted,
               f"{name}: the launcher (where it reads one), then the controller, first thing when it runs: {imports}")
         bare = sorted({x.id for x in ast.walk(node) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load) and x.id in expected})
@@ -393,8 +400,12 @@ def test_the_launcher_reexports_the_three_and_dispatches_through_them() -> None:
 def test_every_command_is_the_baselines() -> None:
     check(sorted(CASES) == sorted(GOLDEN), "every measured case is asserted, and nothing else")
     for label, spec in CASES.items():
+        SETTLED.clear()
         got = run(spec)
         check(got == GOLDEN[label], f"{label}: the baseline's answer, every line and every call in order: {got}")
+        recovered = [c[2]["role_name"] for c in got["calls"] if c[0] == "presentation_action" and c[2]["action"] == "recover"]
+        check(SETTLED == [(role, False) for role in recovered],
+              f"{label}: only a role just recovered has its interrupted switch ended, as attached to: {SETTLED}")
 
 
 def test_a_refused_recovery_presents_nothing() -> None:

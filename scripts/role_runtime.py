@@ -28,8 +28,10 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from scripts import presentation_controller, team_launcher
-from scripts import agy_compaction, owner_writes, runtime_arguments, stopped_project_model_repair
+from scripts import agy_compaction, owner_writes, runtime_arguments, runtime_return_records, stopped_project_model_repair
 from scripts.role_command import role_registers_runtime
+from scripts import interrupted_switch, role_runtime_own_pane as own_pane  # SYRD-1086
+from scripts.interrupted_switch import recovery_for as _recovery_for
 from scripts.runtime_projection import (  # SYRD-558: every tenant copy of the declaration
     noop_repair as _noop_repair,
     projection_text as _projection_text,
@@ -128,6 +130,10 @@ class RuntimeJournal:
     #: workflow in several of them, and every one names the role's runtime
     #: (SYRD-558).
     previous_projection: dict[str, str | None] = field(default_factory=dict)
+    #: Each of those files as the switch wrote it (sha256), and what it changed on the role's launcher entry (key:
+    #: before, after). An undo later on puts back that and nothing written since (SYRD-1086).
+    written_projection: dict[str, str] = field(default_factory=dict)
+    role_change: dict[str, list[Any]] = field(default_factory=dict)
     owner_user: str = ""  # whose journal and projection these are, from the configuration (SYRD-612)
     slots: tuple[int, ...] = ()
     steps_applied: list[str] = field(default_factory=list)
@@ -144,6 +150,14 @@ class RuntimeJournal:
     #: the rollback stopped -- read, never inferred from what was requested
     #: (SYRD-486 Director review). A value that could not be read says so.
     observed: dict[str, Any] = field(default_factory=dict)
+    #: What was asked for beside the runtime (None: nothing said), and the process carrying it out, by pid and start
+    #: time: what finishing an interrupted switch needs (SYRD-1086, `interrupted_switch`).
+    requested_model: str | None = None
+    requested_effort: str | None = None
+    requested_compact_at: str | None = None
+    writer: tuple[int, int] = (0, 0)
+    #: The conversation the role was in, by its record, when the runtime stays: an undo resumes it (SYRD-1086).
+    conversation_record: str = ""
 
     def record(self, step: str) -> None:
         self.steps_applied.append(step)
@@ -181,6 +195,8 @@ class RuntimeSwitchResult:
     #: Tenant files out of line with the board's declaration, and whether they were rewritten (SYRD-558).
     projection_repaired: tuple[str, ...] = ()
     projection_written: bool = False
+    #: The successor's transaction, when the role is this command's own pane: it ends and starts it (SYRD-1086).
+    handed_over: str = ""
 
     @property
     def argument_repair(self) -> bool:
@@ -207,13 +223,16 @@ class RuntimeSwitchResult:
         if not self.configured_changed:
             return f"switchyard: {self.role} already runs {self.runtime}; nothing to change"
         live = (
-            "restarted its session"
+            "its pane ends once this command exits, and starts again on what was chosen"
+            if self.handed_over
+            else "restarted its session"
             if self.live_session_changed
             else f"it was not running, and will start as {self.runtime} at the next launch"
         )
         slots = (
             "reconnected slot " + ", ".join(str(slot) for slot in self.reconnected_slots)
             if self.reconnected_slots
+            else "the display slots that show it are reconnected then" if self.handed_over
             else "no display slot showed it"
         )
         if self.argument_repair:
@@ -440,6 +459,10 @@ def preflight(
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
     workflow_reader: Callable[..., tuple[dict[str, Any], int]] | None = None,
     busy_check: Callable[..., bool] = _is_busy,
+    #: The role is this command's own pane: its turn is the one running this, and other work in it refuses (SYRD-1086).
+    own: bool = False,
+    #: An interrupted switch is taken up, so a role already configured as asked still has to be restarted.
+    unfinished: bool = False,
 ) -> tuple[RuntimePreflight, dict[str, Any]]:
     """Everything that can be decided before anything changes."""
     role = _role_or_refuse(config, role_name)
@@ -461,7 +484,7 @@ def preflight(
     state_dir = pane_state_dir or team_launcher.default_pane_state_dir_for_user(
         config.run_as_user or team_launcher.current_user_name(), project=config.project
     )
-    busy = busy_check(role, pane_state_dir=state_dir, runner=runner)
+    busy = not own and busy_check(role, pane_state_dir=state_dir, runner=runner)
 
     current_model = str(getattr(role, "model", "") or "")
     board_runtime = _declared_runtime(document, role_name)
@@ -471,6 +494,7 @@ def preflight(
     changing = (
         current != runtime or (board_runtime is not None and board_runtime != runtime)
         or (model is not None and model != current_model) or bool(argument_changes) or bool(argument_refusal)
+        or unfinished
     )
     retired_refusal = runtime_catalog.retired_model_refusal(runtime, model) if model else ""
     blockers: list[str] = [retired_refusal] if retired_refusal else []
@@ -491,6 +515,7 @@ def preflight(
                 f"{role.target} is busy; wait for an idle checkpoint, or pass --force with "
                 "--reason to interrupt it deliberately"
             )
+        blockers.extend(own_pane.blockers(config, role, runtime=runtime, runner=runner) if own else ())
     return (
         RuntimePreflight(
             project=config.project,
@@ -653,9 +678,11 @@ def _restart_worker(
     launches the project. It will come up under the new runtime when it next
     does.
 
-    Either way the recorded resume id is cleared: it belongs to the runtime being
-    left behind, and a stopped role that kept it would have the old CLI's session
-    handed to a new CLI that cannot read it at the next launch.
+    Either way a resume id recorded by another runtime is cleared: it belongs to
+    the runtime being left behind, and a stopped role that kept it would have the
+    old CLI's session handed to a new CLI that cannot read it at the next launch.
+    One the same runtime recorded stays: a new model or effort is taken by the
+    conversation the role is in (SYRD-1086).
 
     ``on_stopped`` fires between the stop and the start. A stop that is not
     recorded the moment it happens is invisible to rollback if the start then
@@ -685,7 +712,7 @@ def _restart_worker(
             raise RuntimeError(f"could not stop {role.tmux_session} (exit {kill.returncode})")
         if on_stopped is not None:
             on_stopped()
-    stopped_project_model_repair.clear_role_records(config, role, pane_state_dir=pane_state_dir)
+    stopped_project_model_repair.clear_role_records(config, role, pane_state_dir=pane_state_dir, keep_own=True)
     if not was_live:
         return False
     await_holders_gone(
@@ -795,75 +822,6 @@ def _observe(
         except Exception as exc:  # noqa: BLE001
             observed["worker_error"] = f"{type(exc).__name__}: {exc}"
     return observed
-
-
-def _recovery_for(journal: RuntimeJournal, observed: Mapping[str, Any]) -> str:
-    """Guidance consistent with what was observed, naming only commands that run."""
-    project, role = journal.project, journal.role
-    board = observed.get("board_runtime")
-    launcher = observed.get("launcher_runtime")
-    facts = []
-    facts.append(
-        f"the board declares {role} as {board} at workflow revision {observed.get('board_revision')}"
-        if "board_error" not in observed
-        else f"the board could not be read ({observed['board_error']})"
-    )
-    facts.append(
-        f"the launcher config names {launcher} (live_commands {observed.get('launcher_live_commands')})"
-        if "launcher_error" not in observed
-        else f"the launcher config could not be read ({observed['launcher_error']})"
-    )
-    check = observed.get("worker_check")
-    if observed.get("worker_live") is False:
-        facts.append("it has no live session")
-    elif observed.get("worker_live") is True:
-        shows = observed.get("worker_command") or "a command that could not be read"
-        against = f" for {launcher}" if launcher else ""
-        verdict = {
-            "passes": f"it passes the start check{against}",
-            "fails": f"it does not pass the start check{against}",
-        }.get(check, "whether it passes the start check could not be decided"
-                     + (f" ({observed['worker_error']})" if "worker_error" in observed else ""))
-        facts.append(f"its session is live and shows {shows}; {verdict}")
-    else:
-        facts.append(f"its session could not be checked ({observed.get('worker_error', 'no role to check')})")
-    stated = (
-        f"The switch from {journal.previous_runtime} to {journal.requested_runtime} did not finish, and its "
-        f"rollback stopped at the step that failed without changing anything after it. Now "
-        + "; ".join(facts) + "."
-    )
-    if "board_error" in observed or "launcher_error" in observed or not board or not launcher:
-        return stated + f" Read both before acting; the prior state is in this journal."
-    if board == launcher:
-        if observed.get("worker_live") is False:
-            return stated + f" They agree; bring the worker up with `switchyard present {project} recover {role}`."
-        if observed.get("worker_live") is True and check == "passes":
-            return stated + " They agree, and the worker passes its start check; nothing needs repairing."
-        look = f"`switchyard attach {project} {role}` shows what its session is running"
-        if observed.get("worker_live") is True and check == "fails":
-            # Recovery attaches to a live session rather than replacing it, so
-            # it is not a repair for a worker the start check rejects.
-            return stated + (
-                f" They agree, but the live session is not a healthy {launcher} worker. Look before acting: "
-                f"{look}; `switchyard present {project} recover {role}` would attach to that session, not "
-                f"replace it, so it only helps once the session has been stopped."
-            )
-        return stated + (
-            f" They agree, but the worker's health is unverified. Observe it before acting: {look}, and "
-            f"if it has no live session, bring it up with `switchyard present {project} recover {role}`."
-        )
-    # They disagree. Aligning the launcher with the board is one supported
-    # switch, and it runs because the launcher does not already name it.
-    bring_up = (
-        f" A stopped worker stays stopped; bring it up with `switchyard present {project} recover {role}`."
-        if observed.get("worker_live") is False
-        else ""
-    )
-    return stated + (
-        f" They disagree. `switchyard set-role-runtime {project} {role} --cli {board}` makes the launcher "
-        f"follow the board (it restarts the worker if one is running); to end on {launcher} instead, run "
-        f"`switchyard set-role-runtime {project} {role} --cli {launcher}` after it." + bring_up
-    )
 
 
 def _rollback(
@@ -980,9 +938,10 @@ def _rollback(
             # And the original pane, if the switch failed because it would not
             # leave: the restored runtime registers against it just the same.
             holders |= {holder for holder in (stopped_holders or ()) if handover.live(holder)}
-            team_launcher.clear_session_record_for_role(
-                role, team_launcher.role_session_dir(config, role)
-            )
+            session_dir = team_launcher.role_session_dir(config, role)
+            if not runtime_return_records.is_own_record(role, session_dir):  # the attempt's; its own resumes
+                team_launcher.clear_session_record_for_role(role, session_dir)
+            runtime_return_records.put_record_back(role, session_dir, journal.conversation_record)
             await_holders_gone(
                 holders, role=role, replacement=f"the restored {journal.previous_runtime}",
                 handover=handover, print_func=print_func,
@@ -1045,6 +1004,10 @@ def switch_role_runtime(
             "switchyard: --force interrupts a working role, so it requires --reason describing why"
         )
 
+    role = _role_or_refuse(config, role_name)
+    left = None if operator else interrupted_switch.left_by(
+        config, config_path=config_path, role_name=role_name, runner=runner)
+    own = not operator and own_pane.is_own(config, role, runner=runner)
     checks, document = preflight(
         config,
         config_path=config_path,
@@ -1059,6 +1022,8 @@ def switch_role_runtime(
         runner=runner,
         workflow_reader=workflow_reader,
         busy_check=busy_check,
+        own=own,
+        unfinished=left is not None,
     )
     if operator:
         stopped_project_model_repair.check_repair(config, checks, effort=effort, force=force, runner=runner)
@@ -1067,7 +1032,7 @@ def switch_role_runtime(
             f"switchyard: cannot switch {role_name} to {runtime}:\n  - "
             + "\n  - ".join(checks.blockers)
         )
-    if checks.is_noop:
+    if checks.is_noop and left is None:
         # The role and the board agree, yet the tenant's copies of the declared
         # workflow can still name another runtime: an interrupted write, or a
         # switch made before this one wrote them all (Otto, SYRD-558). The same
@@ -1110,6 +1075,13 @@ def switch_role_runtime(
         )
     for change in checks.argument_changes:
         print_func(f"switchyard: {role_name} {change}")
+    if left is not None:
+        print_func(f"switchyard: {role_name}'s switch to {left.requested_runtime}, interrupted at {left.started_at}, "
+                   "is taken up by this one")
+    print_func(f"switchyard: {runtime_return_records.after_switch(config, role, runtime)}")
+    if own:
+        print_func(f"switchyard: {role_name} is this command's own pane: a successor ends it once this command exits, "
+                   "and starts it again")
     if dry_run:
         return RuntimeSwitchResult(
             project=config.project,
@@ -1120,7 +1092,7 @@ def switch_role_runtime(
             configured_changed=True,
             live_session_changed=False,
             reconnected_slots=checks.visible_slots,
-            forced=force,
+            forced=force and not own,
             reason=reason,
             argument_changes=checks.argument_changes,
             model_changed=not (checks.requested_model is None or checks.requested_model == checks.current_model),
@@ -1139,12 +1111,28 @@ def switch_role_runtime(
         previous_workflow_document=copy.deepcopy(dict(document)),
         previous_config_bytes=_required_text(config_path, journal_owner),
         config_path=str(config_path), owner_user=journal_owner,
-        slots=checks.visible_slots,
+        slots=checks.visible_slots, requested_model=model, requested_effort=effort, requested_compact_at=compact_at,
+        writer=interrupted_switch.writer_identity(),
+        conversation_record=runtime_return_records.own_record_text(role, team_launcher.role_session_dir(config, role))
+        if checks.current_runtime == runtime and not operator else "",
     )
     journal_path = journal_path_for(config, config_path=config_path, role_name=role_name)
     if operator:
         stopped_project_model_repair.make_owner_dirs(journal_path.parent, config_path, owner_user=journal.owner_user)
     journal.write(journal_path)
+
+    if own:
+        transaction = own_pane.hand_over(
+            config, role, config_path=config_path, runtime=runtime, model=model, effort=effort, document=proposed,
+            compact_at=compact_at, board=board, expected_revision=checks.workflow_revision,
+            read_workflow=lambda: (workflow_reader or workflow_document)(board_url=config.board_url or DEFAULT_BOARD_URL), journal=journal, journal_path=journal_path,
+            pane_state_dir=state_dir, runner=runner, print_func=print_func)
+        return RuntimeSwitchResult(
+            project=config.project, role=role_name, previous_runtime=checks.current_runtime,
+            previous_board_runtime=checks.board_runtime or "", runtime=runtime, configured_changed=True,
+            live_session_changed=True, reconnected_slots=(), journal_path=str(journal_path),
+            argument_changes=checks.argument_changes, handed_over=transaction,
+            model_changed=checks.requested_model not in (None, checks.current_model))
 
     live_changed = False
     reconnected: tuple[int, ...] = ()
@@ -1185,6 +1173,12 @@ def switch_role_runtime(
             stopped=stopped,
             print_func=print_func,
         )
+        if not live_changed and left is not None and "worker_stopped" in left.steps_applied:
+            # Down because the interrupted switch stopped it, not because anybody wanted it down (SYRD-1086).
+            note_stopped()
+            _start_and_prove(team_launcher._role_by_name(updated, role_name), config=updated, pane_state_dir=state_dir,
+                             runner=runner, start=start, handover=handover)
+            live_changed = True
         journal.record("worker")
         journal.write(journal_path)
 

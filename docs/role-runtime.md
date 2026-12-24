@@ -96,6 +96,8 @@ Nothing is written until everything that can be checked has been:
    closed: a live session whose hooks have written no state reads as busy,
    because the alternative is ending a turn on the strength of an absent
    record. `--force` requires `--reason`, which is recorded with the change.
+   A role switching itself is mid-turn by definition, so its own turn does not
+   count and `--force` is not needed (see "A role that switches itself").
 4. The board validates the proposed workflow document without applying it.
 
 Then, journalling each step so it can be undone in reverse:
@@ -122,8 +124,9 @@ Then, journalling each step so it can be undone in reverse:
    the same command finishes it. Before SYRD-899 the switch left the artifact's
    record of the role alone, so the artifact kept the model the role was made
    with, and a tenant made again from it started on that model.
-7. Stop the old session, clear the resume record — it belongs to the runtime
-   being left behind — wait until the stopped pane's process has really gone,
+7. Stop the old session, set aside a resume record another runtime wrote — it
+   belongs to the runtime being left behind (see "What becomes of the
+   conversation") — wait until the stopped pane's process has really gone,
    and start the replacement. On a board that takes runtime registrations, the
    replacement counts as started only once the board's own record names it
    (see below). Then the worker is watched for 5 seconds (see "What counts as
@@ -134,6 +137,71 @@ Then, journalling each step so it can be undone in reverse:
 
 A detached role, or one no slot is showing, simply skips the last step; that is
 reported as "no display slot showed it" rather than passed over in silence.
+
+## What becomes of the conversation
+
+The command says it, by session id, before anything changes and on `--dry-run`:
+
+| change | the role's conversation |
+|---|---|
+| model, effort or compaction limit, same runtime | kept: the replacement resumes it on what was chosen |
+| another runtime | set aside and kept for its return; the role starts fresh |
+| back to a runtime it ran before | the conversation it left there (SYRD-622) |
+| any change of a Hermes role | fresh |
+
+A role that starts fresh for each ticket keeps its record, and its ticket decides
+as at any start. Until SYRD-1086 a new model on the same runtime also started
+fresh, and only the launch log hinted at it. The time of the choice is recorded
+with it (`model_selected_at`), so a conversation whose last turn ran the old
+model is no reason for `switchyard start` to refuse the role.
+
+## A role that switches itself
+
+The Director may change its own model, effort or runtime from its own pane. The
+command cannot end that pane and live to start it again, so it hands over to a
+successor outside the pane, as `restart-role` does (SYRD-713). Whose pane it is
+comes from the kernel, never from what the caller says.
+
+1. Other work in the pane, such as a background command, refuses the switch,
+   with or without `--force`: the pane's end would kill it.
+2. The successor is armed, the tenant's files are written, and the replacement's
+   start is checked against them. The board is written last. Any failure up to
+   there undoes everything, and the pane is not ended. `--dry-run` refuses what
+   the switch would, a recorded conversation that cannot be resumed included.
+3. The command exits. The successor ends the pane, starts the role on what was
+   chosen, watches it for the same 5 seconds, and reconnects its display slots.
+   The outcome is in the pane-state directory's `<role>.successor.json`.
+
+If the role does not come up in three starts:
+
+- **only its model or effort changed:** the files are put back, and the role
+  starts as it was, in its conversation. The record says why (`switch_undone`);
+- **its runtime changed:** the board already declares the new runtime, and only
+  the Director that was just ended may change that. The role is reported
+  stopped, with the command that starts it (`switchyard recover-display
+  <project>` for the Director), and the User is told of a stopped Director as
+  after any failed self-restart.
+
+## A switch that was cut off
+
+A switch dies with the pane it runs in. Its journal names what was asked for and
+the process doing it; once that process is gone, the switch is finished from it:
+
+- **`switchyard start`** settles it before it starts any role. Where the board
+  declares the runtime asked for, the tenant's files follow it and the role
+  starts on it. Where the board was never told, what the switch wrote is put
+  back: this role's part, and nothing written there since. Run as root, it has the
+  project's account do this; if that fails it says so and names the journal.
+- **`switchyard restart-role` and `recover-display`** bring the role back on what
+  is configured, and end the journal.
+- **The same `set-role-runtime` again** restarts a role still running what it ran
+  before, and starts one the switch had stopped.
+
+Each says which it was. A switch is *finished* only when the role is configured as
+it asked; one that was undone, or overtaken by a later choice, is said to be that,
+and only its journal goes.
+
+A second switch of a role is refused while the first is still in flight.
 
 ## Handing the board registration over
 
@@ -200,9 +268,9 @@ the new runtime when they do. The command says so — "it was not running, and
 will start as `<runtime>` at the next launch" — because that is a different fact
 from "nothing happened" to someone deciding what to do next.
 
-The resume record is cleared even then. It belongs to the runtime being left
-behind, and a stopped role that kept it would hand the old CLI's session id to a
-new CLI that cannot read it at the next launch.
+A resume record from another runtime is set aside even then. It belongs to the
+runtime being left behind, and a stopped role that kept it would hand the old
+CLI's session id to a new CLI that cannot read it at the next launch.
 
 Steps 7 and 8 are therefore skipped: there is no session to replace, and nothing
 for a slot to reconnect to.
@@ -269,8 +337,9 @@ still wrong, and leaves the journal in place:
 That file holds the previous runtime, the previous workflow document and its
 revision, the previous launcher config and every other tenant file the switch
 rewrites, the project artifact among them, and which steps were applied —
-enough to finish the repair by hand. It is deleted on success and on a clean rollback, so
-its presence means an operator is needed.
+enough to finish the repair by hand. It is deleted on success and on a clean rollback. One that
+stays belongs to a switch that is running, that was cut off (see "A switch that was cut off"), or
+whose undo did not finish; `recovery` in it then says what to do.
 
 ## What it records
 

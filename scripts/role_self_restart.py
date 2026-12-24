@@ -32,6 +32,11 @@ registered as the Director, and the one process ordinarily allowed to recover th
   nothing anyone kept). A role still not back is reported stopped, with the one action that recovers it
   (`vm_placement.recovery_command`), said once; the host's phone bridge tells the User of a stopped Director
   (`user_notify.director_stopped`).
+- **A switch.** `set-role-runtime` on the caller's own role hands it over the same way (SYRD-1086): the handoff names
+  the switch's journal, the role is read again from the configuration the switch wrote once released, and the parts
+  that are a switch's own are `role_runtime_own_pane.Switch`'s. Only a switch may hand over a role with no
+  conversation to resume -- a change of runtime starts a fresh one -- and then the start is proved by the worker
+  alone. A new model or effort the role does not come up on is put back, and the role started as it was.
 """
 
 from __future__ import annotations
@@ -81,6 +86,8 @@ class Handoff:
     caller_pid: int
     caller_start_time: int
     transaction: str
+    #: The journal of the runtime switch this restart carries out (SYRD-1086); '' for a plain restart.
+    switch_journal: str = ""
 
 
 def caller_pane_root(pid: int | None = None, *, proc_root: Path | None = None) -> Any:
@@ -228,10 +235,13 @@ def arm_successor(
     pid: int | None = None,
     proc_root: Path | None = None,
     print_func: Callable[[str], None] = print,
+    switch_journal: str = "",
+    resume: bool = True,
 ) -> str:
     """Arm a successor for `role` -- the caller's own -- that waits to be released; '' once armed, else why not.
 
-    On anything but '' nothing has been stopped, and no executor is left waiting.
+    On anything but '' nothing has been stopped, and no executor is left waiting. `resume=False`, which only a switch
+    may ask, hands the role over without a conversation.
     """
     from scripts import team_launcher as launcher
     from scripts.ticket_board import peer_identity
@@ -241,10 +251,11 @@ def arm_successor(
     caller = peer_identity.read_process(os.getpid() if pid is None else pid, proc_root=root)
     if own is None or caller is None or own_pane_role(config, [role], runner=runner, pid=pid, proc_root=root) is None:
         return f"{role.role} is not this process's own pane; nothing was handed over"
-    conversation = launcher.session_id_for_role(role, launcher.role_session_dir(config, role))
-    problem = _conversation_problem(config, role, conversation)
+    fresh = bool(switch_journal) and not resume
+    conversation = "" if fresh else launcher.session_id_for_role(role, launcher.role_session_dir(config, role))
+    problem = "" if fresh else conversation_blocker(config, role)
     if problem:
-        return f"{role.role} cannot be restarted on its own conversation ({problem}); nothing was handed over"
+        return f"{problem}; nothing was handed over"
     handoff = Handoff(
         project=config.project,
         role=role.role,
@@ -255,6 +266,7 @@ def arm_successor(
         caller_pid=caller.pid,
         caller_start_time=caller.start_time,
         transaction=secrets.token_hex(16),
+        switch_journal=switch_journal,
     )
     log = outcome_path(config, role).with_suffix(".log")
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -286,8 +298,14 @@ def arm_successor(
                 f"See {log}")
     _ARMED[(config.project, role.role)] = Successor(role.role, handoff.transaction, child, log, outcome_path(config, role))
     print_func(f"switchyard: {role.role} is this command's own pane: successor transaction {handoff.transaction} is "
-               "armed and waits for every other role to be handled first")
+               "armed and waits for " + ("the switch to be recorded" if switch_journal else
+                                         "every other role to be handled first"))
     return ""
+
+
+def armed_successor(config: ProjectConfig, role: RoleConfig) -> Successor:
+    """The successor this process armed for `role`."""
+    return _ARMED[(config.project, role.role)]
 
 
 def _discard(child: Any) -> None:
@@ -341,6 +359,14 @@ def _read_line(stream: Any, timeout: float) -> str:
             break
         data += chunk
     return data.decode("utf-8", "replace").strip()
+
+
+def conversation_blocker(config: ProjectConfig, role: RoleConfig) -> str:
+    """Why a successor could not bring `role` back in the conversation recorded for it; '' when it can."""
+    from scripts import team_launcher as launcher
+
+    problem = _conversation_problem(config, role, launcher.session_id_for_role(role, launcher.role_session_dir(config, role)))
+    return f"{role.role} cannot be restarted on its own conversation ({problem})" if problem else ""
 
 
 def _conversation_problem(config: ProjectConfig, role: RoleConfig, expected: str) -> str:
@@ -408,7 +434,7 @@ def run_successor(
     next line: `release <transaction>` once every other role is handled, `cancel <transaction>` when the launch did
     not need the restart after all, and anything else -- the caller gone without either -- ends nothing.
     """
-    from scripts import team_launcher as launcher, vm_placement
+    from scripts import role_runtime_own_pane, team_launcher as launcher, vm_placement
     from scripts.role_command import _resume_args_for_role
     from scripts.ticket_board import peer_identity
 
@@ -436,7 +462,10 @@ def run_successor(
             or peer_identity.session_identity(caller.pid, proc_root=root) != predecessor):
         print_func(f"switchyard: refused: this executor was not started by a command in {handoff.role}'s own pane")
         return 2
-    problem = _conversation_problem(config, role, handoff.provider_session)
+    # Without a conversation only for a switch, which may start a fresh one.
+    switch = role_runtime_own_pane.Switch(handoff.switch_journal) if handoff.switch_journal else None
+    resumes = switch is None or bool(handoff.provider_session)
+    problem = _conversation_problem(config, role, handoff.provider_session) if resumes else ""
     if problem:
         print_func(f"switchyard: refused: {handoff.role} cannot be restarted on its own conversation ({problem})")
         return 2
@@ -473,30 +502,57 @@ def run_successor(
     deadline = monotonic() + CALLER_FINISH_TIMEOUT_SECONDS
     while peer_identity.session_is_live(caller, proc_root=root) and monotonic() < deadline:
         sleep(0.1)
-    problem = _conversation_problem(config, role, handoff.provider_session)
+    problem = _conversation_problem(config, role, handoff.provider_session) if resumes else ""
+    if switch is not None and not problem:
+        problem = switch.begin()
+        if not problem:  # the role as the switch wrote it, which is what starts
+            config = launcher.load_project_config(handoff.project, Path(handoff.config_path))
+            role = launcher._role_by_name(config, handoff.role)
+            role_runner = launcher.role_process_runner_for(config, role, runner=runner)
     if problem:
         write("refused", reason=problem, ended=False)
         print_func(f"switchyard: refused: {handoff.role} is left running; it cannot be restarted on its own "
                    f"conversation ({problem})")
         return 2
     role_runner(launcher.tmux_kill_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if switch is not None:
+        switch.ended(print_func)
     deadline = monotonic() + PREDECESSOR_GONE_TIMEOUT_SECONDS
     while peer_identity.session_is_live(predecessor, proc_root=root) and monotonic() < deadline:
         sleep(0.2)
     if peer_identity.session_is_live(predecessor, proc_root=root):
         write("stopped", reason="the predecessor's process did not end", recover=recover)
+        if switch is not None:
+            switch.left("its old pane's process did not end", recover, print_func)
         print_func(f"switchyard: {handoff.role} is stopped: its predecessor did not end. "
                    f"Recover it with `{recover}`{where}")
         return 1
-    deadline = monotonic() + SESSION_GONE_TIMEOUT_SECONDS
-    while (role_runner(launcher.tmux_has_session_args(role), stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL).returncode == 0 and monotonic() < deadline):
-        sleep(0.1)
+
+    def await_session_gone() -> None:
+        until = monotonic() + SESSION_GONE_TIMEOUT_SECONDS
+        while (role_runner(launcher.tmux_has_session_args(role), stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL).returncode == 0 and monotonic() < until):
+            sleep(0.1)
+
+    await_session_gone()
+    if switch is not None:
+        switch.set_aside_records(config, role, print_func=print_func)
     reasons: list[str] = []
     starts: list[dict[str, Any]] = []
-    for attempt in range(1, START_ATTEMPTS + 1):
+    undone = ""  # why a switch was put back, once it was
+    attempt, last_attempt = 0, START_ATTEMPTS
+    while attempt < last_attempt or (switch is not None and not undone and switch.put_back(print_func)):
+        if attempt == last_attempt:  # what was chosen does not come up: the role starts as it was (SYRD-1086)
+            undone, last_attempt = "; ".join(reasons), last_attempt + START_ATTEMPTS
+            config = launcher.load_project_config(handoff.project, Path(handoff.config_path))
+            role = launcher._role_by_name(config, handoff.role)
+            print_func(f"switchyard: {handoff.role} did not come up on what was chosen ({undone}); the switch is "
+                       "undone, and it starts as it was")
+        attempt += 1
         if attempt > 1:
-            sleep(START_RETRY_SECONDS[min(attempt - 2, len(START_RETRY_SECONDS) - 1)])
+            if switch is not None and resumes:  # a start that failed may have set the conversation aside
+                switch.keep_conversation(config, role, print_func=print_func)
+            sleep(START_RETRY_SECONDS[min(max(attempt - 2, 0) % START_ATTEMPTS, len(START_RETRY_SECONDS) - 1)])
         started = runner(
             launcher.pane_command_args(
                 config.project, role, config_path=Path(handoff.config_path), mode="attach-or-start",
@@ -522,13 +578,32 @@ def run_successor(
             sleep(launcher.RUNTIME_REGISTRATION_POLL_SECONDS)
         else:
             reasons.append(f"start {attempt} registered no live successor")
+            if switch is not None:  # a pane that is up and is not the role would be attached to by the next start
+                role_runner(launcher.tmux_kill_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                await_session_gone()
             continue
+        if switch is not None:
+            wrong = switch.problem(config, role, runner=role_runner)
+            if wrong:
+                reasons.append(f"start {attempt}: {wrong}")
+                print_func(f"switchyard: {handoff.role}'s start {attempt} did not stay up: {wrong}")
+                role_runner(launcher.tmux_kill_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                await_session_gone()
+                continue
         # The successor is live; it is this role's successor only on the same conversation, resumed.
         recorded = launcher.session_id_for_role(role, launcher.role_session_dir(config, role))
-        resumed = _resumes(launcher.process_tree_argvs(successor.pid),
-                           _resume_args_for_role(role, handoff.provider_session))
-        if recorded == handoff.provider_session and resumed:
-            print_func(f"switchyard: {handoff.role} is back as process {successor.pid} on conversation {recorded}; "
+        resumed = resumes and _resumes(launcher.process_tree_argvs(successor.pid),
+                                       _resume_args_for_role(role, handoff.provider_session))
+        if switch is not None:  # it runs what is configured now, whichever conversation it is on
+            switch.done(print_func)
+        else:
+            from scripts.interrupted_switch import settled
+
+            settled(config, config_path=Path(handoff.config_path), role_name=handoff.role, restarted=True,
+                    print_func=print_func)
+        if not resumes or (recorded == handoff.provider_session and resumed):
+            on = f"conversation {recorded}" if resumes else "a fresh conversation"
+            print_func(f"switchyard: {handoff.role} is back as process {successor.pid} on {on}; "
                        f"transaction {handoff.transaction} complete")
             # SYRD-752: the display slots that showed it show its successor, proven as `present list` reads them.
             from scripts.role_restart import reconnect_slots
@@ -536,8 +611,8 @@ def run_successor(
             unbound = reconnect_slots(config, config_path=Path(handoff.config_path), role_name=handoff.role,
                                       runner=runner, print_func=print_func)
             write("complete", successor=[successor.pid, successor.start_time], provider_session=recorded,
-                  **({"slots_unbound": unbound} if unbound else {}))
-            return 1 if unbound else 0
+                  **({"slots_unbound": unbound} if unbound else {}), **({"switch_undone": undone} if undone else {}))
+            return 1 if unbound or undone else 0
         why = (f"its successor, process {successor.pid}, records conversation {recorded or 'none'} and "
                f"{'resumes' if resumed else 'does not resume'} {handoff.provider_session}")
         write("failed", reason=why, successor=[successor.pid, successor.start_time],
@@ -547,6 +622,8 @@ def run_successor(
         return 1
     write("stopped", reason="; ".join(reasons), recover=recover,
           **({"starts": starts} if starts else {}))
+    if switch is not None:
+        switch.left("; ".join(reasons), recover, print_func)
     print_func(f"switchyard: {handoff.role} is stopped ({'; '.join(reasons)}). "
                f"Recover it with `{recover}`{where}")
     return 1

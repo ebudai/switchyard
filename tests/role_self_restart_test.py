@@ -274,9 +274,14 @@ def main() -> int:
         return rc, out, record
 
     successor = {"process_pid": 300, "process_start_time": 5100}  # a live process other than the predecessor
-    rc, out, record = run(handoff(), [{}, {"process_pid": 200, "process_start_time": 5000}, successor])
+    from scripts import interrupted_switch
+    over: list = []
+    with mock.patch.object(interrupted_switch, "settled", lambda _config, **kwargs: over.append(
+            (kwargs["role_name"], kwargs["restarted"]))):
+        rc, out, record = run(handoff(), [{}, {"process_pid": 200, "process_start_time": 5000}, successor])
     check(rc == 0 and record.get("state") == "complete" and record.get("successor") == [300, 5100],
           f"a live successor completes the transaction: {rc} {record}")
+    check(over == [("director", True)], f"and a runtime switch of the role that was cut off is over (SYRD-1086): {over}")
     kill = ["tmux", "kill-session", "-t", "p713-director"]  # tmux-lint: argv-as-data (the fake runner's record)
     start = ["switchyard-pane", "p713", "director", "attach-or-start"]
     check(calls.index(kill) < calls.index(start), f"the predecessor is ended before its successor starts: {calls}")

@@ -68,12 +68,12 @@ if str(ROOT) not in sys.path:
 
 from launcher_main_view import launcher_body  # noqa: E402
 
-# SYRD-713: whether a launch runs in one of its own roles' panes is the kernel's answer about the process running it
-# (role_self_restart.caller_pane_root). These fixtures stand in for every input the launch reads; this one too, as a
-# process in no tmux pane, so the result does not depend on whether the suite itself is run from a pane.
-from scripts import role_self_restart as _role_self_restart  # noqa: E402
+# These fixtures stand in for every input a launch reads. Two more: a process in no tmux pane, whether or not the suite
+# runs in one (the kernel's answer, SYRD-713), and no runtime switch that was cut off (its journal, SYRD-1086).
+from scripts import interrupted_switch as _interrupted_switch, role_self_restart as _role_self_restart  # noqa: E402
 
 _role_self_restart.caller_pane_root = lambda pid=None, **_kwargs: None
+_interrupted_switch.before_launch = lambda config, **_kwargs: (config, [])
 
 CHECKS = 0
 EXPORTED = ("LaunchSetup", "_launch_runners_and_paths", "LaunchPreparation", "_prepare_launch",

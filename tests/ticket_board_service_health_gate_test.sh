@@ -115,6 +115,7 @@ EOF
     cat >"$mockdir/python3" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == "-I" && "${2:-}" == "-" ]]; then shift; fi  # isolated since SYRD-1143
 if [[ "${1:-}" == "-" ]]; then
     url="${2:-}"
     expected_build_id="${4:-}"

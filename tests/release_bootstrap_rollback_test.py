@@ -358,10 +358,14 @@ def test_nothing_in_the_path_gives_the_shared_key_write_authority_back() -> None
             assert forbidden not in rendered, (forbidden, rendered)
 
         # And the grant the upgrade installs names two programs and nothing
-        # else: no shell, no git, no arguments of an operator's choosing.
+        # else: no shell, no git, no arguments of an operator's choosing. The
+        # PATH sudo gives them comes first (SYRD-1143).
         document = publish_sudoers_document("demo", "demo-agent")
         granted = [line for line in document.splitlines() if not line.startswith("#")]
         assert granted == [
+            "Defaults!/usr/local/lib/switchyard/demo/switchyard-publish-ref, "
+            "/usr/local/lib/switchyard/demo/switchyard-integrate-main "
+            'secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
             "demo-agent ALL=(root) NOPASSWD: /usr/local/lib/switchyard/demo/switchyard-publish-ref",
             "demo-agent ALL=(root) NOPASSWD: /usr/local/lib/switchyard/demo/switchyard-integrate-main",
         ], document

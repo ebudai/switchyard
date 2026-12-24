@@ -72,7 +72,10 @@ def test_the_publisher_rule_is_named_programs_and_its_own_file() -> None:
 
     # Read when it runs: the launcher helpers of the cases before it move the root into the run's own directory.
     root = project_provision.TENANT_CONTROL_ROOT
+    # The PATH sudo gives the two, whatever the host's own secure_path is (SYRD-1143).
     assert lines == [
+        f"Defaults!{root}/porter/switchyard-publish-ref, {root}/porter/switchyard-integrate-main "
+        'secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
         f"porter-owner ALL=(root) NOPASSWD: {root}/porter/switchyard-publish-ref",
         f"porter-owner ALL=(root) NOPASSWD: {root}/porter/switchyard-integrate-main",
     ], document

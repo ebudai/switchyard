@@ -54,6 +54,7 @@ BOARD_UNIT_DIR = Path("/etc/systemd/system")
 BOARD_UNIT_TEST_DIR_ENV = "SWITCHYARD_PUBLISH_UNIT_DIR"
 COMMIT_CACHE_ENVIRONMENT_KEY = "TICKET_BOARD_COMMIT_GIT_DIR"
 PROC_ROOT_ENV = "SWITCHYARD_PUBLISH_PROC_ROOT"
+OWN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 #: Test-only redirections for the two locations that are otherwise derived from
 #: the real host: the owner's home, and (above) the kernel's process table.
 OWNER_TEST_HOME_ENV = "SWITCHYARD_PUBLISH_OWNER_HOME"
@@ -545,6 +546,20 @@ def require_control_caller(board_url: str) -> str:
 # --------------------------------------------------------------------------
 # Doing the work.
 # --------------------------------------------------------------------------
+
+
+def take_own_environment() -> None:
+    """Under sudo, this program's own environment in place of the one it was started with (SYRD-1143).
+
+    What it runs -- git, ssh -- is found on a PATH of root's, whatever sudo passed on. Who called is kept, as are the
+    terminal and the language; nothing else is, the overrides the suites use included.
+    """
+    if os.geteuid() != 0 or "SUDO_UID" not in os.environ:
+        return
+    kept = {name: value for name, value in os.environ.items()
+            if name in ("SUDO_UID", "SUDO_GID", "SUDO_USER", "SUDO_COMMAND", "TERM", "LANG") or name.startswith("LC_")}
+    os.environ.clear()
+    os.environ.update(kept, PATH=OWN_PATH, HOME="/root")
 
 
 def git(args: list[str], *, ssh_command: str = "", **kwargs) -> subprocess.CompletedProcess[str]:

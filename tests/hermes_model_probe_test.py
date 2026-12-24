@@ -103,11 +103,11 @@ if scenario.get("stale_dump"):
     os.utime(stale, (time.time() + 3600, time.time() + 3600))
 if scenario.get("old_adapter"):
     current = role_command.effort_args_for_role
-    def effort_args_for_role(role):
+    def effort_args_for_role(role, **asked):
         # Release 2951c5c9's Hermes style, "reasoning".
         if role.effort and team_launcher._command_name(role.cli[0]) == "hermes":
             return ["--reasoning", role.effort]
-        return current(role)
+        return current(role, **asked)
     role_command.effort_args_for_role = effort_args_for_role
 config = team_launcher.load_project_config("porter", config_path)
 roles = [r for r in config.roles if r.role == "app"]

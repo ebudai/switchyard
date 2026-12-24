@@ -215,6 +215,28 @@ root code-execution path.
 reports a `secure_path`, the installer refuses a system install path that is not
 listed there; when sudo reports no such setting, it proceeds. The installed
 wrapper lives outside every user's home.
+
+Without a `secure_path`, sudo keeps the `PATH` of whoever runs it, so root can
+start a program from a directory of theirs. The installer and `switchyard
+install-shared-release` therefore write one sudo rule of root's own,
+`/etc/sudoers.d/40-switchyard-secure-path`, before they put a release in place.
+It gives a fixed `PATH` to the few programs that Switchyard's grants let an
+account start as root, on every host and for every project already installed,
+and changes nothing else about sudo. `visudo -c` checks the rule first; one it
+refuses is not installed, and the command says so and goes on. Those programs
+also name `/usr/bin/python3` in full and set their own environment, from the
+project's next upgrade on. A project's grant written from now on carries the
+same `PATH`; an upgrade rewrites an older one only for a project whose window
+another account opens, and the rule covers the others.
+
+`install-shared-release` runs the code of the release that is current when it
+starts. A host that goes from a release older than SYRD-1143 to a newer one that
+way has no rule until the command is run once more for the same commit, which is
+safe to do. On a host with no `secure_path`, the installer and `sudo
+switchyard status` say so and print the line to add with `sudo visudo`, and,
+where the rule is missing, the command that writes it (SYRD-1143). Everything
+else run with sudo there depends on a `secure_path`.
+
 The wrapper preserves `PYTHONDONTWRITEBYTECODE=1` across that privileged
 re-exec, and the Python entrypoints also set `sys.dont_write_bytecode`, so
 running privileged Switchyard commands from an operator checkout does not leave
@@ -1517,7 +1539,10 @@ first `--commit-git-dir` entry that resolves the deploy ref is the one used;
 the environment variable is tried after them. Prefer the argument: the accounts
 phase hands the upgrade back through `sudo`, which scrubs the environment, so a
 selection that lives only in a variable does not reach the phases that follow
-it. A normal fetch cache resolves `origin/main` from `refs/remotes/origin/main`,
+it. As root, a cache that root alone controls is read as root, and another
+account's as that account; root's that another account can change is not read. Name a
+repository you trust: the board checks the project's commits against it.
+A normal fetch cache resolves `origin/main` from `refs/remotes/origin/main`,
 ahead of any stale local `main`. Its `remote.origin.fetch` must map GitHub
 branches to `refs/remotes/origin/*`; refresh it with
 `git --git-dir=<cache> fetch --prune origin`.
@@ -2098,7 +2123,12 @@ Postgres, and restarts the tenant board so both the HTTP gate and SQL transition
 table agree. The built-in `pgu` project rejects this command by design. Both it
 and `add-role` install the unit from the text they rendered, never from the
 copy they leave in the provision directory, and name its digest in
-`root-provenance.json` there (SYRD-607).
+`root-provenance.json` there (SYRD-607). Run as root, both take everything but
+the roles from root's own record of the project, and ask that record and the
+board whether the project declares its workflow. A project root has no record of
+is refused; `sudo switchyard upgrade <project>` makes one. A plan with a line
+break or another control character (a tab excepted) in any value is refused wherever it is read
+(SYRD-1143).
 
 Generated Konsole layouts use a single horizontal row for up to four visible
 roles, so small teams get tall side-by-side panes. Five or more visible roles

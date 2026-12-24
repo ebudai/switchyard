@@ -86,7 +86,7 @@ def test_a_project_that_could_leave_a_comment_or_string_is_refused_by_both_rende
             try:
                 render()
                 refused = False
-            except ValueError:
+            except (ValueError, SystemExit):  # a plan with a line break is refused as it is built (SYRD-1143)
                 refused = True
             check(refused, f"{name}: project {bad!r} is refused at render, never written into a rule")
     try:

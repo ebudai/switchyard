@@ -8,6 +8,9 @@ export TICKET_BOARD_OWNER_HOME=/home/agent
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMPDIR_T="$(mktemp -d)"
+# The sources deployed here hold no provisioning modules, and the script does not look in the current directory for
+# them (SYRD-1143): they are this tree's.
+export PYTHONPATH="$REPO_ROOT"
 trap 'rm -rf "$TMPDIR_T"' EXIT
 
 SOURCE_REPO="$TMPDIR_T/source"

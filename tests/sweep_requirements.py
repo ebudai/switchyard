@@ -59,6 +59,7 @@ _SECOND_UID_USERNS_SUITES: tuple[str, ...] = (
     "role_cutover_writes_test",
     "root_owner_from_record_test",
     "root_plan_identity_test",
+    "root_program_starts_test",
     "root_residual_paths_test",
     "root_residuals_two_test",
     "root_role_account_test",

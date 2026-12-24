@@ -92,7 +92,7 @@ insert_block_before_local_catchall_once() {
     local file="$1"
     local marker="$2"
     local record="$3"
-    python3 - "$file" "$marker" "$record" <<'PY'
+    python3 -I - "$file" "$marker" "$record" <<'PY'
 from __future__ import annotations
 
 import sys

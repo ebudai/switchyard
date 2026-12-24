@@ -75,11 +75,16 @@ def _project_plan_for_added_role(
     from scripts import team_launcher as launcher
 
     plan_data = launcher._plan_data_from_config(config, config_path)
-    if plan_data.get("workflow") or launcher._load_json(config_path).get("workflow"):
+    from scripts import root_plan_values
+
+    # The project's own files, and as root also root's record and the board, which the project cannot change (SYRD-1143).
+    if (plan_data.get("workflow") or launcher._load_json(config_path).get("workflow")
+            or root_plan_values.declared_workflow_known_to_root(config, "add-role")):
         # Refused before anything is written, and the refusal names this tenant's supported path (SYRD-510).
         from scripts.declared_role_guidance import declared_workflow_add_role_refusal
 
         raise SystemExit(declared_workflow_add_role_refusal(config, config_path=config_path, role_name=role_name))
+    plan_data = root_plan_values.root_plan_data(config.project, plan_data, "add-role")
     implementer_roles = launcher._configured_implementer_roles(
         config,
         plan_data=plan_data,

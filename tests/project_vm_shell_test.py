@@ -358,11 +358,11 @@ def test_bad_usage_runs_nothing() -> None:
 def panes_rule_block() -> str:
     text = (SCRIPTS / "switchyard-project-vm-host-setup").read_text()
     match = re.search(r'\n    \{\n(.*?)\n    \} >"\$staged"\n', text, re.S)
-    check(match and match.group(1).count("echo") == 3, "the host setup renders its panes rule in one block")
+    check(match and match.group(1).count("echo") == 4, "the host setup renders its panes rule in one block")
     return match.group(1)
 
 
-def test_the_host_setups_panes_rule_is_unchanged_and_visudo_takes_it() -> None:
+def test_the_host_setups_panes_rule_names_the_runner_and_its_path_and_visudo_takes_it() -> None:
     block = panes_rule_block()
     with tempfile.TemporaryDirectory(dir="/tmp") as name:
         rendered = subprocess.run(["bash", "-c", "ACCOUNT=switchyard-vm; "
@@ -370,10 +370,12 @@ def test_the_host_setups_panes_rule_is_unchanged_and_visudo_takes_it() -> None:
                                    "DESKTOP_USERS=(alice bob)\n" + block],
                                   capture_output=True, text=True, check=True).stdout
         lines = [line for line in rendered.splitlines() if not line.startswith("#")]
-        check(lines == ["alice ALL=(switchyard-vm) NOPASSWD: /opt/switchyard/current/scripts/switchyard-project-vm pane *",
+        check(lines == ['Defaults!/opt/switchyard/current/scripts/switchyard-project-vm '
+                        'secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
+                        "alice ALL=(switchyard-vm) NOPASSWD: /opt/switchyard/current/scripts/switchyard-project-vm pane *",
                         "bob ALL=(switchyard-vm) NOPASSWD: /opt/switchyard/current/scripts/switchyard-project-vm pane *"],
               f"one entry per desktop user, as the VM account, for the runner's pane verb alone -- the door "
-              f"`switchyard vm` goes through, unchanged: {lines}")
+              f"`switchyard vm` goes through -- and the PATH sudo gives it (SYRD-1143): {lines}")
         check(str(panes.RUNNER) == "/opt/switchyard/current/scripts/switchyard-project-vm",
               f"the host's command names the runner by the rule's own path: {panes.RUNNER}")
         visudo = shutil.which("visudo") or next((p for p in ("/usr/sbin/visudo", "/usr/bin/visudo")

@@ -21,6 +21,8 @@ try:
     from . import privileged_install
     from .board_skill import RELEASE_MARKER_NAME, SKILLS_DIR_NAME
     from .commit_repos import commit_git_dir_env_for_project
+    from .plan_text import refuse_control_characters
+    from .sudo_secure_path import defaults_line as sudo_secure_path_line
     from .provision_github_identity import (
         DEFAULT_GITHUB_HOST,
         GITHUB_IDENTITY_BEGIN,
@@ -195,6 +197,8 @@ except ImportError:  # pragma: no cover - supports direct script execution
     import privileged_install
     from board_skill import RELEASE_MARKER_NAME, SKILLS_DIR_NAME
     from commit_repos import commit_git_dir_env_for_project
+    from plan_text import refuse_control_characters
+    from sudo_secure_path import defaults_line as sudo_secure_path_line
     from provision_github_identity import (
         DEFAULT_GITHUB_HOST,
         GITHUB_IDENTITY_BEGIN,
@@ -441,21 +445,17 @@ class ProjectBoardProvision:
     # (role, worktree path) so the rollout can transfer ownership of the
     # tree each role actually works in.
     role_worktrees: tuple[tuple[str, str], ...] = ()
-    #: Which of the owner's SSH keys this tenant publishes with, and the host
-    #: patterns its managed block covers. Empty means a plan written before this
-    #: was recorded, and the selection is recovered from the tenant's own
-    #: managed block instead of being defaulted away (SYRD-100).
+    #: Which of the owner's SSH keys this tenant publishes with, and the host patterns its managed block covers. Empty
+    #: means a plan from before this was recorded: it is recovered from that block, not defaulted away (SYRD-100).
     owner_github_key_name: str = ""
     owner_github_host_alias: str = ""
-    #: The tenant's own project checkout, when this plan knows it. `source_repo`
-    #: is the RELEASE the artifacts are rendered from -- on a provisioned host
-    #: `/opt/switchyard/releases/<sha>` -- and passing that where the tenant's
-    #: tree was meant produced a packet that confined nothing, because the
-    #: release is not under the owner's home. Empty means no supported path has
-    #: told this plan where the checkout is, and the packet says so rather than
-    #: guessing at one (SYRD-156).
+    #: The tenant's own project checkout, when this plan knows it. `source_repo` is the RELEASE the artifacts are
+    #: rendered from. Empty means no supported path has told this plan (SYRD-156).
     project_repository: str = ""
     workflow: dict | None = None
+
+    def __post_init__(self) -> None:
+        refuse_control_characters(vars(self), where=f"{self.project!r}'s plan")  # SYRD-1143
 
 
 def plan_field_names() -> tuple[str, ...]:

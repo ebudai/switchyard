@@ -217,6 +217,8 @@ def tenant_control_sudoers_document(project: str, control_user: str) -> str:
         [
             f"# {project}: lifecycle control for the human who provisioned it.",
             "# One program, which validates its own arguments and drops to the owner.",
+            "# sudo gives it, and the one below, this PATH, whatever secure_path the host sets.",
+            provision.sudo_secure_path_line(provision.tenant_control_helper_path(project), provision.display_attach_helper_path(project)),
             f"{control_user} ALL=(root) NOPASSWD: {provision.tenant_control_helper_path(project)}",
             "# And one tab of the presentation window, per display slot. The alternative",
             "# is a password prompt in each of six tabs as the window opens, or a blanket",

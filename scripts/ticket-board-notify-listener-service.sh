@@ -26,7 +26,7 @@ readonly SWITCHYARD_RELEASE_MARKER_NAME=".switchyard-release.json"
 # port wins; otherwise the port provisioning allocates for this project, asked
 # of provisioning itself rather than re-derived here.
 allocated_board_port() {
-    PYTHONPATH="$SOURCE_REPO${PYTHONPATH:+:$PYTHONPATH}" python3 -c \
+    PYTHONSAFEPATH=1 PYTHONPATH="$SOURCE_REPO${PYTHONPATH:+:$PYTHONPATH}" python3 -c \
         'import sys; from scripts.ticket_board.project_provision import allocated_port; print(allocated_port(sys.argv[1]))' \
         "$PROJECT_SLUG"
 }
@@ -132,7 +132,7 @@ ensure_source_repo() {
 source_release_commit() {
     local marker="$SOURCE_REPO/$SWITCHYARD_RELEASE_MARKER_NAME"
     [[ -f "$marker" ]] || return 1
-    python3 - "$marker" <<'PY'
+    python3 -I - "$marker" <<'PY'
 import json
 import sys
 

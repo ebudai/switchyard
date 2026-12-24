@@ -120,7 +120,7 @@ def startup_args_for_role(role: RoleConfig) -> list[str]:
     return [flag for flag in flags if flag not in role.extra_args]
 
 
-def effort_args_for_role(role: RoleConfig, *, path: str | None = None) -> list[str]:
+def effort_args_for_role(role: RoleConfig, *, path: str | None = None, owner: str = "") -> list[str]:
     from scripts import team_launcher as launcher
 
     if not role.effort:
@@ -131,7 +131,8 @@ def effort_args_for_role(role: RoleConfig, *, path: str | None = None) -> list[s
         from scripts import copilot_runtime
 
         args, why = copilot_runtime.effort_args(
-            role.effort, copilot_runtime.installed_capabilities(role.cli[0], env={"PATH": path or os.environ.get("PATH", "")}))
+            role.effort, copilot_runtime.installed_capabilities(
+                role.cli[0], env={"PATH": path or os.environ.get("PATH", "")}, owner=owner))
         if why:
             print(f"team-launcher: {role.role}: {why}", file=sys.stderr)
         return args
@@ -169,7 +170,7 @@ def codex_exec_effort_args(role: RoleConfig, exec_help: str) -> list[str]:
     return effort_args_for_role(role)
 
 
-def model_args_for_role(role: RoleConfig, *, path: str | None = None) -> list[str]:
+def model_args_for_role(role: RoleConfig, *, path: str | None = None, owner: str = "") -> list[str]:
     """The role's model flag; for Copilot, only when its installed --help is read and lists --model."""
     from scripts import team_launcher as launcher
 
@@ -179,7 +180,7 @@ def model_args_for_role(role: RoleConfig, *, path: str | None = None) -> list[st
         from scripts import copilot_runtime
 
         args, why = copilot_runtime.model_args(role.model, role.model_arg, copilot_runtime.installed_capabilities(
-            role.cli[0], env={"PATH": path or os.environ.get("PATH", "")}))
+            role.cli[0], env={"PATH": path or os.environ.get("PATH", "")}, owner=owner))
         if why:
             print(f"team-launcher: {role.role}: {why}", file=sys.stderr)
         return args
@@ -409,9 +410,9 @@ def cli_command_for_role(
     if configured_directorctl:
         runtime_registrar = str(Path(configured_directorctl).expanduser().parent / "ticket-board-register-runtime")
     command = [*role.cli, *_resume_args_for_role(role, session_id)]
-    command.extend(model_args_for_role(role, path=env["PATH"]))
+    command.extend(model_args_for_role(role, path=env["PATH"], owner=bin_user))
     installed = EFFORT_STYLE_BY_CLI.get(launcher._command_name(role.cli[0])) == "installed"
-    command.extend(effort_args_for_role(role, path=env["PATH"]) if installed else effort_args_for_role(role))
+    command.extend(effort_args_for_role(role, path=env["PATH"], owner=bin_user) if installed else effort_args_for_role(role))
     command.extend(yolo_args_for_role(role))
     command.extend(startup_args_for_role(role))
     command.extend(role.extra_args)

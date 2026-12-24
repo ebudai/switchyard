@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -137,16 +138,54 @@ def parse_help(text: str, *, source: str = "copilot --help") -> Capabilities:
 
 
 _CACHE: dict[tuple[str, int, int], Capabilities | None] = {}
+_OWNER_CACHE: dict[tuple[str, str, str], Capabilities | None] = {}
+SUDO = "/usr/bin/sudo"
+SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def _account() -> str:
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        return ""
+
+
+def _owner_capabilities(binary: str, owner: str, path: str,
+                        runner: Callable[..., subprocess.CompletedProcess[str]] | None) -> Capabilities | None:
+    """`binary --help` as `owner`: its PATH and its program are used only once the account has changed, and what
+    comes back is text. Asked once per process for each account, program and PATH."""
+    if not owner or owner == "root":
+        return None
+    key = (owner, binary, path)
+    if runner is None and key in _OWNER_CACHE:
+        return _OWNER_CACHE[key]
+    try:
+        done = (runner or subprocess.run)(
+            [SUDO, "-n", "-H", "-u", owner, "--", "/usr/bin/env", f"PATH={path}", binary, "--help"],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=HELP_TIMEOUT_SECONDS, cwd="/",
+            env={"PATH": SYSTEM_PATH, "LANG": "C.UTF-8"})
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        found = None
+    else:
+        found = parse_help(done.stdout, source=f"{binary} --help") if done.returncode == 0 and done.stdout else None
+    if runner is None:
+        _OWNER_CACHE[key] = found
+    return found
 
 
 def installed_capabilities(binary: str, *, runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
-                           env: Mapping[str, str] | None = None) -> Capabilities | None:
+                           env: Mapping[str, str] | None = None, owner: str = "") -> Capabilities | None:
     """The capabilities of the copilot this launch runs, or None when its help cannot be read.
 
     Cached per executable path, size and mtime: an upgraded binary is asked again.
+
+    The program is the role's, so it runs as the role's account and as no other: with `owner` naming another
+    account than this one, that account is asked, and root with no `owner` runs nothing (SYRD-1143).
     """
     import shutil
 
+    if os.geteuid() == 0 or (owner and owner != _account()):
+        return _owner_capabilities(binary, owner, (env or os.environ).get("PATH") or SYSTEM_PATH, runner)
     resolved = shutil.which(binary, path=(env or os.environ).get("PATH")) if os.sep not in binary else binary
     if not resolved:
         return None

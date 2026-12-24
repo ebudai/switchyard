@@ -128,6 +128,7 @@ def _resolve_deploy_ref_from_bare_repo(
     *,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
 ) -> tuple[str, str]:
+    from scripts import source_cache_git
     from scripts import team_launcher as launcher
 
     remote_branch = launcher._deploy_ref_remote_branch(deploy_ref)
@@ -138,8 +139,9 @@ def _resolve_deploy_ref_from_bare_repo(
     )
     errors: list[str] = []
     for ref in refs:
-        proc = runner(
-            ["git", f"--git-dir={bare_repo}", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        proc = source_cache_git.cache_git(
+            bare_repo, ["rev-parse", "--verify", f"{ref}^{{commit}}"],
+            runner=runner,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

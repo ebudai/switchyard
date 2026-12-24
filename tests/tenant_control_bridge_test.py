@@ -101,7 +101,10 @@ def test_the_sudo_grant_names_named_programs_and_one_caller() -> None:
     # Two programs, each named in full, each validating its own arguments: the
     # lifecycle verbs, and one tab of the presentation window reaching one
     # display slot without a password prompt per tab (SYRD-65).
+    # Before them, the PATH sudo gives the two, whatever the host's own secure_path is (SYRD-1143).
     assert body == [
+        f"Defaults!{tenant_control_helper_path(PROJECT)}, {display_attach_helper_path(PROJECT)} "
+        'secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
         f"{HUMAN} ALL=(root) NOPASSWD: {tenant_control_helper_path(PROJECT)}",
         f"{HUMAN} ALL=(root) NOPASSWD: {display_attach_helper_path(PROJECT)}",
     ]

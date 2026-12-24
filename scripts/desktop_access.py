@@ -926,7 +926,7 @@ def install(policy, *, helper: Path):
     # Copy reviewed release code into GUI-owned state. Its service must not depend
     # on another user's private checkout, nor on an export later being removed.
     payload = {'policy':policy, 'helper':helper.read_text(), 'python':sys.executable}
-    run(gui_command(gui,runtime,[sys.executable,'-c',helper.read_text(),'install-owner',json.dumps(payload)]))
+    run(gui_command(gui,runtime,[sys.executable,'-I','-c',helper.read_text(),'install-owner',json.dumps(payload)]))
 
 
 def install_owner(payload):

@@ -163,8 +163,13 @@ def activate(
     owner_uid: int | None = None,
     now: Callable[[], str] = lambda: datetime.now(timezone.utc).isoformat(),
     print_func: Callable[[str], None] = print,
+    prepare: Callable[[str], None] | None = None,
 ) -> Activation:
     """Activate an already-built release, or leave the host as it was.
+
+    `prepare` is given the release once it is known to be root's, before the
+    pointer is touched and also when it is current already: what the host needs
+    in place first (SYRD-1143).
 
     Raises `ActivationFailed` rather than returning a code, because every
     caller of this has to treat "it did not happen" differently from "it did",
@@ -188,6 +193,8 @@ def activate(
             "Something other than Switchyard installed it; resolve that by hand"
         )
 
+    if prepare is not None:
+        prepare(release_root)
     previous_target = read_pointer(install_root)
     previous_commit = _release_marker_commit(previous_target) if previous_target else ""
     result = Activation(
@@ -340,6 +347,7 @@ def rollback(
     install_root: Path = DEFAULT_INSTALL_ROOT,
     owner_uid: int | None = None,
     print_func: Callable[[str], None] = print,
+    prepare: Callable[[str], None] | None = None,
 ) -> Activation:
     """Return `current` to the target recorded by the last activation."""
     record = recorded_rollback(install_root)
@@ -360,4 +368,5 @@ def rollback(
         install_root=install_root,
         owner_uid=owner_uid,
         print_func=print_func,
+        prepare=prepare,
     )

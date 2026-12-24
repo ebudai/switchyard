@@ -196,6 +196,7 @@ if [[ ${#DESKTOP_USERS[@]} -gt 0 ]]; then
     {
         echo "# SYRD-908: these accounts' windows reach their project VMs' panes: the runner's pane verb, as $ACCOUNT,"
         echo "# and nothing else. The runner admits only a User the VM itself records (board-ui-user)."
+        echo "Defaults!$RUNNER secure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\""
         for user in "${DESKTOP_USERS[@]}"; do echo "$user ALL=($ACCOUNT) NOPASSWD: $RUNNER pane *"; done
     } >"$staged"
     chmod 0440 "$staged"

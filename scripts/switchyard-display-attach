@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Attach one terminal tab to one of a tenant's display sessions.
 
 The presentation window belongs to a person's desktop; the display sessions

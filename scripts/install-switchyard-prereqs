@@ -247,10 +247,10 @@ case "$manager" in
         printf 'Installing psycopg into the shared Switchyard Python venv at %s.\n' "$SWITCHYARD_PYTHON_VENV"
         printf 'Using a system-site-packages venv avoids Debian/Ubuntu PEP 668 restrictions while keeping distro Pillow visible.\n'
         run_root_cmd install -d -m 0755 "$(dirname "$SWITCHYARD_PYTHON_VENV")"
-        run_root_cmd "$PYTHON_BIN" -m venv --system-site-packages "$SWITCHYARD_PYTHON_VENV"
-        run_root_cmd "$SWITCHYARD_PYTHON_VENV/bin/python" -m pip install "$PIP_SPEC"
+        run_root_cmd "$PYTHON_BIN" -I -m venv --system-site-packages "$SWITCHYARD_PYTHON_VENV"
+        run_root_cmd "$SWITCHYARD_PYTHON_VENV/bin/python" -I -m pip install "$PIP_SPEC"
         printf 'Verifying ticket board runtime dependencies under the shared Switchyard Python venv.\n'
-        run_root_cmd "$SWITCHYARD_PYTHON_VENV/bin/python" -c "import psycopg, PIL; print(psycopg.__version__, PIL.__version__)"
+        run_root_cmd "$SWITCHYARD_PYTHON_VENV/bin/python" -I -c "import psycopg, PIL; print(psycopg.__version__, PIL.__version__)"
         printf 'Verifying the ticket board entry point loads under the shared Switchyard Python venv.\n'
         verify_ticket_board_entry_point "$SWITCHYARD_PYTHON_VENV/bin/python" 1
         ;;
@@ -273,7 +273,7 @@ case "$manager" in
         printf 'Arch-family Python is externally managed under PEP 668, so a user pip install is refused rather than merely discouraged.\n'
         verify_python="$(service_python)"
         printf 'Verifying ticket board runtime dependencies with %s, the interpreter generated services use.\n' "$verify_python"
-        run_cmd "$verify_python" -c "import psycopg, PIL; print(psycopg.__version__, PIL.__version__)"
+        run_cmd "$verify_python" -I -c "import psycopg, PIL; print(psycopg.__version__, PIL.__version__)"
         printf 'Verifying the ticket board entry point loads with %s.\n' "$verify_python"
         verify_ticket_board_entry_point "$verify_python"
         ;;

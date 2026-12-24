@@ -316,6 +316,9 @@ def root_checked_plan_identity(project: str, config_path: Path | None, plan_data
 
     if os.geteuid() != 0:
         return plan_data
+    from scripts.ticket_board.plan_text import refuse_control_characters
+
+    refuse_control_characters(plan_data, where=f"{project}'s plan.json")  # SYRD-1143
     recorded, problem = root_recorded_identity(project, config_path)
     if problem:
         raise SystemExit(f"switchyard: {problem}. Nothing was changed.")

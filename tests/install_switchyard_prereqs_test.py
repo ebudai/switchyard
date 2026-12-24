@@ -160,10 +160,10 @@ def test_apt_commands() -> None:
         "while keeping distro Pillow visible."
     ) in output
     assert "+ sudo install -d -m 0755 /opt/switchyard" in output
-    assert "+ sudo python3 -m venv --system-site-packages /opt/switchyard/venv" in output
-    assert "+ sudo /opt/switchyard/venv/bin/python -m pip install psycopg\\>=3.3\\,\\<4" in output
+    assert "+ sudo python3 -I -m venv --system-site-packages /opt/switchyard/venv" in output
+    assert "+ sudo /opt/switchyard/venv/bin/python -I -m pip install psycopg\\>=3.3\\,\\<4" in output
     assert "Verifying ticket board runtime dependencies under the shared Switchyard Python venv." in output
-    assert "+ sudo /opt/switchyard/venv/bin/python -c import\\ psycopg\\,\\ PIL\\;\\ print" in output
+    assert "+ sudo /opt/switchyard/venv/bin/python -I -c import\\ psycopg\\,\\ PIL\\;\\ print" in output
     assert "Verifying the ticket board entry point loads under the shared Switchyard Python venv." in output
     assert f"+ sudo /opt/switchyard/venv/bin/python {ROOT / 'scripts' / 'ticket-board.py'} --help" in output
     assert "pip install --user" not in output
@@ -186,7 +186,7 @@ def test_pacman_commands() -> None:
     # Verification runs under the interpreter generated services select, which with no
     # shared venv present is /usr/bin/python3 -- see ticket-board-service.sh.
     assert "Verifying ticket board runtime dependencies with /usr/bin/python3, the interpreter generated services use." in output
-    assert "+ /usr/bin/python3 -c import\\ psycopg\\,\\ PIL\\;\\ print" in output
+    assert "+ /usr/bin/python3 -I -c import\\ psycopg\\,\\ PIL\\;\\ print" in output
     assert "Verifying the ticket board entry point loads with /usr/bin/python3." in output
     assert f"+ /usr/bin/python3 {ROOT / 'scripts' / 'ticket-board.py'} --help" in output
     # The Arch path builds no venv and runs no pip at all.
@@ -207,8 +207,8 @@ def test_pacman_verification_follows_the_shared_venv_when_one_exists() -> None:
         output = run_dry("pacman", python_venv=str(venv))
 
     assert f"Verifying ticket board runtime dependencies with {python}, the interpreter generated services use." in output
-    assert f"+ {python} -c" in output
-    assert "/usr/bin/python3 -c" not in output
+    assert f"+ {python} -I -c" in output
+    assert "/usr/bin/python3 -I -c" not in output
 
 
 def test_no_supported_path_uses_user_pip_or_break_system_packages() -> None:
@@ -259,7 +259,7 @@ def test_pacman_path_installs_nothing_as_the_invoking_user_when_run_as_root() ->
     # use_pty) that no keystroke reached, so a fresh `./install` hung there.
     assert f"+ pacman -S --needed {PACMAN_AFTER}" in output, output
     assert not [c for c in executed_commands(output) if c.startswith("+ sudo ")], executed_commands(output)
-    assert "+ /usr/bin/python3 -c" in output
+    assert "+ /usr/bin/python3 -I -c" in output
 
 
 def test_pacman_still_refuses_to_refresh_databases_itself() -> None:
@@ -304,9 +304,9 @@ def test_fresh_machine_docs_match_manual_agent_cli_policy() -> None:
     assert "python-psycopg" in apt_python_section or "python-psycopg" in docs
     assert "Arch-family systems need no venv and no pip." in normalized_docs
     assert "/usr/bin/python3 scripts/ticket-board.py --help" in docs
-    assert "sudo python3 -m venv --system-site-packages /opt/switchyard/venv" in docs
-    assert "sudo /opt/switchyard/venv/bin/python -m pip install 'psycopg>=3.3,<4'" in docs
-    assert "sudo /opt/switchyard/venv/bin/python -c 'import psycopg, PIL; print(psycopg.__version__, PIL.__version__)'" in docs
+    assert "sudo python3 -I -m venv --system-site-packages /opt/switchyard/venv" in docs
+    assert "sudo /opt/switchyard/venv/bin/python -I -m pip install 'psycopg>=3.3,<4'" in docs
+    assert "sudo /opt/switchyard/venv/bin/python -I -c 'import psycopg, PIL; print(psycopg.__version__, PIL.__version__)'" in docs
     assert "sudo /opt/switchyard/venv/bin/python scripts/ticket-board.py --help" in docs
     assert "`python3-psycopg` exists but is `3.1.17-2`" in docs
     assert "does not satisfy Switchyard's `psycopg>=3.3,<4` pin" in normalized_docs

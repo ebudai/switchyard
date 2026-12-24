@@ -23,7 +23,7 @@ smoke_check_url() {
     local url="$1"
     local timeout_seconds="$2"
     local database_url="${3:-}"
-    if python3 - "$url" "$timeout_seconds" "$database_url" <<'PY'
+    if python3 -I - "$url" "$timeout_seconds" "$database_url" <<'PY'
 import json
 import sys
 import time
@@ -75,7 +75,7 @@ verify_live_build_id() {
     local expected_sha="$1"
     # The build alone (SYRD-896), as root reads the live build (SYRD-777): never the whole board.
     local url="http://$BOARD_HOST:$BOARD_PORT/api/build"
-    if python3 - "$url" "$SMOKE_TIMEOUT_SECONDS" "$expected_sha" <<'PY'
+    if python3 -I - "$url" "$SMOKE_TIMEOUT_SECONDS" "$expected_sha" <<'PY'
 import json
 import sys
 import time
@@ -129,7 +129,7 @@ verify_live_commit_repositories() {
     else
         unit_path="$UNIT_PATH"
     fi
-    if python3 - "$url" "$SMOKE_TIMEOUT_SECONDS" "$unit_path" "$RUNTIME_HOME/.config/$PROJECT_SLUG/ticket-board.env" <<'PY'
+    if python3 -I - "$url" "$SMOKE_TIMEOUT_SECONDS" "$unit_path" "$RUNTIME_HOME/.config/$PROJECT_SLUG/ticket-board.env" <<'PY'
 import json
 import os
 import shlex
@@ -224,7 +224,7 @@ verify_http_write_token_required() {
     if [[ "${TICKET_BOARD_SKIP_POST_DEPLOY_SOCKET_VERIFY:-}" == "1" ]]; then
         return 0
     fi
-    if ! "$PYTHON_BIN" - "http://$BOARD_HOST:$BOARD_PORT/api/register-caller" "$SMOKE_TIMEOUT_SECONDS" <<'PY'
+    if ! "$PYTHON_BIN" -I - "http://$BOARD_HOST:$BOARD_PORT/api/register-caller" "$SMOKE_TIMEOUT_SECONDS" <<'PY'
 import json
 import sys
 import time
@@ -266,7 +266,7 @@ verify_post_deploy_system_runtime() {
 }
 
 free_tcp_port() {
-    "$PYTHON_BIN" - <<'PY'
+    "$PYTHON_BIN" -I - <<'PY'
 import socket
 
 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:

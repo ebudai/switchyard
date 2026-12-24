@@ -25,7 +25,7 @@ resolve_commit_git_dir() {
     if [[ ! -x "$python_for_resolver" ]]; then
         python_for_resolver="python3"
     fi
-    PYTHONPATH="$SERVICE_SCRIPT_REPO/scripts:$SOURCE_REPO/scripts${PYTHONPATH:+:$PYTHONPATH}" "$python_for_resolver" - "$PROJECT_SLUG" "${HOME:-}" <<'PY'
+    PYTHONSAFEPATH=1 PYTHONPATH="$SERVICE_SCRIPT_REPO/scripts:$SOURCE_REPO/scripts${PYTHONPATH:+:$PYTHONPATH}" "$python_for_resolver" - "$PROJECT_SLUG" "${HOME:-}" <<'PY'
 import sys
 from pathlib import Path
 
@@ -411,7 +411,7 @@ ensure_source_repo() {
 source_release_commit() {
     local marker="$SOURCE_REPO/$SWITCHYARD_RELEASE_MARKER_NAME"
     [[ -f "$marker" ]] || return 1
-    python3 - "$marker" <<'PY'
+    python3 -I - "$marker" <<'PY'
 import json
 import sys
 
@@ -491,7 +491,7 @@ path_grants_rx_to() {
     [[ -n "$account" ]] || return 1
     [[ -L "$path" ]] && return 1
     [[ -d "$path" ]] || return 1
-    python3 - "$path" "$account" <<'PY'
+    python3 -I - "$path" "$account" <<'PY'
 import os
 import pwd
 import grp

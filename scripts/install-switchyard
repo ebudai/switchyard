@@ -97,6 +97,14 @@ secure_path_contains_install_dir() {
     [[ ":$secure_path:" == *":$install_dir:"* ]]
 }
 
+sudo_secure_path() {
+    # Root's rule for the PATH sudo gives the programs Switchyard's grants name, written before the release is put in
+    # place, and what to do on a host whose sudo sets no secure_path. Never fatal: refusing would leave the host on the
+    # release before (SYRD-1143). A release from before this program has none.
+    local program="$1/scripts/ticket_board/sudo_secure_path.py"
+    [[ ! -f "$program" ]] || /usr/bin/python3 -I -B "$program" install || true
+}
+
 write_wrapper() {
     local default_target="$1"
     local destination="$2"
@@ -319,7 +327,7 @@ resolve_source_commit() {
 
 release_marker_json() {
     local commit="$1"
-    python3 - "$commit" "$SOURCE_REPO" "$SOURCE_REF" <<'PY'
+    python3 -I - "$commit" "$SOURCE_REPO" "$SOURCE_REF" <<'PY'
 import json
 import sys
 
@@ -336,7 +344,7 @@ release_markers() {
     # descriptor that was checked. Anything else refuses before a single mode is changed.
     local shared_root="$1"
     local commit="$2"
-    python3 - "$shared_root" "$commit" <<'PY'
+    python3 -I - "$shared_root" "$commit" <<'PY'
 import json
 import os
 import re
@@ -448,7 +456,7 @@ release_caches() {
     # release holds none.
     local shared_root="$1"
     local action="$2"
-    python3 -B - "$shared_root" "$action" <<'PY'
+    python3 -I -B - "$shared_root" "$action" <<'PY'
 import os
 import re
 import stat
@@ -629,6 +637,7 @@ apply_install() {
     fi
     release_dir="$(export_release "$commit")"
     "$release_dir/switchyard" --version >/dev/null
+    sudo_secure_path "$release_dir"
     run_cmd ln -sfn "$release_dir" "$SHARED_ROOT/current"
     current_target="$SHARED_ROOT/current/switchyard"
     run_cmd install -d -m 0755 "$install_dir"
@@ -654,6 +663,7 @@ activate_existing_release() {
     release_caches "$SHARED_ROOT" remove || exit 1
     [[ -x "$release_dir/switchyard" ]] || die "release switchyard is not executable: $release_dir/switchyard"
     "$release_dir/switchyard" --version >/dev/null
+    sudo_secure_path "$release_dir"
     run_cmd ln -sfn "$release_dir" "$SHARED_ROOT/current"
     current_target="$SHARED_ROOT/current/switchyard"
     run_cmd install -d -m 0755 "$install_dir"

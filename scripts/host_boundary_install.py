@@ -85,7 +85,7 @@ def switchyard_install_shared_release_command(
     """
     from scripts import team_launcher as launcher
 
-    from scripts.ticket_board import privileged_actions, shared_release_activation
+    from scripts.ticket_board import privileged_actions, shared_release_activation, sudo_secure_path
 
     if rollback and commit:
         print_func("switchyard: give either --commit or --rollback, not both")
@@ -127,9 +127,10 @@ def switchyard_install_shared_release_command(
         return 0
     try:
         if rollback:
-            result = shared_release_activation.rollback(print_func=print_func)
+            result = shared_release_activation.rollback(print_func=print_func, prepare=sudo_secure_path.install_from)
         else:
-            result = shared_release_activation.activate(commit, print_func=print_func)
+            result = shared_release_activation.activate(commit, print_func=print_func,
+                                                        prepare=sudo_secure_path.install_from)
     except shared_release_activation.ActivationFailed as exc:
         print_func(f"switchyard: {exc}")
         return 1

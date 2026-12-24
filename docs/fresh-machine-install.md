@@ -140,9 +140,9 @@ visible while the venv's Psycopg shadows noble's older distro Psycopg package:
 
 ```bash
 sudo install -d -m 0755 /opt/switchyard
-sudo python3 -m venv --system-site-packages /opt/switchyard/venv
-sudo /opt/switchyard/venv/bin/python -m pip install 'psycopg>=3.3,<4'
-sudo /opt/switchyard/venv/bin/python -c 'import psycopg, PIL; print(psycopg.__version__, PIL.__version__)'
+sudo python3 -I -m venv --system-site-packages /opt/switchyard/venv
+sudo /opt/switchyard/venv/bin/python -I -m pip install 'psycopg>=3.3,<4'
+sudo /opt/switchyard/venv/bin/python -I -c 'import psycopg, PIL; print(psycopg.__version__, PIL.__version__)'
 sudo /opt/switchyard/venv/bin/python scripts/ticket-board.py --help
 ```
 

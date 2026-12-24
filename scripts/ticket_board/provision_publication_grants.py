@@ -64,6 +64,8 @@ def publish_sudoers_document(project: str, owner_user: str) -> str:
         "# programs, each of which refuses any caller but the control role's registered",
         "# process: one publishes an implementer's ref and refuses integration branches,",
         "# the other fast-forwards the integration branch and moves nothing else.",
+        "# sudo gives them this PATH, whatever secure_path the host sets.",
+        provision.sudo_secure_path_line(publisher, integrator),
         f"{owner_user} ALL=(root) NOPASSWD: {publisher}",
         f"{owner_user} ALL=(root) NOPASSWD: {integrator}",
     ]
@@ -191,7 +193,7 @@ def publish_grant_commands(plan: "ProjectBoardProvision") -> list[str]:
         "    fi",
         f'    PUBLISH_SCHEMA={provision.shell_quote(provision.PUBLISH_GRANT_SCHEMA)} PUBLISH_PROJECT={provision.shell_quote(plan.project)} '
         f'PUBLISH_KEY={q_key} PUBLISH_KNOWN_HOSTS={q_known} PUBLISH_REMOTE="$PUBLISH_REMOTE" '
-        f'/usr/bin/python3 -c {provision.shell_quote(writer)} | sudo install -m 0640 -o root -g root /dev/stdin {q_grant}',
+        f'/usr/bin/python3 -I -c {provision.shell_quote(writer)} | sudo install -m 0640 -o root -g root /dev/stdin {q_grant}',
         "else",
         f"    echo 'switchyard: no remote is known for {plan.project}; publication stays refused until one is pinned in {grant}.'",
         "fi",

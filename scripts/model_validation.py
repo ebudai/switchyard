@@ -255,7 +255,7 @@ class _ModelProbeWorkspace:
 
 def _model_validation_command(role: RoleConfig, workspace: Path | None = None, *,
                               shared_hermes_home: Path | None = None,
-                              codex_exec_help: str = "") -> list[str] | None:
+                              codex_exec_help: str = "", owner_user: str = "", owner_path: str | None = None) -> list[str] | None:
     from scripts import team_launcher as launcher
 
     cli = launcher._role_cli_name(role)
@@ -265,7 +265,7 @@ def _model_validation_command(role: RoleConfig, workspace: Path | None = None, *
     if cli == "copilot":
         # Only a --model the installed copilot is known to take; with none there
         # is no model to validate (SYRD-634).
-        model_args = role_command.model_args_for_role(role)
+        model_args = role_command.model_args_for_role(role, path=owner_path, owner=owner_user)
         if not model_args:
             return None
     # The flags a live pane uses for this CLI. A probe has nobody to approve a
@@ -278,7 +278,7 @@ def _model_validation_command(role: RoleConfig, workspace: Path | None = None, *
     # One exception: a codex probe is `codex exec`, which has an effort flag the
     # interactive pane lacks (SYRD-1106).
     effort_args = (role_command.codex_exec_effort_args(role, codex_exec_help) if cli == "codex"
-                   else role_command.effort_args_for_role(role))
+                   else role_command.effort_args_for_role(role, path=owner_path, owner=owner_user))
     pane_args = [*effort_args, *tool_args, *role_command.startup_args_for_role(role)]
     if cli == "codex":
         workspace_args = ["-C", str(workspace)] if workspace is not None else []
@@ -555,7 +555,10 @@ def validate_role_models(
     try:
         for role in roles:
             cli = launcher._role_cli_name(role)
-            command = _model_validation_command(role, workspace.root, shared_hermes_home=owner_home / ".hermes")
+            # A copilot is asked what it takes as the owner, on the owner's PATH: it is the owner's program (SYRD-1143).
+            command = _model_validation_command(
+                role, workspace.root, shared_hermes_home=owner_home / ".hermes", owner_user=owner_user,
+                owner_path=launcher._prepend_paths(launcher.DEFAULT_PANE_BASE_PATH, launcher._owner_home_bin_dirs(owner_home)))
             if command is None:
                 continue
             named_model = role.model or f"{cli}'s default model"

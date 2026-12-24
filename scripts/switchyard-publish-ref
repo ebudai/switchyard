@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Publish one implementer's ref, for the one process the board says may ask.
 
 Every role in a project now runs as one Unix account (SYRD-69). That made the
@@ -63,6 +63,7 @@ from switchyard_publication_authority import (  # noqa: F401
     refresh_commit_cache,
     ssh_command_for,
     staging_repository,
+    take_own_environment,
     validate_project,
 )
 
@@ -314,4 +315,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    take_own_environment()
     raise SystemExit(main(sys.argv))

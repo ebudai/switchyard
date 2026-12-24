@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Run one tenant's lifecycle command as its owner, for one recorded human.
 
 A tenant's owner account exists so the project's files, sessions and board

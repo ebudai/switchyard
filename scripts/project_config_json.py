@@ -321,7 +321,8 @@ def _project_board_provision_from_json(
         # sent operators away from the one supported repair (SYRD-226).
         raise SystemExit(
             f"switchyard: {path} is missing provision field 'commit_git_dir', which no reference "
-            "plan can supply: give it with `switchyard upgrade <project> --commit-git-dir <path>`"
+            "plan can supply: give it with `switchyard upgrade <project> --commit-git-dir <path>`, naming a "
+            "repository you trust: the board checks this project's commits against it"
         )
     if unresolved:
         # The real reason, not "no reference plan can be built" when one was (SYRD-543).

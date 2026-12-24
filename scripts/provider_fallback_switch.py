@@ -234,6 +234,7 @@ def switch_role(
             active_rt = str((facts.get("registration") or {}).get("runtime") or runtime or launcher._command_name(role.cli[0]))
             target_role = override_role_config(
                 role, runtime=runtime or active_rt, model=model, effort=effort, resume_session_id=resume_session_id,
+                billing=billing,
             )
         elif action == "restore":
             try:
@@ -297,8 +298,9 @@ def switch_role(
         session_dir = launcher.role_session_dir(config, target_role)
         preflight = role_restart.launch_preflight(
             config, target_role, session_dir=session_dir, pane_state_dir=state_dir, role_runner=role_runner,
-            # Only a fallback may be a CLI that never opened this worktree; a restore goes back to one that ran there.
-            check_trust=action == "switch",
+            # Only a fallback, or a level started with another CLI (SYRD-1102), may be one that never opened this worktree;
+            # a restore goes back to one that ran there.
+            check_trust=action == "switch" or action == "apply-model" and target_role.cli[0] != launcher._command_name(role.cli[0]),
         )
         if preflight:
             return {"status": "refused", "role": role.role, "transient": False, "detail": "; ".join(preflight)}

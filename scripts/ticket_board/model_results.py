@@ -36,7 +36,7 @@ PERIOD_SECONDS = 14 * 86400
 #: A session is recorded with the notice or, at the latest, the commit that ends the stay; the two clocks may differ by this.
 SKEW_SECONDS = 60
 NOT_RECORDED = "not recorded"
-_AGY_EFFORTS = ("low", "medium", "high", "max")
+_AGY_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _PLANS = frozenset({"claude", "claude-glm", "codex", "agy"})
 _DOCS = "documentation"
 #: Where work goes from Implementation without being handed in: another owner, back to triage or a queue, or closed.
@@ -220,14 +220,15 @@ def read(ticket: dict[str, Any]) -> dict[str, Any]:
         unknown = "no model is recorded for one of its rounds"
     auditors = sorted({combo[1] or NOT_RECORDED for one in audits for combo in _answered(one)}
                       | (set() if audited_from_start and not any(r["partial"] and r["models"] is None for r in audits) else {NOT_RECORDED}))
-    # The Director counts them at a return from Final Sign-Off; any other return leaves the ticket's number unknown.
+    # The Director counts them at a return from Final Sign-Off; any other return leaves the ticket's number unknown, and
+    # so does none: nobody has said that a ticket that never came back has no problem.
     missed = [a["missed"] for a in ticket["answers"] if a["missed"] is not None]
     costs = [r["cost_usd"] for r in built]
     return {
         "id": ticket["id"], "level": ticket["level"], "done_at": ticket["done_at"], "by": by, "unknown": unknown,
         "family": built[0]["family"], "fallback": any(r["fallback"] for r in built), "auditors": auditors,
         "measured": ticket["measured"], "first": first, "rounds": looks, "sent_back": sent,
-        "missed": sum(missed) if ticket["measured"] and sent is not None and len(missed) >= sent else None,
+        "missed": sum(missed) if ticket["measured"] and sent and len(missed) >= sent else None,
         "seconds": seconds, "tokens": _tokens(built, True), "audit_tokens": _tokens(audits, audited_from_start),
         "credits_usd": None if any(c is None for c in costs) else sum(costs),
         "rating": next((r["verdict"] for r in reversed(ticket["ratings"])

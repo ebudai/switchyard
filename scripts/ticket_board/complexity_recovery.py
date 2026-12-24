@@ -78,6 +78,7 @@ def alert_relaunch_failure(
     detail: str,
     pane_killed: bool | None,
     replacement: str = "",
+    from_runtime: str = "",
 ) -> None:
     project = project_name(session_clear)
     base_cmd = f"switchyard restart-role {project} {role}" if project else f"switchyard restart-role <project> {role}"
@@ -91,16 +92,17 @@ def alert_relaunch_failure(
         stopped = switch_outcome.describe(role, pane_killed, replacement)
     clean_detail = (detail or "").strip()[-400:] or f"status={status_val or 'unknown'}"
     eff = f" ({target_effort})" if target_effort else ""
-    cfg_desc = f"{runtime} / {configured_model or from_model or 'default'}"
+    was = from_runtime or runtime
+    cfg_desc = f"{was} / {configured_model or from_model or 'default'}"
     recovery = (
         f"Recover with `{cmd}`, which starts {role} on its configured model ({cfg_desc}) "
         f"and lets {ticket_id} run there without retrying this switch."
         if pane_killed is not False or replacement
-        else f"The existing pane will run {ticket_id} on {runtime} / {from_model or 'default'}."
+        else f"The existing pane will run {ticket_id} on {was} / {from_model or 'default'}."
     )
     msg = (
         f"Complexity model switch {status_val or 'failed'} for {role} on {ticket_id} "
-        f"(from {runtime} / {from_model or 'default'} to {runtime} / {target_model}{eff}): "
+        f"(from {was} / {from_model or 'default'} to {runtime} / {target_model}{eff}): "
         f"{clean_detail}. {stopped} {recovery}"
     )
     episode = f"complexity:apply-model:{ticket_id}:{role}:{runtime}:{target_model}:{target_effort}:{status_val or 'failed'}"

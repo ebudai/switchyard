@@ -28,7 +28,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
@@ -52,6 +52,9 @@ class AllowanceStatus:
     allowance: str
     out: bool | None  # True = exhausted, False = available, None = unknown
     reset_at: float | None  # latest reset epoch among exhausted buckets (or next reset if available)
+    #: What is left of the week, and when the next one begins: what a ticket's use is measured by (SYRD-1102).
+    week_left: float | None = None
+    week_reset_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -196,6 +199,11 @@ def parse_usage_json(raw: str | bytes | Mapping[str, Any], *, read_at: float) ->
             allowances[name] = AllowanceStatus(name, None, None)
         else:
             allowances[name] = AllowanceStatus(name, False, None)
+        weekly = [bucket for bucket in buckets if str(bucket.get("window") or "").strip().lower() == "weekly"]
+        left = weekly[0].get("remaining_fraction") if len(weekly) == 1 else None
+        if isinstance(left, (int, float)) and not isinstance(left, bool) and 0 <= left <= 1:
+            allowances[name] = replace(allowances[name], week_left=float(left),
+                                       week_reset_at=_parse_iso_epoch(weekly[0].get("reset_time")))
     return UsageReading(read_at=read_at, allowances=allowances, ok=True)
 
 

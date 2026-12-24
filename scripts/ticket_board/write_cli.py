@@ -469,7 +469,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_free_text_argument(workflow_flags, "--patch-json", required=True, help="the flags to set, a JSON object")
     test_tier.add_parser(subparsers, add_free_text_argument)  # SYRD-836
     stage_cli.add_research_parsers(subparsers, add_free_text_argument)  # SYRD-842
-    stage_cli.add_plan_parsers(subparsers, add_free_text_argument); stage_cli.review_trials.add_write_parsers(subparsers)  # SYRD-843, SYRD-1082
+    stage_cli.add_plan_parsers(subparsers, add_free_text_argument); stage_cli.add_director_parsers(subparsers)  # SYRD-843, SYRD-1082, SYRD-1102
     autonomous_mode_ops.add_write_parsers(subparsers, add_free_text_argument)  # SYRD-1038
 
     create = subparsers.add_parser("create-ticket")
@@ -1094,8 +1094,8 @@ def main(argv: list[str] | None = None) -> int:
             response = stage_cli.research_command(client, args, command)
         elif command in stage_cli.PLAN_COMMANDS:  # SYRD-843
             response = stage_cli.plan_command(client, args, command)
-        elif command in stage_cli.review_trials.COMMANDS:  # SYRD-1082
-            response = stage_cli.review_trials.run_write(client, args, command)
+        elif command in stage_cli.DIRECTOR_COMMANDS:  # SYRD-1082, SYRD-1102
+            response = stage_cli.director_command(client, args, command)
         elif command == "set_test_tier":
             response = client.set_workflow_flags(args.ticket_id, test_tier.set_patch(args))
         elif command == "require_documentation":
@@ -1242,7 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
                    "clear_provider_hold", "await_user", "set_audit_return", "report_follow_up", "notify_user",
                    "set_blocked_reason", "request_blocker_review", "hold_provider_account", "restore_reopened",
                    "clear_provider_account_hold", "pause_work", "resume_work", "reopen_project",
-                   "set_complexity_config", "autonomous_mode", "set_autonomous_mode", *stage_cli.review_trials.COMMANDS}:
+                   "set_complexity_config", "autonomous_mode", "set_autonomous_mode", *stage_cli.DIRECTOR_COMMANDS}:
         print(json.dumps(response))
     else:
         print(json.dumps(stage_cli.warned(command, _ticket_from_response(response))))

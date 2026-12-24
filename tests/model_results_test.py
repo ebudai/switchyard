@@ -354,8 +354,8 @@ def with_the_publisher(cluster, root: Path) -> None:
             check([(line["name"], line["ids"]) for line in report["lines"]] == [(f"{SONNET} high on claude", names)], report["lines"])
             return {t: tuple(report["figures"][t][k] for k in ("first", "rounds", "sent_back", "missed")) for t in names}
 
-        expected = {plain: (True, 1, 0, 0), rebased: (True, 1, 0, 0), put_off: (True, 1, 0, 0), refused: (False, 2, 0, 0),
-                    returned: (True, 2, 1, None), both: (True, 2, 1, 2), followed: (True, 1, 0, 0)}
+        expected = {plain: (True, 1, 0, None), rebased: (True, 1, 0, None), put_off: (True, 1, 0, None), refused: (False, 2, 0, None),
+                    returned: (True, 2, 1, None), both: (True, 2, 1, 2), followed: (True, 1, 0, None)}
         for ticket, seen in figures().items():
             check(seen == expected[ticket], (ticket, seen, expected[ticket]))
         text = model_results.describe(ask(board)["ok"]["report"])
@@ -437,6 +437,8 @@ def who_built_it(_cluster, _root: Path) -> None:
         ((round_(), round_(effort="", counted_effort="")), [f"{SONNET} (effort not recorded) on claude"], "one round's effort is not known"),
         ((round_(runtime="agy", model="gemini-4-neon-low", effort="high", counted_model="", counted_effort="", calls=None),),
          ["gemini-4-neon-low on agy"], "agy's effort is in the model's name"),
+        ((round_(runtime="agy", model="gemini-4-neon-xhigh", effort="", counted_model="", counted_effort="", calls=None),),
+         ["gemini-4-neon-xhigh on agy"], "each of agy's efforts is known"),
     ):
         check(built(*rounds) == (expected, ""), (why, built(*rounds)))
     check(built(round_(model="", counted_model="", calls=None))[1] == "no model is recorded for one of its rounds", "no model")
@@ -488,12 +490,13 @@ def what_happened(_cluster, _root: Path) -> None:
     check(back(final) == (True, 2, 1, None), ("returned, and nobody said how many were missed", back(final)))
     check(back(final, answers=[told]) == (True, 2, 1, 2), ("returned, with its number", back(final, answers=[told])))
     check(back() == (True, 2, 1, None), ("by the User, or by the Director before Final Sign-Off: nobody is asked, so it is no zero", back()))
-    check(back(publisher_returns=[40.1]) == (True, 1, 0, 0), ("the Publisher's return is nobody's, nor is its approval a look at the work",
+    check(back(publisher_returns=[40.1]) == (True, 1, 0, None), ("the Publisher's return is nobody's, nor is its approval a look at the work",
                                                               back(publisher_returns=[40.1])))
-    check(back(publisher_returns=[40.1], last=("audit_kick_back", 3)) == (True, 2, 0, 0), "unless Audit then found something")
+    check(back(publisher_returns=[40.1], last=("audit_kick_back", 3)) == (True, 2, 0, None), "unless Audit then found something")
     check(back(publisher_returns=[5.0, 70.0]) == (True, 2, 1, None), "the Publisher's return of another time")
     never = read({**one, "stays": [*one["stays"], stay("implementation", 40, "final")]})
     check((never["rounds"], never["sent_back"]) == (1, 1), ("worked again, and closed without another look", never))
+    check(read(one)["missed"] is None and read(one)["sent_back"] == 0, "never sent back: nobody counted what is wrong with it")
     check(read(fact(1, looks=3))["sent_back"] == 0, "Audit's own kick-backs are not a return after its sign-off")
     looked = [verdict(30), verdict(60, "audit_kick_back", 1), verdict(90)]
     asked = [*one["stays"], {**stay("review", 50, "implementation"), "left": 59.9}, {**stay("implementation", 59.9, "review"), "left": 80}, stay("review", 80, "final")]
@@ -667,7 +670,13 @@ def copies(_cluster, _root: Path) -> None:
     text = MIGRATION.read_text()
     schema_function_drift.assert_no_drift(*re.findall(r"CREATE OR REPLACE FUNCTION ticket_board\.(\w+)\(", text))
     body = text.split("BEGIN;\n\n", 1)[1].rsplit("\nCOMMIT;", 1)[0]
-    check(body in schema_function_drift.SCHEMA.read_text(), "schema.sql carries the migration as it is")
+    # A function a later migration replaced may stand elsewhere there; what is around it is as it was.
+    schema = schema_function_drift.SCHEMA.read_text()
+    replaced = [n for n in re.findall(r"CREATE OR REPLACE FUNCTION ticket_board\.(\w+)\(", text) if schema_function_drift.owning_migration(n).name != MIGRATION.name]
+    parts = re.split("|".join(rf"CREATE OR REPLACE FUNCTION ticket_board\.{n}\([\s\S]*?\n\$\$;\n" for n in replaced), body) if replaced else [body]
+    check(replaced == ["model_results_facts"] and len(parts) == 2, (replaced, len(parts)))
+    for part in parts:
+        check(part in schema, ("schema.sql carries the migration as it is", part[:300]))
 
 
 if __name__ == "__main__":

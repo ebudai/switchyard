@@ -14,9 +14,10 @@ import sys
 from typing import Any, Callable
 
 try:
-    from . import documentation_gate, read_client, research_stage, review_answers, review_trials, ticket_complexity, ticket_size, write_client
+    from . import documentation_gate, model_tries_ops, read_client, research_stage, review_answers, review_trials, ticket_complexity, ticket_size, write_client
 except ImportError:  # pragma: no cover - `python write_client.py` runs outside the package
     import documentation_gate  # type: ignore[no-redef]
+    import model_tries_ops  # type: ignore[no-redef]
     import read_client  # type: ignore[no-redef]
     import research_stage  # type: ignore[no-redef]
     import review_answers  # type: ignore[no-redef]
@@ -143,6 +144,19 @@ def add_plan_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
     planned = subparsers.add_parser("plan-ticket", help="Director: mark a ticket as a plan ticket (or not, with --off)")
     planned.add_argument("ticket_id")
     planned.add_argument("--off", action="store_true", help="it is not a plan ticket after all")
+
+
+#: What only the Director is offered: the trials (SYRD-1082) and the tries (SYRD-1102).
+DIRECTOR_COMMANDS = frozenset({*review_trials.COMMANDS, model_tries_ops.COMMAND})
+
+
+def add_director_parsers(subparsers: Any) -> None:
+    review_trials.add_write_parsers(subparsers)
+    model_tries_ops.add_write_parser(subparsers)
+
+
+def director_command(client: Any, args: argparse.Namespace, command: str) -> dict[str, Any]:
+    return (model_tries_ops if command == model_tries_ops.COMMAND else review_trials).run_write(client, args, command)
 
 
 def _unplanned(args: argparse.Namespace) -> str:

@@ -152,6 +152,16 @@ def counter_words(counter: Any, *, now: float) -> str:
 # -- the record a role's proxy keeps ---------------------------------------------------------------------------
 
 
+def key_ready(home: Path | None = None) -> bool:
+    """Whether Hermes has an OpenRouter key where `hermes model` puts it."""
+    try:
+        text = ((home or Path.home()) / ".hermes" / ".env").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(name.strip().removeprefix("export ") == "OPENROUTER_API_KEY" and value.strip().strip("'\"")
+               for name, _, value in (line.partition("=") for line in text.splitlines()))
+
+
 def record_path(state_dir: str | Path, target: str) -> Path:
     """Beside the pane's hook state, under the same name (`PaneHookStateStore._target_path`)."""
     safe = "".join(ch if ch.isalnum() or ch in ".-" else "_" for ch in target)
@@ -176,6 +186,18 @@ def read_record(state_dir: str | Path, target: str) -> dict[str, Any] | None:
 def _at(part: Any, key: str = "at") -> float | None:
     value = part.get(key) if isinstance(part, Mapping) else None
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def waited(record: Mapping[str, Any], since: float, until: float | None, *, now: float) -> float:
+    """Seconds between two moments in which the provider had no room, each counted once however many requests waited."""
+    waits = [(one[0], one[1]) for one in record.get("waits") or [] if isinstance(one, list) and len(one) == 2]
+    going = _at(record.get("waiting"), "since")
+    total, end = 0.0, since
+    for began, ended in sorted([*waits, *([(going, now)] if going is not None else [])]):
+        began, ended = max(began, end), min(ended, now if until is None else until)
+        if ended > began:
+            total, end = total + ended - began, ended
+    return total
 
 
 def of_process(record: Any, registration: Mapping[str, Any]) -> dict[str, Any] | None:

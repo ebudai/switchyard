@@ -1051,4 +1051,37 @@ REVOKE ALL ON FUNCTION
     ticket_board.settle_parent_returns(text),
     ticket_board.adopt_moved_candidate(text, jsonb) FROM PUBLIC;
 
+-- SYRD-1102 (pgu1110): which ticket was a try of another model is the Director's to see. The listener decides, the
+-- service answers the Director, and nobody reads the tables.
+REVOKE ALL ON ticket_board.model_try_settings, ticket_board.model_try_tickets, ticket_board.model_try_levels,
+    ticket_board.allowance_readings
+    FROM PUBLIC, director, "user", ops, app, audit, inspector, perf, research, main, ticket_board_service,
+         ticket_board_listener;
+REVOKE ALL ON FUNCTION
+    ticket_board.model_results_tickets(text[]),
+    ticket_board.role_round_end(bigint),
+    ticket_board.model_try_start(text, text),
+    ticket_board.record_model_try(text, text, integer, boolean, boolean, text, text, text, text[]),
+    ticket_board.end_model_try(text, text),
+    ticket_board.model_try_facts(),
+    ticket_board.settle_allowance_points(),
+    ticket_board.note_allowance_reading(text, numeric, timestamptz, timestamptz),
+    ticket_board.record_ticket_round_use(text, text, integer, numeric, numeric),
+    ticket_board.model_tries_to_count(),
+    ticket_board.save_model_try_level(integer, jsonb, jsonb, text[], text),
+    ticket_board.set_model_tries(boolean, integer, integer, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.model_try_start(text, text),
+    ticket_board.record_model_try(text, text, integer, boolean, boolean, text, text, text, text[]),
+    ticket_board.end_model_try(text, text),
+    ticket_board.model_try_facts(),
+    ticket_board.settle_allowance_points(),
+    ticket_board.note_allowance_reading(text, numeric, timestamptz, timestamptz),
+    ticket_board.record_ticket_round_use(text, text, integer, numeric, numeric),
+    ticket_board.model_tries_to_count(),
+    ticket_board.save_model_try_level(integer, jsonb, jsonb, text[], text) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.model_try_facts(),
+    ticket_board.set_model_tries(boolean, integer, integer, integer) TO ticket_board_service;
+
 COMMIT;

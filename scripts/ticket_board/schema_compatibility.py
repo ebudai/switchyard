@@ -288,6 +288,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1109_syrd1146_finding_size_review.sql": OlderCode(
         True, "adds the listener-only publisher_rehearse, which older code never calls, and replaces enforce_size_review "
         "with the same signature; only the Publisher's close of a finding, which it had pushed already, gets another answer"),
+    "pgu1110_syrd1102_model_tries.sql": OlderCode(
+        True, "adds nullable columns to ticket_token_usage, and tables and functions for the tries of models that older "
+        "code does not use; model_results_facts keeps its signature and its answer, with more keys in a round. An older "
+        "listener starts every ticket with the level table"),
 }
 
 

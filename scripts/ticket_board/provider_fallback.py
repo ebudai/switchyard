@@ -1024,6 +1024,10 @@ def run(
                 cur_model = _live_model(reg, active_fb, role=role, health_models=health_models)
                 primary_runtime = active_fb["primary_runtime"] if active_fb else str(role_def.get("runtime") or cur_runtime)
                 primary_model = active_fb["primary_model"] if active_fb else cur_model
+                if active_fb is None and primary_runtime != cur_runtime:  # a ticket started it on another CLI (SYRD-1102)
+                    from .complexity_session import _configured_primary_model_effort
+
+                    primary_model = (_configured_primary_model_effort(role, environ) or ("",))[0]
                 fallback_level: int | None = None
                 fallback_level_source = ""
                 chosen: tuple[int, Mapping[str, Any]] | None = None

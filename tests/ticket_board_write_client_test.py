@@ -33,6 +33,7 @@ from scripts.ticket_board.write_client import TicketBoardWriteClient
 
 CLIENT_PARITY_EXCEPTIONS = {
     "review_trial": "the Director's trial commands, offered to nobody else (SYRD-1082, review_trials.py)",
+    "model_tries": "the Director's switch and report, ticket-board-write and -read model-tries (SYRD-1102, model_tries_ops.py)",
     "model_results": "the Director's results per model, read with ticket-board-read model-results (SYRD-1101, model_results.py)",
     "crop_attachment": "UI-only crop payload: it depends on browser drag geometry and has no sensible CLI shape.",
     "ask_director": "The User's question from the UAT panel (SYRD-629): it refuses every caller but the User, "

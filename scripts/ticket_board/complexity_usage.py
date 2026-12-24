@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import complexity_evidence as evidence, provider_fallback, session_context
+from . import complexity_evidence as evidence, hermes_usage, model_cost, openrouter_free, provider_fallback, session_context
 
 USAGE_INTERVAL_SECONDS = 15.0
 SESSION_BIND_WINDOW_SECONDS = evidence.SESSION_BIND_WINDOW_SECONDS
@@ -133,7 +133,7 @@ def parse_claude_usage(
     models: list[dict[str, str]] = []
     any_ts = False
     windowed = since is not None or until is not None
-    raw_entries: list[tuple[float | None, str, str, str, dict[str, Any]]] = []
+    raw_entries: list[tuple[float | None, str, str, str, dict[str, Any], str]] = []
     for source in claude_transcript_files(path):
         try:
             with source.open("r", encoding="utf-8", errors="replace") as fh:
@@ -161,13 +161,15 @@ def parse_claude_usage(
                     if not msg_id:
                         anon_idx += 1
                         msg_id = f"__anon_{anon_idx}"
+                    answered = mod
                     if source is not path:
                         mod = eff = ""  # a subagent may run another model than the role
-                    raw_entries.append((ts, msg_id, mod, eff, usage))
+                    raw_entries.append((ts, msg_id, mod, eff, usage, answered))
         except OSError:
             if source is path:
                 return None
-    for ts, msg_id, mod, eff, usage in raw_entries:
+    rated: dict[str, float | None] = {}
+    for ts, msg_id, mod, eff, usage, answered in raw_entries:
         if windowed and any_ts:
             if ts is None:
                 continue
@@ -183,6 +185,7 @@ def parse_claude_usage(
         if eff:
             last_effort = eff
         by_msg[msg_id] = usage
+        rated[msg_id] = model_cost.rated_usd(answered, usage)
     if not by_msg and not (until is not None and any_ts):  # a round that is over and had no call is measured: none
         return None
     inp = cached = cache_write = out = reasoning = 0
@@ -206,6 +209,7 @@ def parse_claude_usage(
         "total_tokens": total,
         "model_calls": len(by_msg),
         "models": models,
+        "rated_usd": None if None in rated.values() else sum(rated.values()),  # with one unknown price, all of it is
         "allowance_bucket": "",
         "usage_source": "claude_jsonl",
     }
@@ -649,6 +653,7 @@ _PARTIAL_FN = "ticket_board.record_ticket_usage_partial(text,text,integer,text,t
 _REBIND_FN = "ticket_board.rebind_ticket_role_session(bigint,text)"
 _COST_FN = "ticket_board.record_ticket_token_cost(text,text,integer,numeric)"
 _MODELS_FN = "ticket_board.record_ticket_round_models(text,text,integer,jsonb)"
+_USE_FN = "ticket_board.record_ticket_round_use(text,text,integer,numeric,numeric)"
 _RECORD_TYPES = ("text,text,integer,text,text,text,text,integer,text,"
                  "bigint,bigint,bigint,bigint,bigint,bigint,text,text")
 
@@ -735,10 +740,15 @@ def _record_round(
             began = _started_at(path) if path is not None else None
             if began is None or began < rec["recorded_epoch"] - EARLIER_WORK_SECONDS:
                 since = rec["recorded_epoch"] - skew
-    usage = usage_for_session(
-        rt, rec["model"], sid, home=home, cache=cache, since=since, until=until, allow_untimed=False,
-    )
+    if rt == openrouter_free.RUNTIME:
+        usage = _free_usage(conn, rec, sid, cache)
+    else:
+        usage = usage_for_session(
+            rt, rec["model"], sid, home=home, cache=cache, since=since, until=until, allow_untimed=False,
+        )
+    _note_use(listener, rec, usage, cache)
     if usage is None:
+        _say_use(listener, conn, rec, cache)
         _record_cost(listener, conn, rec, sid, since=since, until=until, cache=cache)
         return False
     values = (
@@ -754,8 +764,62 @@ def _record_round(
         listener.logger.warning("token usage record failed for %s/%s: %s", rec["ticket_id"], role, exc)
         return False
     _record_models(listener, conn, rec, usage["models"])
+    _say_use(listener, conn, rec, cache)
     _record_cost(listener, conn, rec, sid, since=since, until=until, cache=cache)
     return True
+
+
+def _free_usage(conn: Any, rec: dict[str, Any], sid: str, cache: dict[Any, Any]) -> dict[str, Any] | None:
+    """What a free OpenRouter round used. One that a later round of the same conversation followed keeps what it has."""
+    if not sid or not openrouter_free.is_free_model(rec["model"]) or rec["next_epoch"] is not None:
+        return None
+    now = hermes_usage.totals(evidence.session_dir(conn, rec["role"]), sid)
+    key = ("hermes", rec["id"])
+    if now is None or cache.get(key) == now:
+        return None
+    before = conn.execute(
+        "SELECT u.input_tokens, u.cached_input_tokens, u.cache_write_tokens, u.output_tokens, u.reasoning_tokens, u.model_calls "
+        "FROM ticket_board.ticket_role_sessions s JOIN (SELECT x.id, row_number() OVER (PARTITION BY x.ticket_id, x.role "
+        "ORDER BY x.id) AS round_no FROM ticket_board.ticket_role_sessions x) n ON n.id = s.id "
+        "LEFT JOIN ticket_board.ticket_token_usage u ON u.ticket_id = s.ticket_id AND u.role = s.role AND u.round = n.round_no "
+        "WHERE s.role = %s AND s.session_id = %s AND s.id < %s", (rec["role"], sid, rec["id"])).fetchall()
+    used = hermes_usage.since(now, [dict(zip(hermes_usage.KEYS, row.values() if isinstance(row, dict) else row)) for row in before])
+    if used is None:
+        return None
+    cache[key] = now
+    kinds = ("input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens")
+    return {**used, "model": rec["model"], "effort": rec["effort"], "total_tokens": sum(used[kind] for kind in kinds),
+            "models": [{"model": rec["model"], "effort": rec["effort"]}], "allowance_bucket": "", "usage_source": "hermes_state"}
+
+
+def _note_use(listener: Any, rec: dict[str, Any], usage: dict[str, Any] | None, cache: dict[Any, Any]) -> None:
+    """Keep what the round's tokens are worth, and how long a free model's provider had no room in it, until the round's
+    row can take them: the row may come after them, or be there already."""
+    kept = cache.setdefault(("use", rec["id"]), {"rated_usd": None, "waited": None, "read": False, "said": None})
+    if usage is not None:
+        kept["rated_usd"], kept["read"] = usage.get("rated_usd"), True
+    if rec["runtime"] == openrouter_free.RUNTIME and openrouter_free.is_free_model(rec["model"]):
+        gate = getattr(getattr(listener, "activity_gate", None), "__self__", None)
+        folder = getattr(getattr(gate, "state_store", None), "state_dir", None)
+        target = (getattr(gate, "role_targets", None) or {}).get(rec["role"])
+        record = openrouter_free.read_record(folder, target) if folder and target else None
+        if record is not None:
+            waited = openrouter_free.waited(record, rec["recorded_epoch"], rec["following_epoch"], now=time.time())
+            kept["waited"] = max(waited, kept["waited"] or 0.0)
+
+
+def _say_use(listener: Any, conn: Any, rec: dict[str, Any], cache: dict[Any, Any]) -> None:
+    kept = cache[("use", rec["id"])]
+    said = (kept["rated_usd"], kept["waited"])
+    if said == kept["said"] or not (kept["read"] or kept["waited"] is not None) or not _has_fn(conn, _USE_FN):
+        return
+    try:
+        row = conn.execute("SELECT ticket_board.record_ticket_round_use(%s::text, %s::text, %s::integer, %s::numeric, %s::numeric) AS recorded",
+                           (rec["ticket_id"], rec["role"], rec["round_no"], *said)).fetchone()
+        if row and (row["recorded"] if isinstance(row, dict) else row[0]):
+            kept["said"] = said
+    except Exception as exc:
+        listener.logger.warning("use record failed for %s/%s: %s", rec["ticket_id"], rec["role"], exc)
 
 
 def _name_partial(listener: Any, conn: Any, rec: dict[str, Any], *, home: Path | None, cache: dict[Any, Any]) -> bool:

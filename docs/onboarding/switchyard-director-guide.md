@@ -1423,9 +1423,75 @@ are not named there are not a finding. Nor is "no difference" proof that two mod
 many problems had been missed in those that did. You are asked for that number only when you return a
 ticket from Final Sign-Off, so for every other return it is not known.
 
-**What to do with it.** The report changes nothing. When a difference is named, propose the change
-of the level mapping or the fallback order to the User, with the figures, the number of tickets
-and what is not known.
+**What to do with it.** The report changes nothing. The setting of each complexity level can be left to
+the board ([below](#finding-the-cheapest-setting-by-trying)). For the fallback order, or a level you
+pinned, propose the change to the User when a difference is named, with the figures, the number of
+tickets and what is not known.
+
+## Finding the cheapest setting by trying
+
+The board can find the cheapest model and effort for each complexity level itself (SYRD-1102). A share of
+the rated tickets starts with another setting than the level's current one, chance decides which, and what
+turns out cheaper **without being worse** becomes the level's setting. Nobody is asked. You get one
+notice for each change, with the figures: put it in your next report to the User.
+
+It is **off** until you switch it on, and then it is on for this project only:
+
+```bash
+ticket-board-write model-tries --on            # or --off: every start is as before
+ticket-board-write model-tries --one-in 5      # the share of tickets that try something, 1 in 2 to 1 in 100
+ticket-board-write model-tries --pin 2         # level 2 keeps its setting; --unpin 2 lets it go
+ticket-board-read model-tries                  # what is used now, what was tried, and the figures (--json)
+```
+
+**Keep the tries to yourself.** The report is for you alone, and other roles do not have the command.
+Nothing on a ticket, the board page, a notice or a handover says that a ticket was a try, or that the
+project makes any. Do not mention it to an implementer or to Audit: whoever knows works or judges differently.
+
+**What is never tried**
+
+- Any role but an ephemeral implementer; an unrated ticket; one the User allowed Fable; a level you
+  pinned, or one with an entry in the project's own complexity mapping, which counts as pinned.
+- Anything that costs money for each use, Fable, the effort `max`, a model the project may not use, a
+  provider on hold or out of its allowance, and a CLI this account is not signed in to.
+- A setting above the normal one of the next level up, or on level 3 above its own.
+- On complexity 3, and on tickets whose title or rating reason speaks of security, a migration or a
+  release: anything below the level's normal setting.
+- Another model family where Audit would then review its own family's work.
+- Codex, Copilot, `claude-glm` and paid Hermes models, because the board cannot measure what they use.
+- In a project where implementers take tickets from a queue themselves: another CLI than the role's own.
+
+A ticket that Audit sends back goes on at the normal setting or higher. A provider's hold still
+moves a role to its fallback as before.
+
+**What a ticket costs** is what the implementer and Audit used on it in all their rounds, up to Done.
+
+| Paid with | Measured by | How far it may be off |
+| --- | --- | --- |
+| a Claude plan | the tokens of each model by kind, at Anthropic's list prices, turned into a share of the plan's week by a fixed table (Anthropic publishes none) | 50% between plans, 90% if the plan is not known; nothing between two settings on the same plan |
+| the agy plan | the difference between two readings of `agy usage`; not known if another role used the same allowance meanwhile | 10% |
+| the included API credits | the tokens at the same prices | as the Claude plan |
+| free OpenRouter models | tokens by kind, never dollars; requests and the time without room are shown beside them | 15% between two model families |
+
+- **"Used" and "costs us" are two figures.** Only the second can be nothing, and then the report says why.
+  So being free never makes a wasteful setting win: first the least use counts, separately for each way
+  of paying, and only then do those winners compete by what they cost us. The best one that is not free
+  is kept too, for when the free ones run out.
+- **What is not known is left out and counted as left out.** It is never a zero.
+- **Costs are given as differences.** The report never says "saves 30%".
+
+**When a level changes.** Both settings need 10 finished tickets, the difference must be larger than chance
+explains and larger than the errors above, and review rounds and returns after sign-off must not be clearly
+worse. Close costs are decided by rounds, then by time. Recent tickets count for more, a new model version
+starts from nothing, and a setting whose work turns bad is replaced again, also when it had won over another way
+of paying or is the role's own provider. A setting that replaces another within one way of paying has to show for
+itself that it costs less than the other ways: until it has, the other way is used, and the notice says that
+a role "no longer starts with" this one. A clearly worse one is dropped early. Only tickets that both settings could have been given are
+compared: with a fallback that takes only small tickets (`max_size`), large ones do not count against it.
+Expect 100 to 300 finished tickets of a level before it settles; in between, a few tickets take longer than
+they would have. A ticket built by several models, on a fallback, or finished without a commit counts for nothing.
+
+How it is built, and why: [SYRD-1102](../syrd-1102-model-tries.md).
 
 ## Reports to other boards
 

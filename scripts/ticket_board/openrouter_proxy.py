@@ -35,6 +35,7 @@ KEY_TIMEOUT_SECONDS = 8.0
 #: How long one request waits for a busy provider in all. Hermes gives a loopback request 30 minutes (0.15.2).
 WAIT_LIMIT_SECONDS = 25 * 60.0
 FIRST_DELAY_SECONDS, MAX_DELAY_SECONDS = 5.0, 120.0
+MOST_WAITS = 500  # kept in the record, from which a round's time lost waiting is added up
 #: The day's counter is read again this long after the last reading, and only when requests went since, or a new day began.
 COUNTER_SECONDS = 300.0
 #: The answer to a request that is over for good. To Hermes (0.15.2, `agent/error_classifier.py`) a 422 is an error that
@@ -86,7 +87,7 @@ class OpenRouterProxy(claude_sdk_proxy.LoopbackAuthProxy):
         self._listed: bytes | None = None
         self.record: dict[str, Any] = {
             "model": model, "account": account_of_key(key), "pane_pid": owner_pid, "pane_start_time": owner_start,
-            "started_at": time.time(), "refused": None, "answered": None, "waiting": None, "last_refusal": "",
+            "started_at": time.time(), "refused": None, "answered": None, "waiting": None, "waits": [], "last_refusal": "",
             "free_requests": None}
 
     def start(self) -> None:
@@ -251,6 +252,8 @@ class OpenRouterProxy(claude_sdk_proxy.LoopbackAuthProxy):
                     return None  # Hermes gave this request up
         finally:
             if waiting_since is not None:
+                with self._lock:
+                    self.record["waits"] = [*self.record["waits"], [waiting_since, time.time()]][-MOST_WAITS:]
                 self._note(waiting=None)
         return self._refuse(handler, refusal)
 

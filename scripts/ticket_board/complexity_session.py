@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import complexity_recovery as _rec, demand_start, listener_health, model_policy, provider_fallback, role_kinds, session_context, switch_outcome, ticket_complexity as tc
+from . import api_credits, complexity_recovery as _rec, demand_start, listener_health, model_policy, model_tries, provider_fallback, role_kinds, session_context, switch_outcome, ticket_complexity as tc
 
 SWITCH_SCRIPT = Path(__file__).resolve().parents[1] / "provider_fallback_switch.py"
 USAGE_INTERVAL_SECONDS = 15.0
@@ -273,11 +273,13 @@ def _baseline_for_role(
     role_def: Mapping[str, Any] | None,
     active_fb: Mapping[str, Any] | None,
     configured_lookup: Callable[[str], tuple[str, str] | None] | None,
+    tried_on: Any = (),
 ) -> tuple[str, str, str, str, str]:
     """Return `(base_rt, base_model, base_effort, primary_family, read_error)` for an ephemeral implementer.
 
     When no active fallback is in effect and the role's saved `(model, effort)` cannot be read,
-    returns a non-empty `read_error` instead of substituting a remembered or running model.
+    returns a non-empty `read_error` instead of substituting a remembered or running model. `tried_on` are the CLIs this
+    role's tickets were started with by choice (SYRD-1102): a pane still on one of those goes back to the role's own.
     """
     custom_lookup = configured_lookup or getattr(session_clear, "complexity_configured_lookup", None)
     primary_rt = str((role_def or {}).get("runtime") or "")
@@ -297,6 +299,8 @@ def _baseline_for_role(
         return base_rt, base_model, base_effort, provider_fallback.model_family(prim_rt, prim_model), ""
 
     base_rt = session_clear.role_runtimes().get(role_name, "") or primary_rt
+    if primary_rt and base_rt in tried_on:
+        base_rt = primary_rt
     if callable(custom_lookup):
         configured = custom_lookup(role_name)
         read_error = "" if configured is not None else f"saved model for {role_name} could not be read"
@@ -364,8 +368,9 @@ def _resolve_plan(
         }
 
     active_fb = _active_fallback_for(conn, target_role)
+    started = model_tries.start_info(conn, ticket_id, target_role)
     base_rt, base_model, base_effort, primary_family, read_error = _baseline_for_role(
-        session_clear, target_role, role_def, active_fb, configured_lookup,
+        session_clear, target_role, role_def, active_fb, configured_lookup, started.get("runtimes") or (),
     )
     if not base_rt:
         return None
@@ -394,6 +399,13 @@ def _resolve_plan(
             available_models=pool,
         )
         res = _pass_over_refused_level(session_clear, res, runtime=base_rt, base_model=base_model, base_effort=base_effort)
+        normal = res
+        if started.get("enabled"):
+            res = model_tries.choose(
+                session_clear, conn, started, res, ticket_id=ticket_id, role=target_role, role_def=role_def or {},
+                allow_fable=bool(ticket_allow_fable), on_fallback=active_fb is not None, pulled=_is_pull_board(conn),
+                mappings=mappings, available_models=pool)
+            base_rt = res.runtime
     except (ValueError, PermissionError) as exc:
         return {
             "error": str(exc),
@@ -428,6 +440,7 @@ def _resolve_plan(
     cur_model = (running_model or "").strip()
     cur_effort = (running_effort or "").strip() if takes_effort else ""
     model_matches = (target_model == cur_model) if target_model else (cur_model == "")
+    crosses = active_fb is None and base_rt != cur_rt
     effort_matches = (not takes_effort) or (target_effort == cur_effort) or (target_effort == "" and cur_effort == "")
     return {
         "non_ephemeral": False,
@@ -441,7 +454,9 @@ def _resolve_plan(
         "cur_effort": cur_effort,
         "primary_family": primary_family,
         "res": res,
-        "matches": bool(model_matches and effort_matches),
+        "matches": bool(model_matches and effort_matches and not crosses),
+        "from_runtime": cur_rt if crosses else "",
+        "chosen": res != normal,
     }
 
 
@@ -566,6 +581,13 @@ def _finalize_switch(
         return False
 
     pane_killed = answer.get("pane_killed") if isinstance(answer.get("pane_killed"), bool) else None
+    if meta.get("chosen") and model_tries.end(conn, ticket_id, detail) and status == "refused":
+        # Nothing was touched, and the level's normal setting is there to go on with: no reason to bother anybody, or to
+        # write on the ticket that it was to start with something else (SYRD-1102).
+        session_clear.logger.info("%s (%s) starts with its normal model: %s", ticket_id, target_role, detail)
+        if notification_id is not None:
+            session_clear.ledger.requeue(conn, notification_id, attempts, "complexity_switch_retry", delay_seconds=0.0)
+        return False
     configured_model = str(meta.get("base_model") or cur_model)
     session_clear.logger.warning(
         "Complexity model switch for %s (%s -> %s/%s) did not apply (status=%s, pane_killed=%s): %s",
@@ -576,7 +598,7 @@ def _finalize_switch(
             conn,
             ticket_id=ticket_id,
             role=target_role,
-            runtime=base_rt,
+            runtime=str(meta.get("from_runtime") or base_rt),
             model=cur_model,
             effort=cur_effort,
             complexity=level,
@@ -606,7 +628,7 @@ def _finalize_switch(
             from_model=cur_model, configured_model=configured_model,
             target_model=target_model, target_effort=target_effort,
             status_val=status or "failed", detail=detail, pane_killed=pane_killed,
-            replacement=switch_outcome.replacement_of(answer),
+            replacement=switch_outcome.replacement_of(answer), from_runtime=str(meta.get("from_runtime") or ""),
         )
         if notification_id is not None:
             delay = _rec.backoff_seconds(session_clear.ledger, 1)
@@ -786,6 +808,8 @@ def _launch_switch(
         "--model", meta["target_model"],
         "--effort", meta["target_effort"],
     ]
+    if meta.get("from_runtime") and meta["base_rt"] in api_credits.API_CREDITS_RUNTIMES:
+        cmd.extend(["--billing", api_credits.API_CREDITS_BILLING])
     if resume_session_id:
         cmd.extend(["--resume-session", resume_session_id])
     out, err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
@@ -957,7 +981,7 @@ def before_clear(
 
     meta = {
         "ticket_id": ticket_id, "target_role": target_role, "notification_id": notification_id,
-        "kind": kind, "target": target, "attempts": attempts, "first_handoff": True,
+        "kind": kind, "target": target, "attempts": attempts, "first_handoff": True, "from_runtime": plan["from_runtime"], "chosen": plan["chosen"],
         "base_rt": plan["base_rt"], "base_model": plan.get("base_model", ""),
         "target_model": plan["target_model"], "target_effort": plan["target_effort"],
         "cur_model": plan["cur_model"], "cur_effort": plan["cur_effort"], "level": plan["level"],
@@ -1052,6 +1076,8 @@ def before_subsequent_handoff(
             resume_sid = str(ctx["session_id"])
     elif plan["base_rt"] in session_context.RESUME_COMMANDS:
         resume_sid = _own_session_id_if_held(conn, session_clear.gate(), ticket_id, target_role)
+    if plan["from_runtime"]:
+        resume_sid = ""  # one CLI cannot take up another's conversation
 
     hold = _rec.failure_hold_decision(
         session_clear, conn, ticket_id, target_role, plan, note_applied_fn=_note_applied, notification_id=notification_id,
@@ -1063,7 +1089,7 @@ def before_subsequent_handoff(
 
     meta = {
         "ticket_id": ticket_id, "target_role": target_role, "notification_id": notification_id,
-        "kind": kind, "target": target, "attempts": attempts, "first_handoff": False,
+        "kind": kind, "target": target, "attempts": attempts, "first_handoff": False, "from_runtime": plan["from_runtime"], "chosen": plan["chosen"],
         "base_rt": plan["base_rt"], "base_model": plan.get("base_model", ""),
         "target_model": plan["target_model"], "target_effort": plan["target_effort"],
         "cur_model": plan["cur_model"], "cur_effort": plan["cur_effort"], "level": plan["level"],
@@ -1090,4 +1116,6 @@ def on_delivered(listener: Any, conn: Any, *, ticket_id: str, target_role: str, 
 
 
 def run_usage(listener: Any, conn: Any, *, now: float | None = None, home: Path | None = None) -> int:
-    return _usage.run_usage(listener, conn, now=now, home=home, reap_fn=reap_switches, running_lookup=_running_model_effort)
+    recorded = _usage.run_usage(listener, conn, now=now, home=home, reap_fn=reap_switches, running_lookup=_running_model_effort)
+    model_tries.run_pass(listener, conn, now=now, home=home)
+    return recorded

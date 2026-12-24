@@ -581,6 +581,32 @@ def _reconcile_projection(config_path: Path, document: dict) -> bool:
     return True
 
 
+def _out_of_step(files: dict[Path, str]) -> bool:
+    """Whether any projected file does not already read as this write would leave it."""
+    for path, content in files.items():
+        try:
+            if path.read_text() != content:
+                return True
+        except (OSError, UnicodeDecodeError):
+            return True
+    return False
+
+
+def _files_only_journal(provision_dir: Path, revision: int) -> Path:
+    """A journal name for a write that keeps the board's revision (SYRD-1084).
+
+    `workflow-before-<revision>.json` is the next change's name while the revision
+    stands, so a write that only brings the files into step takes another one,
+    and never one already taken.
+    """
+    path = provision_dir / f"workflow-before-{revision}-files.json"
+    count = 1
+    while path.exists():
+        count += 1
+        path = provision_dir / f"workflow-before-{revision}-files-{count}.json"
+    return path
+
+
 def _migrate_director_onboarding(config_path: Path, cfg: dict) -> dict:
     """Fill a configured director's missing onboarding before the document is written.
 
@@ -980,7 +1006,12 @@ def main(argv=None):
         client.configure_workflow(
             rollback_baseline["document"], expected_revision=expected, dry_run=True
         )
-    client.configure_workflow(cfg, expected_revision=expected, dry_run=True)
+    preview = client.configure_workflow(cfg, expected_revision=expected, dry_run=True)
+    # The board keeps its revision for a document it already holds. With the files in
+    # step too there is nothing to write, and no journal to leave under the name the
+    # next change wants (SYRD-1084).
+    board_unchanged = preview["revision"] == expected
+    changed = not board_unchanged or _out_of_step(files)
     if not args.dry_run:
         # After the board's own dry run, which needs no write access, and before anything is written (SYRD-676).
         assert_projection_writable(files)
@@ -989,8 +1020,29 @@ def main(argv=None):
             json.dumps(
                 {
                     "expected_revision": expected,
+                    "changed": changed,
                     "document": cfg,
                     "projection": {str(p): json.loads(v) for p, v in files.items()},
+                },
+                indent=2,
+            )
+        )
+        return 0
+    if not changed:
+        print(
+            f"workflow: nothing to change: the board already holds this document at revision {expected} "
+            "and the project's files match it, so nothing was written and there is no journal.",
+            file=sys.stderr,
+        )
+        print(
+            json.dumps(
+                {
+                    "revision": expected,
+                    "changed": False,
+                    "journal": None,
+                    "files": [],
+                    "role_account_refresh_required": [],
+                    "sessions_started": False,
                 },
                 indent=2,
             )
@@ -999,11 +1051,12 @@ def main(argv=None):
     # Every operation that persists a document writes a journal, so every one of them
     # may name it. The default is keyed on the expected revision, which collides when
     # two writes are prepared against the same revision.
-    journal = (
-        args.journal
-        if args.journal and args.operation != "rollback"
-        else args.config.parent / f"workflow-before-{expected}.json"
-    )
+    if args.journal and args.operation != "rollback":
+        journal = args.journal
+    elif board_unchanged:
+        journal = _files_only_journal(args.config.parent, expected)
+    else:
+        journal = args.config.parent / f"workflow-before-{expected}.json"
     if journal.exists():
         saved = json.loads(journal.read_text())
         if saved.get("desired") != cfg:
@@ -1054,6 +1107,7 @@ def main(argv=None):
         json.dumps(
             {
                 "revision": result["revision"],
+                "changed": True,
                 "journal": str(journal),
                 "files": [str(p) for p in files],
                 "role_account_refresh_required": pending_roles,

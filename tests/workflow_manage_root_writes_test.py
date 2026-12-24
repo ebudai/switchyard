@@ -147,9 +147,11 @@ class Board:
                 if expected_revision != board.revision:
                     raise RuntimeError(f"revision {board.revision}, not {expected_revision}")
                 validated = validate(copy.deepcopy(document))
+                # As the real board answers: its own revision for the document it holds, else the next one.
+                revision = board.revision + (validated != board.document)
                 if not dry_run:
-                    board.document, board.revision = validated, board.revision + 1
-                return {"revision": board.revision}
+                    board.document, board.revision = validated, revision
+                return {"revision": revision}
 
         self.calls.append(("client", sorted(kwargs)))
         return Client()
@@ -253,7 +255,9 @@ def director_cases() -> None:
                   director)
 
             document = Path(tmp) / "document.json"
-            document.write_text(json.dumps(board.document))
+            changed = copy.deepcopy(board.document)
+            next(r for r in changed["roles"] if r["name"] == "ops")["onboarding_prompt"] = "Mind the gate."
+            document.write_text(json.dumps(changed))
             code, out, err = run_main(["apply", "--document", str(document), "--journal",
                                        str(Path(tmp) / "fresh.json"), *common])
             check(code == 0 and json.loads(out)["journal"] == str(Path(tmp) / "fresh.json"), (code, err[-600:]))

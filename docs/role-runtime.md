@@ -528,6 +528,13 @@ Director's pane or host (with `$TICKET_BOARD_URL`, `$TICKET_BOARD_SOCKET`, and
    `workflow-before-<rev>.json` after the revision it replaced, and prints its
    path as `journal`. Keep it: it is how the change is undone.
 
+   If there is nothing to change (the board already holds this document and the
+   project's files match it), `apply` says so, writes nothing and saves no
+   journal (`"changed": false`, `"journal": null`). If only the files were out
+   of step, it repairs them and names that journal
+   `workflow-before-<rev>-files.json` (then `-files-2`, and so on), so the next
+   change keeps its usual name.
+
 6. Confirm the live ranking and role fallback status:
 
    ```bash

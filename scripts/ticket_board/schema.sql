@@ -16689,11 +16689,14 @@ BEGIN
         RETURN 'progress';
     END IF;
     IF jsonb_typeof(hook) = 'object' AND (
-           -- SYRD-1123: after a prompt no turn answered, an idle pane's state written again is not a turn.
-           (nullif(hook->>'updated_at', '')::timestamptz > seen
-            AND (p_payload->>'reason' IS DISTINCT FROM 'prompt_unanswered' OR hook->>'state' = 'busy'))
+           -- An idle pane's state written again is not a turn (SYRD-1123: Claude writes it a minute after every turn),
+           -- whatever the escalation says about a pane that was idle (SYRD-1125).
+           (nullif(hook->>'updated_at', '')::timestamptz > seen AND hook->>'state' IS DISTINCT FROM 'idle')
            OR nullif(hook->>'turn_started_at', '')::timestamptz > seen
-           OR (p_payload->>'reason' = 'busy_no_progress' AND hook->>'state' IS DISTINCT FROM 'busy')) THEN
+           -- A pane that is gone or cannot be read has no state: not activity either.
+           OR (p_payload->>'reason' IN ('busy_no_progress', 'busy_no_turn', 'question_open')
+               AND hook->>'state' <> 'busy')
+           OR (p_payload->>'reason' = 'pane_unreadable' AND hook->>'state' IS NOT NULL)) THEN
         RETURN 'hook_activity';
     END IF;
     RETURN NULL;
@@ -25304,6 +25307,11 @@ DECLARE
     stale text;
     prompted_from timestamptz;
     no_turn boolean;
+    -- Why the pane cannot be given anything though its hook does not say idle (SYRD-1125): 'still' or 'question'.
+    held text;
+    unreadable timestamptz;
+    undelivered timestamptz;
+    choices text[];
     -- How long the pane may say busy with nothing moving: the board's configured stall threshold, never less
     -- than the grace (SYRD-675). The listener passes the one it is configured with, so the first pass after
     -- a start or a change uses it too; a caller that does not falls back to what the board stall pass recorded.
@@ -25326,6 +25334,8 @@ BEGIN
             hook_updated := nullif(item.v->>'updated_at', '')::timestamptz;
             turn_started := nullif(item.v->>'turn_started_at', '')::timestamptz;
             busy_still := coalesce((item.v->>'busy_still')::boolean, false);
+            held := CASE WHEN hook_state = 'busy' THEN coalesce(item.v->>'held', CASE WHEN busy_still THEN 'still' END) END;
+            unreadable := nullif(item.v->>'unreadable_since', '')::timestamptz;
         EXCEPTION WHEN others THEN
             CONTINUE;
         END;
@@ -25468,7 +25478,8 @@ BEGIN
         END IF;
         -- Opened on a prompt that then never went (dropped, or withdrawn unsent): no attempt was made, and the
         -- episode is not left holding anyone's notices.
-        IF ep.phase = 'role' AND ep.phase_no = 1 AND sent = 0 AND NOT busy_still AND NOT EXISTS (
+        -- Not while its pane is held by a question, gone or unreadable: it has not moved on (SYRD-1125).
+        IF ep.phase = 'role' AND ep.phase_no = 1 AND sent = 0 AND held IS NULL AND unreadable IS NULL AND NOT EXISTS (
             SELECT FROM ticket_board.ticket_notification_queue q
             WHERE q.ticket_id = cur.id AND q.target_role = item.role AND q.kind = 'unresolved_turn_repair'
               AND q.dead_lettered_at IS NULL AND (cur.round_at IS NULL OR q.created_at >= cur.round_at)) THEN
@@ -25481,6 +25492,11 @@ BEGIN
         END IF;
 
         IF ep.phase = 'director' THEN
+            -- SYRD-1125: the Director's pane was gone when it was due, so nobody has read it: the same message again,
+            -- once per grace. Delivery still drops it if it no longer holds.
+            PERFORM ticket_board.enqueue_notification(q.ticket_id, q.kind, q.target_role, q.message, q.payload, q.dedupe_key)
+            FROM ticket_board.ticket_notification_queue q
+            WHERE q.id = ep.escalation_notification_id AND q.dead_lettered_at <= p_now - p_grace;
             -- Not delivered yet: asked again, as delivery asks (SYRD-675). Progress since what it saw, or a drop at
             -- delivery, ends the episode, so the owner is not left without its prompts by an alert nobody read.
             IF NOT EXISTS (SELECT FROM ticket_board.notification_trace tr
@@ -25574,9 +25590,57 @@ BEGIN
         ELSIF sent >= p_max_attempts AND (
                   (hook_state = 'idle' AND turn_started IS NOT NULL AND turn_started >= last_sent - interval '5 seconds'
                    AND hook_updated > last_sent)
-                  OR p_now >= ticket_board.unpaused_since(last_sent, p_now) + p_grace) THEN
+                  -- SYRD-1125: not while the turn after the last prompt is still going.
+                  OR ((hook_state = 'idle' OR busy_still)
+                      AND p_now >= ticket_board.unpaused_since(last_sent, p_now) + p_grace)) THEN
             -- Every prompt went, and the turn after the last one ended unresolved too (or never came).
             why := 'attempts_exhausted';
+        ELSE
+            -- SYRD-1125: nothing else would follow from here, so an open episode ends its silence itself. What
+            -- explains it is left alone: a pane that is working or blocked (a blocked pane has its own alert), a
+            -- notice on its way, a continuation; what resolves the ticket for now never gets this far.
+            SELECT max(q.dead_lettered_at) INTO undelivered FROM ticket_board.ticket_notification_queue q
+            WHERE q.ticket_id = cur.id AND q.target_role = item.role AND q.kind = 'unresolved_turn_repair'
+              AND q.created_at >= ep.phase_started_at AND (last_sent IS NULL OR q.dead_lettered_at > last_sent);
+            IF undelivered IS NOT NULL THEN
+                why := 'prompt_undeliverable';
+            ELSIF held IS NOT NULL AND p_now >= clock + busy_threshold THEN
+                why := CASE held WHEN 'question' THEN 'question_open' ELSE 'busy_no_turn' END;
+            ELSIF hook_state IS NULL AND unreadable IS NOT NULL
+                  AND p_now >= greatest(clock, ticket_board.unpaused_since(unreadable, p_now)) + p_grace THEN
+                why := 'pane_unreadable';
+            ELSIF hook_state = 'idle' AND p_now >= clock + p_grace
+                  AND NOT EXISTS (
+                      SELECT FROM ticket_board.ticket_notification_queue q
+                      WHERE q.ticket_id = cur.id AND q.target_role = item.role AND q.dead_lettered_at IS NULL
+                        AND (cur.round_at IS NULL OR q.created_at >= cur.round_at))
+                  AND NOT EXISTS (
+                      SELECT FROM ticket_board.turn_continuation_lease l
+                      WHERE l.ticket_id = cur.id AND l.owner_role = item.role
+                        AND l.consumed_at IS NULL AND l.expires_at > p_now)
+                  -- At most one a grace, should delivery drop one.
+                  AND NOT EXISTS (
+                      SELECT FROM ticket_board.notification_trace tr
+                      WHERE tr.ticket_id = cur.id AND tr.target_role = item.role AND tr.kind = 'unresolved_turn_repair'
+                        AND tr.event = 'enqueue' AND tr.ts >= ep.phase_started_at AND tr.ts > p_now - p_grace) THEN
+                -- The turn after the last prompt ended unresolved too soon for its end to be prompted about, or the
+                -- hand-back started none: the next of the prompts this phase allows. No turn id: it is about the
+                -- silence, not one turn. The key is the generator's, so its own window counts this prompt.
+                choices := ticket_board.unresolved_turn_choices(cur.state, cur.assignee, item.role);
+                message := format('%s is still yours and unresolved, and nothing has happened on it since %s UTC. ',
+                                  cur.id, to_char(clock AT TIME ZONE 'UTC', 'HH24:MI:SS'));
+                PERFORM ticket_board.enqueue_notification(
+                    cur.id, 'unresolved_turn_repair', item.role,
+                    message || ticket_board.unresolved_turn_repair_options(choices)
+                        || ' The Director will be told if it stays unresolved.',
+                    jsonb_build_object('kind', 'unresolved_turn_repair', 'id', cur.id, 'state', cur.state,
+                                       'assignee', cur.assignee, 'owner_role', item.role, 'target_role', item.role,
+                                       'choices', to_jsonb(choices), 'message', btrim(message),
+                                       'grace', extract(epoch FROM p_grace), 'episode', ep.id,
+                                       'phase_no', ep.phase_no, 'attempt', sent + 1),
+                    'repair:' || ticket_board.turn_unresolved_identity(
+                        cur.id, cur.state, cur.assignee, format('episode-%s-%s-%s', ep.id, ep.phase_no, sent + 1)));
+            END IF;
         END IF;
         IF why IS NULL THEN
             CONTINUE;
@@ -25599,6 +25663,18 @@ BEGIN
                        'was prompted at %s UTC to resolve it, and no turn has started since%s. ',
                        to_char(last_sent AT TIME ZONE 'UTC', 'HH24:MI:SS'),
                        CASE WHEN sent > 1 THEN format(' (%s prompts: %s UTC)', sent, history_text) ELSE '' END)
+                   WHEN 'prompt_undeliverable' THEN format(
+                       'could not be given the prompt to resolve it at %s UTC: its pane does not exist. ',
+                       to_char(undelivered AT TIME ZONE 'UTC', 'HH24:MI:SS'))
+                   WHEN 'busy_no_turn' THEN format(
+                       'has a pane that says busy with nothing moving on screen since %s UTC, and started no turn for the last notice. ',
+                       to_char(clock AT TIME ZONE 'UTC', 'HH24:MI:SS'))
+                   WHEN 'question_open' THEN format(
+                       'has a question open in its pane that nobody has answered since %s UTC. ',
+                       to_char(clock AT TIME ZONE 'UTC', 'HH24:MI:SS'))
+                   WHEN 'pane_unreadable' THEN format(
+                       'has a pane that is gone or cannot be read since %s UTC, so nothing can be sent to it. ',
+                       to_char(unreadable AT TIME ZONE 'UTC', 'HH24:MI:SS'))
                    ELSE format(
                        'was prompted %s times (%s UTC) to resolve it, and each turn ended without resolving it. ',
                        sent, history_text)

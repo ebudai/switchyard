@@ -253,6 +253,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1100_syrd1123_unanswered_prompt_escalates.sql": OlderCode(
         True, "replaces note_role_stall and role_stall_escalation_stale_reason with the same signatures; an older "
         "listener calls them as before, and the escalation it delivers only carries a new reason value"),
+    "pgu1101_syrd1125_open_episode_never_silent.sql": OlderCode(
+        True, "replaces note_role_stall and role_stall_escalation_stale_reason with the same signatures; an older "
+        "listener reports no held question and no missing or unreadable pane, so those two are not escalated for it, and it delivers "
+        "the new prompt and reason values as it does the ones it knows"),
 }
 
 

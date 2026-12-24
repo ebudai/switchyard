@@ -361,9 +361,13 @@ def scenario(root: Path) -> dict:
                     return True
 
                 def cursor_position_runner(self, *_a, **_k):
-                    raise OSError("no tmux here")
+                    raise OSError("no cursor here")
 
-                capture_pane_runner = cursor_position_runner
+                def capture_pane_runner(self, *_a, **_k):  # the pane is there (SYRD-1125), and its screen is the same each time
+                    return SimpleNamespace(stdout="Running the suite\n")
+
+                def _target_cursor_state(self, _target):
+                    return None
 
             pane = SimpleNamespace(activity_gate=Gate().gate, eligibility=SimpleNamespace(),
                                    unresolved_turn_grace_seconds=GRACE, logger=logging.getLogger("syrd675"))

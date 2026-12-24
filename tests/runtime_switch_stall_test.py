@@ -447,7 +447,11 @@ def function_cases(fixture, admin, base, sql, nl, psycopg, listener_url, registe
             return as_listener("SELECT ticket_board.note_role_stall(%s::jsonb, 3, '600 seconds'::interval, %s::timestamptz)",
                                (json.dumps(report), iso(now)))
 
-        seen["busy"] = [busy(handed + 1, handed + 60), busy(handed - 30, handed + 601), busy(handed + 1, handed + 601)]
+        seen["busy"] = [busy(handed + 1, handed + 60), busy(handed - 30, handed + 599), busy(handed - 30, handed + 601)]
+        seen["busy"].append(sql("SELECT payload->>'reason' FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-972';"))
+        sql("DELETE FROM ticket_board.role_stall_episodes WHERE ticket_id = 'PGU-972';")
+        sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-972';")
+        seen["busy"].append(busy(handed + 1, handed + 601))
         episode = int(sql("SELECT coalesce(max(id), 0) FROM ticket_board.role_stall_episodes WHERE ticket_id = 'PGU-972';"))
         escalation = dict(id="PGU-972", state="in_progress", assignee="main", kind="stall_escalation", target_role="director",
                           episode=episode, phase_no=1)
@@ -1081,9 +1085,10 @@ def main() -> int:
     check(f["withdrawn"] == [[0, [["role", None]]], [0, [["role", "withdrawn"]]], True],
           f"a repair of this round opens the owner's phase; dropped before it went, the episode closes as withdrawn "
           f"and holds nobody: {f['withdrawn']}")
-    check(f["busy"] == [0, 0, 1] and f["escalation_resolved"] == [True, False],
-          f"a busy pane is escalated only past the grace and for a turn the handoff started; an escalation is not "
-          f"typed while its ticket is resolved for now: {f['busy']}, {f['escalation_resolved']}")
+    check(f["busy"] == [0, 0, 1, "busy_no_turn", 1] and f["escalation_resolved"] == [True, False],
+          f"a busy pane is escalated only past the grace, and said to have started no turn when its turn is older than "
+          f"the handoff (SYRD-1125); an escalation is not typed while its ticket is resolved for now: {f['busy']}, "
+          f"{f['escalation_resolved']}")
     for producer, got in f["owner_nudges"].items():
         check(got["held"] == [["", [False, 0]]] * 3,
               f"{producer}: an owner being prompted (either phase, or its repair prompt on the way) is queued no nudge, "
@@ -1109,9 +1114,9 @@ def main() -> int:
     check(u["past grace"] == [0, 1, 0] and u["notice"][0] == "prompt_unanswered" and u["notice"][2] is True
           and "was prompted at " in u["notice"][1] and "no turn has started since. " in u["notice"][1],
           f"nothing within the grace, one escalation after it, naming the prompt: {u['past grace']}, {u['notice']}")
-    check(u["stale"] == [None, "hook_activity", "hook_activity", "hook_activity"],
-          f"an idle pane's state written again does not withdraw it; a new turn or a working pane does; the other "
-          f"escalations read it as before: {u['stale']}")
+    check(u["stale"] == [None, "hook_activity", "hook_activity", None],
+          f"an idle pane's state written again does not withdraw it, nor any other escalation (SYRD-1125); a new turn "
+          f"or a working pane does: {u['stale']}")
     check(u["unsent"] == [0, "role", 1, ["director", None, [None, "prompt_unanswered", "escalation_unsent",
                                                               "prompt_unanswered"]]]
           and u["unsent, then a turn"] == [0, ["director", "progress"]],

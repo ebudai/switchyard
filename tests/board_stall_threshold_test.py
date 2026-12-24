@@ -513,9 +513,13 @@ def busy_pane(cluster) -> dict:
                 return None
 
             def cursor_position_runner(self, *_a, **_k):
-                raise OSError("no tmux here")
+                raise OSError("no cursor here")
 
-            capture_pane_runner = cursor_position_runner
+            def capture_pane_runner(self, *_a, **_k):  # the pane is there (SYRD-1125), and its screen is the same each time
+                return SimpleNamespace(stdout="Running the suite\n")
+
+            def _target_cursor_state(self, _target):
+                return None
 
         pane = SimpleNamespace(activity_gate=BusyGate().gate, eligibility=SimpleNamespace(),
                                unresolved_turn_grace_seconds=600, logger=logging.getLogger("syrd724"))

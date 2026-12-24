@@ -92,8 +92,7 @@ recipients.
   unresolved too (or none came within the grace), or at once for a still busy
   pane, which cannot be prompted.
 - **Escalated too, however many prompts went, when the last one that reached the
-  pane started no turn** within the grace (SYRD-1123, pgu1100). A new prompt
-  needs a new turn end, so nothing else would follow.
+  pane started no turn** within the grace (SYRD-1123, pgu1100).
   - **A turn counts** from the prompt's claim, the last record before it was
     typed.
   - **Not while** the ticket is resolved for now (a provider hold or a snooze
@@ -124,6 +123,78 @@ recipients.
   on its way), nothing is decided about it. A first version closed the episode
   then, and SYRD-589's redelivery, which is such a notice, reopened it counting
   the old runtime's attempts.
+
+#### What ends each state of an open episode (SYRD-1125, pgu1101)
+
+The owner of an open episode gets no idle nudge and the Director none of the
+other stall notices, so the episode itself must end in somebody being told.
+**Every state below has a next step. A state that is not in the table is a gap.**
+
+The grace is `unresolved_turn_grace_seconds` (10 minutes). It runs from the
+latest of: the last notice that reached the pane, the hook's last word, the
+owner's progress, and the start of a later phase. Paused time does not count.
+The threshold is the board's stall threshold (30 minutes by default), on the
+same clock.
+
+**Phase `role`, nothing explains the silence:**
+
+| State | What comes next |
+| --- | --- |
+| The pane is idle after a prompted turn, prompts left | another prompt, a grace later (`attempt` in its payload) |
+| Handed back or runtime replaced, and the notice started no turn | the phase's first prompt, a grace later |
+| The last prompt that reached the pane started no turn | the Director, a grace after it (`prompt_unanswered`) |
+| Every prompt went, and the last one's turn ended too | the Director, at once (`attempts_exhausted`) |
+| A prompt could not be delivered: the pane does not exist | the Director, at once (`prompt_undeliverable`) |
+| Busy on this work, nothing moving | the Director, at the threshold (`busy_no_progress`) |
+| Busy, nothing moving, and no turn for the last notice (busy since before it, or no turn recorded) | the Director, at the threshold (`busy_no_turn`) |
+| Busy, with a question open on screen | the Director, at the threshold (`question_open`) |
+| The pane is gone, tmux cannot capture it, or its hook state cannot be read. Whatever the hook last said: `busy`, `idle` or `blocked` | the Director, a grace after the listener first could not read it (`pane_unreadable`) |
+| Opened on a prompt that never went, or on a pane that then moved on. A pane that is gone or has a question open has not | closed (`withdrawn`) |
+
+**Phase `role`, something explains it.** Nothing is sent, and the table above
+applies again once it is over:
+
+| State | What ends it |
+| --- | --- |
+| The pane is there and working | its turn ends, it stops moving, or the pane goes |
+| The pane is there and its hook says `blocked` | the pane is answered, or goes; the blocked-pane alert (SYRD-633) tells the Director meanwhile |
+| A notice for the owner about this ticket is on its way | it is delivered, dropped, or a dead letter. A reminder also waits for the owner's live background work |
+| The owner holds a continuation | it is used or expires |
+| A bounded command | it ends, or passes its deadline; the grace starts there |
+| Resolved for now: a snooze, a provider hold, autonomous mode | it ends |
+
+**Phase `director`:**
+
+| State | What comes next |
+| --- | --- |
+| The escalation waits for the Director's pane | it is delivered, unless progress or a new turn withdraws it. An idle pane's state written again is neither (Claude writes it a minute after every turn) |
+| The owner's pane goes before it is delivered | it is delivered: a pane that cannot be read is not activity |
+| It was withdrawn, and still no turn since the prompt | back to phase `role` (`escalation_unsent`) |
+| It was withdrawn, and a turn did start | closed (`progress`); the ordinary reminders apply again |
+| The Director's pane did not exist | the same message again, once per grace |
+| It reached the Director | nothing more until somebody acts: once per phase |
+| The Director comments, or the runtime is replaced | a new phase `role` |
+
+In every state, the ticket moving or changing hands closes the episode
+(`moved`), and so does the owner writing on it (`progress`).
+
+- **The next prompt** comes from `note_role_stall`, not from a turn end. The
+  listener reports a turn end once. One inside the last prompt's grace used to
+  be the last thing anyone heard.
+- **It is one of the attempts** a phase allows, and is typed by the same
+  delivery rules. Its key is the turn-end prompt's own kind, so each producer
+  counts the other's: one prompt per grace.
+- **The Director is not told that the last prompt's turn ended** while that turn
+  is still going. Before, a grace after the third prompt was enough.
+- **A pane's hook can outlive it.** A provider or tmux session that dies
+  mid-turn leaves `busy` behind. So each pass captures the pane of every role
+  with an open episode, and a pane it cannot capture is reported as unreadable.
+- **An older listener** reports no open question and no missing or unreadable
+  pane, so those two rows need this release's listener as well.
+
+`tests/stall_episode_states_test.py` walks these states with the clock moved
+forward, and walks every hook word over every pane condition with the real gate
+reading the pane.
 
 Delivery asks `role_stall_notice_is_current` for every kind above, so the
 phase decides who may be told even for notices queued earlier. It is the same

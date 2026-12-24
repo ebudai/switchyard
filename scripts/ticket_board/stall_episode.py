@@ -13,12 +13,14 @@ or a replaced runtime cannot fan one episode out to both recipients:
 
 * **Phase `role`.** The owner's repair prompts are the attempts, and the
   Director hears nothing about the stall.
+  An idle owner is prompted again a grace after anything last happened, so no
+  open episode is left with nothing further to come (SYRD-1125).
 * **Escalated.** After `max_attempts()` prompts reached the pane and the turn
   after the last one ended unresolved too (or never came within the grace), or
   once the pane has said busy since it took the work with nothing moving on
   screen, and no progress for the board's stall threshold (SYRD-675), or once
   the last prompt that reached the pane started no turn within the grace,
-  however many went (SYRD-1123): one
+  however many went (SYRD-1123), or once it cannot be prompted at all (SYRD-1125): one
   message to the Director -- role, ticket, runtime generation, what the pane
   shows, and the attempts -- and no automatic prompt to the owner after it.
 * **Handed back.** A Director comment on the ticket starts a new `role` phase.
@@ -104,21 +106,50 @@ def _tool_activity(gate: Any, state: Any) -> dict:
     return {} if activity is None else {"tool_activity_at": _iso(activity)}
 
 
+def held(gate: Any, target: str, state: Any, grace_seconds: float) -> str | None:
+    """Why a pane whose hook has said busy for longer than the grace, with no tool call since and nothing moving, is not
+    working: "question" while one is open on screen, else "still"; None while it may be."""
+    if state.state != "busy" or gate.wall_time() - hook_word_at(gate, state) < grace_seconds:
+        return None
+    if gate._working_timer_trace(target, sample_delay_seconds=gate.idle_working_timer_sample_delay_seconds) is not None:
+        return None
+    gate._target_cursor_state(target)  # looks at the screen now: the question asked about next is the one it last saw
+    return "still" if gate._open_prompt_trace(target) is None else "question"
+
+
 def busy_still(gate: Any, target: str, state: Any, grace_seconds: float) -> bool:
     """The hook has said busy for longer than the grace, with no tool call since, nothing on the screen moves, and no
     question is open."""
-    if state.state != "busy" or state.turn_started_at is None or gate.wall_time() - hook_word_at(gate, state) < grace_seconds:
-        return False
-    if gate._working_timer_trace(target, sample_delay_seconds=gate.idle_working_timer_sample_delay_seconds) is not None:
-        return False
-    return gate._open_prompt_trace(target) is None
+    return state.turn_started_at is not None and held(gate, target, state, grace_seconds) == "still"
+
+
+def _gone(gate: Any, target: str) -> bool:
+    """Whether the pane cannot be captured: it is gone, or tmux does not answer. Its hook's last word then says nothing
+    about it, whatever it was (SYRD-1125)."""
+    try:
+        gate.capture_pane_runner(["tmux", "capture-pane", "-p", "-t", exact_tmux_target(target)],
+                                 check=True, text=True, capture_output=True, timeout=2.0)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return False
+
+
+def _unreadable(gate: Any, roles: set[str]) -> dict[str, dict]:
+    """The roles of `roles` whose pane or its state cannot be read, and since when this listener could not (SYRD-1125)."""
+    now = getattr(gate, "wall_time", time.time)()
+    before = getattr(gate, "_stall_unreadable_since", {})
+    since = {role: before.get(role, now) for role in sorted(roles)}
+    gate._stall_unreadable_since = since
+    return {role: {"state": None, "unreadable_since": _iso(at)} for role, at in since.items()}
 
 
 def report(gate: Any, grace_seconds: float, watched: set[str]) -> dict[str, dict]:
     """Each role's own turn as its hook recorded it, and whether its pane is busy with nothing moving.
 
     The pane's last text is read only for a role whose episode is open (`watched`) or whose pane is busy
-    with nothing moving: it is what the Director is shown when it is escalated.
+    with nothing moving: it is what the Director is shown when it is escalated. A watched role whose pane is
+    gone, or whose state cannot be read, is reported as that whatever its hook last said, so its episode
+    does not wait on a pane nobody sees (SYRD-1125).
     """
     seen: dict[str, dict] = {}
     for role, target in sorted(gate.role_targets.items()):
@@ -128,9 +159,10 @@ def report(gate: Any, grace_seconds: float, watched: set[str]) -> dict[str, dict
             state = gate.state_store.read(target)
         except OSError:
             continue
-        if state is None:
+        if state is None or (role in watched and _gone(gate, target)):
             continue  # cannot tell
-        still = busy_still(gate, target, state, grace_seconds)
+        why = held(gate, target, state, grace_seconds) if state.turn_started_at is not None or role in watched else None
+        still = why == "still" and state.turn_started_at is not None
         seen[role] = {
             "state": state.state,
             # The board's clock and its stale reasons read the hook's latest word, tool calls included (SYRD-695).
@@ -138,19 +170,20 @@ def report(gate: Any, grace_seconds: float, watched: set[str]) -> dict[str, dict
             **_tool_activity(gate, state),
             "turn_started_at": _iso(state.turn_started_at),
             "busy_still": still,
+            **({"held": why} if why is not None and role in watched else {}),
             "condition": condition(gate, target) if still or role in watched else None,
         }
-    return seen
+    return {**seen, **_unreadable(gate, watched - set(seen) - {"director"})}
 
 
 def owner_hook(gate: Any, role: str) -> dict | None:
-    """The role's own turn as its hook says it now, in the report's form; None when it cannot be read."""
+    """The role's own turn as its hook says it now, in the report's form; None when it or its pane cannot be read."""
     target = gate.role_targets.get(role)
     try:
         state = gate.state_store.read(target) if target else None
     except OSError:
         return None
-    if state is None:
+    if state is None or _gone(gate, target):
         return None
     return {"state": state.state, "updated_at": _iso(hook_word_at(gate, state)), "turn_started_at": _iso(state.turn_started_at),
             **_tool_activity(gate, state)}

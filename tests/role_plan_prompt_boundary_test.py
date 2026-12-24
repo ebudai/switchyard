@@ -70,7 +70,7 @@ SEAMS = {
     '_implementer_roles_field': {'Choice': 1, 'Field': 1, 'KIND_MULTI': 1, 'NEW_PROJECT_CONVENTIONAL_IMPLEMENTER_ROLES': 1, 'NEW_PROJECT_DEFAULT_IMPLEMENTER_ROLES': 1, '_validate_new_project_implementer_role': 1,
                                  'ROLE_RE': 1},  # SYRD-929: a name that is not one is refused in words
     '_prompt_role_runtime_plan': {'RoleSelection': 2, 'Schema': 1, '_effort_field': 1, '_model_field': 1, '_runtime_field': 1, 'runtime_catalog': 1, 'terminal_select': 3},
-    '_prompt_switchyard_role_plan': {'NEW_PROJECT_ROLE_CLI_DEFAULTS': 1, '_implementer_roles_field': 1, '_owner_account_exists': 1, '_owner_command_env_args': 1, '_prompt_bool': 2, '_prompt_role_runtime_plan': 2, 'runtime_catalog': 2, 'terminal_select': 3},  # SYRD-783: the catalog note, said once; SYRD-931: a cancel at a runtime question
+    '_prompt_switchyard_role_plan': {'NEW_PROJECT_ROLE_CLI_DEFAULTS': 2, '_implementer_roles_field': 1, '_owner_account_exists': 1, '_owner_command_env_args': 1, '_prompt_bool': 2, '_prompt_role_runtime_plan': 1, 'runtime_catalog': 2, 'terminal_select': 3},  # SYRD-783: the catalog note, said once; SYRD-931: a cancel at a runtime question
     '_prompt_switchyard_role_choices': {'_prompt_switchyard_role_plan': 1},
 }
 #: Measured on the baseline launcher: every launcher definition outside the seven that names one of them, and how often.

@@ -2022,12 +2022,13 @@ both `audit` and `inspector`, which also reviews at the audit stage. A role that
 owns another stage as well keeps it. The role plan still names an implementer
 and `audit`: they are the benches' templates, and are left inactive. With
 benches on, the role plan must include `audit`, the auditor bench's template.
-The benches cannot run with a plan gate owned by an implementer they would
-deactivate, or with research owned by the only implementer. The wizard says so
-and asks `Which answer to change`: the benches (asked again; off keeps the other
-answer), or the plan gate or research stage (asked again, then the benches).
-Every other answer is kept. `--ephemeral` and `--from` refuse and stop, with
-nothing created.
+The benches also cannot run with a plan gate owned by an implementer they would
+deactivate, or with research owned by the only implementer. In each case the
+wizard says so and asks `Which answer to change`: the benches (asked again; off
+keeps the other answer), or the answer in the way. That is the audit role
+(included, with its runtime, model and effort asked, then the benches), or the
+plan gate or research stage (asked again, then the benches). Every other answer
+is kept. `--ephemeral` and `--from` refuse and stop, with nothing created.
 It is recorded as `project.benches = {"ephemeral": true, "concurrency": N}`; no
 field, or `{"ephemeral": false}`, means off. With `--from`, the artifact's record is the choice, and the flags are
 refused. The project starts with a declared workflow carrying both benches and

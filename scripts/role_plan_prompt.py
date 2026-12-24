@@ -207,29 +207,28 @@ def _prompt_switchyard_role_plan(
     if unverified_because:
         print_func(launcher.runtime_catalog.recorded_catalog_note(owner_user))
     plan: list[RoleSelection] = []
-    role = ""
-    try:
-        for role in fixed:
-            plan.append(
-                launcher._prompt_role_runtime_plan(
-                    role,
-                    default_cli=launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude"),
-                    runner=catalog_runner, owner_args=owner_args,
-                    unverified_because=unverified_because,
-                    input_func=input_func, print_func=print_func,
-                )
+
+    def ask_role(role: str, default_cli: str) -> RoleSelection:
+        try:
+            return launcher._prompt_role_runtime_plan(
+                role, default_cli=default_cli, runner=catalog_runner, owner_args=owner_args,
+                unverified_because=unverified_because,
+                input_func=input_func, print_func=print_func,
             )
-        for role in implementers:
-            plan.append(
-                launcher._prompt_role_runtime_plan(
-                    role, default_cli="codex", runner=catalog_runner, owner_args=owner_args,
-                    unverified_because=unverified_because,
-                    input_func=input_func, print_func=print_func,
-                )
-            )
-    except launcher.terminal_select.Cancelled as exc:
-        # A cancel at a runtime, model or effort question used to escape as a traceback (SYRD-931).
-        raise SystemExit(exc.refusal(f"{role} {exc}")) from None
+        except launcher.terminal_select.Cancelled as exc:
+            # A cancel at a runtime, model or effort question used to escape as a traceback (SYRD-931).
+            raise SystemExit(exc.refusal(f"{role} {exc}")) from None
+
+    for role in fixed:
+        plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude")))
+    for role in implementers:
+        plan.append(ask_role(role, "codex"))
+
+    def ask_audit() -> None:
+        """The audit role after all, where answering yes would have put it: after the Director (SYRD-1088)."""
+        plan.insert(fixed.index("director") + 1,
+                    ask_role("audit", launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get("audit", "claude")))
+
     # Optional and off by default; inside the same owner-catalog guard (SYRD-599).
     from scripts import router_onboarding
 
@@ -272,12 +271,13 @@ def _prompt_switchyard_role_plan(
     from scripts import benches_onboarding
 
     # SYRD-915: not asked when `--ephemeral [--concurrency N]` already chose. Benches the research or plan answer
-    # cannot compose with are asked about again, and that answer may change with them (SYRD-1077).
+    # cannot compose with are asked about again, and that answer may change with them (SYRD-1077), as they are when
+    # the role plan has no audit role (SYRD-1088).
     benches = None
     if ask_benches:
         research, gate, benches = benches_onboarding.prompt_selection(
             implementers=implementers, research=research, plan_gate=gate,
-            ask_research=ask_research, ask_plan=ask_plan,
+            ask_research=ask_research, ask_plan=ask_plan, ask_audit=None if include_audit else ask_audit,
             input_func=input_func, print_func=print_func,
         )
     plan.extend(entry for entry in (research, gate, benches) if entry is not None)

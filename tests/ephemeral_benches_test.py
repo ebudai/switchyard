@@ -405,16 +405,19 @@ def test_implementer_owned_plan_and_research_refused_with_benches() -> None:
               "preflight composes two-implementer research by main with benches")
 
 
-def run_wizard(*, implementers: str, tail: list[str]) -> tuple[tuple, list[str]]:
-    """The real wizard: designer=n, audit=y, `implementers` ("" for main and ops, "ops" for ops alone), defaults for
-    every role's runtime, model and effort, router and documentation off, then `tail` from the research question on.
-    Returns the plan and what was printed. Every answer must be asked for: the wizard ending is a failed check."""
+def run_wizard(*, implementers: str, tail: list[str], audit: str = "y", ask_benches: bool = True,
+               ends: bool = False) -> tuple[tuple | str, list[str]]:
+    """The real wizard: designer=n, `audit` as answered, `implementers` ("" for main and ops, "ops" for ops alone),
+    defaults for every role's runtime, model and effort, router and documentation off, then `tail` from the research
+    question on. Returns the plan and what was printed. Every answer must be asked for: the wizard ending is a failed
+    check, unless `ends`, which returns what it ended with in place of the plan."""
     from scripts import role_plan_prompt
 
     single = implementers == "ops"
+    fixed = 2 if audit == "y" else 1  # director, and audit
     scripted = iter([
-        "n", "y", implementers,
-        *(["", "", ""] * (3 if single else 4)),  # director, audit, then ops, or main and ops
+        "n", audit, implementers,
+        *(["", "", ""] * (fixed + (1 if single else 2))),  # then ops, or main and ops
         *([] if single else [""]), "",  # router (only asked with two implementers), documentation
         *tail,
     ])
@@ -427,9 +430,16 @@ def run_wizard(*, implementers: str, tail: list[str]) -> tuple[tuple, list[str]]
             raise AssertionError(f"FAILED CHECK: the wizard asked more than was answered: {prompt!r}") from None
 
     try:
-        plan = role_plan_prompt._prompt_switchyard_role_plan(input_func=answer, print_func=said.append)
+        plan = role_plan_prompt._prompt_switchyard_role_plan(
+            input_func=answer, print_func=said.append, ask_benches=ask_benches)
     except SystemExit as exc:
-        raise AssertionError(f"FAILED CHECK: the wizard ended instead of asking again: {exc}") from None
+        if not ends:
+            raise AssertionError(f"FAILED CHECK: the wizard ended instead of asking again: {exc}") from None
+        plan = str(exc)
+    except Exception as exc:
+        raise AssertionError(f"FAILED CHECK: a traceback out of the wizard: {exc!r}") from None
+    else:
+        check(not ends, f"the wizard ends: {plan}")
     left = list(scripted)
     check(not left, f"the wizard asked every scripted question; unused answers: {left}")
     return plan, said
@@ -549,6 +559,104 @@ def test_disable_keeps_the_owner_order() -> None:
     old = {key: value for key, value in on.snapshot.items() if key != "owners"}
     restored = owners(benches.disable(on.document, old).document)["in_progress"]
     check(sorted(restored) == sorted(owners(before)["in_progress"]), f"an older record restores: {restored}")
+
+
+def test_benches_without_audit_are_asked_again() -> None:
+    """SYRD-1088 (1): benches chosen after answering no to the audit role are refused at the question, not after the
+    wizard; the benches can be turned off or audit included, and every other answer is kept."""
+    from scripts import benches_onboarding, new_project_workflow, plan_onboarding
+
+    def refusals(said):
+        return sum(1 for line in said if "ephemeral benches need Audit" in line)
+
+    def split(plan):
+        roles, plan_record = plan_onboarding.split_role_plan(plan)
+        roles, bench_record = benches_onboarding.split_role_plan(roles)
+        return roles, plan_record, bench_record
+
+    # Turned off: the benches are asked again and the role plan stays without audit.
+    plan, said = run_wizard(implementers="", audit="n", tail=["", "", "2", "", "off"])
+    roles, _plan, bench_record = split(plan)
+    check(refusals(said) == 1 and bench_record == () and [e.role for e in roles] == ["director", "main", "ops"],
+          f"benches without audit turned off: {bench_record} {roles}")
+
+    # Audit included: the same plan as having answered yes, its own questions answered now.
+    plan, said = run_wizard(implementers="", audit="n", tail=["", "planner", "", "", "", "2", "2", "", "", "", "3"])
+    yes, _said = run_wizard(implementers="", tail=["", "planner", "", "", "", "3"])
+    roles, plan_record, bench_record = split(plan)
+    check(refusals(said) == 1 and plan == yes and [e.role for e in roles][:4] == ["director", "audit", "main", "ops"]
+          and dict(plan_record).get("owner") == "planner" and bench_record == (("concurrency", "2"),),
+          f"audit included keeps every other answer: {plan} != {yes}")
+    with tempfile.TemporaryDirectory(prefix="syrd1088-audit.") as tmp:
+        composed = new_project_workflow.preflight(
+            project=PROJECT, project_name="V2 Gap", owner_user=f"{PROJECT}-agent", repository=Path(tmp),
+            implementer_roles=("main", "ops"), include_designer=False, include_audit=True, audit_roles=("audit",),
+            role_clis=tuple((entry.role, entry.cli) for entry in roles), plan_gate=plan_record, benches=bench_record)
+    check(benches.members(composed.workflow, "auditor") == ["auditor-1", "auditor-2"], "it composes with auditors")
+
+    # Audit and the plan both in the way: each asked about once, one after the other.
+    plan, said = run_wizard(implementers="", audit="n", tail=["", "2", "2", "2", "", "", "", "2", "2", "off", "2"])
+    roles, plan_record, bench_record = split(plan)
+    check(refusals(said) == 1 and sum("plan gate owned by implementer 'main'" in line for line in said) == 1
+          and plan_record == () and bench_record == (("concurrency", "1"),)
+          and [e.role for e in roles] == ["director", "audit", "main", "ops"],
+          f"audit, then the plan: {plan_record} {bench_record} {roles}")
+
+    # `--ephemeral` chose already: not asked about here, and the command still refuses.
+    plan, said = run_wizard(implementers="", audit="n", ask_benches=False, tail=["", ""])
+    check(refusals(said) == 0 and "audit" not in [e.role for e in plan], f"flags are not asked about: {plan}")
+    try:
+        benches_onboarding.require_audit(benches_onboarding.from_flags(True, None), include_audit=False)
+    except SystemExit as exc:
+        check("ephemeral benches need Audit" in str(exc), str(exc))
+    else:
+        check(False, "--ephemeral without audit is refused")
+
+
+def test_a_cancel_after_a_refused_choice_creates_nothing() -> None:
+    """SYRD-1088 (2): `cancel` at "Which answer to change", or at an audit question it leads to, ends with the
+    cancel's own message and no traceback."""
+    ended, _said = run_wizard(implementers="", tail=["", "2", "2", "cancel"], ends=True)
+    check("nothing was created" in ended, f"cancel at which answer to change: {ended!r}")
+    ended, _said = run_wizard(implementers="", audit="n", tail=["", "", "2", "2", "cancel"], ends=True)
+    check("nothing was created" in ended, f"cancel at an audit question: {ended!r}")
+
+
+def test_ephemeral_flags_keep_the_research_and_plan_answers() -> None:
+    """SYRD-1088 (2): with `--ephemeral` the benches are not asked about, and the guided wizard still returns the
+    research and plan answers, so the preflight refuses the conflict instead of composing without them."""
+    from scripts import benches_onboarding, new_project_workflow, plan_onboarding, research_onboarding
+
+    for implementers, tail, needle in (("", ["", "2"], "plan gate"), ("ops", ["2", ""], "research")):
+        plan, _said = run_wizard(implementers=implementers, tail=tail, ask_benches=False)
+        roles, plan_record = plan_onboarding.split_role_plan(plan)
+        roles, research_record = research_onboarding.split_role_plan(roles)
+        with tempfile.TemporaryDirectory(prefix="syrd1088-flags.") as tmp:
+            try:
+                new_project_workflow.preflight(
+                    project=PROJECT, project_name="V2 Gap", owner_user=f"{PROJECT}-agent", repository=Path(tmp),
+                    implementer_roles=("ops",) if implementers else ("main", "ops"), include_designer=False,
+                    include_audit=True, audit_roles=("audit",),
+                    role_clis=tuple((entry.role, entry.cli) for entry in roles),
+                    plan_gate=plan_record, research=research_record,
+                    benches=benches_onboarding.from_flags(True, None))
+                why = ""
+            except SystemExit as exc:
+                why = str(exc)
+        check("ephemeral benches" in why and needle in why, f"the {needle} conflict is still refused: {why!r}")
+
+
+def test_disable_keeps_the_order_of_an_auditors_stage() -> None:
+    """SYRD-1088 (2): a stage no implementer owns, where an auditor came before an owner that stays: benches on and
+    off put the auditor first again."""
+    before = document()
+    stage(before, "audit")["owners"] = ["audit", "inspector"]  # the Inspector owns inspection too, so it stays
+    before = valid(before, "two reviewers own the audit stage")
+    on = benches.enable(before, project=PROJECT, concurrency=1)
+    during = valid(on.document, "benches on")
+    check(stage(during, "audit")["owners"] == ["inspector", "auditor-1"], f"{stage(during, 'audit')['owners']}")
+    back = valid(benches.disable(during, json.loads(json.dumps(on.snapshot, sort_keys=True))).document, "benches off")
+    check(stage(back, "audit")["owners"] == ["audit", "inspector"], f"the order: {stage(back, 'audit')['owners']}")
 
 
 def test_preflight_composes_all_options_together() -> None:

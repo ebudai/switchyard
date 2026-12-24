@@ -60,6 +60,7 @@ def prompt_selection(
     plan_gate: Any = None,
     ask_research: Callable[[], Any],
     ask_plan: Callable[[], Any],
+    ask_audit: Callable[[], None] | None = None,
     input_func: Callable[[str], str],
     print_func: Callable[[str], None],
 ) -> tuple[Any, Any, Any]:
@@ -67,16 +68,18 @@ def prompt_selection(
     `RoleSelection`, `MARKER` with the concurrency in place of a runtime, which `split_role_plan` takes out before any
     role is created; None is off.
 
-    Benches that cannot compose with the research or plan answer are refused and asked about again, never ending the
-    wizard (SYRD-1077): the person asks the benches question again, or changes the answer in the way first
-    (`ask_research`, `ask_plan`), which may replace it."""
+    Benches that cannot compose with the audit, research or plan answer are refused and asked about again, never
+    ending the wizard (SYRD-1077, SYRD-1088): the person asks the benches question again, or changes the answer in
+    the way first. `ask_research` and `ask_plan` may replace theirs; `ask_audit`, given only when the role plan has
+    no audit role, adds it."""
     from scripts import team_launcher as launcher
 
     while True:
         chosen = prompt_benches(input_func=input_func, print_func=print_func)
         if not chosen:
             return research, plan_gate, None
-        conflict = _wizard_conflict(chosen, implementers=implementers, research=research, plan_gate=plan_gate)
+        conflict = _wizard_conflict(chosen, include_audit=ask_audit is None, implementers=implementers,
+                                    research=research, plan_gate=plan_gate)
         if conflict is None:
             return research, plan_gate, launcher.RoleSelection(MARKER, str(concurrency(chosen)))
         answer, why = conflict
@@ -90,30 +93,41 @@ def prompt_selection(
             research = ask_research()
         elif change == "plan":
             plan_gate = ask_plan()
+        elif change == "audit":
+            ask_audit()
+            ask_audit = None
 
 
-def _wizard_conflict(benches: Sequence[tuple[str, str]], *, implementers: Sequence[str], research: Any,
-                     plan_gate: Any) -> tuple[str, str] | None:
+def _wizard_conflict(benches: Sequence[tuple[str, str]], *, include_audit: bool, implementers: Sequence[str],
+                     research: Any, plan_gate: Any) -> tuple[str, str] | None:
     from scripts import plan_onboarding, research_onboarding
 
+    if not include_audit:
+        return "audit", NEEDS_AUDIT
     _, plan_record = plan_onboarding.split_role_plan((plan_gate,) if plan_gate is not None else ())
     _, research_record = research_onboarding.split_role_plan((research,) if research is not None else ())
     return owner_conflict(benches, implementer_roles=implementers, plan=plan_record, research=research_record)
 
 
 def change_field(answer: str) -> Any:
-    """What to change after a refusal: the benches, or the `research` or `plan` answer that is in their way."""
+    """What to change after a refusal: the benches, or the `audit`, `research` or `plan` answer in their way."""
     from scripts import team_launcher as launcher
 
-    named = {"research": "the research stage", "plan": "the plan gate"}[answer]
+    named, kept, again = {
+        "audit": ("the audit role", "the role plan without audit",
+                  "include it: choose its runtime, model and effort, then the benches"),
+        "research": ("the research stage", "the research stage as chosen",
+                     "answer the research stage again, then the benches"),
+        "plan": ("the plan gate", "the plan gate as chosen", "answer the plan gate again, then the benches"),
+    }[answer]
     return launcher.Field(
         name="benches-conflict",
         kind=launcher.KIND_SINGLE,
         title="Which answer to change",
         description="Your other answers are kept.",
         choices=(
-            launcher.Choice("benches", "the benches", f"ask about them again; off keeps {named} as chosen"),
-            launcher.Choice(answer, named, f"answer {named} again, then the benches"),
+            launcher.Choice("benches", "the benches", f"ask about them again; off keeps {kept}"),
+            launcher.Choice(answer, named, again),
         ),
         default="benches",
     )
@@ -168,10 +182,13 @@ def summary_line(benches: Sequence[tuple[str, str]]) -> str:
             "(auditor-1..), each ticket in a fresh session; any free implementer takes the next admitted ticket")
 
 
+NEEDS_AUDIT = ("switchyard: ephemeral benches need Audit: the auditor bench is modelled on the project's "
+               "auditor. Include audit in the role plan, or leave the benches off")
+
+
 def require_audit(benches: Sequence[tuple[str, str]], *, include_audit: bool) -> None:
     if benches and not include_audit:
-        raise SystemExit("switchyard: ephemeral benches need Audit: the auditor bench is modelled on the project's "
-                         "auditor. Include audit in the role plan, or leave the benches off")
+        raise SystemExit(NEEDS_AUDIT)
 
 
 def owner_conflict(

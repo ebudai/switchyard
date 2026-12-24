@@ -17,8 +17,11 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 sys.path.insert(0,str(ROOT/'tests'))
 from fake_wayland_compositor import FakeCompositor
+from model_policy_fixture import no_records
 from scripts import desktop_access as desktop
 from scripts import team_launcher as launcher
+
+no_records()  # SYRD-1092: the role command it builds reads its project's record; none of this host's (SYRD-1129)
 
 
 def policy(tenant='cerulean-worker', project='cerulean'):

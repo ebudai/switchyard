@@ -43,9 +43,11 @@ Main runs first, from a git archive. These cases run on both:
 
 from __future__ import annotations
 
+import ctypes
 import io
 import json
 import os
+import select
 import subprocess
 import sys
 import tarfile
@@ -92,21 +94,45 @@ def transcript(path: Path, session: str, account: tuple[str, str], *, older_rese
     path.write_text("".join(line + "\n" for line in lines))
 
 
-def late_record(path: Path, resets_at: int, delay: float = 0.1) -> threading.Thread:
-    """Claude Code writing the turn's API-error record `delay` after its StopFailure hook starts, as measured."""
-    def write() -> None:
-        time.sleep(delay)
-        record = dict(FIXTURE["api_error_record"], timestamp=iso(time.time()))
-        record["quotaLimits"] = dict(record["quotaLimits"], resetsAt=resets_at)
-        with path.open("a") as handle:
-            handle.write(json.dumps(record) + "\n")
-    thread = threading.Thread(target=write, daemon=True)
-    thread.start()
-    return thread
+class FirstRead(threading.Thread):
+    """When a hook has first read `path` to its end and closed it (inotify), and there, with `resets_at`, Claude Code
+    writing the turn's API-error record. Live it lands ~0.1 s after the StopFailure hook starts, which has read by
+    then; a timer would let a hook that starts slowly read it first (SYRD-1129)."""
+
+    CLOSED_UNWRITTEN = 0x10  # IN_CLOSE_NOWRITE
+    HANG_GUARD = 120.0
+
+    def __init__(self, path: Path, resets_at: int | None = None) -> None:
+        super().__init__(daemon=True)
+        self.path, self.resets_at, self.at = path, resets_at, 0.0
+        libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        assert self.fd >= 0 and libc.inotify_add_watch(self.fd, os.fsencode(path), self.CLOSED_UNWRITTEN) >= 0, \
+            f"{path} cannot be watched: {os.strerror(ctypes.get_errno())}"
+        self.start()
+
+    def run(self) -> None:
+        try:
+            if not select.select([self.fd], [], [], self.HANG_GUARD)[0]:
+                return
+            self.at = time.monotonic()
+            if self.resets_at is not None:
+                record = dict(FIXTURE["api_error_record"], timestamp=iso(time.time()))
+                record["quotaLimits"] = dict(record["quotaLimits"], resetsAt=self.resets_at)
+                with self.path.open("a") as handle:
+                    handle.write(json.dumps(record) + "\n")
+        finally:
+            os.close(self.fd)
+
+    def before(self, ended: float) -> float:
+        """How long before `ended` the hook had read; a hook that never read is a failed check."""
+        self.join()
+        check(self.at, f"the hook never read {self.path}")
+        return round(ended - self.at, 2)
 
 
 def hook_cases(root: Path) -> dict:
-    """The real hook program alone, on an earlier turn's record: no record of this turn; then one, 0.1 s late."""
+    """The real hook program alone, on an earlier turn's record: no record of this turn; then one, late."""
     hook = root / "scripts/ticket-board-pane-idle-hook"
     seen = {}
     with tempfile.TemporaryDirectory(prefix="syrd735-hook.") as tmp:
@@ -121,17 +147,15 @@ def hook_cases(root: Path) -> dict:
                  "turn_started_at": time.time()}))
             payload = dict(FIXTURE["stopfailure_payload"], session_id="s-hook", transcript_path=str(log))
             started = time.monotonic()
-            writer = late_record(log, fresh, delay=0.5) if fresh else None
+            read = FirstRead(log, fresh)
             subprocess.run([sys.executable, str(hook), "busy", "--source", "claude.StopFailure", "--target", target,
                             "--state-dir", str(state), "--session-dir", str(sessions)], input=json.dumps(payload),
                            text=True, capture_output=True, check=True, timeout=30,
                            env={"PATH": os.environ["PATH"], "HOME": tmp})
-            took = time.monotonic() - started
-            if writer:
-                writer.join()
+            ended = time.monotonic()
             record = json.loads((state / (target.replace(":", "_") + ".json")).read_text())
-            seen[case] = {"quota": record["provider_error"]["quota"], "state": record["state"], "took": round(took, 2),
-                          "fresh": fresh}
+            seen[case] = {"quota": record["provider_error"]["quota"], "state": record["state"], "took": round(ended - started, 2),
+                          "after_read": read.before(ended), "fresh": fresh}
         # The turn-start hook stamping its turn after a fast refusal was already recorded: still this turn's record.
         log, target = Path(tmp) / "late-stamp.jsonl", "pgu-late-stamp:0.0"
         transcript(log, "s-hook", ACCOUNT)
@@ -142,12 +166,12 @@ def hook_cases(root: Path) -> dict:
         (state / (target.replace(":", "_") + ".json")).write_text(json.dumps(
             {"target": target, "state": "busy", "source": "claude.UserPromptSubmit", "updated_at": time.time(),
              "turn_started_at": time.time() + 1}))
-        started = time.monotonic()
+        read = FirstRead(log)
         subprocess.run([sys.executable, str(hook), "busy", "--source", "claude.StopFailure", "--target", target,
                         "--state-dir", str(state), "--session-dir", str(sessions)], input=json.dumps(
                             dict(FIXTURE["stopfailure_payload"], session_id="s-hook", transcript_path=str(log))),
                        text=True, capture_output=True, check=True, timeout=30, env={"PATH": os.environ["PATH"], "HOME": tmp})
-        seen["start_stamped_late"] = {"took": round(time.monotonic() - started, 2), "quota": json.loads(
+        seen["start_stamped_late"] = {"after_read": read.before(time.monotonic()), "quota": json.loads(
             (state / (target.replace(":", "_") + ".json")).read_text())["provider_error"]["quota"]}
         # A long session: its session-owner record is at the head, far behind the tail a turn end reads.
         log, target = Path(tmp) / "long.jsonl", "pgu-long:0.0"
@@ -237,14 +261,14 @@ def scenario(root: Path) -> dict:
 
             def refused_turn(role: str, account: tuple[str, str], resets_at: int) -> None:
                 """A turn the provider refuses for its weekly limit, in 2.1.318's order: the turn starts, StopFailure
-                runs, and the API-error record lands 0.1 s after it starts."""
+                runs, and the API-error record lands once it has read the transcript."""
                 log = Path(tmp) / f"{role}-{time.time_ns()}.jsonl"
                 transcript(log, sessions[role], account)
                 hook(role, "claude.UserPromptSubmit", "busy", {"session_id": sessions[role], "hook_event_name": "UserPromptSubmit"})
-                writer = late_record(log, resets_at)
+                read = FirstRead(log, resets_at)
                 hook(role, "claude.StopFailure", "busy", dict(FIXTURE["stopfailure_payload"], session_id=sessions[role],
                                                               transcript_path=str(log)))
-                writer.join()
+                read.before(time.monotonic())
 
             def screen(name: str) -> dict:
                 rows = list(FIXTURE["screens"][name])
@@ -436,17 +460,18 @@ def candidate(got: dict) -> None:
     check(got["stall_why_account"] == "main's provider account is held after a safety refusal, until it is cleared",
           f"and an owner whose account is held after a safety refusal is said as that: {got['stall_why_account']}")
     hook = got["hook"]
-    check(hook["no_record_yet"]["quota"] == {} and 1.9 <= hook["no_record_yet"]["took"] < 5,
+    check(hook["no_record_yet"]["quota"] == {} and hook["no_record_yet"]["took"] >= 1.9
+          and hook["no_record_yet"]["after_read"] < 5,
           f"an earlier turn's record is never this turn's: with none of its own, after a bounded wait, no quota: {hook}")
     check(hook["late_record"]["quota"].get("resetsAt") == hook["late_record"]["fresh"]
-          and hook["late_record"].get("state") == "idle" and hook["late_record"]["took"] < 1.5,
+          and hook["late_record"].get("state") == "idle" and hook["late_record"]["after_read"] < 1.5,
           f"and the record that lands late is this turn's, taken as soon as it lands: {hook}")
     check(race["ops_other_account"] == {}, f"Ops on another account is not held: {race['ops_other_account']}")
     check(got["answered_since"] == {}, f"Ops on App's account, whose own turn ended after App's failure, is not held: "
                                        f"{got['answered_since']}")
     check(got["replaced"] == {}, f"nor is Ops's replacement, resuming the same session, on its predecessor's account "
                                  f"record: {got['replaced']}")
-    check(hook["start_stamped_late"]["quota"].get("status") == "rejected" and hook["start_stamped_late"]["took"] < 1.5,
+    check(hook["start_stamped_late"]["quota"].get("status") == "rejected" and hook["start_stamped_late"]["after_read"] < 1.5,
           f"a record from just before the turn-start hook's stamp is still this turn's: {hook['start_stamped_late']}")
     check(len(hook["long_session_account"]) == 32, f"a long session's account is read from its transcript's head: "
                                                      f"{hook['long_session_account']!r}")

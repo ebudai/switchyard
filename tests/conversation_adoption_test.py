@@ -75,6 +75,9 @@ def main() -> int:
     from scripts import session_provenance as provenance
     from scripts import team_launcher as launcher
     from scripts.ticket_board import privileged_actions, privileged_helper, privileged_operations
+    from model_policy_fixture import no_records
+
+    no_records()  # SYRD-1092: a role's start reads its project's record; none of the host's is read here (SYRD-1129)
 
     shipped = (root_record.ROOT, root_record.ANCHOR, root_record.TRUSTED_OWNER_UID)
     check(shipped == (Path("/var/lib/switchyard/conversation-adoptions"), Path("/"), 0),

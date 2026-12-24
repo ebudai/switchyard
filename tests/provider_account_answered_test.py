@@ -103,10 +103,10 @@ class Accounts:
         self.start(role)
         if other_session:
             self.other_session(role, child=True)
-        writer = c735.late_record(log, int(time.time()) + 3600)
+        read = c735.FirstRead(log, int(time.time()) + 3600)
         self.hook(role, "claude.StopFailure", "busy", dict(c735.FIXTURE["stopfailure_payload"], session_id=f"s-{role}",
                                                            transcript_path=str(log)))
-        writer.join()
+        read.before(time.monotonic())
 
     def holds(self) -> dict[str, tuple[str, str]]:
         """Each role's latest hold: (state, how it ended)."""

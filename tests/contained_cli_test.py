@@ -56,8 +56,11 @@ if middle == 0:
         os.close(w)
         n, end = 0, time.time() + 300
         while time.time() < end:
-            with open(os.path.join(clone, "f%d" % (n % 50)), "w") as handle:
-                handle.write("x")
+            try:
+                with open(os.path.join(clone, "f%d" % (n % 50)), "w") as handle:
+                    handle.write("x")
+            except FileNotFoundError:
+                pass  # its home is gone, and it runs on, as Codex's daemons did: only a signal ends it (SYRD-1129)
             n += 1
             time.sleep(0.005)
         os._exit(0)

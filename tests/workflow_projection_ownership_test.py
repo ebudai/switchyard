@@ -87,7 +87,10 @@ def director_side() -> None:
     import ticket_board_write_api_test as t
     from temporary_cluster import temporary_cluster
 
+    from model_policy_fixture import no_records
     from scripts.ticket_board.workflow_config import validate
+
+    no_records()  # SYRD-1092: applying a workflow reads the project's record; none of this host's (SYRD-1129)
 
     with temporary_cluster(prefix="syrd676-db-", shutdown="immediate") as cluster:
         root, sock, port, db = cluster.root, cluster.socket_dir, cluster.port, "syrd676"

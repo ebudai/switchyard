@@ -113,7 +113,7 @@ def main() -> int:
     if not shutil.which("node"):
         raise SystemExit("active_work_delivery_frontend_test: node is required")
 
-    failed, pending, unconfirmed, none, delivered, unhighlighted, legacy = render_cards([
+    failed, pending, unconfirmed, none, delivered, unhighlighted, legacy, held = render_cards([
         ticket({"state": "failed", "reason": "tmux_target_missing", "at": "2026-09-24T19:25:13-04:00", "attempts": 1}),
         ticket({"state": "pending", "attempts": 3, "reason": "runtime_assignment_unresolved",
                 "next_attempt_at": "2026-09-24T19:30:00-04:00"}),
@@ -124,6 +124,9 @@ def main() -> int:
         ticket({"state": "failed", "reason": "x"}, highlight=False),
         # A board from before SYRD-264 sends no delivery field at all.
         ticket(None),
+        # Its pane holds it (SYRD-1089): the queue says only 'pane busy'.
+        ticket({"state": "pending", "attempts": 2, "reason": "pane busy", "waiting_because": "its screen is still changing",
+                "next_attempt_at": "2026-12-23T20:49:19-05:00"}),
     ])
 
     # The card: the highlight, and no status line of any kind.
@@ -144,6 +147,9 @@ def main() -> int:
     check(pending["title"] == ("Not yet delivered to Ops (attempt 3) · runtime_assignment_unresolved"
                                " · next try 2026-09-24T19:30:00-04:00"),
           f"pending: attempts, last error and next try: {pending['title']!r}")
+    check(held["title"] == ("Not yet delivered to Ops (attempt 2) · its screen is still changing"
+                            " · next try 2026-12-23T20:49:19-05:00"),
+          f"held by its pane: why, in words, not 'pane busy': {held['title']!r}")
     check(unconfirmed["title"] == ("Sent to Director, not confirmed received · no_submission_witnessed"
                                    " · 2026-09-24T21:51:49-04:00"),
           f"unconfirmed, as SYRD-268 left it: {unconfirmed['title']!r}")

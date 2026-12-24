@@ -83,7 +83,7 @@ SEAMS = {
     'PaneActivityGate.child_work_trace': {'ActivityTrace': 1, 'ChildWorkMemory': 1, 'PRIOR_TURN_CHILD_WORK': 2, 'STALE_PRIOR_TURN_CHILD_WORK': 1, 'claude_background_session': 1},  # SYRD-583/1024
     'PaneActivityGate._trusted_idle_source_trace': {'TRUSTED_IDLE_SOURCES': 1},
     'PaneActivityGate._idle_cursor_trace': {'ActivityTrace': 3, 'claude_background_session': 1},  # SYRD-1024
-    'PaneActivityGate._untrusted_idle_source_trace': {'ActivityTrace': 3, 'MIN_RECOVERABLE_HOOK_EPOCH_SECONDS': 1, 'TRUSTED_IDLE_SOURCES': 1},  # SYRD-566: provider_starting
+    'PaneActivityGate._untrusted_idle_source_trace': {'ActivityTrace': 2, 'StartingTrace': 1, 'MIN_RECOVERABLE_HOOK_EPOCH_SECONDS': 1, 'TRUSTED_IDLE_SOURCES': 1},  # SYRD-566: provider_starting; SYRD-1089: with when it is over
     # SYRD-594: asks the capacity_retry sibling, through notify_listener, whether the turn ended on Codex's capacity error.
     # SYRD-793: one more answer, a Claude pane served without its hook rewritten.
     'PaneActivityGate._stale_codex_busy_trace': {'ActivityTrace': 4, 'LOGGER': 1, 'MIN_RECOVERABLE_HOOK_EPOCH_SECONDS': 1,
@@ -618,7 +618,8 @@ def test_the_readers_build_their_gate_from_notify_listener_when_they_run() -> No
 # SYRD-591: the composer snapshot asks the same leaf module which rules are a box's edges, after its
 # notify_listener import.
 LATER_IMPORTS = {"PaneActivityGate._target_cursor_state": ["from . import pane_composer, provider_prompt"],
-                 "composer_snapshot_from_pane_text": ["from . import pane_composer"]}
+                 "composer_snapshot_from_pane_text": ["from . import pane_composer"],
+                 "PaneActivityGate._untrusted_idle_source_trace": ["from . import fresh_pane_motion"]}
 
 
 def test_the_seams_read_through_notify_listener_and_nothing_bound() -> None:

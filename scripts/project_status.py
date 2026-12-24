@@ -667,6 +667,10 @@ def switchyard_status_command(
         from scripts import agy_token_use
 
         payload["agy_token_use"] = agy_token_use.status(configs, runner=runner)  # SYRD-1067
+        from scripts import waiting_notices
+
+        if waiting := waiting_notices.status_json(configs):  # SYRD-1089: only while a pane holds one back
+            payload["waiting_notices"] = waiting
         if postgres_warning:
             payload["postgres_warning"] = postgres_warning
         if desktop_warnings:
@@ -743,8 +747,13 @@ def switchyard_status_command(
         print_func("")
         for line in pause_lines:
             print_func(line)
-    from scripts import agy_token_use, complexity_status, hermes_local_profile, provider_fallback_status
+    from scripts import agy_token_use, complexity_status, hermes_local_profile, provider_fallback_status, waiting_notices
 
+    # SYRD-1089: a role whose notice waits for its pane, and why.
+    if waiting_lines := waiting_notices.status_lines(configs):
+        print_func("")
+        for line in waiting_lines:
+            print_func(line)
     # SYRD-1025/1036: actual runtime, model, fallback state, and per-level complexity & usage from each running board.
     for block in (provider_fallback_status.status_lines(configs), complexity_status.status_lines(configs), hermes_local_profile.status_lines(configs),
                   agy_token_use.status_lines(configs, runner=runner)):  # SYRD-1067: agy's own counters, per role

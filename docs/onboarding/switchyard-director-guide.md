@@ -1570,6 +1570,9 @@ whose account and logs you cannot read, and into a tenant in a VM. It shows:
 - whether the listener is running, and its last delivery;
 - pending notices by why they wait (`role_runtime_unassigned`, `work_paused`, `pane busy` ...), with counts, oldest
   age and next attempt;
+- `held_by_pane`: each role whose notice waits for its pane, how long, and why in words. `switchyard status` says it
+  too: `1 notice waits for main's pane, 25s so far: its screen is still changing`. Such a pane looks empty and idle.
+  It is not stuck: do not resume an old session in it, the board delivers when the pane is free;
 - the standing pause;
 - the board's build and start.
 

@@ -75,6 +75,13 @@ class ActivityTrace:
 
 
 @dataclass(frozen=True)
+class StartingTrace(ActivityTrace):
+    """A provider still inside the launcher's settling time: its notice is due when that is over, not a backoff later (SYRD-1089)."""
+
+    retry_after: float | None = None
+
+
+@dataclass(frozen=True)
 class ComposerHoldTrace(ActivityTrace):
     """The gate's composer verdict, and whether the runtime's own trusted hook says the turn is over (SYRD-570).
 

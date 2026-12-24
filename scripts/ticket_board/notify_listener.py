@@ -52,7 +52,7 @@ from . import reminder_snooze
 from . import background_authorization, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, complexity_session, delivery_proof, execution_lease_pass, handoff_children, listener_health, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, stall_episode, tool_denials, work_pause
 from .notification_ledger import NotificationLedger
 from .notification_activity_hold import (
-    NotificationActivityHold, ActivityTrace, SELF_REMINDER_KINDS,
+    NotificationActivityHold, ActivityTrace, StartingTrace, SELF_REMINDER_KINDS,
     DEFAULT_PRIOR_TURN_HOLD_MAX_SECONDS, ORPHANED_PRIOR_TURN_WAITER,
     PRIOR_TURN_CHILD_WORK, PRIOR_TURN_HOLD_REASONS, OWNER_ALREADY_ACTED,
     PRIOR_TURN_HOLD_DELIVER, PRIOR_TURN_HOLD_DISCARD,
@@ -921,7 +921,7 @@ WHERE (r.definition->>'active')::boolean
                         phase="activity_gate",
                     )
                     continue
-                self.logger.info("Pane %s is active; requeueing notification %s for %s", target, notification_id, ticket_id)
+                self.logger.info("Pane %s is active; requeueing notification %s for %s (%s)", target, notification_id, ticket_id, activity_trace.reason)
                 self.ledger.trace_deferral_once(
                     conn,
                     notification_id=notification_id,
@@ -947,6 +947,7 @@ WHERE (r.definition->>'active')::boolean
                     notification_id,
                     attempts,
                     PANE_BUSY_REQUEUE_ERROR,
+                    delay_seconds=getattr(activity_trace, "retry_after", None),
                 )
                 continue
             if self.pre_send_recheck_delay_seconds > 0:
@@ -977,10 +978,8 @@ WHERE (r.definition->>'active')::boolean
                     )
                     continue
                 self.logger.info(
-                    "Pane %s became active before send; requeueing notification %s for %s",
-                    target,
-                    notification_id,
-                    ticket_id,
+                    "Pane %s became active before send; requeueing notification %s for %s (%s)",
+                    target, notification_id, ticket_id, activity_trace.reason,
                 )
                 self.ledger.trace_deferral_once(
                     conn,
@@ -1010,6 +1009,7 @@ WHERE (r.definition->>'active')::boolean
                     notification_id,
                     attempts,
                     PANE_BUSY_REQUEUE_ERROR,
+                    delay_seconds=getattr(activity_trace, "retry_after", None),
                 )
                 continue
             # Activity probing can take time, and a deferred reminder can have

@@ -99,6 +99,8 @@ ALLOWED_KEYS = {
     "unsent_drafts", "draft_age_seconds", "draft_length", "notices", "director_told",
     # SYRD-924: the project's completed flag, who changed it and when, how much is in work, and the empty spell.
     "completed", "changed_at", "changed_by", "idle_since", "escalated",
+    # SYRD-1089: the roles whose pane holds a notice back: a gate reason and its fixed words, never a ticket or a message.
+    "held_by_pane", "why",
 }
 
 

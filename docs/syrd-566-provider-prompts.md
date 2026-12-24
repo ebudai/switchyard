@@ -82,7 +82,9 @@ These read as no question:
 2. **A just-seeded pane is still starting.** For its first 10 s after the
    launcher's seed, a pane is busy as `provider_starting`. That is more than
    twice the measured 4.0 s before Codex draws its notice over its first
-   prompt.
+   prompt. A notice held for this is tried again when those 10 s are over, not
+   a backoff later (SYRD-1089). What the gate then asks of a fresh Claude pane
+   is in [SYRD-1089](syrd-1089-fresh-pane-notices.md).
 3. **The Director hears what it is stopped at.** SYRD-557's hold episodes
    carry a provider-prompt hold. `note_background_hold` gains a fourth
    argument, the description. Migration pgu983 drops the three-argument

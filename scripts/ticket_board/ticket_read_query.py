@@ -150,6 +150,7 @@ notification_candidates AS (
         sent.last_sent_at AS active_work_notified_at,
         queued.attempts AS active_work_delivery_attempts,
         queued.last_error AS active_work_delivery_last_error,
+        queued.held_for AS active_work_delivery_held_for,
         queued.dead_lettered_at AS active_work_delivery_dead_lettered_at,
         queued.terminal_reason AS active_work_delivery_terminal_reason,
         queued.next_attempt_at AS active_work_delivery_next_attempt_at,
@@ -185,7 +186,12 @@ notification_candidates AS (
     -- all about its notice having been dead-lettered (SYRD-264).
     LEFT JOIN LATERAL (
         SELECT q.id, q.attempts, q.last_error, q.dead_lettered_at, q.terminal_reason,
-               q.next_attempt_at
+               q.next_attempt_at,
+               -- What its pane was last held for (SYRD-1089); the queue says only 'pane busy'.
+               CASE WHEN q.last_error = 'pane busy' THEN (
+                   SELECT held.busy_reason FROM ticket_board.notification_trace held
+                   WHERE held.notification_id = q.id AND held.event = 'gate_defer'
+                   ORDER BY held.ts DESC, held.id DESC LIMIT 1) END AS held_for
         FROM ticket_board.ticket_notification_queue q
         WHERE q.ticket_id = notification_scope.id
           AND q.target_role = notification_scope.owner_role
@@ -236,6 +242,7 @@ active_work AS (
         notification_candidates.active_work_notified_at,
         notification_candidates.active_work_delivery_attempts,
         notification_candidates.active_work_delivery_last_error,
+        notification_candidates.active_work_delivery_held_for,
         notification_candidates.active_work_delivery_dead_lettered_at,
         notification_candidates.active_work_delivery_terminal_reason,
         notification_candidates.active_work_delivery_next_attempt_at,
@@ -285,6 +292,7 @@ SELECT
     active_work.active_work_notified_at,
     active_work.active_work_delivery_attempts,
     active_work.active_work_delivery_last_error,
+    active_work.active_work_delivery_held_for,
     active_work.active_work_delivery_dead_lettered_at,
     active_work.active_work_delivery_terminal_reason,
     active_work.active_work_delivery_next_attempt_at,

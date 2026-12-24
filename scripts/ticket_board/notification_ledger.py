@@ -28,6 +28,8 @@ class NotificationLedger:
         self.requeue_max_seconds = requeue_max_seconds
         #: Notifications whose current deferral has already been traced.
         self._traced_gate_defer_notifications: set[int] = set()
+        #: What each of those was last traced as held for: a hold whose reason changes is traced again (SYRD-1089).
+        self._traced_hold_reason: dict[int, str] = {}
 
     def backoff_seconds(self, attempts: int) -> float:
         exponent = max(attempts - 1, 0)
@@ -151,7 +153,7 @@ SELECT ticket_board.record_notification_trace(
         self.forget(notification_id)
 
     def trace_deferral_once(self, conn: Any, *, notification_id: int, detail: Callable[[], dict[str, Any]], **fields: Any) -> None:
-        """Trace a deferral the first time this notification is deferred, not on every requeue.
+        """Trace a deferral the first time this notification is deferred, or for a new reason, not on every requeue.
 
         Every activity-gate deferral is also noted as a hold, when background
         work is what holds it, so a hold that lasts can be told to the Director
@@ -177,10 +179,15 @@ SELECT ticket_board.record_notification_trace(
             composer_hold.note(self, conn, notification_id, str(fields.get("target_role") or ""), reason, trusted,
                                once().get("anti_clobber", {}).get("draft") if trusted else None,
                                str(once().get("target") or "") if trusted else "")
-        if notification_id not in self._traced_gate_defer_notifications:
+        # The latest trace is what the board and `switchyard status` say the notice waits for (SYRD-1089).
+        held_for = str(fields.get("busy_reason") or "")
+        if (notification_id not in self._traced_gate_defer_notifications
+                or self._traced_hold_reason.get(notification_id, held_for) != held_for):
             self.trace(conn, notification_id=notification_id, detail=once(), **fields)
             self._traced_gate_defer_notifications.add(notification_id)
+        self._traced_hold_reason[notification_id] = held_for
 
     def forget(self, notification_id: int) -> None:
         """The notification reached a terminal disposition; a later deferral of the same id is news again."""
         self._traced_gate_defer_notifications.discard(notification_id)
+        self._traced_hold_reason.pop(notification_id, None)

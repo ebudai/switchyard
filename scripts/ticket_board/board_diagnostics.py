@@ -11,6 +11,7 @@ and the board said only `pending, role_runtime_unassigned`:
   its pid, when it started and connected, and its last delivery;
 * **deliveries** -- pending notices by why they wait (`notification_wait_reason`), each with its count, the oldest
   one's age, the next attempt and the roles; notices in flight; dead letters in the last day;
+* **held_by_pane** -- each role whose notice waits for its pane, how long, and why in words (SYRD-1089);
 * **work_pause** -- the drain or stop that stands, if any;
 * **release** -- this board's build and when it started, and the newest migration its database ran.
 
@@ -30,6 +31,8 @@ from __future__ import annotations
 import time
 from datetime import datetime, timezone
 from typing import Any
+
+from . import pane_hold_words
 
 PATH = "/api/diagnostics"
 
@@ -54,8 +57,9 @@ def serve(app: Any, _query: Any = None) -> dict[str, Any]:
         if not (present["present"] if isinstance(present, dict) else present[0]):
             return {"available": False, "reason": "this board's database predates pgu1065", "release": release}
         row = conn.execute("SELECT ticket_board.board_diagnostics() AS diagnostics").fetchone()
+        held = pane_hold_words.waiting(conn)
     answer = _plain(row["diagnostics"] if isinstance(row, dict) else row[0])
     answer["release"] = {**release, "schema": answer.pop("schema", None)}
     # The prefix too, so a host that finds a project VM's board by its runner's record can name its tickets (SYRD-907).
     return {"available": True, "project": str(getattr(app, "project", "")),
-            "ticket_prefix": str(getattr(app, "ticket_prefix", "")), **answer}
+            "ticket_prefix": str(getattr(app, "ticket_prefix", "")), **answer, "held_by_pane": held}

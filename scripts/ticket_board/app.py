@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import attachment_store, audit_return, autonomous_mode_ops, commit_cache, commit_refresh, extension_operations, new_asset_files, new_ticket_placement, peer_identity, test_tier, ui_delegation, workflow_locking
+from . import attachment_store, audit_return, autonomous_mode_ops, commit_cache, commit_refresh, extension_operations, new_asset_files, new_ticket_placement, pane_hold_words, peer_identity, test_tier, ui_delegation, workflow_locking
 from .commit_cache import COMMIT_REFRESH_TIMEOUT_SECONDS, PUBLISHABLE_REF, PUBLISHED_REF_NAMESPACE
 from .commit_repos import commit_git_dirs_for_project
 from .image_asset_policy import (  # re-exported: callers import these from the app
@@ -1168,7 +1168,7 @@ ORDER BY rank;
             return {
                 "state": "pending",
                 "attempts": attempts,
-                "reason": str(get("active_work_delivery_last_error", "") or ""),
+                "reason": str(get("active_work_delivery_last_error", "") or ""), **pane_hold_words.because(get("active_work_delivery_held_for")),
                 "next_attempt_at": self._format_optional_datetime(get("active_work_delivery_next_attempt_at")),
             }
         unconfirmed_at = self._format_optional_datetime(get("active_work_delivery_unconfirmed_at"))

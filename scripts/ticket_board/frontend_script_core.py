@@ -951,7 +951,7 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
       } else {
         summary = `No notice recorded for ${owner}`;
       }
-      const reason = delivery.state === 'failed' ? '' : delivery.reason;
+      const reason = delivery.state === 'failed' ? '' : (delivery.waiting_because || delivery.reason);
       return [summary, reason, delivery.at, delivery.next_attempt_at && `next try ${delivery.next_attempt_at}`]
         .filter(Boolean).join(' · ');
     }

@@ -316,7 +316,7 @@ def test_the_board_prefix_comes_from_its_diagnostics() -> None:
 
         def execute(self, sql):
             row = {"present": True} if "to_regprocedure" in sql else {"diagnostics": {"schema": 1, "roles": []}}
-            return type("R", (), {"fetchone": lambda _s: row})()
+            return type("R", (), {"fetchone": lambda _s: row, "fetchall": lambda _s: []})()
 
     app = type("App", (), {"project": "vmp", "ticket_prefix": "VMP", "_pg_connect": lambda _s: Conn()})()
     answer = board_diagnostics.serve(app)

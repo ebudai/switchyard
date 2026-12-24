@@ -59,6 +59,10 @@ Your own board is `"$TICKET_BOARD_URL/api/diagnostics"`. A board whose database 
 - `in_flight`: notices claimed for delivery right now.
 - `dead_lettered_last_day`.
 
+**`held_by_pane`** (SYRD-1089): each role whose notice waits for its pane, with the `count`, the oldest one's age,
+the next attempt, the gate's `reason` (`pane_content_changed`, `human_composing`, ...) and `why` in words. It is empty
+when no pane holds a notice. `switchyard status` prints the same, one line per role. It needs no migration.
+
 **`work_pause`:** the drain or stop that stands, with its mode, who began it and when, why, and `stop_since`.
 Otherwise null.
 

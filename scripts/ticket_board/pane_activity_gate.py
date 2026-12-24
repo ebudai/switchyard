@@ -1059,6 +1059,7 @@ class PaneActivityGate:
 
     def _untrusted_idle_source_trace(self, target: str, state: PaneHookState) -> ActivityTrace | None:
         from . import notify_listener as listener
+        from . import fresh_pane_motion
 
         if state.state != "idle":
             return None
@@ -1077,7 +1078,7 @@ class PaneActivityGate:
                 and self.stale_codex_busy_hook_seconds > 0
                 and self.wall_time() - state.updated_at >= self.stale_codex_busy_hook_seconds
             ):
-                return self._working_timer_idle_probe_trace(target)
+                return fresh_pane_motion.idle_screen_trace(self, target, state)
             return None
         # Only the launcher has said anything, and only just: the CLI is still
         # starting. Codex 0.162 draws its ordinary prompt first and, on a
@@ -1085,11 +1086,8 @@ class PaneActivityGate:
         # SYRD-566) -- a notice typed in between would meet that question.
         seeded_for = self.wall_time() - state.updated_at
         if state.source.startswith("team_launcher.") and seeded_for < self.LAUNCHER_SEED_SETTLE_SECONDS:
-            return listener.ActivityTrace(True, "provider_starting")
-        probe_trace = self._working_timer_idle_probe_trace(target)
-        if probe_trace.busy:
-            return probe_trace
-        return probe_trace
+            return listener.StartingTrace(True, "provider_starting", retry_after=self.LAUNCHER_SEED_SETTLE_SECONDS - max(seeded_for, 0.0))
+        return fresh_pane_motion.idle_screen_trace(self, target, state)
 
     def _stale_codex_busy_trace(self, target: str, state: PaneHookState) -> ActivityTrace | None:
         from . import notify_listener as listener

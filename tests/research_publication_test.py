@@ -11,7 +11,8 @@ upgraded with this tree's migrations. It declares the research stage, the docume
   - the Director's publish_finding takes it into publication, for the Publisher;
   - the Publisher publishes exactly that commit as a fast-forward and moves the ticket to done. No Audit code
     sign-off is asked of it, and it skips Documentation and Final Sign-Off.
-* **A stale base** (main advanced) is returned to the researcher, in Research, who rebases, resubmits and is published.
+* **A stale base:** where main changed the finding's file, it is returned to the researcher, in Research, who rebases,
+  resubmits and is published; where main changed only other files, the Publisher moves it (SYRD-1137).
 * **A failed publication** is the Director's:
   - the ordinary publication_kick_back is refused for a finding;
   - finding_publication_kick_back returns it to the researcher.
@@ -169,7 +170,7 @@ def stale(lab: Research) -> None:
     built_on = world.main()
     lab.submitted(t, commit)
     lab.accepted(t)
-    moved = lab.bench.integrate({"src/elsewhere.py": "x\n"})
+    moved = lab.bench.integrate({f"docs/research/{t}.md": "somebody else's\n"})
     lab.bench.notices()
     result = lab.bench.publish(t)
     said = comments(board, t)
@@ -186,6 +187,17 @@ def stale(lab: Research) -> None:
     result = lab.bench.publish(t)
     check(result["outcome"] == "published" and world.main() == rebased and board.where(t)[0] == "done",
           f"rebased and resubmitted, it is published: {result}")
+
+    t = lab.seeded()
+    commit = lab.findings_commit(t)
+    lab.submitted(t, commit)
+    lab.accepted(t)
+    moved = lab.bench.integrate({"src/elsewhere.py": "x\n"})
+    result = lab.bench.publish(t)
+    tip = world.main()
+    check(result["outcome"] == "published" and board.where(t)[0] == "done" and tip != commit
+          and git("--git-dir", str(world.public), "rev-parse", f"{tip}^") == moved,
+          f"a finding main has merely left behind is moved onto the new main, and done: {result} {board.where(t)}")
 
 
 def failed_publication(lab: Research) -> None:

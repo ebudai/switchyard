@@ -49,8 +49,8 @@ enable it is unchanged.
   from triage into publication, with the reason, in place of close_on_finding.
   The Publisher publishes the findings commit as it publishes any candidate:
   - `finding_published` moves it on to the terminal stage;
-  - `finding_publication_return` returns it to the researcher. A stale base,
-    for example, is rebased and resubmitted;
+  - `finding_publication_return` returns it to the researcher. One that
+    cannot be moved onto a newer main, for example, is rebased and resubmitted;
   - an escalation goes to `publication_failed` as any other does. There the
     Director retries it, or returns it to the researcher with
     `finding_publication_kick_back`.

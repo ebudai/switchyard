@@ -188,10 +188,14 @@ ticket must first pass every gate it owes.
 
 Where a Publisher is enabled, Audit approval hands the exact candidate to a
 mechanical compare-and-swap publication step. Roles do not push the integration
-branch in parallel. A non-fast-forward candidate returns to its producer; an
+branch in parallel. When main has moved on, that step puts the approved change on
+the new main itself, if main changed none of its files, no migrations meet and the
+patch-id stays the same; the sign-offs stand. Any other candidate that is not on the
+tip returns to its producer; an
 operational publication failure escalates to the Director. Where the research
 stage also runs, a findings commit the Director accepts (`publish-finding`) goes
-through the same step and on to Done; a stale one returns to the research role.
+through the same step and on to Done; one that cannot be moved onto the new main
+returns to the research role.
 
 ## Refusals and recovery
 

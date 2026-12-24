@@ -381,13 +381,26 @@ and are never driven by complexity.
 two short answers. The verdict is refused without them, and nothing moves:
 
 - `--problems N`: how many problems you found that must be fixed, `0` for none.
-  Count what the reason asks for. A rebase is not a problem: a kick-back that only
-  asks for one is `0`.
+  Count what the reason asks for. A parent that main has left behind is not a
+  problem: a kick-back that only asks for a rebase is `0`, and counts against nobody.
 - `--review-effort less|normal|more`: how much effort this review took, compared
   with what is usual for a ticket of the same complexity level.
 
 They measure how much review tickets need. They are not in the ticket, and they do
 not replace the reason or the evidence.
+
+### A candidate whose parent main has left behind
+
+Where the project runs the Publisher, review the candidate on the parent it has.
+Do not kick it back because main moved on: the Publisher puts the approved commit
+on the new main itself, with the same author, message and patch-id, and the
+sign-offs stand. Kick back for the parent only where the Publisher would have to
+return the work anyway, and say which it is: main changed one of its files since;
+it and main both touch database migrations; it does not apply there without a
+conflict; its parent was never a tip of public main; or it is several commits,
+other than a documentation pair the board recorded. The board guide's Audit
+section has the commands. An implementer does not rebase a submitted candidate
+just because main moved.
 
 ### Test evidence: reuse what is exact, rerun for a reason
 

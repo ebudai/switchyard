@@ -152,8 +152,11 @@ At Final Sign-Off, for example:
 
 - **Unchanged candidate**, or one the Publisher fast-forwarded exactly: the tree is the
   one the evidence names. Reuse it, check it landed, and run your own focused check.
-- **Rebased after audit**: a changed candidate clears audit's sign-off and goes back
-  through Audit anyway. If you rebase it yourself, say whether the range-diff is
+- **Moved onto a newer main by the Publisher**: the ticket names the approved commit and
+  the published one, with one patch-id for both. The change is the one Audit approved, so
+  its sign-off stands. Main as a whole is tested per batch, not per ticket.
+- **Rebased after audit** by a person: a changed candidate clears audit's sign-off and goes
+  back through Audit anyway. If you rebase it yourself, say whether the range-diff is
   unchanged and main's new commits share nothing with it; if not, the tree differs and
   the affected suites are rerun.
 - **Librarian documentation commit**: Audit reviewed the combined candidate. Read the
@@ -333,8 +336,9 @@ would have done it another way.
 **Returning a ticket from Final Sign-Off, say how many problems Audit missed**
 (`workflow-action <id> director_kick_back --missed-problems N --reason-file PATH`; a `route`
 back to an implementer takes the same option). It is
-required, and `0` is an answer: the scope changed, or the work only needs a rebase. The board
-keeps the number out of the ticket ([Trying a model on real work](#trying-a-model-on-real-work-quiet-trials)).
+required, and `0` is an answer: the scope changed, or the work only needs a rebase. Where the
+Publisher runs, an older parent alone is no reason to return a ticket: it moves the change onto
+the new main itself. The board keeps the number out of the ticket ([Trying a model on real work](#trying-a-model-on-real-work-quiet-trials)).
 
 ### Undoing a mistaken reopen
 
@@ -581,14 +585,38 @@ publish beyond its own documentation ref, merge or accept. See
 pane or session, run by the board's listener. After Audit, it publishes the exact
 approved candidate to the integration branch as a compare-and-swap fast-forward. It
 verifies the public branch and the board's cache, then hands the ticket on to User
-Review or your Final Sign-Off, where you close it on the same candidate. A candidate it
-cannot fast-forward goes back to its implementer, with every sign-off cleared. A
+Review or your Final Sign-Off, where you close it on the commit it published. A candidate it
+can neither fast-forward nor move goes back to its implementer, with every sign-off cleared. A
 credential, policy, target, journal or helper failure lands in `publication_failed` for
 you, with the exact diagnostic: fix it, then `publication_retry`, or
-`publication_kick_back` to the implementer. It never rebases, merges, edits, force-pushes
-or waives a gate (SYRD-625). A research finding you accept with `publish-finding` goes
-through the same stage and on to Done; see **Research spikes** for its own return and
-kick-back.
+`publication_kick_back` to the implementer. It never merges, edits, resolves a conflict,
+force-pushes or waives a gate (SYRD-625). A research finding you accept with
+`publish-finding` goes through the same stage and on to Done; see **Research spikes** for
+its own return and kick-back.
+
+**An older parent is not a reason to send work back (SYRD-1137).** When main moved on after
+the work was built, the Publisher puts the approved commit on the new main itself. It keeps
+the author, message and trailers, and Audit is not asked again. It does so only when all of
+these hold:
+
+- the candidate is one commit, or the documentation pair the board recorded, whose commits
+  move together;
+- its parent is an earlier tip of public main;
+- main changed none of its files since;
+- it and main do not both touch database migrations, whose numbers and order can clash;
+- it applies without a conflict, and its patch-id stays the same.
+
+The ticket's comment names the approved commit, the published one, the patch-id and the main
+it was moved onto, and the ticket's commit becomes the published one. The implementer's
+branch and worktree are untouched. If main moves again during the push it tries again, three
+times in all. Anything else goes back to the implementer with the reason, such as the files both
+changed. If main already holds the same change, the ticket goes on with the commit that is
+there, and nothing is published twice.
+
+Two approved changes that share no file can still disagree. The Publisher cannot see that:
+it is what the test of main per batch is for. A return for the parent alone counts against
+nobody: it is no kick-back in the complexity outcomes, in the results per model or in a
+trial's figures.
 
 Only the Publisher moves the integration branch. A main it did not move lands in
 `publication_failed` as `provenance`. That covers a role's push, a ref alias, a rewind,
@@ -628,7 +656,8 @@ ticket-board-write uat-instructions <id> --reconfirm   # the same steps, for the
 Plain words, real prerequisites, commands in backticks, links as
 `[label](https://...)` (they open on the User's desktop and phone; only http and
 https); background stays in the body. Steps are superseded when the ticket leaves User Review unaccepted or goes
-back to implementation, and are not current once its commit changes, so each
+back to implementation, and are not current once its commit changes (a move onto a newer main
+by the Publisher keeps them), so each
 round needs its own. The User's **Ask Director** leaves the ticket where it is
 and sends you one `uat_question` notice; answer with a comment and the panel
 shows it under the question. Where the workflow declares it, **Send to
@@ -1035,8 +1064,10 @@ ticket-board-write publish-finding PGU-123 --reason-file decision.md     # publi
 
 The Publisher publishes the findings commit as one fast-forward on main. Then
 the ticket is Done, with no Final Sign-Off: your acceptance was the decision.
-If main moved since the finding was built, the Publisher returns it to the
-researcher to rebase and resubmit. Anything the Publisher cannot fix comes to
+If main moved since the finding was built, the Publisher puts it on the new
+main itself. Only when it cannot, for example because main changed the same
+file, does it return the finding to the researcher to rebase and resubmit.
+Anything the Publisher cannot fix comes to
 you in `publication_failed`. There, `workflow-action PGU-123 publication_retry`
 tries again, and
 `finding-publication-kick-back PGU-123 --reason-file why.md` returns it to the
@@ -1305,7 +1336,7 @@ trial. Every figure is a median, with the number of tickets it is a median of in
 | --- | --- |
 | Reviews by Audit, of any kind | every verdict. The only review count known for older tickets |
 | Review rounds on the work | the verdicts less the next two rows |
-| Kick-backs only for a rebase | Audit had found nothing to fix, and the work came back on a new base. With a problem to fix it is a round on the work, even if the implementer only rebased |
+| Returns only for a moved main | Audit had found nothing to fix, and the work came back on a new base; or the Publisher returned it because it could not move it onto the new main. With a problem to fix it is a round on the work, even if the implementer only rebased |
 | Kick-backs for documentation | returned to the Librarian, not to the implementer |
 | Problems to fix | what Audit counted in all rounds on the work |
 | Audit's effort | less, normal or more than usual for the level |
@@ -1648,7 +1679,8 @@ stages (`dat`, `director_review` -- discovered from the workflow document as rev
 - **One return summary.** Individual Director transition notices and reminders for tickets released under autonomous
   mode are folded while the switch is on. When it turns off, you receive **one** summary notice listing each released
   ticket with its stage, candidate commit and base commit. Review those candidates in order; later candidates built on
-  an earlier base may need a rebase (which is a new commit and goes through Audit again). Inspect the current state
+  an earlier base may need a rebase (a new commit, which goes through Audit again) unless the Publisher runs, which
+  moves most of them onto the new main itself. Inspect the current state
   anytime with `ticket-board-read autonomous` (also shown at the top of `ticket-board-read director` while on).
 
 ## A project marked complete

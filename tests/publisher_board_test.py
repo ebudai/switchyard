@@ -85,6 +85,11 @@ class World:
         git("--git-dir", str(self.cache), "remote", "add", "origin", str(self.public))
         self.refresh_cache()
 
+    def have(self, *commits: str) -> None:
+        """What an implementer does before building on main: fetch it, where the Publisher made its tip itself."""
+        if any(subprocess.run(["git", "-C", str(self.dev), "cat-file", "-e", c], capture_output=True).returncode for c in commits):
+            git("fetch", "-q", str(self.public), "refs/heads/main", cwd=self.dev)
+
     def commit(self, parents: list[str], files: dict[str, str | None], message: str) -> str:
         """A commit on `parents` writing each file (or removing it, None), made with plumbing in the clone."""
         index = self.root / "dev.index"
@@ -94,6 +99,7 @@ class World:
             return subprocess.run(["git", "-C", str(self.dev), *args], input=stdin, capture_output=True, text=True,
                                   env=env, check=True).stdout.strip()
 
+        self.have(*parents)
         run("read-tree", parents[0]) if parents else run("read-tree", "--empty")
         for name, text in files.items():
             if text is None:
@@ -378,7 +384,7 @@ def lineage(bench: Bench) -> None:
     returned(bench, t, "has 2 parents", "never merges")
     sibling = world.commit([git("--git-dir", str(world.public), "rev-parse", "main^")], {"src/sib.py": "s\n"}, "sibling")
     t, candidate = bench.ticket(parents=[sibling])
-    returned(bench, t, "history differs from public main", f"its parent {sibling[:12]} is not on main")
+    returned(bench, t, "history differs from public main", f"its parent {sibling[:12]} was never the tip of main")
     # Published nowhere: the board took it from the cache, and the cache has since lost it.
     t, candidate = bench.ticket(publish=False)
     forget(world, candidate)

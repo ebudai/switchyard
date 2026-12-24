@@ -29,8 +29,10 @@ already publishes every role's candidates with its SSH identity. Each listener
 pass checks for tickets ready in the publication stage and, when there are some
 and no worker is running, starts one background worker on its own database
 connection (`scripts/ticket_board/publisher_pass.py`). The engine itself is
-`scripts/ticket_board/publisher.py`. It never edits a file, rebases, merges,
-chooses between candidates, force-pushes or waives a gate.
+`scripts/ticket_board/publisher.py`. It never edits a file, merges, resolves a
+conflict, chooses between candidates, force-pushes or waives a gate. Since
+SYRD-1137 it moves an approved change onto a newer main, when that changes
+nothing about it; see [When main moved on](#when-main-moved-on-syrd-1137).
 
 ## Turning it on
 
@@ -134,8 +136,10 @@ The journal steps are `started`, `prepared`, `pushing`, `pushed` and
    undone by the escalation that finds it: the cache is put back to the last
    verified tip. A copy merely behind the record is left as it is.
 5. **Lineage.** A candidate already on the public branch is recorded as
-   published, with no push. Otherwise it must be exactly one commit whose only
-   parent is the public tip.
+   published, with no push. Otherwise it must be exactly one commit (or the
+   documentation pair the board recorded, SYRD-848) whose only parent is the
+   public tip, or an earlier tip from which it can be moved as it is (SYRD-1137,
+   below).
 6. **Bundle.** A bundle of that one commit is built from the trusted cache, in
    the Publisher's scratch repository under
    `$XDG_STATE_HOME/switchyard/publisher/<project>/`. It must hold one head
@@ -177,10 +181,13 @@ happens twice.
   change. The comment carries the exact diagnostic, and every sign-off is
   cleared. This happens when:
   - public main advanced past the candidate's parent through the Publisher's
-    own publication of other work (the comment names the paths both sides
-    changed);
-  - main moved during the push to a tip the Publisher made, and the lease
-    refused it (a tip anything else made is the `provenance` escalation);
+    own publication of other work, and the change cannot be moved there as it is
+    (the comment gives the reason, with the paths both sides changed);
+  - main kept moving during the push, three times, to tips the Publisher made,
+    and the lease refused it each time (a tip anything else made is the
+    `provenance` escalation);
+  - main already holds everything it changes, though no commit there is the same
+    change;
   - the candidate is several commits, or a merge;
   - its history differs from main;
   - it is published nowhere.
@@ -213,7 +220,70 @@ happens twice.
   public branch says.
 
 Each repair is named in the evidence. None can change the candidate's SHA, tree
-or parent, any sign-off or gate, or where the candidate is published.
+or parent, any sign-off or gate, or where the candidate is published. Moving a
+change onto a newer main is not a repair: it has rules and a record of its own.
+
+## When main moved on (SYRD-1137)
+
+Audit approves a change on the main of that moment. When other work lands first,
+the approved commit is no longer on the tip, and every such candidate used to go
+back to its implementer for a rebase and a whole new review, though nothing in it
+had changed. The Publisher now moves it itself
+(`scripts/ticket_board/publisher_move.py`).
+
+**It moves the candidate only when all of these hold:**
+
+- it is one commit, or the documentation pair the board recorded, whose commits
+  are moved together or returned together;
+- its parent is an earlier tip of public main. A commit that was on main only as
+  the side of a merge is not one;
+- no commit on main since touched a file it changes. A rename counts as both
+  names, and a change later undone counts too;
+- it and main do not both touch database migrations (a file under `migrations/`,
+  `migration/`, `migrate/` or `alembic/versions/`). They share no file, but their
+  numbers and their order can clash, and only a person can tell;
+- it applies on the new tip without a conflict;
+- its stable patch-id (`git patch-id --stable`) is the same there.
+
+**The new commit** is the approved one's own bytes with the new tree and parent:
+author, author date, message and trailers are kept exactly. The committer is the
+Publisher, and a signature, which would no longer cover it, is dropped. It is made
+in the Publisher's scratch repository. The implementer's branch, worktree and
+candidate ref are not touched. From there it is published as any candidate is: the
+bundle, the push leased on the tip, the read-back.
+
+**If main moves again during the push**, by the Publisher's own doing, the change
+is moved onto that main, from the approved commit again and under the same rules,
+three tries in all. Then it goes back.
+
+**If main already holds the same change**, one commit there with the same
+patch-id, nothing is pushed. The ticket goes on with the commit that is there, and
+the comment says so. If main has all of it but in no such commit, the ticket goes
+back, saying that.
+
+**If an attempt pushed the moved commit and then failed**, the retry finds that
+commit in the journal and on main, and records it, whatever landed on top since.
+
+**The board** (migration pgu1107) records the approved commit, the published one,
+the patch-id, the tip it came from and the tip it was moved onto, in the attempt's
+journal and in the comment. `publisher_finish` accepts the published commit only
+when it is the one the journal verified. The ticket's commit becomes the published
+one. Every sign-off, the User's steps and the record of who produced the work
+follow it.
+
+**Audit** reviews the candidate on the parent it has, and does not kick back for the
+parent alone unless the Publisher would have to return the work. The
+[board guide](onboarding/switchyard-board-guide.md#who-may-do-what) has the checks.
+
+**A return for the parent alone counts against nobody.** The board records it in
+`ticket_parent_returns`: the Publisher's own, and a kick-back by Audit with no
+problem to fix whose next verdict is on another base. It is no kick-back in the
+complexity outcomes or a trial's figures. The results per model leave out every
+return by the Publisher, and a kick-back only for a rebase. The migration
+finds the earlier ones too.
+
+**What this does not check:** two changes that share no file can still disagree. Main
+as a whole is tested per batch, not here.
 
 ## Who can take the moves
 
@@ -231,6 +301,10 @@ forge, the trusted cache as its clone, and implementers publishing at
 `roles/<role>/...`. Where a case needs git to answer one command differently, a
 refused credential or a dropped connection, the answer is injected around the
 real git.
+
+`tests/publisher_move_test.py` runs the same boards with a main that moved: what is
+moved, each reason it is not, a main that moves during the push, a run that stopped
+after it, and the figures.
 
 `tests/publisher_command_test.py` covers:
 

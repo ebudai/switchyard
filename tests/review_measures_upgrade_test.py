@@ -95,7 +95,8 @@ def upgrade(cluster, root: Path) -> None:
 def copies(_cluster, _root: Path) -> None:
     text = MIGRATION.read_text()
     schema_function_drift.assert_no_drift(*re.findall(r"CREATE OR REPLACE FUNCTION ticket_board\.(\w+)\(", text))
-    check(text in schema_function_drift.SCHEMA.read_text(), "schema.sql carries the migration as it is")  # and later ones after it
+    carried = schema_function_drift.as_schema_carries(MIGRATION, text)
+    check(carried in schema_function_drift.SCHEMA.read_text(), "schema.sql carries the migration as it is")  # and later ones after it
 
 
 if __name__ == "__main__":

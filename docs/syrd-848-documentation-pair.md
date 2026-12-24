@@ -54,7 +54,8 @@ author, exactly as reviewed.
     parent is the public tip.
   - **Refused:**
     - a recorded pair whose implementer commit is not on the tip is returned,
-      saying so;
+      saying so (since SYRD-1137 a pair on an earlier tip is moved onto the new
+      one, both commits together, or returned);
     - any other shape of several commits, including a record that is not the
       candidate's history link by link, is returned exactly as before.
 - **The push** is the same bundle (head the candidate, prerequisite the tip) and

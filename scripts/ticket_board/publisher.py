@@ -31,7 +31,8 @@ For one ticket the Publisher:
    brought up to it. A candidate already on the tip was published earlier --
    by a run that stopped before it could record so, say -- and is recorded
    without pushing again. Otherwise the candidate must have exactly one
-   parent, and that parent must be the tip -- or it is the board-recorded
+   parent, and that parent must be the tip, or an earlier tip of the branch
+   from which the change can be moved as it is (below) -- or it is the board-recorded
    documentation pair (SYRD-848): the implementer's commit the board recorded,
    whose sole parent is the tip, with the documentation layer the board
    recorded on it -- each documentation commit's sole parent the one under it,
@@ -61,14 +62,26 @@ origin; a missing or changed bundle or scratch
 repository, rebuilt; an attempt that no longer matches its ticket, superseded
 by the board; and a transient remote read or push, retried at most
 `TRANSIENT_TRIES` times. None of them can change the candidate's SHA, tree or
-parent, which sign-offs it has, or where it is published. It never rebases,
-merges, edits a file, picks between candidates, force-pushes, or waives a gate.
+parent, which sign-offs it has, or where it is published. It never merges, edits
+a file, picks between candidates, force-pushes, or waives a gate.
+
+What it moves (SYRD-1137, `publisher_move`): a candidate, or a recorded pair,
+approved on an earlier tip of the branch is put on the present one when that
+changes nothing about it -- main touched no file of it, it applies without a
+conflict, its patch-id is the same, and not both touch a migration. The new
+commit has the approved one's author and message; the board records both, the
+patch-id and the tip, keeps every sign-off, and the ticket's commit is then the
+published one. When the branch moves again during the push, it tries again, at
+most `MOVE_TRIES` times. A branch that already holds the same change is
+recorded with the commit that holds it, and nothing is pushed.
 
 What it hands back, once:
 
 * `returned` to the implementer -- the candidate or its lineage has to change:
-  the public branch moved past its parent, its history differs, it is not
-  exactly one commit on the tip, or it is published nowhere;
+  the public branch moved past its parent and it cannot be moved as it is, its
+  history differs, it is more than one commit, or it is published nowhere. A
+  return for the branch having moved, and for nothing about the work, says so
+  in its facts (`parent_only`), and the board counts it apart from kick-backs;
 * `escalated` to the Director -- something only the Director can fix: the
   publication target, a public branch moved by something other than the
   Publisher (`provenance`), a credential, a policy or hook refusal, sign-offs
@@ -94,6 +107,8 @@ from typing import Any, Callable, Sequence
 
 from .commit_cache import INTEGRATION_LOCK, INTEGRATION_REF, integration_lock
 from .commit_repos import explicit_commit_git_dirs
+from . import publisher_move
+from .publisher_move import MOVE_TRIES, CannotMove, GitFailed, MainMoved
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 #: A branch name the Publisher will push to: one or more ordinary path segments.
@@ -133,13 +148,14 @@ class Superseded(Exception):
 class Handoff(Exception):
     """The attempt ends by handing the ticket on: `outcome` is `returned` or `escalated`."""
 
-    def __init__(self, outcome: str, kind: str, text: str):
+    def __init__(self, outcome: str, kind: str, text: str, parent_only: bool = False):
         super().__init__(text)
-        self.outcome, self.kind, self.text = outcome, kind, text
+        self.outcome, self.kind, self.text, self.parent_only = outcome, kind, text, parent_only
 
 
-def back(kind: str, text: str) -> Handoff:
-    return Handoff("returned", kind, text)
+def back(kind: str, text: str, *, parent_only: bool = False) -> Handoff:
+    """`parent_only`: for the public branch having moved, and for nothing about the work."""
+    return Handoff("returned", kind, text, parent_only)
 
 
 def director(kind: str, text: str) -> Handoff:
@@ -198,6 +214,16 @@ class Git:
             return subprocess.CompletedProcess(argv, 124, "", f"git {args[0]} timed out after {self.timeout:.0f}s")
         except OSError as exc:
             return subprocess.CompletedProcess(argv, 127, "", f"git could not run: {exc}")
+
+    def raw(self, *args: str, repo: Path, stdin: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+        """The same in bytes, for what need not be UTF-8: file names, changes and commits."""
+        argv = ["git", "--git-dir", str(repo), *args]
+        try:
+            return self.runner(argv, input=stdin, capture_output=True, env=self.env, timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(argv, 124, b"", f"git {args[0]} timed out after {self.timeout:.0f}s".encode())
+        except OSError as exc:
+            return subprocess.CompletedProcess(argv, 127, b"", f"git could not run: {exc}".encode())
 
 
 def board_commit_repositories(environ: dict[str, str] | None = None) -> list[str]:
@@ -306,6 +332,11 @@ class Attempt:
     @property
     def ticket(self) -> str:
         return str(self.info["ticket"])
+
+    @property
+    def publishing(self) -> str:
+        """The commit main is to carry: the approved candidate, or what it became when it was moved (SYRD-1137)."""
+        return _published(self.facts)
 
     def repaired(self, what: str) -> None:
         if what not in self.repairs:
@@ -438,8 +469,8 @@ class Attempt:
         if last is None:
             answered = self.answered("unrecorded_tip", tip, 0)
             own = any(entry["id"] == int(self.info["attempt"]) and entry["step"] in ("pushing", "pushed", "verified")
-                      and entry["facts"].get("candidate_full") == tip for entry in history)
-            if self.landed(repo, tip) and not answered and not own:
+                      and _published(entry["facts"]) == tip for entry in history)
+            if self.landed(repo, tip, full) and not answered and not own:
                 self.facts.update({"unrecorded_tip": tip, "recorded_tip": ""})
                 return (f"no publication to {branch} is recorded on this board, and {branch} already carries "
                         f"{short(full)}, which the Publisher never pushed")
@@ -449,7 +480,7 @@ class Attempt:
         base = last["facts"]["public_after"]
         pushes: dict[str, list[str]] = {}
         for entry in history:
-            leased, pushed = entry.get("expected_parent") or "", str(entry["facts"].get("candidate_full") or "")
+            leased, pushed = entry.get("expected_parent") or "", _published(entry["facts"])
             # A returned or escalated attempt made nothing unless git accepted its push.
             made = entry["state"] not in ("returned", "escalated") or entry["facts"].get("pushed") is True
             if (entry["step"] in ("pushing", "pushed", "verified") and made
@@ -621,8 +652,7 @@ class Attempt:
         self.local("taking the candidate from the trusted cache", "fetch", "--no-tags", "--quiet",
                    "--no-write-fetch-head", str(self.cache), f"+{full}:{CANDIDATE_REF}", repo=work)
 
-    def landed(self, work: Path, tip: str) -> bool:
-        full = self.facts["candidate_full"]
+    def landed(self, work: Path, tip: str, full: str) -> bool:
         return tip == full or self.git("merge-base", "--is-ancestor", full, tip, repo=work).returncode == 0
 
     def parents_of(self, work: Path, commit: str) -> list[str]:
@@ -631,62 +661,94 @@ class Attempt:
     def author_of(self, work: Path, commit: str) -> str:
         return self.local("reading a commit's author", "log", "-1", "--format=%an <%ae>", commit, repo=work)
 
-    def require_one_commit_on(self, work: Path, tip: str) -> None:
-        """Return the ticket unless the candidate is exactly one commit whose only parent is `tip`, or exactly the
-        board-recorded implementer commit on `tip` with the documentation layer the board recorded on it (SYRD-848)."""
+    def moved_before(self, work: Path, tip: str) -> bool:
+        """Whether an earlier attempt already put this candidate on the branch as another commit, and could not finish:
+        then that is what is recorded, whatever landed on top since. A new attempt starts without the old one's facts."""
+        for past in reversed(self.journal.history()):
+            facts = past["facts"]
+            if (facts.get("candidate_full") == self.facts["candidate_full"] and facts.get("moved")
+                    and self.landed(work, tip, _published(facts))):
+                self.facts.update({"moved": facts["moved"], "documentation_pair": facts.get("documentation_pair")})
+                self.repaired(f"found that attempt {past['id']} had already published it as {short(self.publishing)}")
+                return True
+        return False
+
+    def place(self, work: Path, tip: str) -> bool:
+        """Settle what is pushed onto `tip`: the candidate as it stands, when it is exactly one commit whose only parent
+        is `tip` or the board-recorded implementer commit on `tip` with the documentation layer the board recorded on it
+        (SYRD-848); or the same moved there from an earlier tip (SYRD-1137). True when the branch already holds the same
+        change, so there is nothing to push. Returns the ticket when it is none of these."""
         full, parents, branch = self.facts["candidate_full"], self.facts["parents"], self.facts["branch"]
-        self.facts.pop("documentation_pair", None)
+        self.facts["documentation_pair"] = self.facts["moved"] = None
         if parents == [tip]:
-            return
+            return False
         pair = self.journal.documentation_pair(self.ticket) or {}
         chain = [str(pair.get("implementer") or "")] + [str(layer.get("commit") or "") for layer in pair.get("layers") or []]
-        if (pair.get("documentation") == full and len(chain) >= 2 and chain[-1] == full and len(parents) == 1
-                and parents == [chain[-2]]
-                and all(self.parents_of(work, upper) == [lower] for lower, upper in zip(chain, chain[1:-1]))):
-            lower = chain[0]
-            if self.parents_of(work, lower) == [tip]:
-                roles = [pair.get("implementer_role") or ""] + [layer.get("role") or "" for layer in pair["layers"]]
-                self.facts["documentation_pair"] = {
-                    "implementer": lower, "implementer_role": roles[0], "documentation": full,
-                    "documentation_role": pair.get("documentation_role") or "", "decision": pair.get("decision") or "",
-                    "chain": [{"commit": c, "author": self.author_of(work, c), "role": r} for c, r in zip(chain, roles)]}
-                return
+        paired = (pair.get("documentation") == full and len(chain) >= 2 and chain[-1] == full and len(parents) == 1
+                  and parents == [chain[-2]]
+                  and all(self.parents_of(work, upper) == [lower] for lower, upper in zip(chain, chain[1:-1])))
+        if paired:
+            parents = self.parents_of(work, chain[0])
+            roles = [pair.get("implementer_role") or ""] + [layer.get("role") or "" for layer in pair["layers"]]
+            self.facts["documentation_pair"] = {
+                "implementer": chain[0], "implementer_role": roles[0], "documentation": full,
+                "documentation_role": pair.get("documentation_role") or "", "decision": pair.get("decision") or "",
+                "chain": [{"commit": c, "author": self.author_of(work, c), "role": r} for c, r in zip(chain, roles)]}
+        else:
+            chain = [full]
+        if parents == [tip]:
+            return False
+        raw = publisher_move.scratch(self.git, work)
+        if len(parents) == 1 and publisher_move.was_main(raw, parents[0], tip):
+            return self.move(raw, work, chain, parents[0], tip)
+        if paired:
             raise back("lineage", f"candidate {short(full)} is the board-recorded documentation pair: "
                                   f"{len(chain) - 1} documentation commit(s) on "
-                                  f"{pair.get('implementer_role') or 'the implementer'}'s {short(lower)}. But "
-                                  f"{short(lower)} is not one commit on public {branch} ({short(tip)}); the Publisher "
-                                  f"only fast-forwards: rebuild the work on {short(tip)} and resubmit")
+                                  f"{pair.get('implementer_role') or 'the implementer'}'s {short(chain[0])}. But "
+                                  f"{short(chain[0])} is not one commit on public {branch} ({short(tip)}), nor on an "
+                                  f"earlier tip of it: rebuild the work on {short(tip)} and resubmit")
         if len(parents) != 1:
             raise back("lineage", f"candidate {short(full)} has {len(parents)} parents. The Publisher publishes one "
                                   f"commit whose only parent is public {branch} ({short(tip)}), as a fast-forward, "
                                   "and never merges: rebuild it as one commit on that tip and resubmit")
         parent = parents[0]
-        if self.git("merge-base", "--is-ancestor", parent, tip, repo=work).returncode == 0:
-            count = self.local("counting the public commits", "rev-list", "--count", f"{parent}..{tip}", repo=work)
-            ours = set(self.local("listing the candidate's paths", "diff", "--name-only", parent, full,
-                                  repo=work).splitlines())
-            theirs = set(self.local("listing the public paths", "diff", "--name-only", parent, tip,
-                                    repo=work).splitlines())
-            both = sorted(ours & theirs)
-            raise back("lineage", f"public {branch} advanced: candidate {short(full)} was built on {short(parent)}, "
-                                  f"and {branch} is now {short(tip)}, {count} commit(s) later. "
-                                  + (f"Paths both changed: {', '.join(both[:20])}{', ...' if len(both) > 20 else ''}. "
-                                     if both else "No path was changed by both. ")
-                                  + f"The Publisher only fast-forwards, and never rebases or merges: rebuild the "
-                                    f"candidate on {short(tip)} and resubmit; every review runs again")
+        count = self.local("counting the candidate's commits", "rev-list", "--count", f"{tip}..{full}", repo=work)
         if self.git("merge-base", "--is-ancestor", tip, parent, repo=work).returncode == 0:
-            count = self.local("counting the candidate's commits", "rev-list", "--count", f"{tip}..{full}", repo=work)
             raise back("lineage", f"candidate {short(full)} is {count} commits on public {branch} ({short(tip)}), "
                                   "not one. The Publisher publishes exactly one commit on the tip: squash it onto "
                                   f"{short(tip)} and resubmit")
         raise back("lineage", f"candidate {short(full)}'s history differs from public {branch}: its parent "
-                              f"{short(parent)} is not on {branch} ({short(tip)}). Rebuild it on {short(tip)} and "
-                              "resubmit")
+                              f"{short(parent)} was never the tip of {branch} (now {short(tip)}), and {branch} lacks "
+                              f"{count} commit(s) of it. Rebuild it as one commit on {short(tip)} and resubmit")
+
+    def move(self, raw: publisher_move.Raw, work: Path, chain: list[str], parent: str, tip: str) -> bool:
+        """Move `chain` from `parent`, an earlier tip, to `tip`; or return the ticket, saying why it cannot be."""
+        full, branch = self.facts["candidate_full"], self.facts["branch"]
+        try:
+            moved = publisher_move.move(raw, chain, parent, tip, committer=publisher_move.committer(self.ticket))
+        except CannotMove as why:
+            count = self.local("counting the public commits", "rev-list", "--count", f"{parent}..{tip}", repo=work)
+            raise back(why.kind, f"public {branch} advanced: candidate {short(full)} was built on {short(parent)}, "
+                                 f"and {branch} is now {short(tip)}, {count} commit(s) later. {why}. "
+                                 + (f"The Publisher moves a candidate itself only when that changes nothing about it: "
+                                    f"rebuild it on {short(tip)} and resubmit; every review runs again"
+                                    if why.parent_only else "Nothing was published a second time"),
+                       parent_only=why.parent_only) from None
+        self.facts["moved"] = moved
+        if not moved["held"]:
+            self.local("taking the moved candidate", "update-ref", CANDIDATE_REF, moved["published"], repo=work)
+        return moved["held"]
+
+    def pushed_line(self) -> list[str]:
+        """The commits this attempt puts on the tip, bottom first."""
+        moved, pair = self.facts.get("moved") or {}, self.facts.get("documentation_pair") or {}
+        return ([one["published"] for one in moved.get("commits") or []] or [step["commit"] for step in pair.get("chain") or []]
+                or [self.facts["candidate_full"]])
 
     def bundle(self, work: Path, tip: str) -> Path:
         """The bundle the push is made from -- the one commit, or the recorded pair, on `tip` -- reused when it is
         still exactly that, else rebuilt."""
-        full = self.facts["candidate_full"]
+        full = self.publishing
         folder = self.root / "bundles"
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = folder / f"{self.ticket.lower()}-{full[:12]}-{tip[:12]}.bundle"
@@ -724,7 +786,7 @@ class Attempt:
 
     def push(self, bundle: Path, tip: str) -> None:
         """Publish from a fresh repository holding the public tip and the bundle, leased on `tip`."""
-        full, branch = self.facts["candidate_full"], self.facts["branch"]
+        full, branch = self.publishing, self.facts["branch"]
         repo = self.root / f"push-{self.info['attempt']}.git"
         shutil.rmtree(repo, ignore_errors=True)
         try:
@@ -736,17 +798,13 @@ class Attempt:
             moved = self.local("reading the public tip", "rev-parse", PUBLIC_REF, repo=repo)
             if moved != tip:
                 self.provenance(moved, repo)
-                self.facts["public_before"] = moved
-                raise back("lineage", f"public {branch} moved from {short(tip)} to {short(moved)} while "
-                                      f"{short(full)} was being prepared. The Publisher only fast-forwards: rebuild "
-                                      f"the candidate on {short(moved)} and resubmit; every review runs again")
+                raise MainMoved(tip, moved)
             self.local("verifying the bundle", "bundle", "verify", "--quiet", str(bundle), repo=repo)
             self.local("taking the candidate from the bundle", "fetch", "--no-tags", "--quiet", str(bundle),
                        f"{CANDIDATE_REF}:{CANDIDATE_REF}", repo=repo)
             line = self.local("reading the bundled commit", "rev-list", "--parents", "-n", "1", CANDIDATE_REF,
                               repo=repo).split()
-            pair = self.facts.get("documentation_pair") or {}
-            commits = [tip] + [step["commit"] for step in pair.get("chain") or []] if pair else [tip, full]
+            commits = [tip, *self.pushed_line()]
             chain = [[upper, lower] for lower, upper in zip(commits, commits[1:])][::-1]
             found = [line] + [self.local("reading a bundled lower commit", "rev-list", "--parents", "-n", "1", lower,
                                          repo=repo).split() for lower in commits[1:-1][::-1]]
@@ -774,7 +832,7 @@ class Attempt:
 
     def read_back(self, work: Path) -> str:
         """The public tip after the push, read until it carries the candidate (or PUBLIC_READ_TRIES run out)."""
-        public, branch, full = self.facts["public_url"], self.facts["branch"], self.facts["candidate_full"]
+        public, branch, full = self.facts["public_url"], self.facts["branch"], self.publishing
         tip = ""
         for attempt in range(PUBLIC_READ_TRIES):
             if attempt:
@@ -784,7 +842,7 @@ class Attempt:
             if fetched.returncode != 0:
                 raise self.remote_failure(f"reading {branch} back from {public}", fetched)
             tip = self.local("reading the public tip", "rev-parse", PUBLIC_REF, repo=work)
-            if self.landed(work, tip):
+            if self.landed(work, tip, full):
                 self.confirmed = True
                 if tip not in (full, self.facts.get("public_before")):
                     self.provenance(tip, work)  # moved past what was pushed or proven: by whom? (SYRD-754)
@@ -793,25 +851,22 @@ class Attempt:
                 break
         if not self.pushed and tip != self.facts.get("public_before"):
             self.provenance(tip, work)
-            raise back("lineage", f"public {branch} moved to {short(tip)} before {short(full)} could be published "
-                                  f"(the push was refused because {branch} was no longer {short(self.facts.get('public_before', ''))}). "
-                                  f"The Publisher only fast-forwards: rebuild the candidate on {short(tip)} and "
-                                  "resubmit; every review runs again")
+            raise MainMoved(self.facts.get("public_before", ""), tip)
         raise director("publication", f"{public} {branch} reads {short(tip)}, not {short(full)}, after "
                                       + ("a push git reported as successful" if self.pushed else
                                          "a refused push, though it still reads the tip the push was leased on"))
 
     def refresh_cache(self, tip: str) -> str:
         """The trusted cache's copy of the public branch, brought up to exactly `tip` (read back and proven)."""
-        branch, full = self.facts["branch"], self.facts["candidate_full"]
+        branch, full = self.facts["branch"], self.publishing
         self.facts["cache_before"] = self.adopt(tip, lambda result: director(
             "cache", f"{short(full)} is on public {branch} ({short(tip)}), but the board's trusted cache "
                      f"{self.cache} could not be brought up to it: {git_said(result)}"))
         return tip
 
     def evidence(self, tip: str, cache_tip: str, already: bool) -> str:
-        full, branch = self.facts["candidate_full"], self.facts["branch"]
-        pair = self.facts.get("documentation_pair") or {}
+        full, branch = self.publishing, self.facts["branch"]
+        pair, moved = self.facts.get("documentation_pair") or {}, self.facts.get("moved") or {}
         how = (f"It was already on public {branch} when this attempt read it, so nothing was pushed." if already else
                f"Pushed as a fast-forward from {short(self.facts['public_before'])}, compare-and-swap leased on that "
                f"tip, from bundle sha256 {self.facts.get('bundle_sha256', '')[:16]}.")
@@ -819,12 +874,18 @@ class Attempt:
             steps = pair["chain"]
             how += (f" It is the board-recorded documentation pair, {len(steps)} commits in that one push, each with its "
                     f"own author: {steps[0]['role'] or 'the implementer'}'s {steps[0]['commit']} ({steps[0]['author']}) "
-                    "on the tip, then " + ", then ".join(
+                    f"on {'an earlier tip' if moved else 'the tip'}, then " + ", then ".join(
                         f"{step['role'] or 'the Librarian'}'s documentation commit {step['commit']} ({step['author']})"
                         for step in steps[1:]) + " on it.")
+        if moved:
+            how += publisher_move.sentence(moved, branch)
         how += provenance_sentence(self.facts.get("provenance") or {}, branch)
-        return (f"Published {full} (tree {self.facts.get('tree', '')[:12]}, parent "
-                f"{short((self.facts.get('parents') or [''])[0])}) to {branch} of {self.facts['public_url']}. {how} "
+        tree, parent = self.facts.get("tree", ""), (self.facts.get("parents") or [""])[0]
+        if moved:
+            tree, parent = moved["tree"], [moved["onto"], *(one["published"] for one in moved["commits"])][-2]
+        what = (f"On {branch} of {self.facts['public_url']} already, as {full}." if moved.get("held") else
+                f"Published {full} (tree {tree[:12]}, parent {short(parent)}) to {branch} of {self.facts['public_url']}.")
+        return (f"{what} {how} "
                 f"Public {branch} reads {short(tip)} and the board's trusted cache reads {short(cache_tip)}; both "
                 f"carry it. Attempt {self.info['attempt']}." + _repairs_sentence(self.repairs))
 
@@ -845,6 +906,11 @@ def provenance_sentence(provenance: dict[str, Any], branch: str) -> str:
     return ""
 
 
+def _published(facts: dict[str, Any]) -> str:
+    """The commit an attempt's journal puts on the public branch."""
+    return str((facts.get("moved") or {}).get("published") or facts.get("candidate_full") or "")
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -860,7 +926,7 @@ def _repairs_sentence(repairs: list[str]) -> str:
 def handoff_text(attempt: Attempt, handoff: Handoff) -> str:
     """The comment that goes with a return or an escalation: what happened, what changed, what is next."""
     branch = attempt.facts.get("branch", "the integration branch")
-    full = attempt.facts.get("candidate_full") or str(attempt.info.get("candidate") or "")
+    full = _published(attempt.facts) or str(attempt.info.get("candidate") or "")
     state = (f" Public {branch} carries {short(full)}." if attempt.confirmed else
              f" The push reported success, but public {branch} does not carry {short(full)}." if attempt.pushed else
              " Nothing was pushed by this attempt.")
@@ -890,11 +956,15 @@ def publish_ticket(conn: Any, ticket: str, *, root: Path, git: Git | None = None
         if not attempt.pushed:
             return {"ticket": ticket, "outcome": "superseded", "detail": str(exc)}
         # Published, but the ticket moved on first: the board keeps the evidence and moves nothing.
-        text = (f"Published {attempt.facts['candidate_full']} to {attempt.facts['branch']} of "
+        text = (f"Published {attempt.publishing} to {attempt.facts['branch']} of "
                 f"{attempt.facts['public_url']}, leased on {short(attempt.facts['public_before'])}."
+                + (publisher_move.sentence(attempt.facts["moved"], attempt.facts["branch"]) if attempt.facts.get("moved") else "")
                 + _repairs_sentence(attempt.repairs))
     except Handoff as handoff:
         outcome, text = handoff.outcome, handoff_text(attempt, handoff)
+        attempt.facts["parent_only"] = handoff.parent_only
+    except GitFailed as exc:
+        outcome, text = "escalated", handoff_text(attempt, director("helper", str(exc)))
     try:
         recorded = journal.finish(int(info["attempt"]), outcome, text, attempt.facts, attempt.repairs)
     except Exception as exc:  # the board refused what was decided: the Director's, with the board's own words
@@ -926,18 +996,32 @@ def run_attempt(attempt: Attempt) -> str:
     if info.get("size_review") and info.get("size_problem"):
         raise director("gate", f"{info['size_problem']}; the Publisher does not waive a gate")
     work = attempt.workspace()
-    attempt.lineage(work)
-    tip = attempt.facts["public_before"]
-    attempt.provenance(tip, work)
-    attempt.cache_current()
-    attempt.journal_step("started", "")
-    already = attempt.landed(work, tip)
-    if not already:
-        attempt.require_one_commit_on(work, tip)
-        bundle = attempt.bundle(work, tip)
-        attempt.journal_step("prepared", tip)
-        attempt.push(bundle, tip)
-    tip = attempt.read_back(work)
+    for tried in range(1, MOVE_TRIES + 1):
+        attempt.lineage(work)
+        tip = attempt.facts["public_before"]
+        attempt.provenance(tip, work)
+        attempt.cache_current()
+        attempt.journal_step("started", "")
+        # `publishing`: a run that stopped after its push left the moved commit in the journal, and it may be there.
+        already = (attempt.landed(work, tip, attempt.publishing) or attempt.moved_before(work, tip)
+                   or attempt.place(work, tip))
+        try:
+            if not already:
+                bundle = attempt.bundle(work, tip)
+                attempt.journal_step("prepared", tip)
+                attempt.push(bundle, tip)
+            tip = attempt.read_back(work)
+            break
+        except MainMoved as moved:
+            branch, full = attempt.facts["branch"], attempt.facts["candidate_full"]
+            attempt.facts["public_before"] = moved.after
+            if tried == MOVE_TRIES:
+                raise back("lineage", f"public {branch} moved {MOVE_TRIES} times while {short(full)} was being "
+                                      f"published, the last time from {short(moved.before)} to {short(moved.after)}. "
+                                      f"Rebuild it on {short(moved.after)} and resubmit; every review runs again",
+                           parent_only=True) from None
+            attempt.repaired(f"public {branch} moved from {short(moved.before)} to {short(moved.after)} before the push "
+                             "landed; tried again on the new tip")
     attempt.journal_step("pushed", attempt.facts["public_before"])
     attempt.facts["public_after"] = tip
     cache_tip = attempt.refresh_cache(tip)

@@ -21381,7 +21381,8 @@ BEGIN
     END LOOP;
     IF publisher AND 'publication' = ANY(reached) AND NOT EXISTS (
         SELECT FROM ticket_board.publication_attempts a
-         WHERE a.ticket_id = doc->>'id' AND a.state = 'published' AND a.candidate = coalesce(doc->>'commit_hash', '')) THEN
+         WHERE a.ticket_id = doc->>'id' AND a.state = 'published'
+           AND coalesce(nullif(a.published, ''), a.candidate) = coalesce(doc->>'commit_hash', '')) THEN
         missing := missing || 'publication'::text;
     END IF;
     RETURN (SELECT coalesce(array_agg(m ORDER BY m), ARRAY[]::text[]) FROM unnest(missing) m);
@@ -28419,6 +28420,7 @@ CREATE OR REPLACE FUNCTION ticket_board.publisher_finish(
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE cfg jsonb := ticket_board.declared_workflow(); attempt ticket_board.publication_attempts;
     t ticket_board.tickets; action_name text; tr jsonb; problem text; missing text[]; verified text;
+    moved jsonb; published_as text := ''; candidate text;
 BEGIN
     PERFORM ticket_board.require_ticket_board_listener('publisher_finish');
     action_name := CASE p_outcome WHEN 'published' THEN 'publication_published' WHEN 'returned' THEN 'publication_return'
@@ -28478,9 +28480,26 @@ BEGIN
         IF problem <> '' THEN
             RAISE EXCEPTION '%', problem USING ERRCODE = '42501';
         END IF;
+        -- SYRD-1137: main carries the approved change as another commit. Only the move that the journal verified, of
+        -- this candidate, and with every commit of it named.
+        moved := coalesce(p_facts, '{}'::jsonb)->'moved';
+        IF jsonb_typeof(moved) = 'object' THEN
+            published_as := lower(coalesce(moved->>'published', ''));
+            IF published_as !~ '^[0-9a-f]{40}$' OR published_as = verified OR moved->>'approved' IS DISTINCT FROM verified
+               OR moved->'commits'->-1->>'approved' IS DISTINCT FROM verified
+               OR moved->'commits'->-1->>'published' IS DISTINCT FROM published_as
+               OR moved IS DISTINCT FROM attempt.facts->'moved' THEN
+                RAISE EXCEPTION 'the journal did not verify % as %''s candidate % moved; nothing was recorded',
+                    coalesce(nullif(published_as, ''), 'no commit'), t.id, verified USING ERRCODE = '42501';
+            END IF;
+        END IF;
     END IF;
+    candidate := t.commit_hash;
     PERFORM ticket_board.append_ticket_comment(t.id, 'publisher', p_text);
     PERFORM set_config('ticket_board.publisher_ticket', t.id, true);
+    IF published_as <> '' THEN
+        PERFORM ticket_board.adopt_moved_candidate(t.id, moved);
+    END IF;
     PERFORM set_config('ticket_board.workflow_action', action_name, true);
     PERFORM set_config('ticket_board.workflow_actor', 'publisher', true);
     UPDATE ticket_board.tickets SET state = tr->>'to' WHERE id = t.id;
@@ -28494,8 +28513,13 @@ BEGIN
     UPDATE ticket_board.publication_attempts
        SET state = CASE p_outcome WHEN 'published' THEN 'published' WHEN 'returned' THEN 'returned' ELSE 'escalated' END,
            facts = facts || coalesce(p_facts, '{}'::jsonb), repairs = coalesce(p_repairs, repairs),
+           published = published_as,
            detail = left(p_text, 4000), finished_at = clock_timestamp(), updated_at = clock_timestamp()
      WHERE id = attempt.id;
+    IF p_outcome = 'returned' AND coalesce(p_facts, '{}'::jsonb)->'parent_only' = 'true'::jsonb THEN
+        INSERT INTO ticket_board.ticket_parent_returns (ticket_id, action, actor, commit_hash, base_commit)
+        VALUES (t.id, action_name, 'publisher', candidate, p_facts->'parents'->>0);
+    END IF;
     RETURN jsonb_build_object('recorded', true, 'state', t.state, 'assignee', t.assignee);
 END;
 $$;
@@ -37296,6 +37320,7 @@ BEGIN
                                                     base_commit)
     VALUES (p_ticket, p_action, v_actor, p_problems, p_effort, p_missed, coalesce(p_commit, ''),
             nullif(p_base, ''));
+    PERFORM ticket_board.settle_parent_returns(p_ticket);
 END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.record_review_answers(text, text, integer, text, integer, text, text) FROM PUBLIC;
@@ -37459,13 +37484,21 @@ BEGIN
                     THEN sum(extract(epoch FROM p.left_at - p.handed_at)) END AS seconds,
                count(*) FILTER (WHERE ticket_board.review_measure_stage(p.left_to) = 'implementation') AS returned
           FROM ticket_board.ticket_stage_periods p WHERE p.left_at IS NOT NULL GROUP BY p.ticket_id, p.kind
+    ), verdicts AS (
+        -- SYRD-1137: whether what ended a verdict's stay was a return for main having moved alone, before the next one.
+        SELECT a.*, a.problems IS NOT NULL AND EXISTS (
+                   SELECT FROM ticket_board.ticket_parent_returns p
+                    WHERE p.ticket_id = a.ticket_id AND p.returned_at >= a.recorded_at
+                      AND (a.next_at IS NULL OR p.returned_at < a.next_at)) AS parent_return
+          FROM (SELECT x.*, lead(x.recorded_at) OVER (PARTITION BY x.ticket_id, x.problems IS NULL ORDER BY x.id) AS next_at
+                  FROM ticket_board.ticket_review_answers x) a
     ), answers AS (
         SELECT a.ticket_id,
                jsonb_agg(jsonb_build_object('action', a.action, 'problems', a.problems, 'effort', a.effort,
-                                            'base', a.base_commit) ORDER BY a.id)
+                                            'base', a.base_commit, 'parent_return', a.parent_return) ORDER BY a.id)
                    FILTER (WHERE a.problems IS NOT NULL) AS reviews,
                count(*) FILTER (WHERE a.missed IS NOT NULL) AS missed_answers, sum(a.missed) AS missed
-          FROM ticket_board.ticket_review_answers a GROUP BY a.ticket_id
+          FROM verdicts a GROUP BY a.ticket_id
     )
     SELECT coalesce(jsonb_agg(jsonb_build_object(
                'id', t.id, 'done', t.state = 'done', 'closed', t.state IN ('done', 'cancelled'),
@@ -37972,3 +38005,94 @@ DO $$ BEGIN
         GRANT EXECUTE ON FUNCTION ticket_board.model_results_facts() TO ticket_board_service;
     END IF;
 END $$;
+
+-- SYRD-1137 (pgu1107): the Publisher moves an approved change onto a main that went on; see the migration.
+-- The commit main carries, when it is not the approved candidate itself: the Publisher moved it onto a main that had
+-- gone on (facts.moved has both, the patch-id and the main it was moved onto), or main held the same change already.
+ALTER TABLE ticket_board.publication_attempts ADD COLUMN IF NOT EXISTS published text NOT NULL DEFAULT ''
+    CHECK (published = '' OR published ~ '^[0-9a-f]{40}$');
+
+-- A ticket sent back only because main had moved. It says nothing about the work, so no figure counts it as a kick-back.
+-- answer_id is Audit's verdict; the Publisher's returns have none.
+CREATE TABLE IF NOT EXISTS ticket_board.ticket_parent_returns (
+    id bigserial PRIMARY KEY,
+    ticket_id text NOT NULL REFERENCES ticket_board.tickets(id) ON DELETE CASCADE,
+    action text NOT NULL,
+    actor text NOT NULL,
+    answer_id bigint UNIQUE REFERENCES ticket_board.ticket_review_answers(id) ON DELETE CASCADE,
+    commit_hash text NOT NULL DEFAULT '',
+    base_commit text,
+    returned_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS ticket_parent_returns_ticket ON ticket_board.ticket_parent_returns (ticket_id, returned_at);
+REVOKE ALL ON ticket_board.ticket_parent_returns FROM PUBLIC;
+REVOKE ALL ON SEQUENCE ticket_board.ticket_parent_returns_id_seq FROM PUBLIC;
+
+-- Audit's kick-backs for the parent alone, known once the next verdict is: nothing had to be fixed, and the work came
+-- back on another base (review_comparison.rebase_only is the same rule). Each is recorded once, and taken off the count
+-- of the ticket's kick-backs, which the move itself had added to. NULL settles every ticket.
+CREATE OR REPLACE FUNCTION ticket_board.settle_parent_returns(p_ticket text)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE r record;
+BEGIN
+    FOR r IN
+        SELECT v.* FROM (
+            SELECT a.*, lead(a.base_commit) OVER (PARTITION BY a.ticket_id ORDER BY a.id) AS next_base
+              FROM ticket_board.ticket_review_answers a
+             WHERE a.problems IS NOT NULL AND (p_ticket IS NULL OR a.ticket_id = p_ticket)) v
+         WHERE v.action = 'audit_kick_back' AND v.problems = 0 AND v.next_base <> v.base_commit
+           AND NOT EXISTS (SELECT FROM ticket_board.ticket_parent_returns p WHERE p.answer_id = v.id)
+         ORDER BY v.id
+    LOOP
+        INSERT INTO ticket_board.ticket_parent_returns (ticket_id, action, actor, answer_id, commit_hash, base_commit, returned_at)
+        VALUES (r.ticket_id, r.action, r.actor, r.id, r.commit_hash, r.base_commit, r.recorded_at);
+        -- Only one that was counted: where work is pulled, a return can go to a queue, and those are not.
+        UPDATE ticket_board.ticket_complexity_reworks w SET audit_kickbacks = w.audit_kickbacks - 1
+         WHERE w.ticket_id = r.ticket_id AND w.audit_kickbacks > 0
+           AND EXISTS (SELECT FROM ticket_board.ticket_stage_periods p
+                        WHERE p.ticket_id = r.ticket_id AND p.kind = 'review'
+                          AND p.left_at BETWEEN r.recorded_at - interval '1 minute' AND r.recorded_at
+                          AND ticket_board.review_measure_stage(p.left_to) = 'implementation');
+    END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.settle_parent_returns(text) FROM PUBLIC;
+
+-- The ticket takes the commit main carries in place of the approved one. It is the same change by the same people, so
+-- everything the board recorded of the approved commits -- who produced it, its documentation layer, the User's steps --
+-- is of the new ones from here. Within publisher_finish only: its window is open, and no sign-off or stage moves.
+CREATE OR REPLACE FUNCTION ticket_board.adopt_moved_candidate(p_ticket text, p_moved jsonb)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE became jsonb;
+BEGIN
+    SELECT jsonb_object_agg(c->>'approved', c->>'published') INTO became FROM jsonb_array_elements(p_moved->'commits') c;
+    PERFORM set_config('ticket_board.workflow_actor', 'publisher', true);
+    PERFORM set_config('ticket_board.moved_candidate', p_ticket, true);
+    UPDATE ticket_board.tickets SET commit_hash = p_moved->>'published' WHERE id = p_ticket;
+    PERFORM set_config('ticket_board.moved_candidate', '', true);
+    PERFORM set_config('ticket_board.workflow_actor', '', true);
+    UPDATE ticket_board.ticket_audit_returns r
+       SET producer_commit = coalesce(became->>r.producer_commit, r.producer_commit),
+           documentation_commit = coalesce(became->>r.documentation_commit, r.documentation_commit),
+           base_commit = coalesce(became->>r.base_commit, r.base_commit),
+           entry_commit = coalesce(became->>r.entry_commit, r.entry_commit)
+     WHERE r.ticket_id = p_ticket;
+    UPDATE ticket_board.ticket_documentation_layers l
+       SET commit_hash = coalesce(became->>l.commit_hash, l.commit_hash),
+           parent_commit = coalesce(became->>l.parent_commit, l.parent_commit)
+     WHERE l.ticket_id = p_ticket;
+    UPDATE ticket_board.ticket_uat_instructions u SET for_commit = became->>u.for_commit
+     WHERE u.ticket_id = p_ticket AND became ? u.for_commit;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.adopt_moved_candidate(text, jsonb) FROM PUBLIC;
+
+-- Those two records follow from who changed the commit. A move is nobody's revision: adopt_moved_candidate keeps them.
+DROP TRIGGER IF EXISTS tickets_z_audit_return ON ticket_board.tickets;
+CREATE TRIGGER tickets_z_audit_return AFTER UPDATE ON ticket_board.tickets
+    FOR EACH ROW WHEN (current_setting('ticket_board.moved_candidate', true) IS DISTINCT FROM NEW.id)
+    EXECUTE FUNCTION ticket_board.record_audit_return();
+DROP TRIGGER IF EXISTS tickets_z_documentation_layer ON ticket_board.tickets;
+CREATE TRIGGER tickets_z_documentation_layer AFTER UPDATE ON ticket_board.tickets
+    FOR EACH ROW WHEN (current_setting('ticket_board.moved_candidate', true) IS DISTINCT FROM NEW.id)
+    EXECUTE FUNCTION ticket_board.record_documentation_layer();

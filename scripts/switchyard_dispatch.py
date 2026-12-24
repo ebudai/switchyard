@@ -413,8 +413,10 @@ def switchyard_main(argv: list[str] | None = None) -> int:
                 "stage while the Publisher -- a mechanical system actor with no model, pane or session, "
                 "run by the board's listener -- publishes the exact approved candidate to the integration "
                 "branch as a compare-and-swap fast-forward, then hands it on to User Review or Final "
-                "Sign-Off; a research finding the Director accepts goes on to Done. A candidate it cannot "
-                "fast-forward goes back to its implementer (a finding to its researcher), anything else to the "
+                "Sign-Off; a research finding the Director accepts goes on to Done. When main has moved on, it "
+                "puts the approved change on the new main itself, if main changed none of its files and it is "
+                "still the same change there. A candidate it cannot publish either way goes back to its "
+                "implementer (a finding to its researcher), anything else to the "
                 "Director. Without it the Director integrates by hand, as before."
             ) if publisher else (
                 "Turn the optional research stage on or off. With it, the Director writes a research ticket's "

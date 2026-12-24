@@ -15,6 +15,7 @@ migration defining the function, not all of them.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -49,6 +50,15 @@ def assert_no_drift(*names: str) -> None:
             f"{owner.name}, so a fresh board and an upgraded board would not "
             f"run the same function"
         )
+
+
+def as_schema_carries(migration: Path, text: str) -> str:
+    """`text`, a part of `migration`, with each function that a later migration replaced as schema.sql has it now."""
+    for name in dict.fromkeys(re.findall(r"CREATE OR REPLACE FUNCTION ticket_board\.(\w+)\(", text)):
+        if owning_migration(name) != migration:
+            start = text.index(f"CREATE OR REPLACE FUNCTION ticket_board.{name}(")
+            text = text[:start] + definition(name) + text[text.index("$$;", start) + 3:]
+    return text
 
 
 def file_before(migration: Path, path: str) -> str:

@@ -1040,4 +1040,13 @@ REVOKE ALL ON FUNCTION
 GRANT EXECUTE ON FUNCTION ticket_board.model_results_facts() TO ticket_board_service;
 GRANT EXECUTE ON FUNCTION ticket_board.record_ticket_round_models(text, text, integer, jsonb) TO ticket_board_listener;
 
+-- SYRD-1137 (pgu1107): what the Publisher moved, and the returns that were only for main having moved. The second is a
+-- review measure: read and written only by the functions above and publisher_finish.
+REVOKE ALL ON ticket_board.ticket_parent_returns
+    FROM PUBLIC, director, "user", ops, app, audit, inspector, perf, research, main, ticket_board_service,
+         ticket_board_listener;
+REVOKE ALL ON FUNCTION
+    ticket_board.settle_parent_returns(text),
+    ticket_board.adopt_moved_candidate(text, jsonb) FROM PUBLIC;
+
 COMMIT;

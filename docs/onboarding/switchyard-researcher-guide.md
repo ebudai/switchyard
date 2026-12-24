@@ -105,7 +105,9 @@ submit again. A new findings commit edits the same file; a no-commit finding
 replaces an earlier round's commit.
 
 The Publisher can return it too, when your findings commit cannot be published
-as it is. Usually that means main moved after you built it. Rebuild the commit
+as it is. A main that merely moved on is no reason: the Publisher puts your
+commit on the new main itself. Usually it means main changed your findings file
+since, or that the commit was not built on a tip of main. Rebuild the commit
 on main as it is now, publish it at your ref, and submit it again; it goes
 through review again. The Director's `finding-publication-kick-back`, after a
 failed publication, works the same way.

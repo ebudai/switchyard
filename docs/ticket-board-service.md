@@ -1076,7 +1076,9 @@ pushed from a verified bundle under `--force-with-lease` on that tip. The one
 exception is the documentation pair the board recorded at a Librarian's
 documentation sign-off: the implementer's commit on the tip and the
 documentation commits the board recorded on it go in that same leased push,
-each with its author (SYRD-848). It then
+each with its author (SYRD-848). A candidate, or such a pair, built on an earlier
+tip is first moved onto the new one, when main changed none of its files and it is
+still the same change there (SYRD-1137). It then
 verifies the public branch and the trusted cache before recording the move on.
 It returns lineage problems to the implementer and everything else to the
 Director. See `docs/syrd-625-publisher.md`.

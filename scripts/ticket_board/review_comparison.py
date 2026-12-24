@@ -20,10 +20,13 @@ _DOCS = "audit_documentation_kick_back"
 
 
 def rebase_only(reviews: list[dict[str, Any]]) -> set[int]:
-    """Which of a ticket's reviews are kick-backs that were only for a rebase: Audit had found nothing to fix, and by the
-    next review the work stands on another base. One that found something is a round, whatever was done about it."""
+    """Which of a ticket's reviews ended only because main had moved, and are no round of their own: Audit found nothing
+    to fix and by the next review the work stands on another base, or Audit approved it, the Publisher could not move it
+    (`parent_return`, SYRD-1137) and Audit approved it again. One that found something is a round, whatever was done about it."""
     found = set()
     for i, (this, following) in enumerate(zip(reviews, reviews[1:])):
+        if this["action"] == "audit_sign_off" and following["action"] == "audit_sign_off" and this.get("parent_return"):
+            found.add(i)
         if this["action"] != "audit_kick_back" or not this["base"] or not following["base"]:
             continue
         if this["problems"] == 0 and this["base"] != following["base"]:
@@ -193,7 +196,7 @@ def _effort(value: float) -> str:
 _ROWS: tuple[tuple[str, str, Callable[[float], str]], ...] = (
     ("visits", "Reviews by Audit, of any kind", _number),
     ("rounds", "Review rounds on the work", _number),
-    ("rebases", "Kick-backs only for a rebase", _number),
+    ("rebases", "Returns only for a moved main", _number),
     ("docs", "Kick-backs for documentation", _number),
     ("problems", "Problems to fix", _number),
     ("effort", "Audit's effort", _effort),

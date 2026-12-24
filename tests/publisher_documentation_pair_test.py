@@ -14,7 +14,7 @@ production-built board with the documentation gate (a Librarian) and the Publish
   three commits, and a Librarian's no change publishes the pair;
 * the implementer's own rework clears the recorded layer, and the Librarian's next commit starts it again;
 * an unrecorded two-commit candidate is returned for lineage, as before;
-* a recorded pair whose implementer commit is no longer on the tip is returned;
+* a recorded pair main has left behind is moved whole (SYRD-1137); one whose parent was never main's is returned;
 * the push repository proves the pair again from the bundle, and escalates (pushing nothing) when it does not hold;
 * a ticket the Librarian approved with no change publishes its one commit, as before.
 """
@@ -64,6 +64,7 @@ def authored(world, parent: str, files: dict[str, str], message: str, who: str) 
         return subprocess.run(["git", "-C", str(world.dev), *args], input=stdin, capture_output=True, text=True,
                               env=env, check=True).stdout.strip()
 
+    world.have(parent)
     run("read-tree", parent)
     for name, text in files.items():
         blob = run("hash-object", "-w", "--stdin", stdin=text)
@@ -278,9 +279,20 @@ def stale_pair(pair: Pair) -> None:
     t, candidate = pair.submitted()
     pair.signed_off(t, candidate)
     pair.audited(t)
+    before = pair.world.main()
     moved = pair.bench.integrate({"src/elsewhere.py": "x\n"})
-    pb.returned(pair.bench, t, "is the board-recorded documentation pair", f"is not one commit on public main ({moved[:12]})",
-                "rebuild the work on")
+    result = pair.bench.publish(t)
+    tip = world.main()
+    line = [git("--git-dir", str(world.public), "rev-parse", f"{tip}{up}") for up in ("^", "^^", "^^^")]
+    check(result["outcome"] == "published" and line[1:] == [moved, before] and tip != candidate,
+          f"a pair main has left behind is moved onto the new main, both commits together: {result} {line}")
+
+    never = world.commit([world.main()], {"src/never.py": "x\n"}, "never on main")
+    t, candidate = pair.submitted(parents=[never])
+    pair.signed_off(t, candidate)
+    pair.audited(t)
+    pb.returned(pair.bench, t, "is the board-recorded documentation pair",
+                f"is not one commit on public main ({world.main()[:12]}), nor on an earlier tip of it", "rebuild the work on")
 
 
 def push_rechecks_the_pair(pair: Pair) -> None:

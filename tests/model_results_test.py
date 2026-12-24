@@ -318,16 +318,23 @@ def with_the_publisher(cluster, root: Path) -> None:
         do(ticket, "mark_done", "director", commit_hash=publishing.row(board, ticket)["commit"])
 
     try:
-        plain, rebased, put_off, refused, returned = names = [f"PGU-{n}" for n in range(501, 506)]
+        plain, rebased, put_off, refused, returned, both, followed = names = [f"PGU-{n}" for n in range(501, 508)]
         for ticket in names:
             fixture.seed_postgres_ticket(board.admin, ticket, title=ticket, state="analysis", assignee="director")
         do(returned, "set_workflow_flags", "director", needs_user_signoff=True)
         start(plain); submit(plain); sign(plain); published(plain); close(plain)  # noqa: E702
-        # Approved, but main had moved under it: returned by the Publisher, rebased, and approved again.
+        # Approved, but main had changed its file: returned by the Publisher, rebased, and approved again.
         start(rebased); submit(rebased); sign(rebased)  # noqa: E702
         bench.settle = lambda: None
-        bench.integrate({"other.txt": "x\n"})
+        bench.integrate({f"{rebased}.txt": "x\n"})
         published(rebased, "returned"); handed(rebased, "app", SONNET); submit(rebased, 2); sign(rebased); published(rebased); close(rebased)  # noqa: E702
+        # The same, and then returned by the Director too: that one is a return, and what follows it a round.
+        start(both); submit(both); sign(both); bench.integrate({f"{both}.txt": "x\n"})  # noqa: E702
+        published(both, "returned"); handed(both, "app", SONNET); submit(both, 2); sign(both); published(both)  # noqa: E702
+        do(both, "director_kick_back", "director", reason="it does not work", missed_problems=2)
+        handed(both, "app", SONNET); submit(both, 3); sign(both); published(both); close(both)  # noqa: E702
+        # Main had only gone on: the Publisher moved it (SYRD-1137), and nothing came back.
+        start(followed); submit(followed); sign(followed); bench.integrate({"other.txt": "x\n"}); published(followed); close(followed)  # noqa: E702
         # Put off by the Director while Audit had it and had said nothing.
         start(put_off); submit(put_off); do(put_off, "defer", "director")  # noqa: E702
         do(put_off, "route", "director", state="analysis", assignee="director")
@@ -348,11 +355,12 @@ def with_the_publisher(cluster, root: Path) -> None:
             return {t: tuple(report["figures"][t][k] for k in ("first", "rounds", "sent_back", "missed")) for t in names}
 
         expected = {plain: (True, 1, 0, 0), rebased: (True, 1, 0, 0), put_off: (True, 1, 0, 0), refused: (False, 2, 0, 0),
-                    returned: (True, 2, 1, None)}
+                    returned: (True, 2, 1, None), both: (True, 2, 1, 2), followed: (True, 1, 0, 0)}
         for ticket, seen in figures().items():
             check(seen == expected[ticket], (ticket, seen, expected[ticket]))
         text = model_results.describe(ask(board)["ok"]["report"])
-        check(f"{OPUS}: 5 tickets; sent back after sign-off 20% of 5; too few to judge; problems found afterwards not known (1 left out)" in text, text)
+        check(f"{OPUS}: 7 tickets; sent back after sign-off 29% of 7; too few to judge; 2 problems found afterwards in 1 that came back, "
+              "1 not known and left out" in text, text)
 
         # The same tickets as they are known from before the measuring. No notice says that Audit approved any of them.
         moved = board.sql("SELECT count(*) FROM ticket_board.notification_trace WHERE event = 'enqueue' AND detail->'payload'->>'new_state' = 'publication';")

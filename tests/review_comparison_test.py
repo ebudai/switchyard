@@ -242,6 +242,11 @@ def arithmetic(_cluster, _root: Path) -> None:
                                   (kick("new", 0), set(), "no rebase"), (kick(None, 0), set(), "the base is not known"),
                                   (kick("old", 0, "audit_documentation_kick_back"), set(), "for documentation")):
         check(review_comparison.rebase_only([review, end]) == expected, why)
+    # Approved, and returned by the Publisher for a moved main alone: one look, unless Audit then found something.
+    passed = {**kick("old", 0, "audit_sign_off"), "parent_return": True}
+    for after, expected in (("audit_sign_off", {0}), ("audit_kick_back", set())):
+        check(review_comparison.rebase_only([passed, kick("new", 0, after)]) == expected, (after, "after the Publisher's return"))
+    check(review_comparison.rebase_only([{**passed, "parent_return": False}, end]) == set(), "returned by somebody else: a round")
     # Findings ignored cost the same whether or not main moved: three found, only a rebase, the same three found, then fixed.
     for second in ("old", "new"):
         ignored = review_comparison.figures(fact(1, reviews=[kick("old", 3), kick(second, 3), kick(second, 0, "audit_sign_off")]), 50.0)

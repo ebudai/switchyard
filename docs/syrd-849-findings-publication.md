@@ -27,7 +27,8 @@ stages are reused, with moves for findings:
   stage (`done`). There is no Final Sign-Off, because the Director's acceptance
   was the decision.
 - **The Publisher's `finding_publication_return`:** back to Research and the
-  researcher, for example when main moved since the finding was built. The
+  researcher, for example when main moved since the finding was built (since
+  SYRD-1137 only when it cannot be moved onto the new main). The
   researcher rebases, resubmits, and the finding is reviewed again.
 - **The Director's `finding_publication_kick_back`:** `publication_failed` back
   to Research. The ordinary `publication_kick_back`, which goes to

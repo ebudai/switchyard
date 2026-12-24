@@ -5,7 +5,8 @@ less, normal or more effort than usual for a ticket of this level. The Director 
 when it returns a ticket from Final Sign-Off. The board keeps them, with the commit the verdict was about, apart from
 the ticket: they are in no document, comment or notice.
 
-The commit's base on main is kept too, so that a kick-back that was only for a rebase can be told from other rounds.
+The commit's base on main is kept too, so that a kick-back that was only for a rebase can be told from other rounds,
+and counts against nobody (SYRD-1137).
 """
 
 from __future__ import annotations
@@ -28,7 +29,8 @@ def _count(value: Any, name: str) -> int:
 def add_verdict_arguments(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group("review measurements", "how much review tickets need; every verdict gives both")
     group.add_argument("--problems", type=int, required=True, metavar="N",
-                       help="how many problems you found that must be fixed; 0 for none. A rebase is not a problem")
+                       help="how many problems you found that must be fixed; 0 for none. A parent main has left behind is "
+                            "not one: the Publisher, where it runs, moves an approved change onto the new main itself")
     group.add_argument("--review-effort", choices=EFFORTS, required=True,
                        help="this review's effort, compared with what is usual for a ticket of this complexity level")
 

@@ -196,12 +196,29 @@ system working, not a bug to route around.
   is linked to the source ticket and lands in `analysis`.
 - Audit **cannot** re-assign or route. It is a gate, not an implementer, and it is
   deliberately not an owner of any implementation stage.
+- **Review the candidate on the parent it has (SYRD-1137).** Where the project runs the
+  Publisher, main having moved on is no reason to kick back: the Publisher puts the approved
+  commit on the new main itself. Kick back for the parent only where it would have to return
+  the work anyway:
+  - main changed one of the candidate's files since;
+  - the candidate and main both touch database migrations;
+  - it does not apply on the new main without a conflict;
+  - its parent was never a tip of public main;
+  - it is several commits, other than the documentation pair the board recorded.
+
+  `git fetch origin`, then compare `git diff --name-only <parent> <candidate>` with
+  `git log --format= --name-only --no-renames <parent>..origin/main` (use the integration branch's
+  name). `git merge-tree --write-tree --name-only origin/main <candidate>` names conflicts.
+  Say in the reason which case it is, and answer `--problems 0` when you found nothing else
+  to fix. Main as a whole is tested per batch, so an unrelated commit there is no reason to
+  rerun suites either.
 - Audit verifies the implementer's recorded test evidence and runs focused checks of its
   own; it reruns the complete suite only for a reason it records first. See **Test
   evidence** below.
 - **Review measurements (SYRD-1082)**: every Audit verdict (`audit-sign-off`,
   `audit-kick-back`, `audit-documentation-kick-back`) needs `--problems N`, how many
-  problems must be fixed (`0` for none; a rebase is not a problem), and
+  problems must be fixed (`0` for none; a parent that main has left behind is not a
+  problem, and such a return counts against nobody), and
   `--review-effort less|normal|more`, this review's effort compared with what is usual for
   a ticket of its complexity level. Without both, the verdict is refused and nothing moves.
   They measure how much review tickets need, and are not shown in the ticket.
@@ -268,19 +285,28 @@ the project runs the plan gate)
   signed off with a documentation commit is published as the board recorded it: the
   implementer's commit with the Librarian's documentation commit on it (two, after a
   correction that followed Audit's documentation-only return), in one push, each commit
-  with its own author. No squash or resubmission is needed for it. Then:
+  with its own author. No squash or resubmission is needed for it.
+- When main moved on since, the Publisher puts the approved commit (or the whole recorded pair)
+  on the new main itself, if its parent was a tip of main, main changed none of its files, the
+  two do not both touch migrations, it applies without a conflict and its patch-id stays the
+  same. Author, message, trailers and every sign-off stay. The ticket's commit becomes the
+  published one, and the comment names both, the patch-id and the main it was moved onto.
+  Your branch and worktree are left as they are (SYRD-1137). So do not rebase a submitted
+  candidate just because main moved. Then:
   - `publication_published` — on to where Audit used to approve into (User Review or Final
     Sign-Off by the usual gates), with evidence in a comment;
   - `publication_return` — back to the implementer when the candidate must change (main
-    advanced, more than one commit other than that recorded documentation layer, a merge, history differs,
-    published nowhere), every sign-off cleared, with the exact diagnostic;
+    advanced and the change cannot be moved as it is, more than one commit other than that
+    recorded documentation layer, a merge, history differs, published nowhere, main already
+    holds everything it changes though no commit there is the same change), every sign-off
+    cleared, with the exact diagnostic. Rebase onto the new main and resubmit;
   - `publication_escalate` — to `publication_failed`, the Director's, for anything else,
     including a main the Publisher did not move (`provenance`).
 - Where the project also runs the research stage, a finding the Director accepts with
   `publish-finding` enters the same stage from triage, and the Publisher has two moves
   of its own for it: `finding_published` — on to Done, with no Final Sign-Off — and
   `finding_publication_return` — back to the research role, for example when main
-  advanced. An escalated finding goes to `publication_failed` like any other ticket.
+  changed the finding's file since. An escalated finding goes to `publication_failed` like any other ticket.
 - Nobody else can take those moves. You never publish main yourself.
   `switchyard-publish-candidate` publishes your candidate ref and nothing else. It refuses
   a ref that is the branch the remote's HEAD names, a symbolic ref, or the target of one,
@@ -485,7 +511,8 @@ When the reason concerns one area, rerun the suites for that area, not everythin
 | Situation | What the reviewer does |
 |---|---|
 | **Unchanged candidate**: the ticket's commit and tree, the base and the environment match the evidence | Reuse the run. Verify its provenance, read the change, run focused checks. No complete rerun. |
-| **Mechanical rebase** onto a main that moved: the range-diff shows the patch unchanged, and main's new commits share no files or behaviour with it | Say why it is mechanical. Reuse the run for the change, and rerun the suites that cover both the change and what main added. |
+| **Moved by the Publisher** onto a newer main: the ticket names the approved and the published commit, with one patch-id | Nothing. The approval stands, and Audit is not asked again. |
+| **Mechanical rebase** by the implementer, onto a main that moved: the range-diff shows the patch unchanged, and main's new commits share no files or behaviour with it | Say why it is mechanical. Reuse the run for the change, and rerun the suites that cover both the change and what main added. |
 | **Non-mechanical rebase or merge**: conflicts were resolved, or main changed code the change calls | A valid reason: the tested tree differs. Rerun the affected suites, or the complete validation when the overlap is broad. |
 | **Librarian documentation commit** on top of the candidate | Read its diff; the decision comment lists every path. Prose that nothing executes changes no test result, so reuse. If it touches anything a test or program reads (embedded help, executable examples, configuration, a document a test pins), rerun the suites that read those files. |
 | **Migration or runtime change** between the run and now: a new migration on main, another database version, a changed dependency or permission | A valid reason: the environment the result depends on changed. Rerun the suites that exercise it. |

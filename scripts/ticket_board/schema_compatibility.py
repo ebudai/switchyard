@@ -281,6 +281,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1106_syrd1101_model_results.sql": OlderCode(
         True, "adds a nullable column to ticket_token_usage, the listener-only record_ticket_round_models and the "
         "Director's model_results_facts, none of which older code reads, writes or calls"),
+    "pgu1107_syrd1137_publisher_moves.sql": OlderCode(
+        True, "adds publication_attempts.published and ticket_parent_returns, and replaces publisher_finish, "
+        "uat_missing_gates, record_review_answers and review_trial_facts with the same signatures; an older "
+        "Publisher never names a moved commit and returns the ticket as before, and an older report ignores the new key"),
 }
 
 

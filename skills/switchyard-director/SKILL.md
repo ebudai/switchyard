@@ -729,10 +729,17 @@ while the Publisher, a mechanical system actor with no model or pane, run by the
 board's listener, publishes the exact approved candidate. It pushes a
 compare-and-swap fast-forward on the public tip, verifies the public branch and
 the trusted cache, and hands the ticket on to User Review or Final Sign-Off.
-There you close it on that same candidate: it is already on main, so check that
-it landed, and do not integrate it again.
+There you close it on the commit it published, which is the ticket's commit: it is
+already on main, so check that it landed, and do not integrate it again.
 
-A candidate it cannot fast-forward goes back to its implementer by itself.
+When main moved on since the work was built, the Publisher puts the approved
+commit on the new main itself, if main changed none of its files, the two do not
+both touch database migrations, it applies without a conflict and its patch-id
+stays the same. The sign-offs stand; the comment names the approved commit, the
+published one and the patch-id. So never return a ticket, or ask for a rebase,
+for an older parent alone. A candidate it can neither fast-forward nor move goes
+back to its implementer by itself, with the reason; a return for the parent alone
+counts against nobody in the figures.
 Anything else lands in `publication_failed` with the exact diagnostic and the
 repairs it tried: a credential, a hook or branch protection, the publication
 target, the journal, sign-offs or size review. Fix the cause, then send the
@@ -976,7 +983,7 @@ ticket-board-write workflow-action <id> director_kick_back --missed-problems 1 -
 Where the way back is a plain `route`, it takes the same option.
 
 `0` is right when Audit missed nothing: the scope changed, or it only needs a
-rebase. The board keeps the number and does not show it in the ticket.
+rebase (where the Publisher runs, an older parent alone needs no return). The board keeps the number and does not show it in the ticket.
 
 ## Where Audit's kick-back returns work
 

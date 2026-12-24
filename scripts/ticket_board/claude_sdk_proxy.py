@@ -67,6 +67,18 @@ class LoopbackAuthProxy:
         self._server: _ThreadingLoopbackServer | None = None
         self._thread: threading.Thread | None = None
         self.port: int = 0
+        self._requests = 0
+        self._count_lock = threading.Lock()
+
+    def _count_request(self) -> None:
+        with self._count_lock:
+            self._requests += 1
+
+    def take_requests(self) -> int:
+        """The requests for a message since this was last asked: the main conversation's and every sub-agent's."""
+        with self._count_lock:
+            taken, self._requests = self._requests, 0
+        return taken
 
     @property
     def base_url(self) -> str:
@@ -136,6 +148,8 @@ class LoopbackAuthProxy:
                     self.wfile.flush()
                     return
 
+                if self.command == "POST" and self.path.split("?", 1)[0].endswith("/v1/messages"):
+                    proxy._count_request()
                 if proxy.handle is not None:
                     proxy.handle(self)
                     return

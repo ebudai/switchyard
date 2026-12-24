@@ -320,7 +320,7 @@ def test_offline_stub_repl_hooks_shell_guard_transcript_clear_resume_and_exhaust
             check("[PreToolUse allowed Bash]" in out, f"allowed bash tool should pass shell guard: {out}")
             check("[PreToolUse denied Bash:" in out, f"shell guard must deny git config user.name: {out}")
             check("Implemented SYRD-1033 cleanly." in out, f"assistant reply missing: {out}")
-            check("in=320" in out and "out=75" in out, f"/usage totals missing: {out}")
+            check("usage: session 1 request, 395 tokens, $0.0000" in out, f"/usage totals missing: {out}")
             banner_line = out.splitlines()[0]
             initial_sid = banner_line.split("session=")[-1].strip()
             check(bool(initial_sid) and initial_sid != "pending", f"missing initial UUID session id in banner: {banner_line}")

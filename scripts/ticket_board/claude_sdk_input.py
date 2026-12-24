@@ -1,10 +1,12 @@
-"""The `claude-sdk` pane's input line, whose unfinished text survives other output (SYRD-1110).
+"""The foot of the `claude-sdk` pane: what is above the prompt, and the input line (SYRD-1110, SYRD-1111).
 
-The terminal edits the line and hands it over on Enter, so the pane does not know what is being typed. When a
-background turn prints below it, a bare new prompt would hide that text: the board reads the prompt's row to see
-whether somebody is typing (`pane_composer`), would find it empty, and would type its notice into the hidden text and
-send both. So `show()` takes the unfinished text back from the terminal and prints it behind the prompt again. Until
-that text is sent or erased, the pane edits the line itself; at every other time the terminal does, as before.
+The board reads the prompt's row to see whether somebody is typing (`pane_composer`). Text typed and not sent must be
+on that row whatever else prints, or the board would find it empty and type its notice into the hidden text and send
+both. So on a terminal the pane edits the line itself for as long as it runs, and everything it prints goes above the
+foot: the foot is taken off, the text written, and the foot drawn again, in one write. A line wider than the pane goes
+on in rows indented under the prompt, which the board's reader takes together as one draft.
+
+Plain rows and cursor movement only: no full-screen interface.
 """
 
 from __future__ import annotations
@@ -13,16 +15,21 @@ import asyncio
 import codecs
 import os
 import select
-import unicodedata
 from collections import deque
-from typing import Any
+from typing import Any, Callable
 
 try:
     import termios
 except ImportError:  # pragma: no cover - not a POSIX terminal
     termios = None  # type: ignore[assignment]
 
+try:
+    from .claude_sdk_view import columns, prompted
+except ImportError:  # imported without its package
+    from claude_sdk_view import columns, prompted  # type: ignore[no-redef]
+
 _ERASE, _KILL, _WORD_ERASE, _EOF = "\x7f\b", "\x15", "\x17", "\x04"
+_INDENT = "  "
 
 
 def _shown(text: str) -> str:
@@ -30,19 +37,42 @@ def _shown(text: str) -> str:
     return "".join(f"^{chr(ord(ch) ^ 64)}" if ord(ch) < 32 or ch == "\x7f" else ch for ch in text)
 
 
-def _columns(shown: str) -> int:
-    return sum(0 if unicodedata.combining(ch) else 2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in shown)
+def _draft_rows(prompt: str, draft: str, width: int) -> list[str]:
+    """The prompt and the unsent text as rows of at most `width` columns, every character kept.
+
+    Broken after a space where there is one. No continuation row begins with a prompt glyph, which the board would
+    take for another prompt's.
+    """
+    rows: list[str] = []
+    head, rest = prompt, _shown(draft)
+    while columns(head + rest) > width:
+        take, used = 0, columns(head)
+        while take < len(rest) and used + columns(rest[take]) <= width:
+            used += columns(rest[take])
+            take += 1
+        space = rest.rfind(" ", 0, take)
+        take = space + 1 if space > 0 else max(1, take)
+        while 1 < take < len(rest) and prompted(rest[take:]):
+            take -= 1
+        rows.append(head + rest[:take])
+        head, rest = _INDENT, rest[take:]
+    return [*rows, head + rest]
 
 
 class PromptInput:
     def __init__(self, stream: Any, out: Any) -> None:
         self.stream, self.out = stream, out
         self.draft = ""
+        self.prompt = ""  # none until the first `show`: nothing is drawn below what prints
+        self.above: list[str] = []  # the rows between what was printed and the prompt
+        self.on_line: Callable[[str], None] | None = None  # told each line as it is sent
+        self._drawn: list[str] = []  # the foot's rows as they are on the screen
         self._lines: deque[str] = deque()
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._ended = False
         self._ready = asyncio.Event()
         self._saved: list[Any] | None = None  # the terminal's own settings, while the pane edits the line
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._fd = -1
         try:
             if termios is not None and stream.isatty():
@@ -50,56 +80,122 @@ class PromptInput:
         except (AttributeError, OSError, ValueError):
             pass
 
-    def show(self, prompt: str) -> None:
-        """Print the prompt, and behind it whatever has been typed and not sent.
+    @property
+    def live(self) -> bool:
+        """Whether this is a terminal, whose foot can be drawn again."""
+        return self._fd >= 0
 
-        On a terminal it takes the place of a prompt already on the row: an empty line entered during a turn is read
-        only once the next prompt is there. `directorctl` enters one when a notice's reply takes more than a moment.
+    def size(self) -> tuple[int, int]:
+        """The terminal's columns and rows now; (0, 0) when there is no terminal."""
+        if not self.live:
+            return 0, 0
+        try:
+            found = os.get_terminal_size(self._fd)
+        except OSError:
+            return 80, 24
+        return found.columns or 80, found.lines or 24
+
+    def show(self, prompt: str) -> None:
+        """Print the prompt, and behind it whatever has been typed and not sent."""
+        self.prompt = prompt
+        if not self.live:
+            self._write(prompt)
+            return
+        self._edit_here()
+        while select.select([self._fd], [], [], 0)[0] and (data := self._read()):
+            self._take(data)
+        self.redraw()
+
+    def set_above(self, rows: list[str]) -> None:
+        """The rows kept between what was printed and the prompt; drawn again only when they change."""
+        if self.live and rows != self.above:
+            self.above = list(rows)
+            if self._drawn:
+                self.redraw()
+
+    def print(self, rows: list[str]) -> None:
+        """Rows that stay, above the foot. One that would read as a prompt is never left directly above the foot."""
+        text = "".join(row + "\n" for row in rows)
+        if not self.live:
+            self._write(text)
+            return
+        if rows and prompted(rows[-1]):
+            text += "\n"
+        if self._drawn:
+            self.redraw(text)
+        else:
+            self._write(text)
+
+    def redraw(self, printed: str = "") -> None:
+        """Take the foot off, write `printed`, draw the foot again; also after the pane was resized."""
+        if not (self.live and self.prompt):
+            return
+        width, height = self.size()
+        rows = _draft_rows(self.prompt, self.draft, width)
+        most = max(1, height - len(self.above) - 2)  # a longer draft shows its end, as a scrolled composer does
+        if len(rows) > most:
+            rows = [self.prompt + rows[-most].lstrip(), *rows[len(rows) - most + 1:]]
+        foot = [*self.above, *rows]
+        self._write(self._erase(width) + printed + "\n".join(foot))
+        self._drawn = foot
+
+    def _erase(self, width: int) -> str:
+        """Move to the foot's first row and clear from there down. A resize may have rewrapped its rows.
+
+        The first row by itself and the rest from the row below: tmux keeps a copy in its scrollback of a screen
+        cleared from its top-left corner, which the foot is on in a new or reset pane.
         """
-        if self._fd >= 0:
-            self._edit_here()
-            if self._saved is not None:
-                while select.select([self._fd], [], [], 0)[0] and (data := self._read()):
-                    self._take(data)
-            if not self.draft:
-                self._edit_in_terminal()
-        self.out.write(("\r\x1b[K" if self._fd >= 0 else "") + prompt + _shown(self.draft))
+        taken = sum(max(1, -(-columns(row) // width)) for row in self._drawn)
+        return (f"\x1b[{taken - 1}A" if taken > 1 else "") + "\r\x1b[2K\x1b7\x1b[1B\x1b[J\x1b8"
+
+    def _write(self, text: str) -> None:
+        self.out.write(text)
         self.out.flush()
 
-    def discard(self) -> None:
-        """Ctrl-C: the terminal drops what it holds, so drop what was taken from it."""
-        self.draft = ""
+    def discard(self) -> str:
+        """Ctrl-C: drop what is typed and what waits, and say what was dropped."""
+        dropped, self.draft = self.draft, ""
         self._lines.clear()
-        self._edit_in_terminal()
+        return dropped
+
+    def open(self) -> None:
+        """Start reading the terminal and editing its line, until `close`."""
+        if self.live and self._loop is None:
+            self._edit_here()
+            self._loop = asyncio.get_running_loop()
+            self._loop.add_reader(self._fd, self._on_input)
 
     async def readline(self) -> str:
         """The next line with its newline, or "" at the end of input."""
-        loop = asyncio.get_running_loop()
-        if self._fd < 0:
-            return await loop.run_in_executor(None, self.stream.readline)
-        loop.add_reader(self._fd, self._on_input)
-        try:
-            while not self._lines and not self._ended:
-                self._ready.clear()
-                await self._ready.wait()
-        finally:
-            loop.remove_reader(self._fd)
-            self._edit_in_terminal()  # a turn runs next: the terminal echoes what is typed during it
+        if not self.live:
+            return await asyncio.get_running_loop().run_in_executor(None, self.stream.readline)
+        self.open()
+        while not self._lines and not self._ended:
+            self._ready.clear()
+            await self._ready.wait()
         return self._lines.popleft() if self._lines else ""
 
     def close(self) -> None:
+        """Take the foot off and give the terminal its own settings back."""
+        if self._loop is not None:
+            self._loop.remove_reader(self._fd)
+            self._loop = None
+        if self._drawn:
+            self._write(self._erase(self.size()[0]))
+            self._drawn, self.prompt = [], ""
         self._edit_in_terminal()
 
     def _on_input(self) -> None:
+        if not select.select([self._fd], [], [], 0)[0]:
+            return  # `show` has read it since the loop saw it: reading again would stop the pane
         if data := self._read():
-            self._take(data, echo=self._saved is not None)
-            if self._lines or not self.draft:
-                self._edit_in_terminal()
-            else:
-                self._edit_here()
+            self._take(data)
+            self.redraw()
         else:
             self._ended = True
             self._ready.set()
+            if self._loop is not None:
+                self._loop.remove_reader(self._fd)
 
     def _read(self) -> bytes:
         try:
@@ -107,31 +203,27 @@ class PromptInput:
         except OSError:  # EIO: the terminal is gone
             return b""
 
-    def _take(self, data: bytes, *, echo: bool = False) -> None:
+    def _take(self, data: bytes) -> None:
         for ch in self._decoder.decode(data):
             before = self.draft
-            if ch in "\r\n":
-                self._lines.append(before + "\n")
-                self._ready.set()
+            if ch in "\r\n":  # an empty line, as `directorctl`'s second Enter is, sends nothing
                 self.draft = ""
-                if echo:
-                    self.out.write("\n")
-                continue
-            if ch in _ERASE:
+                if before:
+                    self._lines.append(before + "\n")
+                    self._ready.set()
+                    if self.on_line is not None:
+                        self.on_line(before)
+            elif ch in _ERASE:
                 self.draft = before[:-1]
             elif ch == _KILL:
                 self.draft = ""
             elif ch == _WORD_ERASE:
                 self.draft = before.rstrip()[: len(before.rstrip()) - len((before.split() or [""])[-1])]
-            elif ch != _EOF:  # on a line with text, Ctrl-D is nothing to add
+            elif ch != _EOF:
                 self.draft = before + ch
-                if echo:
-                    self.out.write(_shown(ch))
-                continue
-            if echo:
-                self.out.write("\b \b" * _columns(_shown(before[len(self.draft):])))
-        if echo:
-            self.out.flush()
+            elif not before:  # Ctrl-D on an empty line ends the input; on a line with text it is nothing to add
+                self._ended = True
+                self._ready.set()
 
     def _edit_here(self) -> None:
         if self._saved is not None:

@@ -203,9 +203,11 @@ def main() -> int:
             def last_row() -> str:
                 return (pane.screen().rstrip("\n").splitlines() or [""])[-1]
 
-            def settled(shown: str, row: str = ">") -> None:
-                """`shown` is on the screen, the record says idle, and the prompt is the last row."""
-                until(lambda: shown in pane.screen() and record().get("state") == "idle" and last_row().rstrip() == row,
+            def settled(shown: str, row: str = ">", times: int = 1) -> None:
+                """`shown` is on the screen `times` over, the record says idle, no turn is shown, and the prompt is the
+                last row."""
+                until(lambda: pane.screen().count(shown) >= times and record().get("state") == "idle"
+                      and last_row().rstrip() == row and "\nworking " not in pane.screen(),
                       lambda: f"{shown!r}, idle, last row {row!r}: {record()} {pane.screen()!r}")
 
             def ask(text: str, shown: str) -> None:
@@ -241,9 +243,10 @@ def main() -> int:
             check(api.calls == calls, "and no turn followed it")
             notice(1)
 
+            started = pane.screen().count("STARTED")
             pane.tmux("send-keys", "-t", pane.pane, "-l", "RUN-AGENT")
             pane.tmux("send-keys", "-t", pane.pane, "Enter")
-            settled("STARTED")
+            settled("STARTED", times=started + 1)
             before = record()
             calls = api.calls
             (files / "step-1").touch()

@@ -152,6 +152,20 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   again below it. A prompt sent meanwhile gets its own reply. Text you were
   typing is put back behind the prompt, where you can go on editing it; the
   board does not type a notice until you send or clear it.
+* **What the pane shows**: while a turn runs, one line says so, with the time it
+  has taken and the running tool and its short description, for example
+  `working 1m 05s · Bash: Run the tests`. It goes away when the turn ends.
+  After five minutes without a message from the turn it counts in whole
+  minutes, so that the screen holds still and a turn that hangs is still
+  reported as stalled. Background work that still runs is named on the line
+  above the prompt. Replies are wrapped at spaces to the pane's width, with
+  Markdown headings, bold, lists, code and tables laid out as text; the
+  transcript keeps the Markdown. A board notice is shown by its ticket line.
+  After each turn a `usage:` line gives the requests, tokens and dollars for the
+  turn and the session. A resumed session's tokens and dollars include its
+  earlier runs; its requests are those of this pane.
+* **Typing during a turn**: what you type stays on the prompt's row. A line sent
+  then is shown as `queued: ...` and runs after the turn.
 * **Shell guard**: enforces `ticket-board-shell-guard --runtime claude-sdk` on
   every `Bash` and `Monitor` tool call before execution.
 * **Skills**: loads `~/.claude/skills/` and project `.claude/skills/` via the
@@ -166,7 +180,9 @@ Check live status via `GET /api/provider-fallbacks`, which reports
 
 * **Terminal UI**: `claude-sdk` is a line-oriented interactive REPL rather than
   Claude Code's full-screen Ink TUI (no vim mode or interactive slash-command
-  picker).
+  picker). After a resize, what prints next is wrapped to the new width; what is
+  already on the screen is rewrapped by the terminal itself, which can break a
+  word.
 * **Single-line input / multi-line paste**: each newline in stdin submits one
   prompt, so pasting a multi-line message manually into the pane sends each
   line as a separate turn. Board notices are unaffected because `directorctl`

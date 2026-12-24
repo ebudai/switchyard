@@ -13,6 +13,9 @@ line. `claude_sdk_real_package_test` runs the same pane with the real SDK.
 * an empty line entered during a turn, as `directorctl`'s second Enter is, leaves one prompt on the row, not two;
 * the prompt is back before the board is told the pane is idle;
 * text being typed when a background turn prints is on the prompt's row again, can be edited, and is sent once, whole.
+  Text typed during a turn is there too (SYRD-1111), and the turn's line is gone before the board hears of idle;
+* the usage line counts every model's tokens, goes on when Claude Code dies or a session is resumed, and starts again
+  at `/clear`.
 """
 
 from __future__ import annotations
@@ -22,12 +25,15 @@ import io
 import json
 import os
 import pty
+import re
 import signal
 import sys
 import tempfile
 import termios
 import time
 import types
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
@@ -141,15 +147,16 @@ async def until(condition: Callable[[], object], what: str, wait: float = 20.0) 
 class Rig:
     """A pane with the scripted client, the real hook and the record it writes."""
 
-    def __init__(self, tmp: Path, out: Any = None) -> None:
+    def __init__(self, tmp: Path, out: Any = None, resume: str = "") -> None:
         for name in ("home", "work", "state", "sessions"):
             (tmp / name).mkdir(exist_ok=True)
         self.state_dir, self.out = tmp / "state", out or io.StringIO()
         env = {"PATH": f"{ROOT / 'scripts'}:{os.environ.get('PATH', '')}", "HOME": str(tmp / "home"),
                "ANTHROPIC_API_KEY": "sk-ant-api03-FAKE", "TICKET_BOARD_PANE_TARGET": TARGET,
+               "ANTHROPIC_BASE_URL": "http://127.0.0.1:9",  # nothing listens: the proxy counts and forwards nowhere
                "TICKET_BOARD_PANE_STATE_DIR": str(self.state_dir), "TICKET_BOARD_PANE_SESSION_DIR": str(tmp / "sessions")}
         self.pane = claude_sdk_pane.ClaudeSdkPane(model="claude-opus-5-5", effort="", cwd=str(tmp / "work"), yolo=True,
-                                                  resume="", environ=env, out=self.out, err=self.out)
+                                                  resume=resume, environ=env, out=self.out, err=self.out)
         self.told: list[str] = []
         emit = self.pane.hooks.emit
 
@@ -179,10 +186,12 @@ class Rig:
         return turn
 
 
-def with_rig(scenario: Callable[[Rig], Any]) -> None:
+def with_rig(scenario: Callable[[Rig], Any], resume: str = "", before: Callable[[Path], None] | None = None) -> None:
     async def run() -> None:
         with tempfile.TemporaryDirectory(prefix="s1110.") as raw:
-            rig = Rig(Path(raw))
+            if before:
+                before(Path(raw))
+            rig = Rig(Path(raw), resume=resume)
             try:
                 rig.pane.emit_session_start(source="startup")
                 await scenario(rig)
@@ -271,8 +280,9 @@ async def a_turn_that_begins_as_another_ends(rig: Rig) -> None:
     for item in (init(), said("MINE"), result(), init()):  # all there before the prompt's turn is settled
         client.stream.put_nowait(item)
     check((await turn).text == "MINE" and rig.state() == "busy", f"the pane says the next turn runs: {rig.told}")
+    check(rig.pane.activity.started is not None, "and still shows a turn running")
     await client.say(result(origin=WOKEN))
-    check(rig.state() == "idle", f"until it ends: {rig.told}")
+    check(rig.state() == "idle" and rig.pane.activity.started is None, f"until it ends: {rig.told}")
 
 
 async def an_interrupted_turns_late_result(rig: Rig) -> None:
@@ -315,6 +325,115 @@ async def costs_follow_the_order_of_results(rig: Rig) -> None:
           f"each result's cost is what it added, and the total is the last: {outcome} {rig.pane.totals}")
 
 
+def used(tokens: int) -> dict[str, Any]:
+    """A connection's running total, as `model_usage` gives it: here all of one model's input."""
+    return {"claude-opus-5-5": {"inputTokens": tokens}}
+
+
+async def answered(rig: Rig, text: str, **fields: Any) -> str:
+    """One prompt's turn, ended with `fields`, on a new client where the last one is gone; returns what was printed."""
+    printed, client, sent = len(rig.out.getvalue()), Client.latest, len(Client.latest.sent)
+    turn = asyncio.create_task(rig.pane.handle_prompt(text))
+    await until(lambda: len(Client.latest.sent) > (sent if Client.latest is client else 0), f"{text!r} was sent")
+    await Client.latest.say(init(), said(text.upper()), result(**fields))
+    await until(turn.done, f"{text!r} is answered")
+    return rig.out.getvalue()[printed:]
+
+
+def a_request(rig: Rig) -> None:
+    """One request for a message through the pane's proxy, as Claude Code makes them."""
+    proxy = rig.pane.backend._proxy
+    request = urllib.request.Request(f"{proxy.base_url}/v1/messages?beta=true", data=b"{}", method="POST",
+                                     headers={"x-api-key": proxy.proxy_token})
+    try:
+        urllib.request.urlopen(request, timeout=10).close()
+    except urllib.error.HTTPError:
+        pass  # nothing is behind the proxy here
+
+
+async def usage_counts_every_model(rig: Rig) -> None:
+    await rig.first_turn()  # no `model_usage`: the turn's own usage, 2 tokens
+    a_request(rig)
+    a_request(rig)
+    printed = await answered(rig, "two", usage={"input_tokens": 1},
+                             model_usage={"main": {"inputTokens": 12, "outputTokens": 5},  # the first turn's 2 among them
+                                          "sub": {"cacheReadInputTokens": 7, "cacheCreationInputTokens": 3}})
+    check("this turn 2 requests, 25 tokens" in printed, f"the sub-agent's model too: {printed!r}")
+
+
+async def usage_outlives_claude_code(rig: Rig) -> None:
+    client = await rig.first_turn()
+    await answered(rig, "two", model_usage=used(15), total_cost_usd=0.25)
+    await client.say(RuntimeError("Command failed with exit code -9"))  # it died between turns, leaving no cost-state
+    printed = await answered(rig, "three", model_usage=used(15), total_cost_usd=0.25)
+    check(Client.latest is not client, "a new Claude Code was started")
+    check("this turn 0 requests, 15 tokens, $0.2500 | session 0 requests, 30 tokens, $0.5000" in printed,
+          f"the session's tokens go on as its dollars do: {printed!r}")
+    printed = await answered(rig, "four", model_usage=used(40), total_cost_usd=0.5)
+    check("25 tokens" in printed and "55 tokens, $0.7500" in printed, f"and from there: {printed!r}")
+
+
+async def usage_of_a_resumed_session(rig: Rig) -> None:
+    printed = await answered(rig, "first", model_usage=used(135), total_cost_usd=0.75)
+    check("this turn 0 requests, 15 tokens, $0.2500 | session 0 requests, 135 tokens, $0.7500" in printed,
+          f"counted on from the transcript, the turn only what it added: {printed!r}")
+
+
+def a_past_session(tmp: Path) -> None:
+    (tmp / "home").mkdir()
+    (tmp / "work").mkdir()
+    path = claude_sdk_pane.transcript_path_for(tmp / "work", SID, home=tmp / "home")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"type": "cost-state", "totalCostUSD": 0.5,
+                                "modelUsage": {"claude-opus-5-5": {"inputTokens": 100, "outputTokens": 20}}}) + "\n")
+
+
+async def clear_forgets_the_old_session(rig: Rig) -> None:
+    await rig.first_turn()
+    await answered(rig, "two", model_usage=used(500), total_cost_usd=0.25)
+    a_request(rig)  # one of the cleared session's, not yet counted in a turn
+    await Client.latest.say(message("SystemMessage", subtype="background_tasks_changed",
+                                    data={"tasks": [{"description": "sweep"}]}))
+    check(rig.pane.activity.background == ["sweep"], f"background work is named: {rig.pane.activity.background}")
+    await rig.pane.handle_clear()
+    check(rig.pane.activity.background == [], "and no longer after /clear")
+    printed = await answered(rig, "new", model_usage=used(15), total_cost_usd=0.125)
+    check("this turn 0 requests, 15 tokens, $0.1250 | session 0 requests, 15 tokens, $0.1250" in printed,
+          f"requests, tokens and dollars start again: {printed!r}")
+
+
+async def a_dead_claude_code_leaves_no_background_names(rig: Rig) -> None:
+    client = await rig.first_turn()
+    await client.say(message("SystemMessage", subtype="background_tasks_changed",
+                             data={"tasks": [{"description": "sweep"}]}))
+    await client.say(RuntimeError("died"))
+    check(rig.pane.activity.background == [], f"its commands died with it: {rig.pane.activity.background}")
+
+
+async def a_display_fault_does_not_end_the_reader(rig: Rig) -> None:
+    await rig.first_turn()
+
+    def broken(_message: Any) -> None:
+        raise ValueError("display")
+    rig.pane.backend.on_message = broken
+    printed = await answered(rig, "two")
+    check("TWO" in printed and rig.state() == "idle" and not rig.pane.backend._client_dead, f"the turn ends: {printed!r}")
+
+
+async def an_error_is_shown_before_the_board_hears_of_it(rig: Rig) -> None:
+    await rig.first_turn()
+    at_failure: list[bool] = []
+    emit = rig.pane.hooks.emit
+
+    def noting(state: str, source: str, *args: Any, **kwargs: Any) -> Any:
+        if "StopFailure" in source:
+            at_failure.append("claude-sdk error (api_error): BROKEN" in rig.out.getvalue())
+        return emit(state, source, *args, **kwargs)
+    rig.pane.hooks.emit = noting  # type: ignore[method-assign]
+    await answered(rig, "two", is_error=True, result="BROKEN")
+    check(at_failure == [True], f"printed, then told: {at_failure}")
+
+
 class Terminal:
     """The pane's REPL on a real terminal pair; `screen` is all it was sent."""
 
@@ -347,11 +466,38 @@ class Terminal:
             pass
         return self.screen
 
+    def rows(self) -> list[str]:
+        """What is on the screen: the few controls the pane writes, played over plain rows."""
+        rows, row, col, kept = [""], 0, 0, (0, 0)
+        for part in re.split(r"(\x1b\[[0-9;]*[A-Za-z]|\x1b[78]|[\r\n])", self.seen()):
+            if part == "\x1b7":
+                kept = (row, col)
+            elif part == "\x1b8":
+                row, col = kept
+            elif part == "\r":
+                col = 0
+            elif part == "\n":
+                row, col = row + 1, 0
+                rows += [""] * (row + 1 - len(rows))
+            elif part.startswith("\x1b[") and part.endswith("A"):
+                row = max(0, row - int(part[2:-1] or 1))
+            elif part.startswith("\x1b[") and part.endswith("B"):
+                row = min(len(rows) - 1, row + int(part[2:-1] or 1))
+            elif part == "\x1b[2K":
+                rows[row] = ""
+            elif part == "\x1b[J":
+                rows[row:] = [rows[row][:col]]
+            elif part == "\x1b[K":
+                rows[row] = rows[row][:col]
+            elif not part.startswith("\x1b["):
+                rows[row] = rows[row][:col].ljust(col) + part + rows[row][col + len(part):]
+                col += len(part)
+        while len(rows) > 1 and len(rows) - 1 > row and not rows[-1]:
+            rows.pop()  # cleared rows below the cursor
+        return rows
+
     def last_row(self) -> str:
-        row = ""
-        for ch in self.seen().rsplit("\n", 1)[-1]:
-            row = "" if ch == "\r" else row[:-1] if ch == "\b" else row + ch  # each erase is "\b \b"
-        return row.replace("\x1b[K", "")
+        return self.rows()[-1]
 
     async def shows(self, row: str, what: str) -> None:
         await until(lambda: self.last_row().rstrip(" ") == row.rstrip(" "), f"{what}: last row {row!r}, got {self.last_row()!r}")
@@ -369,11 +515,13 @@ async def the_prompt_comes_back(rig: Rig) -> None:
 
     # What the pane had written when it told the board a turn was over: the board may type at once.
     at_idle: list[str] = []
+    shown_at_idle: list[str] = []
     emit = rig.pane.hooks.emit
 
     def noting(state: str, source: str, *args: Any, **kwargs: Any) -> Any:
         if "Stop" in source:
-            at_idle.append(terminal.written.rsplit("\n", 1)[-1].replace("\r\x1b[K", ""))
+            at_idle.append(terminal.last_row().rstrip())
+            shown_at_idle.extend(row for row in terminal.rows() if row.startswith("working "))
         return emit(state, source, *args, **kwargs)
     rig.pane.hooks.emit = noting  # type: ignore[method-assign]
 
@@ -383,7 +531,7 @@ async def the_prompt_comes_back(rig: Rig) -> None:
 
     for text, fields in (("WOKEN", {}), ("FAILED", {"is_error": True, "result": "FAILED"})):
         await woken(text, **fields)
-        check(at_idle[-1] == "> ", f"the prompt is back before the board hears of idle: {at_idle}")
+        check(at_idle[-1] == ">", f"the prompt is back before the board hears of idle: {at_idle}")
         await terminal.shows("> ", "a prompt after a background turn or its error")
         check(text in terminal.seen(), f"{text} is shown above it")
 
@@ -400,9 +548,9 @@ async def the_prompt_comes_back(rig: Rig) -> None:
     terminal.type("al é\n")
     await until(lambda: len(client.sent) == 2, "Enter sends it")
     check(client.sent[1]["message"]["content"] == "half a meal é", f"once, whole: {client.sent[1:]}")
-    check(termios.tcgetattr(terminal.fileno()) == terminal.settings, "the terminal edits lines again during the turn")
+    check(terminal.rows().count("> half a meal é") == 1, f"and it stays above its turn: {terminal.rows()}")
     terminal.type("typed ahead")  # while the prompt's turn runs
-    await until(lambda: "typed ahead" in terminal.seen(), "typing during a turn is echoed")
+    await terminal.shows("> typed ahead", "typing during a turn is on the prompt's row")
     await client.say(init(), said("SECOND"), result())
     await terminal.shows("> typed ahead", "typed during a turn, it is on the next prompt's row")
     terminal.type("\x15")
@@ -411,21 +559,23 @@ async def the_prompt_comes_back(rig: Rig) -> None:
     await terminal.shows("> new", "typing goes on")
     await woken("THIRD")
     os.kill(os.getpid(), signal.SIGINT)
-    await until(lambda: terminal.seen().endswith("\n\r\x1b[K> "), "Ctrl-C drops it")
-    before = terminal.written.count("> ")
+    await until(lambda: terminal.rows()[-3:] == ["> new^C", "", "> "], "Ctrl-C drops it and says so")
     terminal.type("last one\n")
     await until(lambda: len(client.sent) == 3, "the next line is sent")
     check(client.sent[2]["message"]["content"] == "last one", f"without what was dropped: {client.sent[2]}")
-    terminal.type("\n\n")  # a second Enter while the pane shows nothing yet, and a third
-    await until(lambda: terminal.seen().endswith("last one\n\n\n"), "empty lines are entered during the turn")
+    await terminal.shows("> ", "a prompt below the line that was sent")
+    rows = terminal.rows()
+    terminal.type("\n\n")  # as `directorctl`'s second Enter is, and a third
+    await asyncio.sleep(0.2)
+    check(terminal.rows() == rows and len(client.sent) == 3, f"empty lines send and add nothing: {terminal.rows()[-6:]}")
     await client.say(init(), said("DONE"), result())
-    await until(lambda: terminal.written.count("> ") >= before + 3, "each empty line is read")
     await terminal.shows("> ", "and one prompt is on the row")
     terminal.type("held")
     await terminal.shows("> held", "a line is begun")
     terminal.type("\x1b[D")
     await woken("FOURTH")
     await terminal.shows("> held^[[D", "a control character is shown, never sent to the terminal")
+    check(at_idle and not shown_at_idle, f"no turn's line was left when the board heard of idle: {shown_at_idle}")
     terminal.type("\x15/quit\n")
     check(await asyncio.wait_for(repl, 20) == 0, "the pane exits")
     check(termios.tcgetattr(terminal.fileno()) == terminal.settings, "and leaves the terminal as it found it")
@@ -442,9 +592,9 @@ async def a_line_that_ends_as_the_prompt_is_redrawn(rig: Rig) -> None:
     terminal.write("\n[background] WOKEN\n")
     lines.show("> ")
     check(await asyncio.wait_for(waiting, 5) == "whole line\n", "a finished line is not left waiting")
-    check(termios.tcgetattr(terminal.fileno()) == terminal.settings, "the terminal edits again while that line's turn runs")
     await terminal.shows("> and a half", "and the unfinished one is shown")
     lines.close()
+    check(termios.tcgetattr(terminal.fileno()) == terminal.settings, "closing gives the terminal its settings back")
 
 
 def test_the_rule_names_the_sdks_own_types() -> None:
@@ -462,10 +612,15 @@ def main() -> int:
         strays_change_nothing, a_woken_turn_is_busy_until_its_result, a_woken_turn_ends_by_error,
         a_woken_turn_ends_when_the_reader_fails_or_stops, a_prompt_behind_a_woken_turn, a_prompt_taken_in_by_a_woken_turn,
         a_turn_that_begins_as_another_ends, an_interrupted_turns_late_result, costs_follow_the_order_of_results,
+        usage_counts_every_model, usage_outlives_claude_code, clear_forgets_the_old_session,
+        a_dead_claude_code_leaves_no_background_names, a_display_fault_does_not_end_the_reader,
+        an_error_is_shown_before_the_board_hears_of_it,
         the_prompt_comes_back, a_line_that_ends_as_the_prompt_is_redrawn,
     ):
         with_rig(scenario)
         print("ok", scenario.__name__)
+    with_rig(usage_of_a_resumed_session, resume=SID, before=a_past_session)
+    print("ok", usage_of_a_resumed_session.__name__)
     print(f"OK: {CHECKS} checks")
     return 0
 

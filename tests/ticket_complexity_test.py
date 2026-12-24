@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import urllib.request
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -452,14 +453,20 @@ def test_end_to_end_board_router_audit_listener_ui_and_rbac() -> None:
                     home = Path(home_tmp)
                     cproj = home / ".claude" / "projects" / "test"
                     cproj.mkdir(parents=True)
+                    provider_fallback.note_session(lconn, ticket_id=t1_id, role="main", runtime="claude",
+                                                   model="claude-sonnet-5-5", session_id="sess-t1")
+                    # SYRD-1100: an undated answer is unknown. This test hands main its next ticket milliseconds later, and a
+                    # round ends two seconds before the next begins, so the answer is dated a few seconds before the row.
+                    handed = lconn.execute("SELECT max(recorded_at) AS at FROM ticket_board.ticket_role_sessions "
+                                           "WHERE ticket_id = %s AND role = 'main'", (t1_id,)).fetchone()
+                    handed = handed["at"] if isinstance(handed, dict) else handed[0]
                     (cproj / "sess-t1.jsonl").write_text(json.dumps({
                         "effort": "high",
+                        "timestamp": (handed - timedelta(seconds=5)).isoformat(),
                         "message": {"id": "m1", "model": "claude-sonnet-5-5",
                                     "usage": {"input_tokens": 1200, "cache_read_input_tokens": 4000,
                                               "output_tokens": 350, "output_tokens_details": {"thinking_tokens": 90}}},
                     }) + "\n", encoding="utf-8")
-                    provider_fallback.note_session(lconn, ticket_id=t1_id, role="main", runtime="claude",
-                                                   model="claude-sonnet-5-5", session_id="sess-t1")
                     provider_fallback.note_session(lconn, ticket_id=tne_id, role="app", runtime="agy",
                                                    model="gemini-4-neon-high", session_id="sess-agy-1")
                     stub_gate = SimpleNamespace(state_store=SimpleNamespace(read=lambda _t: None),
@@ -604,9 +611,10 @@ def test_end_to_end_board_router_audit_listener_ui_and_rbac() -> None:
 
             # 11. Board UI HTML & JS syntax check (`node --check`) + complexity markers present.
             html = frontend.render_html(project="syrd", project_name="Switchyard", ticket_prefix="SYRD")
-            check("complexityAnchoringBanner" in html and "renderComplexityDetail" in html
-                  and "Allow Fable (User only)" in html and "/api/complexity-report" in html,
-                  "Board UI contains complexity controls, Fable opt-in, and anchoring banner")
+            check("complexityReportStrip" in html and "renderComplexityDetail" in html
+                  and "Allow Fable (User only)" in html and "/api/complexity-report" in html
+                  and "complexityAnchoringBanner" not in html,  # SYRD-1100: the reminder is the Director's notice
+                  "Board UI contains complexity controls, Fable opt-in, and the figures")
             scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.S)
             with tempfile.NamedTemporaryFile("w", suffix=".js") as jf:
                 jf.write("\n".join(scripts))

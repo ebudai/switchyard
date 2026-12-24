@@ -489,7 +489,8 @@ WHERE id = %s
                     "report_follow_up", "report_closed",  # SYRD-827 report ended
                     "pull_pinned_rework", "tool_denials", "draft_splice", "fresh_start",
                     "provider_fallback_failure", "cross_model_fallback", "cross_model_complexity",
-                    "autonomous_mode_summary", "agy_menu_recovery"}:  # SYRD-539..1061
+                    "autonomous_mode_summary", "agy_menu_recovery",
+                    "complexity_streak"}:  # SYRD-539..1061
             return target_role == "director"
         # SYRD-799: a release ready notice is the Director's; SYRD-918: while its release is newer than what runs, and
         # no later one was announced since.

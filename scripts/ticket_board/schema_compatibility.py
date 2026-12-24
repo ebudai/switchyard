@@ -271,6 +271,10 @@ DECLARED: dict[str, OlderCode] = {
         "OR jsonb_path_exists(r.definition, 'lax $.fallbacks[*].max_size', '{}', true) "
         "OR jsonb_path_exists(r.definition, 'lax $.fallbacks.entries[*].max_size', '{}', true))",
         "no role, fallback or ranked provider declares a max_size"),
+    "pgu1104_syrd1100_usage_counted.sql": OlderCode(
+        True, "adds a cost column, a notice column, report helpers, three listener-only functions and a trigger that queues "
+        "an ordinary Director notice, and replaces the two report functions with the same signatures; it blanks token "
+        "counts an older listener simply writes again"),
 }
 
 

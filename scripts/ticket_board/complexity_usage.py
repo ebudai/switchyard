@@ -12,6 +12,9 @@ Each round also counts its model calls (SYRD-1090), which a ticket's size is jud
 provider: a Claude message id, over the session's own transcript and its subagents', or a Codex `token_count` event that
 moved the total. agy leaves nothing to count, so its rounds have none. Past rounds are filled in, one a pass, from the
 transcripts that are still there.
+
+A conversation resumed for a ticket is counted from the hand-off on, and a transcript whose lines carry no time is
+unknown rather than counted whole (SYRD-1100).
 """
 
 from __future__ import annotations
@@ -22,14 +25,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import provider_fallback, session_context
+from . import complexity_evidence as evidence, provider_fallback, session_context
 
 USAGE_INTERVAL_SECONDS = 15.0
-SESSION_BIND_WINDOW_SECONDS = 30.0
+SESSION_BIND_WINDOW_SECONDS = evidence.SESSION_BIND_WINDOW_SECONDS
 CLAUDE_RUNTIMES = frozenset({"claude", "claude-sdk", "claude-glm"})
 TRANSCRIPT_RUNTIMES = CLAUDE_RUNTIMES | {"codex"}
 #: A session that began this long before its ticket was handed over did other work first: only what follows is counted.
 EARLIER_WORK_SECONDS = 600.0
+#: A row the commit record added by itself: it says who committed and when, not what was handed over, and names no session.
+COMMIT_ONLY = ("({0}.session_id = '' AND {0}.commit_hash IS NOT NULL AND {0}.effort = '' AND {0}.complexity IS NULL "
+               "AND {0}.updated_at < {0}.recorded_at + interval '1 second')")
+#: One after an earlier row of the same ticket and role is part of that round, and ends nothing.
+SAME_ROUND = ("(" + COMMIT_ONLY + " AND EXISTS (SELECT FROM ticket_board.ticket_role_sessions e WHERE e.ticket_id = {0}.ticket_id "
+              "AND e.role = {0}.role AND e.id < {0}.id))")
 #: How many past rounds a pass may look for a transcript for; it reads one at most.
 BACKFILL_LOOKUPS = 20
 SYNTHETIC_MODEL = "<synthetic>"  # Claude Code's own note in a transcript (an interrupt, an API error): no model call
@@ -354,6 +363,7 @@ def _discover_missing_session_ids(
     gate: Any,
     records: list[dict[str, Any]],
     running_lookup: Any,
+    home: Path | None,
 ) -> None:
     """Fill missing `session_id`s from live pane hook state for non-pull boards, relaunches, Router, and persistent roles."""
     if gate is None or not hasattr(gate, "state_store"):
@@ -373,10 +383,13 @@ def _discover_missing_session_ids(
         sid = str(start.get("session_id") or "").strip()
         if not sid:
             continue
-        if role in ephemeral_roles:
-            if float(start.get("at", 0)) < rec["recorded_epoch"] - SESSION_BIND_WINDOW_SECONDS:
+        if role in ephemeral_roles and not evidence.board_holds(conn, rec["ticket_id"], role, sid):
+            if float(start.get("at", 0)) < evidence.fresh_since(conn, rec["ticket_id"], role, rec["recorded_epoch"]):
                 continue
-            if _session_attached_elsewhere(conn, role, rec["ticket_id"], sid):
+            if start.get("source") != "resume" and _session_attached_elsewhere(conn, role, rec["ticket_id"], sid):
+                continue
+            # A pane relaunched and then resumed elsewhere leaves a conversation that never answers.
+            if rec["runtime"] in TRANSCRIPT_RUNTIMES and find_session_transcript(rec["runtime"], sid, home=home) is None:
                 continue
         live_model, live_effort = running_lookup(gate, role, conn=conn)
         provider_fallback.note_session(
@@ -385,6 +398,97 @@ def _discover_missing_session_ids(
             complexity=rec["complexity"], session_id=sid,
         )
         rec["session_id"] = sid
+
+
+def _attached_later(conn: Any, role: str, rec: dict[str, Any], session_id: str) -> bool:
+    """Whether a later round of another ticket has the conversation: then it was opened for that one."""
+    try:
+        return conn.execute(
+            "SELECT 1 FROM ticket_board.ticket_role_sessions WHERE role = %s AND session_id = %s AND id > %s "
+            "AND ticket_id <> %s LIMIT 1", (role, session_id, rec["id"], rec["ticket_id"]),
+        ).fetchone() is not None
+    except Exception:
+        return True
+
+
+def _conversation_of(
+    listener: Any, conn: Any, rec: dict[str, Any], *, home: Path | None, searched: dict[Any, Any],
+) -> tuple[str, bool]:
+    """The conversation an ephemeral role's round was worked in, and whether it had to be found in the pane's history.
+
+    A round the board has no conversation for takes the one the pane held at its hand-off or took up after, that answered in the
+    round's time: one no other ticket has before one resumed from another. A round named for a conversation that never got
+    a transcript takes one only from those the pane moved on to after it; a transcript merely gone is left unknown.
+    It is written on the round, so that the earlier round in the same conversation ends where this one begins.
+    """
+    rt, role, sid = rec["runtime"], rec["role"], rec["session_id"]
+    own = evidence.session_dir(conn, role)
+    if rt not in TRANSCRIPT_RUNTIMES or role not in getattr(listener, "ephemeral_roles", set()) or own is None:
+        return sid, False
+    skew = session_context.CLEAR_SKEW_SECONDS
+    handed = rec["recorded_epoch"]
+    end = rec["following_epoch"] - skew if rec["following_epoch"] is not None else None
+    until = handed + evidence.HANDOFF_EVIDENCE_SECONDS
+    held_then, taken_up = evidence.held_sessions(own, handed=handed, until=until if end is None else min(until, end))
+    held = held_then + taken_up
+    if sid:
+        held = held[held.index(sid) + 1:] if sid in held else []
+    held = [one for one in dict.fromkeys(held) if one != sid and not _attached_later(conn, role, rec, one)]
+    if not held or (sid and find_session_transcript(rt, sid, home=home) is not None) or not _has_fn(conn, _REBIND_FN):
+        return sid, False
+    for found in sorted(held, key=lambda one: _session_attached_elsewhere(conn, role, rec["ticket_id"], one)):
+        used = usage_for_session(rt, rec["model"], found, home=home, since=handed - skew, until=end, allow_untimed=False,
+                                 cache=searched)  # an unchanged transcript is not read again
+        if used and used["model_calls"]:
+            try:
+                conn.execute("SELECT ticket_board.rebind_ticket_role_session(%s::bigint, %s::text)", (rec["id"], found))
+            except Exception as exc:
+                listener.logger.warning("could not name the conversation of %s/%s: %s", rec["ticket_id"], role, exc)
+                break
+            return found, True
+    return sid, False
+
+
+def _second_conversation(
+    conn: Any, rec: dict[str, Any], sid: str, *, home: Path | None, searched: dict[Any, Any],
+) -> str:
+    """Another conversation the pane answered in while the round ran, or "".
+
+    A restart or a lost pane leaves part of a round in a second one. No row says when the pane moved on from it to other
+    work, so the round's count is not added to but left unknown (SYRD-1100).
+    """
+    rt, role = rec["runtime"], rec["role"]
+    own = evidence.session_dir(conn, role)
+    if own is None:
+        return ""
+    skew = session_context.CLEAR_SKEW_SECONDS
+    handed = rec["recorded_epoch"]
+    end = rec["following_epoch"] - skew if rec["following_epoch"] is not None else None
+    held_then, taken_up = evidence.held_sessions(own, handed=handed, until=end if end is not None else float("inf"))
+    # One held at the hand-over may be the last ticket's, still finishing. One taken up since counts even if a later round
+    # names it: what it answered before that round's row was still in this one.
+    others = [one for one in held_then if not _session_attached_elsewhere(conn, role, rec["ticket_id"], one)] + taken_up
+    for one in dict.fromkeys(others):
+        if one == sid:
+            continue
+        used = usage_for_session(rt, rec["model"], one, home=home, since=handed - skew, until=end, allow_untimed=False,
+                                 cache=searched)
+        if used and used["model_calls"]:
+            return one
+    return ""
+
+
+def _record_partial(listener: Any, conn: Any, rec: dict[str, Any], sid: str) -> bool:
+    """Say that a round's count cannot be established, over anything counted for it earlier. It stays so."""
+    if not _has_fn(conn, _PARTIAL_FN):
+        return False
+    try:
+        conn.execute("SELECT ticket_board.record_ticket_usage_partial(%s::text, %s::text, %s::integer, %s::text, %s::text, %s::text)",
+                     (rec["ticket_id"], rec["role"], rec["round_no"], rec["stage"], rec["runtime"], sid))
+    except Exception as exc:
+        listener.logger.warning("could not mark %s/%s partly counted: %s", rec["ticket_id"], rec["role"], exc)
+        return False
+    return True
 
 
 def _ticket_complexity_level(conn: Any, ticket_id: str) -> int | None:
@@ -437,10 +541,10 @@ def on_delivered(
     start = session_context.last_session_start(gate, target_role) if gate is not None else None
     if start and not session_context._other_process(gate, target_role, start):
         candidate = str(start.get("session_id") or "").strip()
-        if not ephemeral:
+        if not ephemeral or (candidate and evidence.board_holds(conn, ticket_id, target_role, candidate)):
             sid = candidate
-        elif candidate and float(start.get("at", 0)) >= time.time() - SESSION_BIND_WINDOW_SECONDS:
-            if not _session_attached_elsewhere(conn, target_role, ticket_id, candidate):
+        elif candidate and float(start.get("at", 0)) >= evidence.fresh_since(conn, ticket_id, target_role, time.time()):
+            if start.get("source") == "resume" or not _session_attached_elsewhere(conn, target_role, ticket_id, candidate):
                 sid = candidate
     provider_fallback.note_session(
         conn, ticket_id=ticket_id, role=target_role, runtime=runtime,
@@ -477,7 +581,7 @@ def run_usage(
     records = _rounds(conn)
     if callable(running_lookup):
         before = [rec["session_id"] for rec in records]
-        _discover_missing_session_ids(listener, conn, gate, records, running_lookup)
+        _discover_missing_session_ids(listener, conn, gate, records, running_lookup, home)
         if before != [rec["session_id"] for rec in records]:
             records = _rounds(conn)  # a session just named may be one an earlier round used
 
@@ -497,6 +601,9 @@ def run_usage(
 
 
 _RECORD = "ticket_board.record_ticket_token_usage"
+_PARTIAL_FN = "ticket_board.record_ticket_usage_partial(text,text,integer,text,text,text)"
+_REBIND_FN = "ticket_board.rebind_ticket_role_session(bigint,text)"
+_COST_FN = "ticket_board.record_ticket_token_cost(text,text,integer,numeric)"
 _RECORD_TYPES = ("text,text,integer,text,text,text,text,integer,text,"
                  "bigint,bigint,bigint,bigint,bigint,bigint,text,text")
 
@@ -512,7 +619,7 @@ def _rounds(conn: Any, *, past_but: set[int] | None = None) -> list[dict[str, An
     if past_but is None:
         chosen, parameters = f"{is_open} ORDER BY s.id", ()
     else:
-        chosen = (f"NOT {is_open} AND s.session_id <> '' AND s.runtime = ANY(%s) AND NOT s.id = ANY(%s) AND NOT EXISTS ("
+        chosen = (f"NOT {is_open} AND s.runtime = ANY(%s) AND NOT s.id = ANY(%s) AND NOT EXISTS ("
                   "SELECT FROM ticket_board.ticket_token_usage u WHERE u.ticket_id = s.ticket_id AND u.role = s.role "
                   f"AND u.round = s.round_no AND u.model_calls IS NOT NULL) ORDER BY s.id DESC LIMIT {BACKFILL_LOOKUPS}")
         parameters = (sorted(TRANSCRIPT_RUNTIMES), sorted(past_but))
@@ -521,21 +628,25 @@ def _rounds(conn: Any, *, past_but: set[int] | None = None) -> list[dict[str, An
             "SELECT s.id, s.ticket_id, s.role, s.runtime, s.model, s.effort, s.session_id, s.recorded_at, s.state, "
             "s.complexity_level, s.round_no, "
             "(SELECT min(n.recorded_at) FROM ticket_board.ticket_role_sessions n WHERE n.role = s.role AND n.id > s.id "
-            "AND n.session_id IN (s.session_id, '')) AS next_at, "
+            f"AND n.session_id IN (s.session_id, '') AND NOT {SAME_ROUND.format('n')}) AS next_at, "
+            "(SELECT min(n.recorded_at) FROM ticket_board.ticket_role_sessions n WHERE n.role = s.role AND n.id > s.id "
+            f"AND NOT {SAME_ROUND.format('n')}) AS following_at, "
             "EXISTS (SELECT FROM ticket_board.ticket_role_sessions n WHERE n.role = s.role AND n.id <> s.id "
-            "AND n.session_id = s.session_id) AS shared "
+            "AND n.session_id = s.session_id) AS shared, "
+            "EXISTS (SELECT FROM ticket_board.ticket_token_usage p WHERE p.ticket_id = s.ticket_id AND p.role = s.role "
+            "AND p.round = s.round_no AND p.usage_source = 'partial') AS partial "
             "FROM (SELECT s.*, t.state, c.complexity AS complexity_level "
             "FROM (SELECT x.*, row_number() OVER (PARTITION BY x.ticket_id, x.role ORDER BY x.id) AS round_no "
             "FROM ticket_board.ticket_role_sessions x) s "
             "JOIN ticket_board.tickets t ON t.id = s.ticket_id "
             "LEFT JOIN ticket_board.ticket_complexity c ON c.ticket_id = s.ticket_id "
-            f"WHERE {chosen}) s ORDER BY s.id" + ("" if past_but is None else " DESC"),
+            f"WHERE NOT {COMMIT_ONLY.format('s')} AND {chosen}) s ORDER BY s.id" + ("" if past_but is None else " DESC"),
             parameters,
         ).fetchall()
     except Exception:
         return []
     names = ("id", "ticket_id", "role", "runtime", "model", "effort", "session_id", "recorded_at", "state", "complexity",
-             "round_no", "next_at", "shared")
+             "round_no", "next_at", "following_at", "shared", "partial")
     records: list[dict[str, Any]] = []
     for row in rows:
         val = dict(zip(names, row.values() if isinstance(row, dict) else row))
@@ -545,6 +656,8 @@ def _rounds(conn: Any, *, past_but: set[int] | None = None) -> list[dict[str, An
             "round_no": int(val["round_no"] or 1), "shared": bool(val["shared"]),
             "stage": _text(val["state"] or "") if past_but is None else "",  # a past round keeps the stage it has
             "next_epoch": _epoch(val["next_at"]) if val["next_at"] is not None else None,
+            "following_epoch": _epoch(val["following_at"]) if val["following_at"] is not None else None,
+            "partial": bool(val["partial"]),
         })
     return records
 
@@ -553,25 +666,33 @@ def _record_round(
     listener: Any, conn: Any, rec: dict[str, Any], *, home: Path | None, cache: dict[Any, Any], counts_calls: bool,
 ) -> bool:
     """Record what one round used, from the part of its session that is its own."""
-    rt, sid, role = rec["runtime"], rec["session_id"], rec["role"]
+    if rec["partial"]:
+        return False
+    rt, role = rec["runtime"], rec["role"]
+    # Kept apart from the recording cache, which would take the same window for one already recorded.
+    sid, found = _conversation_of(listener, conn, rec, home=home, searched=cache.setdefault(("searched",), {}))
+    if sid and rt in TRANSCRIPT_RUNTIMES and _second_conversation(
+            conn, rec, sid, home=home, searched=cache.setdefault(("second", rec["id"]), {})):
+        return _record_partial(listener, conn, rec, sid)
     since: float | None = None
     until: float | None = None
-    allow_untimed = True
     if sid and rt in TRANSCRIPT_RUNTIMES:
         skew = session_context.CLEAR_SKEW_SECONDS
         until = rec["next_epoch"] - skew if rec["next_epoch"] is not None else None
-        allow_untimed = not rec["shared"]
-        if rec["shared"] or role not in getattr(listener, "ephemeral_roles", set()):
+        if found:  # up to the role's next round, in whatever conversation
+            until = rec["following_epoch"] - skew if rec["following_epoch"] is not None else None
+        if found or rec["shared"] or role not in getattr(listener, "ephemeral_roles", set()):
             since = rec["recorded_epoch"] - skew
-        else:  # a session of the ticket's own counts whole, unless it had been at other work before
+        else:  # a session of the ticket's own counts whole, unless it had been at other work before, or does not say
             path = find_session_transcript(rt, sid, home=home)
             began = _started_at(path) if path is not None else None
-            if began is not None and began < rec["recorded_epoch"] - EARLIER_WORK_SECONDS:
+            if began is None or began < rec["recorded_epoch"] - EARLIER_WORK_SECONDS:
                 since = rec["recorded_epoch"] - skew
     usage = usage_for_session(
-        rt, rec["model"], sid, home=home, cache=cache, since=since, until=until, allow_untimed=allow_untimed,
+        rt, rec["model"], sid, home=home, cache=cache, since=since, until=until, allow_untimed=False,
     )
     if usage is None:
+        _record_cost(listener, conn, rec, sid, since=since, until=until, cache=cache)
         return False
     values = (
         rec["ticket_id"], role, rec["round_no"], rec["stage"], rt,
@@ -585,4 +706,25 @@ def _record_round(
     except Exception as exc:
         listener.logger.warning("token usage record failed for %s/%s: %s", rec["ticket_id"], role, exc)
         return False
+    _record_cost(listener, conn, rec, sid, since=since, until=until, cache=cache)
     return True
+
+
+def _record_cost(
+    listener: Any, conn: Any, rec: dict[str, Any], sid: str, *, since: float | None, until: float | None,
+    cache: dict[Any, Any],
+) -> None:
+    """Record what a `claude-sdk` round cost, from the turns its pane wrote down."""
+    if rec["runtime"] != "claude-sdk" or not sid or not _has_fn(conn, _COST_FN):
+        return
+    cost = evidence.cost_of(evidence.project_store(conn, rec["role"]), sid, since=since, until=until)
+    key = ("cost", rec["ticket_id"], rec["role"], rec["round_no"])
+    if cost is None or cache.get(key) == cost:
+        return
+    try:
+        row = conn.execute("SELECT ticket_board.record_ticket_token_cost(%s::text, %s::text, %s::integer, %s::numeric) AS recorded",
+                           (rec["ticket_id"], rec["role"], rec["round_no"], cost)).fetchone()
+        if row and (row["recorded"] if isinstance(row, dict) else row[0]):
+            cache[key] = cost
+    except Exception as exc:
+        listener.logger.warning("cost record failed for %s/%s: %s", rec["ticket_id"], rec["role"], exc)

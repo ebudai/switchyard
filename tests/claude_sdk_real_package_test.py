@@ -13,7 +13,9 @@ without the package.
 * a background command that finishes wakes the role: busy, shown, idle again with the prompt on the last row;
 * a prompt sent while such a turn runs gets its own reply;
 * half a message typed when a background turn prints stays on the prompt's row: the board types nothing into it, and
-  Enter sends it whole.
+  Enter sends it whole;
+* what every turn cost is written beside the session records, an interrupted one's and a failed one's too: together they
+  are the SDK's own running total (SYRD-1100).
 
 Needs the package where a host has it (docs/anthropic-api-credits.md), or `SWITCHYARD_CLAUDE_SDK_PYTHON`.
 """
@@ -60,6 +62,9 @@ def pane_process(tasks: Path, heard: Path) -> int:
 
     async def noting(client: Any) -> Any:
         async for message in receive(client):
+            if getattr(message, "total_cost_usd", None) is not None:  # a result: the running total and how it ended
+                with heard.with_suffix(".totals").open("a", encoding="utf-8") as notes:
+                    notes.write(json.dumps([message.total_cost_usd, bool(message.is_error), message.terminal_reason]) + "\n")
             with heard.open("a", encoding="utf-8") as notes:
                 notes.write(f"{getattr(message, 'subtype', None) or type(message).__name__}\n")
             yield message
@@ -85,6 +90,7 @@ class Api(http.server.ThreadingHTTPServer):
         self.tasks, self.files, self.asked, self.calls = tasks, files, [], 0
         self.hold = threading.Event()  # set: a woken turn may answer
         self.hold.set()
+        self.hanging, self.release = threading.Event(), threading.Event()  # a call held for the test to interrupt
         super().__init__(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -112,6 +118,16 @@ class Api(http.server.ThreadingHTTPServer):
         if "<task-notification>" in said:
             self.hold.wait(60)
             return text("WOKEN")
+        called = json.dumps(messages[last]) if last >= 0 else ""
+        if "tool_result" in said and "PAID-THEN-HANG" in called:  # the second call of a turn: the first is paid for
+            self.hanging.set()
+            self.release.wait(60)
+            return text("LATE")
+        if "tool_result" in said and "PAID-THEN-FAIL" in called:
+            return []  # refused
+        for marker in ("PAID-THEN-HANG", "PAID-THEN-FAIL"):
+            if marker in said and "tool_result" not in said:
+                return use("Bash", command=f"true {marker}", description="x")
         if "tool_result" in said:
             if "with ID: " in said:
                 self.tasks.write_text(said.split("with ID: ")[1].split(".")[0], encoding="utf-8")
@@ -138,6 +154,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
         blocks = self.server.reply(body.get("messages") or [])
+        if not blocks:
+            refusal = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "refused"}}).encode()
+            self.send_response(400)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(refusal)))
+            self.end_headers()
+            self.wfile.write(refusal)
+            return
         try:
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
@@ -289,6 +313,34 @@ def main() -> int:
             settled("REPLY-TO-half-a-message")
             check(sum("half a mes" in asked for asked in api.asked) == 1, f"it was sent once: {api.asked[-2:]}")
             notice(3)
+
+            # An interrupted turn and a failed one, each after a call that was paid for.
+            def results() -> list[list[Any]]:
+                return [json.loads(line) for line in heard.with_suffix(".totals").read_text(encoding="utf-8").splitlines()]
+
+            def written() -> float:
+                return sum(json.loads(line)["cost_usd"] for path in (scratch / "sessions" / "costs").glob("*.jsonl")
+                           for line in path.read_text(encoding="utf-8").splitlines())
+
+            def send(words: str) -> None:
+                pane.tmux("send-keys", "-t", pane.pane, "-l", words)
+                pane.tmux("send-keys", "-t", pane.pane, "Enter")
+
+            send("PAID-THEN-HANG")
+            until(api.hanging.is_set, lambda: f"the second call is held: {pane.screen()!r}")
+            pane.tmux("send-keys", "-t", pane.pane, "C-c")
+            until(lambda: results()[-1][1] and record().get("state") == "idle",
+                  lambda: f"interrupted: {results()[-3:]} {record()}")
+            api.release.set()
+            ended = len(results())
+            send("AND-AFTER-THAT")
+            until(lambda: len(results()) > ended and record().get("state") == "idle",
+                  lambda: f"answered: {results()[-3:]} {record()}")
+            send("PAID-THEN-FAIL")
+            until(lambda: results()[-1][1] and results()[-1][2] == "api_error", lambda: f"failed: {results()[-3:]}")
+            time.sleep(1.0)
+            total = results()[-1][0]
+            check(abs(written() - total) < 1e-9, f"every turn's cost is written: {written()} of {total}: {results()[-5:]}")
             pane.tmux("send-keys", "-t", pane.pane, "-l", "/quit")
             pane.tmux("send-keys", "-t", pane.pane, "Enter")
             time.sleep(1)

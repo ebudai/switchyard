@@ -916,6 +916,15 @@ GRANT EXECUTE ON FUNCTION ticket_board.record_ticket_token_usage(text, text, int
         bigint, bigint, bigint, bigint, bigint, bigint, text, text, bigint) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.fallback_size_excess(text, text, text) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.ticket_size_status(text) TO ticket_board_service, ticket_board_listener;
+-- SYRD-1100: the listener records a session's cost; the other new functions are the report's and a trigger's own.
+REVOKE ALL ON FUNCTION ticket_board.ticket_had_implementation(text), ticket_board.ticket_cancelled_unworked(text),
+    ticket_board.ticket_implementer_tokens_known(text), ticket_board.note_complexity_streak(),
+    ticket_board.record_ticket_token_cost(text, text, integer, numeric),
+    ticket_board.rebind_ticket_role_session(bigint, text),
+    ticket_board.record_ticket_usage_partial(text, text, integer, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.record_ticket_token_cost(text, text, integer, numeric),
+    ticket_board.rebind_ticket_role_session(bigint, text),
+    ticket_board.record_ticket_usage_partial(text, text, integer, text, text, text) TO ticket_board_listener;
 
 -- SYRD-1038: autonomous mode switch, sticky per-ticket releases, audit, and Director return summary.
 REVOKE ALL ON ticket_board.autonomous_mode_sessions, ticket_board.autonomous_mode_audit,

@@ -566,6 +566,10 @@ def format_ticket_complexity(cx: Mapping[str, Any] | None) -> list[str]:
         raised = f", raised to {latest['raised_to']}" if latest.get("raised_to") else ""
         lines.append(f"Audit complexity verdict: {latest.get('verdict')} (needed {latest.get('needed_complexity')}{raised})")
     usage = cx.get("usage_summary") or {}
+    if usage.get("cost_usd") is not None:
+        lines.append(f"Cost: ${float(usage['cost_usd']):.2f}")
+    if usage.get("implementer_tokens_unknown"):
+        lines.append("Implementer tokens: unknown (not in the average)")
     if usage.get("sessions"):
         tot = usage.get("total_tokens") or 0
         buckets = usage.get("allowance_buckets") or {}
@@ -596,6 +600,21 @@ def format_anchoring_lines(report: Mapping[str, Any] | None) -> list[str]:
     return lines
 
 
+def format_token_coverage_lines(report: Mapping[str, Any]) -> list[str]:
+    """How many tickets each token average covers, and the finished ones whose implementer's tokens are unknown."""
+    lines: list[str] = []
+    for bucket in ("1", "2", "3", "unrated"):
+        tokens = ((report.get("by_level") or {}).get(bucket) or {}).get("tokens") or {}
+        unknown = tokens.get("unknown_ticket_ids") or []
+        if tokens.get("avg_total_tokens_per_ticket") is None and not unknown:
+            continue
+        line = f"Level {bucket}: token average covers {tokens.get('tickets_with_tokens', 0)} ticket(s)"
+        if unknown:
+            line += f"; implementer tokens unknown for {', '.join(unknown)}"
+        lines.append(line)
+    return lines
+
+
 def format_complexity_report(report: Mapping[str, Any]) -> str:
     lines: list[str] = ["Complexity & token usage report:"]
     lines.extend(format_anchoring_lines(report))
@@ -614,6 +633,7 @@ def format_complexity_report(report: Mapping[str, Any]) -> str:
             f"{bucket:<8} {row.get('tickets', 0):<8} {row.get('completed', 0):<5} {fpr:<9} "
             f"{row.get('audit_raises', 0):<7} {verdict_str:<17} {avg:<18} {b_str}"
         )
+    lines.extend(format_token_coverage_lines(report))
     totals = report.get("totals") or {}
     lines.append(
         f"Totals: {totals.get('tickets', 0)} tickets ({totals.get('rated_tickets', 0)} rated, "

@@ -31546,7 +31546,7 @@ BEGIN
      ORDER BY s.id DESC LIMIT 1;
     IF FOUND
        AND v_last.runtime = v_rt
-       AND v_last.model = v_model
+       AND v_last.model_family = v_family  -- the reported model can lag the one the hand-off switched to (SYRD-1100)
        AND v_last.provider_mode = v_mode
        AND v_last.fallback_index IS NOT DISTINCT FROM v_fb_idx THEN
         UPDATE ticket_board.ticket_role_sessions
@@ -35663,7 +35663,7 @@ BEGIN
         'input_tokens', u.input_tokens, 'cached_input_tokens', u.cached_input_tokens,
         'cache_write_tokens', u.cache_write_tokens, 'output_tokens', u.output_tokens,
         'reasoning_tokens', u.reasoning_tokens, 'total_tokens', u.total_tokens,
-        'allowance_bucket', nullif(u.allowance_bucket, ''), 'usage_source', u.usage_source,
+        'allowance_bucket', nullif(u.allowance_bucket, ''), 'usage_source', u.usage_source, 'cost_usd', u.cost_usd,
         'updated_at', ticket_board.utc_text(u.updated_at)
     )) ORDER BY u.id), '[]'::jsonb) INTO v_usage
       FROM ticket_board.ticket_token_usage u WHERE u.ticket_id = p_ticket;
@@ -35694,6 +35694,10 @@ BEGIN
             coalesce(u.input_tokens, 0) + coalesce(u.output_tokens, 0))) FILTER (
             WHERE ticket_board.ticket_usage_is_implementer(u.role, u.stage)
         ), 0),
+        'cost_usd', sum(u.cost_usd),
+        'implementer_tokens_unknown', EXISTS (SELECT FROM ticket_board.tickets d WHERE d.id = p_ticket AND d.state = 'done')
+            AND ticket_board.ticket_had_implementation(p_ticket)
+            AND NOT ticket_board.ticket_implementer_tokens_known(p_ticket),
         'allowance_buckets', coalesce((
             SELECT jsonb_object_agg(b.allowance_bucket, b.cnt)
               FROM (SELECT u2.allowance_bucket, count(*) AS cnt
@@ -35841,7 +35845,7 @@ BEGIN
     FOR v_rec IN
         SELECT c.ticket_id, c.complexity, c.set_by, c.reason, c.updated_at
           FROM ticket_board.ticket_complexity c
-         WHERE c.complexity IS NOT NULL
+         WHERE c.complexity IS NOT NULL AND NOT ticket_board.ticket_cancelled_unworked(c.ticket_id)
          ORDER BY c.updated_at DESC, c.ticket_id DESC
          LIMIT 10
     LOOP
@@ -35874,6 +35878,7 @@ BEGIN
               LEFT JOIN ticket_board.ticket_complexity_reworks r ON r.ticket_id = t.id
              WHERE ((v_bucket = 'unrated' AND c.complexity IS NULL)
                     OR (v_bucket <> 'unrated' AND c.complexity = v_bucket::integer))
+               AND NOT ticket_board.ticket_cancelled_unworked(t.id)
                AND (t.created_at >= v_tracking_since
                     OR c.complexity IS NOT NULL
                     OR EXISTS (SELECT 1 FROM ticket_board.ticket_complexity_verdicts v0 WHERE v0.ticket_id = t.id)
@@ -35903,7 +35908,7 @@ BEGIN
                    coalesce(sum(u.reasoning_tokens), 0) AS reasoning_tokens,
                    coalesce(sum(coalesce(u.total_tokens,
                        coalesce(u.input_tokens, 0) + coalesce(u.output_tokens, 0))), 0) AS total_tokens,
-                   bool_or(u.total_tokens IS NOT NULL OR u.input_tokens IS NOT NULL OR u.output_tokens IS NOT NULL) AS has_tokens
+                   ticket_board.ticket_implementer_tokens_known(u.ticket_id) AS has_tokens
               FROM ticket_board.ticket_token_usage u
               JOIN scoped s ON s.id = u.ticket_id
              GROUP BY u.ticket_id
@@ -35934,6 +35939,8 @@ BEGIN
             ),
             'tokens', jsonb_build_object(
                 'tickets_with_tokens', count(u.ticket_id) FILTER (WHERE u.has_tokens),
+                'unknown_ticket_ids', coalesce(jsonb_agg(s.id ORDER BY s.id) FILTER (WHERE s.state = 'done'
+                    AND NOT coalesce(u.has_tokens, false) AND ticket_board.ticket_had_implementation(s.id)), '[]'::jsonb),
                 'input_tokens', coalesce(sum(u.input_tokens), 0),
                 'cached_input_tokens', coalesce(sum(u.cached_input_tokens), 0),
                 'cache_write_tokens', coalesce(sum(u.cache_write_tokens), 0),
@@ -35967,10 +35974,11 @@ BEGIN
     ) INTO v_totals
       FROM ticket_board.tickets t
       LEFT JOIN ticket_board.ticket_complexity c ON c.ticket_id = t.id
-     WHERE t.created_at >= v_tracking_since
+     WHERE (t.created_at >= v_tracking_since
         OR c.complexity IS NOT NULL
         OR EXISTS (SELECT 1 FROM ticket_board.ticket_complexity_verdicts v0 WHERE v0.ticket_id = t.id)
-        OR EXISTS (SELECT 1 FROM ticket_board.ticket_token_usage u0 WHERE u0.ticket_id = t.id);
+        OR EXISTS (SELECT 1 FROM ticket_board.ticket_token_usage u0 WHERE u0.ticket_id = t.id))
+       AND NOT ticket_board.ticket_cancelled_unworked(t.id);
 
     SELECT jsonb_build_object(
         'total', count(*),
@@ -35995,7 +36003,7 @@ BEGIN
         SELECT u.ticket_id,
                coalesce(sum(coalesce(u.total_tokens,
                    coalesce(u.input_tokens, 0) + coalesce(u.output_tokens, 0))), 0) AS total_tokens,
-               bool_and(u.total_tokens IS NOT NULL OR u.input_tokens IS NOT NULL OR u.output_tokens IS NOT NULL) AS has_tokens
+               ticket_board.ticket_implementer_tokens_known(u.ticket_id) AS has_tokens
           FROM ticket_board.ticket_token_usage u
          WHERE ticket_board.ticket_usage_is_implementer(u.role, u.stage)
          GROUP BY u.ticket_id
@@ -36012,6 +36020,7 @@ BEGIN
           JOIN ticket_board.tickets t ON t.id = fd.ticket_id
           LEFT JOIN ticket_board.ticket_complexity_reworks rw ON rw.ticket_id = fd.ticket_id
           LEFT JOIN tok ON tok.ticket_id = fd.ticket_id
+         WHERE NOT ticket_board.ticket_cancelled_unworked(t.id)
     ),
     agg AS (
         SELECT g.grp,
@@ -37646,5 +37655,165 @@ DO $$ BEGIN
                 bigint, bigint, bigint, bigint, bigint, bigint, text, text, bigint),
             ticket_board.fallback_size_excess(text, text, text),
             ticket_board.ticket_size_status(text) TO ticket_board_listener;
+    END IF;
+END $$;
+
+-- SYRD-1100: what a turn's provider said it cost, for a role that is billed by the token.
+ALTER TABLE ticket_board.ticket_token_usage
+    ADD COLUMN IF NOT EXISTS cost_usd numeric(14, 6) CHECK (cost_usd IS NULL OR cost_usd >= 0);
+-- The level of the run of equal ratings the Director has been told about; a different rating ends the run.
+ALTER TABLE ticket_board.project_complexity_config
+    ADD COLUMN IF NOT EXISTS streak_notice_level integer;
+
+-- Counts recorded before SYRD-1100 charged a resumed conversation whole to one ticket and could land on the wrong round.
+-- They are unknown until the listener has read the round's transcript again; one whose transcript is gone stays so.
+-- A count made since carries its model calls, so running this again changes nothing.
+UPDATE ticket_board.ticket_token_usage
+   SET input_tokens = NULL, cached_input_tokens = NULL, cache_write_tokens = NULL, output_tokens = NULL,
+       reasoning_tokens = NULL, total_tokens = NULL, usage_source = 'unknown', updated_at = clock_timestamp()
+ WHERE usage_source IN ('claude_jsonl', 'codex_jsonl') AND model_calls IS NULL;
+
+-- Whether anyone implemented the ticket: a commit, or a usage or session row of an implementer.
+CREATE OR REPLACE FUNCTION ticket_board.ticket_had_implementation(p_ticket text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM ticket_board.tickets t
+                    WHERE t.id = p_ticket AND coalesce(btrim(t.commit_hash), '') <> '')
+        OR EXISTS (SELECT FROM ticket_board.ticket_token_usage u
+                    WHERE u.ticket_id = p_ticket AND ticket_board.ticket_usage_is_implementer(u.role, u.stage))
+        OR EXISTS (SELECT FROM ticket_board.ticket_role_sessions s
+                    WHERE s.ticket_id = p_ticket AND ticket_board.ticket_usage_is_implementer(s.role, 'in_progress'));
+$$;
+REVOKE ALL ON FUNCTION ticket_board.ticket_had_implementation(text) FROM PUBLIC;
+
+-- Cancelled with no commit and no implementer's usage: a ticket nobody implemented, which no report counts.
+CREATE OR REPLACE FUNCTION ticket_board.ticket_cancelled_unworked(p_ticket text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM ticket_board.tickets t
+                    WHERE t.id = p_ticket AND t.state = 'cancelled' AND coalesce(btrim(t.commit_hash), '') = '')
+       AND NOT EXISTS (SELECT FROM ticket_board.ticket_token_usage u
+                        WHERE u.ticket_id = p_ticket AND ticket_board.ticket_usage_is_implementer(u.role, u.stage));
+$$;
+REVOKE ALL ON FUNCTION ticket_board.ticket_cancelled_unworked(text) FROM PUBLIC;
+
+-- A ticket's implementer tokens are known when some implementer round has a count and none lacks one.
+CREATE OR REPLACE FUNCTION ticket_board.ticket_implementer_tokens_known(p_ticket text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM ticket_board.ticket_token_usage u
+                    WHERE u.ticket_id = p_ticket AND ticket_board.ticket_usage_is_implementer(u.role, u.stage)
+                      AND coalesce(u.total_tokens, u.input_tokens, u.output_tokens) IS NOT NULL)
+       AND NOT EXISTS (SELECT FROM ticket_board.ticket_token_usage u
+                        WHERE u.ticket_id = p_ticket AND ticket_board.ticket_usage_is_implementer(u.role, u.stage)
+                          AND coalesce(u.total_tokens, u.input_tokens, u.output_tokens) IS NULL)
+       AND NOT EXISTS (
+               SELECT FROM (SELECT x.*, row_number() OVER (PARTITION BY x.role ORDER BY x.id) AS round_no
+                              FROM ticket_board.ticket_role_sessions x WHERE x.ticket_id = p_ticket) s
+                WHERE ticket_board.ticket_usage_is_implementer(s.role, 'in_progress')
+                  -- a row the commit record added after an earlier one is part of that round
+                  AND NOT (s.round_no > 1 AND s.session_id = '' AND s.commit_hash IS NOT NULL AND s.effort = ''
+                           AND s.complexity IS NULL AND s.updated_at < s.recorded_at + interval '1 second')
+                  AND NOT EXISTS (SELECT FROM ticket_board.ticket_token_usage u
+                                   WHERE u.ticket_id = p_ticket AND u.role = s.role AND u.round = s.round_no));
+$$;
+REVOKE ALL ON FUNCTION ticket_board.ticket_implementer_tokens_known(text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ticket_board.record_ticket_token_cost(
+    p_ticket text, p_role text, p_round integer, p_cost numeric)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('record_ticket_token_cost');
+    UPDATE ticket_board.ticket_token_usage
+       SET cost_usd = p_cost, updated_at = clock_timestamp()
+     WHERE ticket_id = p_ticket AND role = lower(btrim(coalesce(p_role, ''))) AND round = greatest(coalesce(p_round, 1), 1);
+    RETURN FOUND;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.record_ticket_token_cost(text, text, integer, numeric) FROM PUBLIC;
+
+-- The conversation a round was worked in, found afterwards in the pane's own history.
+CREATE OR REPLACE FUNCTION ticket_board.rebind_ticket_role_session(p_id bigint, p_session_id text)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('rebind_ticket_role_session');
+    UPDATE ticket_board.ticket_role_sessions SET session_id = btrim(p_session_id)
+     WHERE id = p_id AND btrim(coalesce(p_session_id, '')) <> '';
+    RETURN FOUND;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.rebind_ticket_role_session(bigint, text) FROM PUBLIC;
+
+-- A round the pane worked in a second conversation too: no number, over anything counted for it before.
+CREATE OR REPLACE FUNCTION ticket_board.record_ticket_usage_partial(
+    p_ticket text, p_role text, p_round integer, p_stage text, p_runtime text, p_session_id text)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('record_ticket_usage_partial');
+    INSERT INTO ticket_board.ticket_token_usage (ticket_id, role, round, stage, runtime, session_id, usage_source)
+    VALUES (p_ticket, lower(btrim(p_role)), greatest(coalesce(p_round, 1), 1), btrim(coalesce(p_stage, '')),
+            lower(btrim(coalesce(p_runtime, ''))), btrim(coalesce(p_session_id, '')), 'partial')
+    ON CONFLICT (ticket_id, role, round) DO UPDATE
+       SET input_tokens = NULL, cached_input_tokens = NULL, cache_write_tokens = NULL, output_tokens = NULL,
+           reasoning_tokens = NULL, total_tokens = NULL, model_calls = NULL, cost_usd = NULL, usage_source = 'partial',
+           updated_at = clock_timestamp();
+    PERFORM ticket_board.refresh_ticket_size_outcome(p_ticket);
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.record_ticket_usage_partial(text, text, integer, text, text, text) FROM PUBLIC;
+
+-- The calibration reminder: the Director is told once when the last four or more rated tickets share one level, and
+-- again only after a different rating has ended that run.
+CREATE OR REPLACE FUNCTION ticket_board.note_complexity_streak()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    v_level integer;
+    v_count integer;
+    v_tickets text;
+    v_newest text;
+    v_told integer;
+    v_message text;
+BEGIN
+    WITH recent AS (
+        SELECT c.ticket_id, c.complexity, row_number() OVER (ORDER BY c.updated_at DESC, c.ticket_id DESC) AS n
+          FROM ticket_board.ticket_complexity c
+         WHERE c.complexity IS NOT NULL AND NOT ticket_board.ticket_cancelled_unworked(c.ticket_id)
+         ORDER BY n LIMIT 10
+    ),
+    run AS (
+        SELECT r.* FROM recent r
+         WHERE r.n < coalesce((SELECT min(o.n) FROM recent o
+                                WHERE o.complexity <> (SELECT f.complexity FROM recent f WHERE f.n = 1)), 11)
+    )
+    SELECT min(complexity), count(*), string_agg(ticket_id, ', ' ORDER BY n), min(ticket_id) FILTER (WHERE n = 1)
+      INTO v_level, v_count, v_tickets, v_newest
+      FROM run;
+    IF v_level IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT c.streak_notice_level INTO v_told FROM ticket_board.project_complexity_config c WHERE c.singleton FOR UPDATE;
+    IF v_told IS DISTINCT FROM v_level AND v_count >= 4 THEN
+        v_message := format(
+            'Complexity calibration: the last %s rated tickets are all complexity %s (%s). Is each really that? '
+            'See ticket-board-read complexity.', v_count, v_level, v_tickets);
+        PERFORM ticket_board.enqueue_notification(
+            v_newest, 'ticket_update', 'director', v_message,
+            jsonb_build_object('kind', 'complexity_streak', 'id', v_newest, 'level', v_level,
+                               'target_role', 'director', 'message', v_message),
+            format('complexity-streak:%s:%s', v_level, v_newest));
+        UPDATE ticket_board.project_complexity_config SET streak_notice_level = v_level WHERE singleton;
+    ELSIF v_told IS DISTINCT FROM v_level AND v_told IS NOT NULL THEN
+        UPDATE ticket_board.project_complexity_config SET streak_notice_level = NULL WHERE singleton;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.note_complexity_streak() FROM PUBLIC;
+DROP TRIGGER IF EXISTS ticket_complexity_streak ON ticket_board.ticket_complexity;
+CREATE TRIGGER ticket_complexity_streak AFTER INSERT OR UPDATE OF complexity ON ticket_board.ticket_complexity
+    FOR EACH ROW EXECUTE FUNCTION ticket_board.note_complexity_streak();
+
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_listener') THEN
+        GRANT EXECUTE ON FUNCTION ticket_board.record_ticket_token_cost(text, text, integer, numeric),
+            ticket_board.rebind_ticket_role_session(bigint, text),
+            ticket_board.record_ticket_usage_partial(text, text, integer, text, text, text) TO ticket_board_listener;
     END IF;
 END $$;

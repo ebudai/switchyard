@@ -1,4 +1,8 @@
-"""Board UI complexity display, User edit controls (including Fable opt-in), anchoring banner, and report strip (SYRD-1036)."""
+"""Board UI complexity display, User edit controls (including Fable opt-in), and report strip (SYRD-1036).
+
+The calibration reminder is the Director's notice, not a box here: it asks a question a reader of the page cannot answer
+(SYRD-1100).
+"""
 
 from __future__ import annotations
 
@@ -39,8 +43,7 @@ STYLE_COMPLEXITY = """    .complexity-report-strip {
     }
 """
 
-MARKUP_COMPLEXITY = """        <div id="complexityAnchoringBanner" class="alert alert-blocked" role="alert" hidden></div>
-        <div id="complexityReportStrip" class="complexity-report-strip" aria-label="Complexity and token usage" hidden></div>
+MARKUP_COMPLEXITY = """        <div id="complexityReportStrip" class="complexity-report-strip" aria-label="Complexity and token usage" hidden></div>
 """
 
 SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket) {
@@ -107,6 +110,22 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket) {
         const raised = latest.raised_to ? `, raised to ${latest.raised_to}` : '';
         vEl.textContent = `Audit calibration: ${latest.verdict} (needed ${latest.needed_complexity}${raised})`;
         wrap.appendChild(vEl);
+      }
+
+      if (cx && cx.usage_summary && cx.usage_summary.cost_usd != null) {
+        const costEl = document.createElement('div');
+        costEl.className = 'meta';
+        costEl.setAttribute('data-complexity-cost', '');
+        costEl.textContent = `Cost: $${Number(cx.usage_summary.cost_usd).toFixed(2)}`;
+        wrap.appendChild(costEl);
+      }
+
+      if (cx && cx.usage_summary && cx.usage_summary.implementer_tokens_unknown) {
+        const unknownEl = document.createElement('div');
+        unknownEl.className = 'meta';
+        unknownEl.setAttribute('data-complexity-unknown', '');
+        unknownEl.textContent = "The implementer's token count is unknown, so this ticket is not in the average.";
+        wrap.appendChild(unknownEl);
       }
 
       if (cx && cx.usage_summary && cx.usage_summary.sessions) {
@@ -199,9 +218,8 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket) {
     }
 
     async function refreshComplexityReport() {
-      const banner = document.getElementById('complexityAnchoringBanner');
       const strip = document.getElementById('complexityReportStrip');
-      if (!banner || !strip) return;
+      if (!strip) return;
       let report;
       try {
         const response = await fetch('/api/complexity-report', { cache: 'no-store' });
@@ -210,23 +228,11 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket) {
       } catch (error) {
         return;
       }
-      const pat = (report && report.recent_pattern) || {};
-      if (pat.anchoring_warning) {
-        const title = document.createElement('strong');
-        title.textContent = 'Complexity calibration check';
-        const body = document.createElement('div');
-        body.textContent = pat.anchoring_warning;
-        banner.replaceChildren(title, body);
-        banner.hidden = false;
-      } else {
-        banner.hidden = true;
-        banner.replaceChildren();
-      }
       const totals = (report && report.totals) || {};
       const byLevel = (report && report.by_level) || {};
       if (totals.rated_tickets > 0 || totals.total_tokens > 0 || totals.audit_verdicts > 0) {
         const label = document.createElement('strong');
-        label.textContent = 'Complexity:';
+        label.textContent = 'By complexity:';
         const nodes = [label];
         ['1', '2', '3', 'unrated'].forEach((bucket) => {
           const row = byLevel[bucket];
@@ -234,12 +240,21 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket) {
           const chip = document.createElement('span');
           chip.className = 'complexity-chip';
           chip.dataset.complexityLevel = bucket;
-          const fpr = row.first_pass_rate == null ? '' : `, ${Math.round(row.first_pass_rate * 100)}% 1st-pass`;
-          const tok = row.tokens && row.tokens.avg_total_tokens_per_ticket != null
-            ? `, ~${Math.round(row.tokens.avg_total_tokens_per_ticket).toLocaleString()} tok/tkt`
-            : '';
-          const name = bucket === 'unrated' ? 'Unrated' : `L${bucket}`;
-          chip.textContent = `${name}: ${row.tickets} tkt${fpr}${tok}`;
+          const passed = row.first_pass_rate == null ? ''
+            : `, ${Math.round(row.first_pass_rate * 100)}% passed review first time`;
+          const tokens = row.tokens || {};
+          const unknown = (tokens.unknown_ticket_ids || []).length;
+          let spent = '';
+          if (tokens.avg_total_tokens_per_ticket != null) {
+            const n = tokens.tickets_with_tokens;
+            const average = new Intl.NumberFormat('en', { notation: 'compact', compactDisplay: 'long', maximumSignificantDigits: 3 })
+              .format(tokens.avg_total_tokens_per_ticket);
+            spent = `, about ${average} tokens per ticket (average of ${n})`;
+          }
+          const name = bucket === 'unrated' ? 'Unrated' : `Level ${bucket}`;
+          chip.textContent = `${name}: ${row.tickets} ticket${row.tickets === 1 ? '' : 's'}${passed}${spent}` +
+            (unknown ? `, ${unknown} finished with no token count` : '');
+          if (unknown) chip.title = `No token count: ${tokens.unknown_ticket_ids.join(', ')}`;
           nodes.push(chip);
         });
         strip.replaceChildren(...nodes);

@@ -597,6 +597,8 @@ class ClaudeAgentSdkBackend:
                         prompt.settle(self._turn_result(ended.texts if ended else [], message))
                     elif ended is not None and (ended.announced or not _turns.was_aborted(message)):
                         self._end_background(self._turn_result(ended.texts, message))
+                    else:  # nobody is told of this turn, and it was paid for all the same
+                        self._bill(message)
                     continue
                 begins = _turns.starts_turn(message)
                 if turn is None:
@@ -634,17 +636,32 @@ class ClaudeAgentSdkBackend:
         if self.on_unsolicited_turn is not None:
             self.on_unsolicited_turn("end", result)
 
+    def _bill(self, message: Any) -> tuple[float, float]:
+        """A result message's `(turn_cost, session_total)`, written down where it outlives this pane (SYRD-1100).
+
+        Here and nowhere else: whatever becomes of the turn, its result says what it cost, and the client that takes over
+        after an interrupt starts from a total that already includes it."""
+        raw = getattr(message, "total_cost_usd", None)
+        if not raw:  # no figure: a zero here would have the next result bill the whole total again
+            return 0.0, self._session_total_cost
+        turn_cost, sess_cost = self._record_sdk_cost(raw)
+        evidence = _import_tb("complexity_evidence")
+        evidence.record_turn_cost(self.environ.get("TICKET_BOARD_PANE_SESSION_DIR", ""),
+                                  getattr(message, "session_id", None) or self._current_session_id, turn_cost)
+        return turn_cost, sess_cost
+
     def _turn_result(self, texts: list[str], message: Any) -> TurnResult:
         """The outcome a result message gives its turn. Costs are read here, in the order results arrive: each is
         the connection's running total."""
         text, sid, usage = "\n".join(texts), self._current_session_id, getattr(message, "usage", None)
+        turn_cost, sess_cost = self._bill(message)  # an interrupted or failed turn was paid for too
         if getattr(message, "is_error", False):
             safe_msg = self._redact_msg(str(getattr(message, "result", "") or "") or text)
             return TurnResult(
                 ok=False, session_id=sid, interrupted=_turns.was_aborted(message), error_message=safe_msg,
                 error_kind="billing_error" if _is_credits_exhausted(safe_msg) else "api_error",
+                cost_usd=turn_cost, session_cost_usd=sess_cost,
             )
-        turn_cost, sess_cost = self._record_sdk_cost(getattr(message, "total_cost_usd", None))
         turn_tokens, sess_tokens = self._record_sdk_tokens(message)
         return TurnResult(ok=True, text=text, session_id=sid, usage=dict(usage) if isinstance(usage, dict) else {},
                           cost_usd=turn_cost, session_cost_usd=sess_cost, interrupted=_turns.was_aborted(message),

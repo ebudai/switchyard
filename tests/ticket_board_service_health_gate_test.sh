@@ -60,6 +60,23 @@ fi
 if [[ "${1:-}" == "show" && "${2:-}" == "pgu-ticket-board.service" && "${3:-}" == "-p" && "${4:-}" == "FragmentPath" && "${5:-}" == "--value" ]]; then
     printf '%s\n' "$TICKET_BOARD_HEALTH_GATE_UNIT"
 fi
+if [[ "$*" == "reset-failed pgu-ticket-board.service" && -n "${TICKET_BOARD_HEALTH_GATE_SERVED:-}" ]]; then
+    rm -f "$TICKET_BOARD_HEALTH_GATE_SERVED.refused"
+fi
+if [[ "$*" == "restart pgu-ticket-board.service" && -n "${TICKET_BOARD_HEALTH_GATE_SERVED:-}" ]]; then
+    # The board serves the release its installed unit's program resolves to when it starts (SYRD-1095).
+    restarts="$(grep -c '^systemctl:restart pgu-ticket-board.service$' "$TICKET_BOARD_HEALTH_GATE_LOG")"
+    # A refused restart stays refused, as systemd's start limit does, until `reset-failed` (SYRD-1095).
+    if [[ "$restarts" == "${TICKET_BOARD_HEALTH_GATE_FAIL_RESTART:-}" ]]; then
+        touch "$TICKET_BOARD_HEALTH_GATE_SERVED.refused"
+    fi
+    if [[ -e "$TICKET_BOARD_HEALTH_GATE_SERVED.refused" ]]; then
+        echo "Job for pgu-ticket-board.service failed because start of the service was attempted too often." >&2
+        exit 1
+    fi
+    program="$(sed -n 's|^ExecStart=[^ ]* \([^ ]*\) .*|\1|p' "$TICKET_BOARD_HEALTH_GATE_UNIT")"
+    basename "$(dirname "$(dirname "$(readlink -f "$program")")")" >"$TICKET_BOARD_HEALTH_GATE_SERVED"
+fi
 if [[ "${1:-}" == "start" && "${2:-}" == "pgu-ticket-board-canary.service" ]]; then
     # shellcheck source=/dev/null
     source "$TICKET_BOARD_HEALTH_GATE_CANARY_ENV"
@@ -114,6 +131,9 @@ if [[ "${1:-}" == "-" ]]; then
     if [[ -n "$expected_build_id" ]]; then
         printf 'build-id:%s:%s\n' "$url" "$expected_build_id" >>"$TICKET_BOARD_HEALTH_GATE_LOG"
         actual_build_id="${TICKET_BOARD_HEALTH_GATE_LIVE_BUILD_ID:-$expected_build_id}"
+        if [[ -n "${TICKET_BOARD_HEALTH_GATE_SERVED:-}" ]]; then
+            actual_build_id="$(cat "$TICKET_BOARD_HEALTH_GATE_SERVED")"
+        fi
         if [[ "$actual_build_id" != "$expected_build_id" ]]; then
             echo "ticket-board live build-id check failed for $url: build_id '$actual_build_id' != expected '$expected_build_id'" >&2
             exit 1
@@ -121,6 +141,10 @@ if [[ "${1:-}" == "-" ]]; then
         exit 0
     fi
     printf 'smoke:%s\n' "$url" >>"$TICKET_BOARD_HEALTH_GATE_LOG"
+    # A board that answers /api/build and cannot reach its database (SYRD-1095): the smoke's second address.
+    if [[ -n "${TICKET_BOARD_FAIL_LIVE_DATABASE:-}" && "${4:-}" == http://*:8770/* ]]; then
+        exit 1
+    fi
     if [[ -f "${TICKET_BOARD_FAIL_CANARY_SMOKE_FILE:-}" && "$url" == *:19001/* ]]; then
         exit 1
     fi
@@ -328,5 +352,111 @@ restart_count="$(grep -c 'systemctl:restart pgu-ticket-board.service' "$LOGFILE"
     cat "$LOGFILE" >&2
     exit 1
 }
+
+# SYRD-1095: a deploy-restart run by hand -- no reviewed copy of the unit, no root behind it -- rolls back across a
+# changed unit. The board then runs the release `current` names, or the command says it does not and what to run.
+export TICKET_BOARD_HEALTH_GATE_SERVED="$TMPDIR_T/served"
+fail() {
+    echo "FAIL: $1" >&2
+    cat "$LOGFILE" "$TMPDIR_T/by-hand.err" >&2
+    exit 1
+}
+new_release() {
+    printf '#!/usr/bin/env python3\nprint("%s")\n' "$1" >"$SOURCE_REPO/scripts/ticket-board.py"
+    git -C "$SOURCE_REPO" add scripts/ticket-board.py
+    git -C "$SOURCE_REPO" commit -m "$1" >/dev/null
+}
+# A deploy by hand whose first smoke check after the restart fails; its exit status is in `status`.
+failing_deploy_by_hand() {
+    : >"$LOGFILE"
+    touch "$FAIL_ONCE"
+    status=0
+    TICKET_BOARD_FAIL_LIVE_SMOKE_ONCE="$FAIL_ONCE" run_service "$SOURCE_REPO" "$DEPLOY_ROOT" deploy-restart \
+        >"$TMPDIR_T/by-hand.out" 2>"$TMPDIR_T/by-hand.err" || status=$?
+}
+
+new_release "unit A"
+ship_installed_unit
+run_service "$SOURCE_REPO" "$DEPLOY_ROOT" deploy-restart >/dev/null 2>"$TMPDIR_T/by-hand.err" || fail "unit A should deploy"
+unit_a="$(readlink -f "$DEPLOY_ROOT/current")"
+[[ "$(cat "$TICKET_BOARD_HEALTH_GATE_SERVED")" == "$(basename "$unit_a")" ]] || fail "the board should serve unit A"
+new_release "unit B"
+BOARD_UNIX_SOCKET="$TMPDIR_T/unit-b/ticket-board.sock" ship_installed_unit
+! cmp -s "$SYSTEM_UNIT_PATH" "$unit_a/deploy/systemd/pgu-ticket-board.service.boardsvc" || fail "the unit should have changed"
+# Runs a command the output told an operator to run, with `sudo` standing in for root against this test's own files.
+cat >"$MOCKDIR/sudo" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == "install" && "$2 $3 $4 $5" == "-o root -g root" ]]; then
+    shift 5
+    exec install "$@"
+fi
+exec "$@"
+EOF
+chmod +x "$MOCKDIR/sudo"
+run_printed_command() {
+    local command
+    command="$(grep -o 'sudo \(install\|sed\|systemctl\) .*sudo systemctl restart pgu-ticket-board.service' "$TMPDIR_T/by-hand.err" | tail -n 1)" || true
+    [[ -n "$command" ]] || fail "no command was printed to run"
+    PATH="$MOCKDIR:/usr/bin:/bin" TICKET_BOARD_HEALTH_GATE_LOG="$LOGFILE" \
+        TICKET_BOARD_HEALTH_GATE_UNIT="$SYSTEM_UNIT_PATH" TICKET_BOARD_HEALTH_GATE_SERVED="$TICKET_BOARD_HEALTH_GATE_SERVED" \
+        bash -c "$command" || fail "the printed command failed: $command"
+}
+own_unit_back="sudo install -o root -g root -m 0644 $unit_a/deploy/systemd/pgu-ticket-board.service.boardsvc $SYSTEM_UNIT_PATH && sudo systemctl daemon-reload && sudo systemctl reset-failed pgu-ticket-board.service && sudo systemctl restart pgu-ticket-board.service"
+
+failing_deploy_by_hand
+[[ "$status" == 3 ]] || fail "a rollback by hand across a changed unit should exit 3, not $status"
+[[ "$(readlink -f "$DEPLOY_ROOT/current")" == "$unit_a" ]] || fail "it should put current back on unit A"
+[[ "$(cat "$TICKET_BOARD_HEALTH_GATE_SERVED")" == "$(basename "$unit_a")" ]] || fail "the board should serve what current names"
+[[ "$(grep -c '^systemctl:restart pgu-ticket-board.service$' "$LOGFILE")" == 2 ]] || fail "it should restart twice"
+grep -q "rollback-pass; restored $unit_a after http-smoke failed" "$TMPDIR_T/by-hand.err" || fail "it should say the rollback passed"
+grep -qF "$own_unit_back" "$TMPDIR_T/by-hand.err" || fail "it should say how to put unit A's own unit back"
+run_printed_command
+cmp -s "$SYSTEM_UNIT_PATH" "$unit_a/deploy/systemd/pgu-ticket-board.service.boardsvc" || fail "the printed command should put unit A's unit back"
+new_release "unit B again"
+cp "$SOURCE_REPO/deploy/systemd/pgu-ticket-board.service.boardsvc" "$SYSTEM_UNIT_PATH"  # unit B's own, as before
+
+export TICKET_BOARD_HEALTH_GATE_FAIL_RESTART=2
+failing_deploy_by_hand
+unset TICKET_BOARD_HEALTH_GATE_FAIL_RESTART
+[[ "$status" == 1 ]] || fail "a rollback whose restart failed should exit 1, not $status"
+grep -q 'post-restart-rollback-failed: http-smoke' "$TMPDIR_T/by-hand.err" || fail "it should name the failed rollback"
+grep -q 'ERROR: rollback after http-smoke failed: the board could not be restarted' "$TMPDIR_T/by-hand.err" || fail "it should say the board was not restarted"
+grep -qF "$own_unit_back" "$TMPDIR_T/by-hand.err" || fail "it should say what to run after a failed restart"
+run_printed_command  # the restart is still refused: the command has to get past that
+[[ "$(cat "$TICKET_BOARD_HEALTH_GATE_SERVED")" == "$(basename "$unit_a")" ]] || fail "after the printed command the board should serve unit A"
+cp "$SOURCE_REPO/deploy/systemd/pgu-ticket-board.service.boardsvc" "$SYSTEM_UNIT_PATH"
+
+# A board that answers /api/build and cannot reach its database is not a rollback that passed.
+new_release "no database"
+export TICKET_BOARD_FAIL_LIVE_DATABASE=1
+failing_deploy_by_hand
+unset TICKET_BOARD_FAIL_LIVE_DATABASE
+[[ "$status" == 1 ]] || fail "a rollback to a board that cannot read its database should exit 1, not $status"
+if grep -q 'rollback-pass' "$TMPDIR_T/by-hand.err"; then fail "it should not say that rollback passed"; fi
+grep -q 'did not pass its smoke check' "$TMPDIR_T/by-hand.err" || fail "it should say the smoke check did not pass"
+
+# A unit that names its release directly, as root's exact-release units do: no restart can bring the previous code back.
+# `current` has moved back by then, so the command printed has to work in that state: it is run here.
+new_release "pinned previous"
+run_service "$SOURCE_REPO" "$DEPLOY_ROOT" deploy-restart >/dev/null 2>"$TMPDIR_T/by-hand.err" || fail "the previous release should deploy"
+previous="$(readlink -f "$DEPLOY_ROOT/current")"
+sed "s|$DEPLOY_ROOT/current|$previous|g" "$SYSTEM_UNIT_PATH" >"$TMPDIR_T/pinned-previous.service"
+new_release "pinned unit"
+pinned="$DEPLOY_ROOT/releases/$(git -C "$SOURCE_REPO" rev-parse HEAD)"
+sed "s|$previous|$pinned|g" "$TMPDIR_T/pinned-previous.service" >"$SYSTEM_UNIT_PATH"
+cp "$SYSTEM_UNIT_PATH" "$TMPDIR_T/reviewed.service"
+export TICKET_BOARD_PROVISIONED_SYSTEM_UNIT="$TMPDIR_T/reviewed.service"
+failing_deploy_by_hand
+unset TICKET_BOARD_PROVISIONED_SYSTEM_UNIT
+[[ "$(cat "$TICKET_BOARD_HEALTH_GATE_SERVED")" == "$(basename "$pinned")" ]] || fail "the board should still serve the pinned release"
+[[ "$status" == 1 ]] || fail "a rollback the board does not follow should exit 1, not $status"
+[[ "$(readlink -f "$DEPLOY_ROOT/current")" == "$previous" ]] || fail "current should name the previous release"
+if grep -q 'rollback-pass' "$TMPDIR_T/by-hand.err"; then fail "it should not say the rollback passed"; fi
+grep -q "the board was restarted but does not serve $(basename "$previous")" "$TMPDIR_T/by-hand.err" || fail "it should say the board does not serve the previous release"
+if grep -q 'rollback-release' "$TMPDIR_T/by-hand.err"; then fail "rollback-release refuses a tenant whose current already names the release"; fi
+run_printed_command
+[[ "$(cat "$TICKET_BOARD_HEALTH_GATE_SERVED")" == "$(basename "$previous")" ]] || fail "after the printed command the board should serve the previous release"
+cmp -s "$SYSTEM_UNIT_PATH" "$TMPDIR_T/pinned-previous.service" || fail "the printed command should leave the unit as it was before the deploy"
 
 echo "ticket_board_service_health_gate_test: ok"

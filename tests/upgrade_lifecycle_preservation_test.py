@@ -60,12 +60,17 @@ class Host:
     """systemd, the deploy and the HTTP board, following each other as a host's would."""
 
     def __init__(self, tenant, board, *, board_unit: str, listener: str, units="ok", deploy="ok",
-                 listener_start="ok", board_stop="ok", board_start="ok") -> None:
+                 listener_start="ok", board_stop="ok", board_start="ok", canary_unit="ok", board_restart="ok",
+                 database="ok") -> None:
         self.tenant, self.http = tenant, board
         self.board_unit, self.listener = board_unit, listener
         self.outcome = dict(units=units, deploy=deploy, listener_start=listener_start, board_stop=board_stop,
-                            board_start=board_start)
+                            board_start=board_start, canary_unit=canary_unit, board_restart=board_restart,
+                            database=database)
         self.steps: list[str] = []
+        self.unit_dir: Path | None = None
+        #: The board unit's bytes at each restart of the board by root (SYRD-1095).
+        self.restarted_under: list[bytes] = []
 
     def opener(self, url: str):
         if self.board_unit != "active":
@@ -83,6 +88,9 @@ class Host:
     def __call__(self, argv, **_kwargs):
         text = " ".join(str(part) for part in argv)
         done = lambda code, out="": SimpleNamespace(returncode=code, stdout=out, stderr="" if code == 0 else "simulated")
+        if argv[0] == "install" and str(argv[-1]).endswith(fixture.CANARY_UNIT) and self.outcome["canary_unit"] == "fail":
+            self.outcome["canary_unit"] = "ok"  # once: the board unit is already in place, and root then restores both
+            return done(1)
         rooted = fixture.root_step(argv)
         if rooted is not None:
             return rooted
@@ -105,6 +113,10 @@ class Host:
         if text.startswith("systemctl restart ") and text.endswith("-ticket-board.service"):
             # Root putting its previous units back restarts the board under them, and starts one that was stopped.
             self.steps.append("board restart")
+            self.restarted_under.append((self.unit_dir / fixture.BOARD_UNIT).read_bytes())
+            if self.outcome["board_restart"] == "fail":
+                self.outcome["board_restart"] = "ok"  # once: under the new unit, not under the restored one
+                return done(1)
             self.board_unit = "active"
             return done(0)
         if text.startswith("systemctl stop ") and text.endswith("-ticket-board.service"):
@@ -121,7 +133,11 @@ class Host:
             return done(1)
         if "sudo install" in text:
             self.steps.append("install units")
-            return done(0 if self.outcome["units"] == "ok" else 1)
+            if self.outcome["units"] == "ok":
+                return done(0)
+            for unit in (fixture.BOARD_UNIT, fixture.CANARY_UNIT):  # a failed install vouches for neither
+                (self.unit_dir / unit).write_text("half-installed\n", encoding="utf-8")
+            return done(1)
         if "deploy-restart" in text:
             # The tenant's own deploy-restart restarts the board unit: a stopped
             # one comes up, whether the deploy then succeeds or rolls back.
@@ -139,6 +155,7 @@ class Host:
 def deploy(*, board_unit: str, listener: str, deployed: str = OLD, **outcome) -> dict:
     """`switchyard deploy-release porter --commit NEW` against a prepared tenant in that state."""
     import release_phase_journal_test as journal
+    from scripts.ticket_board import database_admin
 
     with tempfile.TemporaryDirectory(prefix="syrd577-deploy.") as raw:
         tmp = Path(raw)
@@ -164,6 +181,14 @@ def deploy(*, board_unit: str, listener: str, deployed: str = OLD, **outcome) ->
         saved = {name: getattr(launcher, name) for name in ("_resolve_switchyard_project", "_open_board_url")}
         saved_lifecycle = {name: getattr(launcher, name) for name in LIFECYCLE_PATHS if hasattr(launcher, name)}
         saved_euid, saved_run = launcher.os.geteuid, launcher.subprocess.run
+        saved_database = database_admin.database_from_unit
+        if host.outcome["database"] == "fail":
+            def no_database(unit: str) -> str:
+                if "install units" not in host.steps:  # the release smoke reads it too, before anything is installed
+                    return saved_database(unit)
+                raise database_admin.DatabaseAdminError("simulated: no database named")
+
+            database_admin.database_from_unit = no_database
         reached: list[str] = []
         try:
             launcher.os.geteuid = lambda: 0
@@ -177,17 +202,23 @@ def deploy(*, board_unit: str, listener: str, deployed: str = OLD, **outcome) ->
                 setattr(launcher, name, lambda *a, _n=name, **k: reached.append(_n) or 0)
             said: list[str] = []
             with fixture.root_deploy_host(releases=releases, units=units, work=tmp, commit=NEW,
-                                          serving=lambda: str(board.build_id), exact_installed=deployed == NEW):
+                                          serving=lambda: str(board.build_id),
+                                          exact_installed=deployed == NEW and host.outcome["board_restart"] == "ok",
+                                          ) as host.unit_dir:
+                before = {path.name: path.read_bytes() for path in host.unit_dir.iterdir()}
                 code = launcher.switchyard_deploy_release_command(
                     "porter", commit=NEW, runner=host, opener=host.opener, print_func=said.append)
+                after = {path.name: path.read_bytes() for path in host.unit_dir.iterdir()}
             release = launcher.upgrade_phase_state(tenant.trusted(), "release")
             serving = launcher._current_tenant_release(tenant.board_root)[1]
         finally:
             for name, value in {**saved, **saved_lifecycle}.items():
                 setattr(launcher, name, value)
             launcher.os.geteuid, launcher.subprocess.run = saved_euid, saved_run
+            database_admin.database_from_unit = saved_database
     return {"code": code, "said": "\n".join(said), "steps": host.steps, "board_unit": host.board_unit,
-            "listener": host.listener, "release": release, "serving": serving, "reached": reached}
+            "listener": host.listener, "release": release, "serving": serving, "reached": reached,
+            "units_before": before, "units_after": after, "restarted_under": host.restarted_under}
 
 
 def nothing_started(seen: dict) -> bool:
@@ -254,6 +285,32 @@ def test_failures_leave_truthful_journals_and_a_lifecycle_report() -> None:
               f"{label}: and says so, with no window or pane: {seen['said']}")
     blocked = deploy(board_unit="inactive", listener="inactive", units="fail")
     check(blocked["release"] == "blocked", f"a failed step is journalled blocked: {blocked['release']}")
+
+
+def test_a_failed_deploy_puts_the_previous_units_back_and_restarts_the_board_under_them() -> None:
+    """SYRD-1095: every way deploy-release fails once it may have touched root's units ends on the previous ones."""
+    cases = {
+        "the unit install fails": dict(units="fail"),
+        "the canary unit's install fails, the board's done": dict(canary_unit="fail"),
+        "root's unit names no database": dict(database="fail"),
+        "the deploy fails, board unchanged": dict(deploy="fail"),
+        "the deploy fails, board moved": dict(deploy="moved"),
+        "the board serves another build": dict(deploy="wrong build"),
+        "already on the release, and it will not restart under its exact unit": dict(deployed=NEW, board_restart="fail"),
+    }
+    for label, outcome in cases.items():
+        seen = deploy(board_unit="active", listener="active", **outcome)
+        previous = seen["units_before"]
+        check(seen["code"] != 0 and set(previous) == {fixture.BOARD_UNIT, fixture.CANARY_UNIT},
+              f"{label}: it fails, with both units installed before: {seen['code']} {sorted(previous)}")
+        check(seen["units_after"] == previous,
+              f"{label}: the previous board and canary units are installed again: {seen['units_after']}")
+        check(seen["restarted_under"][-1:] == [previous[fixture.BOARD_UNIT]] and seen["board_unit"] == "active",
+              f"{label}: and the board was last restarted under its previous unit: {seen['restarted_under']} "
+              f"{seen['steps']}")
+    kept = deploy(board_unit="active", listener="active")
+    check(kept["code"] == 0 and all(kept["units_after"][name] != was for name, was in kept["units_before"].items()),
+          f"a deploy that succeeds leaves the new units: {kept['code']} {kept['units_after']}")
 
 
 def test_what_cannot_be_put_back_is_named_and_fails_the_command() -> None:

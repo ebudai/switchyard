@@ -47,6 +47,11 @@ things:
 - **No check named:** the output is quoted from its end.
 - **Plain text:** a board's escape characters are printed as plain text.
 
+## SYRD-1095: a rollback by hand
+What follows is about the `deploy-restart` that root's `deploy-release` runs. One run by hand also checks the build it
+restored, and names every rollback that failed, including one whose restart failed: see "Controlled deploy / restart" in
+[ticket-board-service.md](ticket-board-service.md).
+
 ## SYRD-775: a rollback that failed is said plainly
 When a check fails and the rollback cannot run, or does not pass its own smoke check, `rollback_live_service` exits
 with status 1. Before that it writes a second fixed line, `[ticket-board-service] post-restart-rollback-failed: <name>`.

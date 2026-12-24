@@ -255,6 +255,20 @@ check or live build-id check fails, it repoints `current` back to the previous
 release, restarts the service again, verifies the old release is healthy, and
 exits nonzero.
 
+**A rollback by hand across a changed unit (SYRD-1095).** The installed unit
+may no longer be the one the previous release ships. The rollback restarts the
+board under the installed unit anyway, then checks that `/api/build` reports
+the release `current` names:
+- **It does:** exit 3. If the units differ, the output gives the command that
+  puts the previous release's own unit back. Until an operator runs it, a plain
+  `restart` refuses, because it compares the two units.
+- **It does not, or the restart or smoke check fails:** exit 1, with
+  `post-restart-rollback-failed: <check>` and an `ERROR` line that says the
+  board is not on that release and what to run.
+
+`switchyard deploy-release` does not take this path: root puts the previous
+units back and restarts the board itself.
+
 If `/etc/systemd/system/pgu-ticket-board.service` exists, `deploy-restart`
 targets that system unit with plain `systemctl`, not `sudo`. The host should
 install the reviewed rule

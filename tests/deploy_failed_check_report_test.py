@@ -47,7 +47,11 @@ current_release_dir() { printf '%s\n' "$BOARD_ROOT/releases/previous"; }
 resolved_service_scope() { printf 'system\n'; }
 assert_user_manager_identity() { :; }
 assert_system_unit_reload_not_required_for_release() { :; }
-stop_listener_for_upgrade() { :; }
+# Root's deploy-release names its trusted release (SYRD-1095). Named here, after deploy-restart has checked the
+# directory, which this host does not have: the rollback reads the name with the script's own function.
+stop_listener_for_upgrade() {
+    [[ "${BY_HAND:-}" == 1 ]] || TICKET_BOARD_TRUSTED_RELEASE_DIR="/opt/switchyard/releases/$SHA"
+}
 start_listener_after_upgrade() {
     # The listener failing to come back after a rollback that passed: exit 1, but the board is back (SYRD-775).
     if [[ "${LISTENER_START:-pass}" == fail ]]; then die "could not restart the listener after deploy"; fi
@@ -85,7 +89,11 @@ smoke_check_http() {
     fi
     return 0
 }
-verify_live_build_id() { say_and_fail live-build-id; }
+verify_live_build_id() {
+    printf 'BUILD-CHECK %s\n' "$1" >&2
+    [[ "$1" == "$SHA" ]] || return 0  # the rollback's own, for the release it restored
+    say_and_fail live-build-id
+}
 verify_live_commit_repositories() { say_and_fail commit-repositories; }
 verify_listener_pane_state_authority() { say_and_fail listener-pane-state-authority; }
 verify_post_deploy_system_runtime() { say_and_fail system-runtime; }
@@ -171,6 +179,17 @@ def test_a_rollback_that_failed_says_so() -> None:
                       f"{name}, {how}: the problem says the rollback failed, with deploy-restart's last error: {problem!r}")
                 check("\x1b" not in problem and "\x07" not in problem and f"post-restart-rollback-failed: {name}" in log,
                       f"{name}, {how}: plain text, and the journal has it all")
+
+
+def test_only_a_rollback_by_hand_checks_the_build_it_restored() -> None:
+    """SYRD-1095: root's deploy puts the previous units back itself, so until then the board may serve either release and
+    deploy-restart asks nothing more. By hand nobody comes after, so the restored build is checked."""
+    for by_hand, asked in (("", [SHA]), ("1", [SHA, "previous"])):
+        with tempfile.TemporaryDirectory(prefix="syrd1095.") as tmp:
+            result = deploy("live-build-id", Path(tmp), BY_HAND=by_hand)
+            seen = [line.split()[1] for line in result.stderr.splitlines() if line.startswith("BUILD-CHECK ")]
+            check(result.returncode == 3 and "rollback-pass" in result.stderr and seen == asked,
+                  f"by hand={by_hand or 0}: exit 3, and the builds asked for are {asked}: {result.returncode} {seen}")
 
 
 def test_a_rollback_whose_restart_failed_says_so() -> None:

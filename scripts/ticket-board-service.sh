@@ -839,6 +839,8 @@ ensure_database_roles() {
 # own file beside this one (SYRD-516).
 # shellcheck source=ticket-board-service-health.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ticket-board-service-health.sh"
+# shellcheck source=ticket-board-service-rollback.sh
+source "$(dirname "${BASH_SOURCE[0]}")/ticket-board-service-rollback.sh"
 
 render_unit() {
     cat <<EOF
@@ -1106,9 +1108,14 @@ deploy_restart_service() {
 
 restart_live_service() {
     local scope="$1"
+    local rolled_back_to="${2:-}"
     if [[ "$scope" == "system" ]]; then
         quiesce_user_shadow_unit
-        assert_system_unit_reload_not_required_for_release "$BOARD_CURRENT_LINK"
+        # SYRD-1095: a rollback by hand is judged by what the board then serves, not by whether the previous release
+        # ships the installed unit: refusing here left `current` moved back and the failed release still running.
+        if [[ -z "$rolled_back_to" || -n "$PROVISIONED_SYSTEM_UNIT" ]]; then
+            assert_system_unit_reload_not_required_for_release "$BOARD_CURRENT_LINK"
+        fi
         record_system_unit_hash
         systemctl_system restart "$SERVICE_NAME"
     else
@@ -1132,10 +1139,14 @@ rollback_live_service() {
     fi
     log "post-restart check $check failed; rolling back current to $previous_release"
     activate_release "$previous_release"
-    restart_live_service "$scope"
-    if ! smoke_check_http; then
-        log "post-restart-rollback-failed: $check"
-        die "rollback after $check failed: $previous_release did not pass its smoke check"
+    if root_finishes_this_rollback; then
+        restart_live_service "$scope"
+        if ! smoke_check_http; then
+            log "post-restart-rollback-failed: $check"
+            die "rollback after $check failed: $previous_release did not pass its smoke check"
+        fi
+    else
+        finish_rollback_by_hand "$scope" "$previous_release" "$check"
     fi
     log "rollback-pass; restored $previous_release after $check failed"
 }

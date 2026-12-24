@@ -260,7 +260,10 @@ def _settle_unsubmitted(listener: Any, conn: Any, proof: dict, gate: Any, witnes
     if composer is None:
         return 0  # Cannot see the composer: nothing is pressed blind.
     parked = str(proof["composer_sha256"])
-    ours = parked in (sha(composer), typed_mark(composer))
+    typed = listener.dispatch.parked_text.get(notification_id, "")  # '' after a restart: the record keeps a hash only
+    # The same letters as were typed, laid out again, are still the notice; a tail of them is not, because a person who
+    # cut its beginning leaves one too (SYRD-1124). A composer already scrolled when parked matches by its own hash.
+    ours = parked in (sha(composer), typed_mark(composer)) or bool(typed) and typed_mark(composer) == typed_mark(typed)
     if not ours and callable(witnessed) and witnessed(proof["target"], proof["sent_at"].timestamp()):
         # The parked text is no longer what the composer holds, and a turn started after the send: the notice went
         # in. A turn redraws the composer row with its own marks -- Hermes's `⚕ ❯` and its interrupt hint -- and that
@@ -280,10 +283,17 @@ def _settle_unsubmitted(listener: Any, conn: Any, proof: dict, gate: Any, witnes
         listener.ledger.requeue(conn, notification_id, 0, "unsubmitted_cleared", delay_seconds=0)
         return 1
     if not ours:
-        # Somebody edited it: it is theirs now. Never submit another's text.
-        _resolve(conn, notification_id, "unsubmitted", "the composer was edited after the send; submit is not pressed",
+        # Not what the board left there: somebody else's now. Never submit another's text. "Edited" is said only of text
+        # that is known to differ from what was typed (SYRD-1124): a composer read in part is no edit.
+        if not typed:
+            why = "the board cannot match what the composer holds with what it typed"
+        elif pane_composer.part_of(composer, typed):
+            why = "the board reads only part of it there"
+        else:
+            why = "the text has since been edited"
+        _resolve(conn, notification_id, "unsubmitted", f"{why}; submit is not pressed",
                  f"{proof['ticket_id']}: a notice to {proof['target_role']} is sitting unsubmitted in its composer and "
-                 "the text has since been edited, so the board will not submit it. Check the pane.")
+                 f"{why}, so the board will not submit it. Check the pane.")
         return 0
     from . import work_pause
 
@@ -310,4 +320,9 @@ def _settle_unsubmitted(listener: Any, conn: Any, proof: dict, gate: Any, witnes
     # The press took the text: now it is a submitted notice like any other.
     _trace(listener, conn, proof, "submitted", "submit_pressed", {"submit_attempt": proof["submit_attempts"] + 1})
     watch_receipt(conn, notification_id, proof["target"], proof["sent_at"].timestamp(), pressed_at)
+    # A turn that started since the notice was typed is its own, though it began before this press: a submit the
+    # composer still showed as text left in it (SYRD-1124). The receipt watch counts only from the press.
+    if callable(witnessed) and witnessed(proof["target"], proof["sent_at"].timestamp()):
+        _trace(listener, conn, proof, "send", "receipt_late", {"receipt": "witnessed_since_typing"})
+        _resolve(conn, notification_id, "delivered", "a turn started after the notice was typed")
     return 1

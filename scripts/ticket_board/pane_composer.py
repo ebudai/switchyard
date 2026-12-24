@@ -251,15 +251,19 @@ def _draft_rows_above(lines: list[str], cursor_y: int, left: str) -> list[int]:
     """The rows of an unruled draft directly above the cursor's row, top first; [] when there is none.
 
     Prompted rows that hold text, as each line of a prompted draft is. Or,
-    when nothing left of the cursor is a prompt, indented rows that hold text
-    under a prompted row that does: Codex's continuation lines (SYRD-591).
+    when the cursor's row is no prompt's, indented rows that hold text under a
+    prompted row that does: the continuation lines of Codex (SYRD-591) and of
+    the claude-sdk pane (SYRD-1111). An indented row is no prompt's whatever it
+    holds: a ``>`` in the text of a wrapped notice (``a -> b``) is not one
+    (SYRD-1124).
     """
     row = cursor_y - 1
     rows: list[int] = []
     while row >= 0 and _prompted(lines[row]) and _text(lines[row]):
         rows.insert(0, row)
         row -= 1
-    if rows or any(ch in PROMPT_GLYPHS for ch in left):
+    continued = left[:1].isspace() and not _prompted(left)
+    if rows or (not continued and any(ch in PROMPT_GLYPHS for ch in left)):
         return rows
     while row >= 0 and lines[row][:1].isspace() and not _prompted(lines[row]) and _text(lines[row]):
         rows.insert(0, row)

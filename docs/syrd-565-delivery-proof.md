@@ -33,7 +33,9 @@ distinguished "taken slowly" from "never left the composer". Meanwhile:
    `pane_composer.composer_text`, the same composer SYRD-550's `composing` reads:
    - a ruled box's rows (Claude Code);
    - otherwise the cursor row and the prompted rows of a draft above it
-     (Hermes);
+     (Hermes), or the indented continuation rows under a prompted row (Codex,
+     claude-sdk). An indented row is a continuation even when it holds a
+     prompt glyph, as `a -> b` does (SYRD-1124);
    - on the cursor's row, only what is left of the cursor, because right of it
      is where an empty box shows its placeholder.
 
@@ -66,13 +68,20 @@ For each parked notice:
     taken: the notice is acknowledged and delivered, never typed again;
   - if not, someone cleared the text and nothing took it, so the notice is
     released to be typed again into the empty composer.
-- **Composer holds exactly what the send left there** (compared by SHA-256):
+- **Composer holds the board's own notice:** exactly what the send left there
+  (compared by SHA-256), or every letter that was typed and no other, however
+  it is laid out now, as after a resize (SYRD-1124). The end of the notice
+  alone is not enough: a person who cut its beginning leaves that too. Then
   submit is pressed with `directorctl submit <target>`, which types nothing.
   If the text then leaves the composer, the notice becomes a submitted one and
-  its receipt is watched. After 3 presses that do not take, the Director is
+  its receipt is watched. A turn that started since the notice was typed is
+  that receipt, though it began before this press (SYRD-1124). After 3 presses that do not take, the Director is
   told once, and the notice is still never acknowledged or typed again.
-- **Composer holds something else:** somebody edited it, so it is theirs now.
-  Submit is never pressed on another's text, and the Director is told once.
+- **Composer holds something else:** submit is never pressed on another's
+  text, and the Director is told once. The notice says "edited" only when the
+  text differs from what was typed. A composer the board reads only in part is
+  said so. A listener restarted since the send keeps only a hash, and says it
+  cannot match the two (SYRD-1124).
 
 A slow CLI (SYRD-979) can take seconds to draw what was typed, and as long to
 take Enter. `directorctl send` reads the cursor and the screen in one tmux

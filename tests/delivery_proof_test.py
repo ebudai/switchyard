@@ -125,6 +125,8 @@ def scenario(root: Path) -> dict:
                 pane.composer = ""
                 if how == "submits":
                     turn_starts(target)
+            elif how == "echoes":  # submitted and taken, while the composer still reads as holding it (SYRD-1124)
+                turn_starts(target)
             elif how == "fails_after_typing":
                 raise subprocess.CalledProcessError(1, ["directorctl", "send"], "",
                                                     f"warning: {target} did not show a submission transition")
@@ -135,7 +137,9 @@ def scenario(root: Path) -> dict:
 
         def submit(target: str) -> None:
             presses.append(target)
-            if press_behaviour.get(target) == "takes":
+            if press_behaviour.get(target) == "clears":  # the key empties the composer and starts no turn
+                panes[target].composer = ""
+            elif press_behaviour.get(target) == "takes":
                 panes[target].composer = ""
                 turn_starts(target)
 
@@ -159,8 +163,9 @@ def scenario(root: Path) -> dict:
                     delivery_proof.run(listener, conn)
                 listener.process_due_notifications(conn)
 
-        def route(ticket: str, role: str) -> None:
-            fixture.seed_postgres_ticket(admin, ticket, title=ticket, state="analysis", assignee="director", commit_exempt=True)
+        def route(ticket: str, role: str, title: str = "") -> None:
+            fixture.seed_postgres_ticket(admin, ticket, title=title or ticket, state="analysis", assignee="director",
+                                         commit_exempt=True)
             fixture.post_json(base, f"/api/tickets/{ticket}/actions/route", {"state": "in_progress", "assignee": role},
                               caller="director")
 
@@ -199,6 +204,9 @@ def scenario(root: Path) -> dict:
             panes[target].composer = ""
             behaviour.pop(target, None)
             store.write(target, "idle", source="claude.Stop", now=time.time() - 1)
+
+        def sends_to_ticket(ticket: str) -> int:
+            return sum(1 for _t, m in sends if m.startswith(f"{ticket} "))
 
         def sends_to(target: str) -> int:
             return sum(1 for t, _m in sends if t == target)
@@ -269,12 +277,13 @@ def scenario(root: Path) -> dict:
         # 3c. Somebody edits text left in the composer: it is theirs; submit is never pressed on it.
         behaviour["pgu-main:0.0"] = "stays_in_composer"
         route("PGU-706", "main")
-        one_pass(new_listener())
+        sender = new_listener()
+        one_pass(sender)
         panes["pgu-main:0.0"].composer += " -- and something the User added"
         presses.clear()
         press_behaviour["pgu-main:0.0"] = "takes"
-        one_pass(new_listener())
-        one_pass(new_listener())
+        one_pass(sender)
+        one_pass(sender)
         seen["edited"] = [proof("PGU-706"), presses.count("pgu-main:0.0"), director_notices("PGU-706"), queued("PGU-706"),
                           sum(1 for t, m in sends if m.startswith("PGU-706 "))]
 
@@ -320,6 +329,74 @@ def scenario(root: Path) -> dict:
         one_pass(new_listener())
         seen["cleared"] = [proof("PGU-709"), sum(1 for t, m in sends if m.startswith("PGU-709 ")),
                            [e for e in events("PGU-709") if e[0] == "send_unsubmitted"]]
+
+        # SYRD-1124. 8. What the Director is told of a parked notice that no longer matches: "edited" only when the text
+        #    differs, not when the composer is read in part, nor when a restarted listener cannot know.
+        def parked(ticket: str, role: str, held: str, listener, after, title: str = "") -> list:
+            target = f"pgu-{role}:0.0"
+            behaviour[target] = "stays_in_composer"
+            press_behaviour[target] = "takes"
+            presses.clear()
+            route(ticket, role, title)
+            one_pass(listener())
+            panes[target].composer = after(panes[target].composer)
+            one_pass(listener())
+            one_pass(listener())
+            found = [director_notices(ticket), presses.count(target), proof(ticket)]
+            finish(held, target)
+            finish(ticket, target)
+            return found
+
+        for held, target in (("PGU-706", "pgu-main:0.0"), ("PGU-709", "pgu-app:0.0"), ("PGU-705", "pgu-ops:0.0")):
+            finish(held, target)
+        same = new_listener()
+        seen["read_in_part"] = parked("PGU-720", "main", "PGU-706", lambda: same, lambda text: text[-30:])
+        seen["changed_after_restart"] = parked("PGU-721", "app", "PGU-709", new_listener, lambda text: text + " and more")
+        # A resized pane lays the same letters out again: still the board's own notice.
+        seen["rewrapped"] = parked("PGU-722", "ops", "PGU-705", lambda: same, lambda text: text.replace(" ", "   ", 1))
+
+        # A person cut a long notice's beginning: what is left is its end, and theirs.
+        left: list[str] = []
+        seen["beginning_cut"] = parked("PGU-724", "main", "PGU-720", lambda: same,
+                                       lambda text: left.append(text[12:]) or left[-1],
+                                       title="a notice long enough that what is left of it is still long, " * 2)
+        seen["beginning_cut_letters"] = len("".join(left[-1].split()))
+
+        # 9. Taken at once, and the composer still read as holding it: the submit pressed later starts nothing, and the
+        #    turn that began before that press is the notice's own (syrd, 2026-12-24, SYRD-1089).
+        behaviour["pgu-main:0.0"] = "echoes"
+        press_behaviour["pgu-main:0.0"] = "clears"
+        presses.clear()
+        route("PGU-723", "main")
+        one_pass(new_listener())
+        time.sleep(0.2)
+        one_pass(new_listener())
+        try:
+            sql("UPDATE ticket_board.notification_proofs SET horizon_at = clock_timestamp() - interval '1 second' "
+                "WHERE ticket_id = 'PGU-723' AND state = 'receipt_pending';")
+        except AssertionError:
+            pass
+        one_pass(new_listener())
+        seen["taken_before_press"] = [events("PGU-723"), proof("PGU-723"), director_notices("PGU-723"),
+                                      presses.count("pgu-main:0.0"), sends_to_ticket("PGU-723")]
+
+        # 10. A submit pressed late that starts no turn is not receipt: watched, then reported missed.
+        finish("PGU-723", "pgu-main:0.0")
+        behaviour["pgu-main:0.0"] = "stays_in_composer"
+        press_behaviour["pgu-main:0.0"] = "clears"
+        presses.clear()
+        route("PGU-725", "main")
+        one_pass(new_listener())
+        one_pass(new_listener())
+        pressed_late = [proof("PGU-725"), director_notices("PGU-725"), presses.count("pgu-main:0.0")]
+        try:
+            sql("UPDATE ticket_board.notification_proofs SET horizon_at = clock_timestamp() - interval '1 second' "
+                "WHERE ticket_id = 'PGU-725' AND state = 'receipt_pending';")
+        except AssertionError:
+            pass
+        one_pass(new_listener())
+        one_pass(new_listener())
+        seen["pressed_no_turn"] = [pressed_late, proof("PGU-725"), director_notices("PGU-725")]
 
         # Who may run the new functions, and a fresh schema.sql board installs the same text.
         new = ("record_unsubmitted_notification(bigint, text, timestamp with time zone, text, interval)",
@@ -464,6 +541,25 @@ def main() -> int:
     check(edited[0] == "unsubmitted/0/true" and edited[1] == 0 and len(edited[2]) == 1 and "has since been edited" in edited[2][0]
           and edited[3][0] == ["transition", "main", "unsubmitted_in_composer", False] and edited[4] == 1,
           f"text edited after the send is somebody's: submit is never pressed on it: {edited}")
+    part, restarted, rewrapped = after["read_in_part"], after["changed_after_restart"], after["rewrapped"]
+    check(part[1] == 0 and len(part[0]) == 1 and "reads only part of it" in part[0][0] and "edited" not in part[0][0],
+          f"a composer read in part is not called edited, and is not pressed: {part}")
+    check(restarted[1] == 0 and len(restarted[0]) == 1 and "cannot match" in restarted[0][0] and "edited" not in restarted[0][0],
+          f"a restarted listener has no typed text to compare, so claims no edit: {restarted}")
+    check(rewrapped[1] == 1 and rewrapped[0] == [] and rewrapped[2].startswith("delivered/"),
+          f"the same letters laid out again are the board's own notice: {rewrapped}")
+    cut = after["beginning_cut"]
+    check(after["beginning_cut_letters"] >= 64 and cut[1] == 0 and cut[2].startswith("unsubmitted/0/") and len(cut[0]) == 1,
+          f"a notice whose beginning a person cut is theirs, however long its end: {after['beginning_cut_letters']} {cut}")
+    silent, missed_proof, told = after["pressed_no_turn"]
+    check(silent == ["receipt_pending/1/false", [], 1],
+          f"a late press with no turn since typing is not delivery: {silent}")
+    check(missed_proof == "receipt_missed/1/true" and len(told) == 1 and "may not have been taken" in told[0],
+          f"and by the horizon the Director is told: {missed_proof} {told}")
+    taken = after["taken_before_press"]
+    check(taken[1] == "delivered/1/false" and taken[2] == [] and taken[3] == 1 and taken[4] == 1
+          and ["send", "receipt_late"] in taken[0],
+          f"a turn begun after typing and before the press is the notice's own: delivered, no alarm: {taken}")
     # 4. directorctl gave up after typing: parked as unsubmitted, not retyped.
     failed = after["failed_after_typing"]
     check(["send_unsubmitted", "sender_failed_after_input"] in failed[0] and not any(e[0] == "send_failed" for e in failed[0])

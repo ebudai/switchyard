@@ -225,6 +225,9 @@ class NotificationDispatch:
         self.submission_poll_seconds = submission_poll_seconds
         #: Panes handed a notice their CLI has not drawn yet, and until when nothing else is typed there (SYRD-979).
         self.undrawn: dict[str, float] = {}
+        #: What was typed for each parked notice, so the proof pass can tell an edit from a composer read in part
+        #: (SYRD-1124). Held here only: the record keeps a hash.
+        self.parked_text: dict[int, str] = {}
 
     def _composer_snapshot(self, target: str) -> ComposerSnapshot:
         gate_owner = getattr(self.activity_gate(), "__self__", None)
@@ -325,6 +328,7 @@ class NotificationDispatch:
                           region_digest="", detail={"composer_length": len(after or ""),
                                                     **({"error_output": error_output[-500:]} if error_output else {})})
         delivery_proof.park_unsubmitted(conn, notification_id, target, sent_at, after or "", "" if shown else typed)
+        self.parked_text[notification_id] = typed
         if not shown:
             self.undrawn[target] = self.monotonic() + delivery_proof.DRAW_GRACE_SECONDS
         self.ledger.forget(notification_id)

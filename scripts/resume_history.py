@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import time
 from pathlib import Path
@@ -36,6 +37,8 @@ if TYPE_CHECKING:
 
 RESUME_HISTORY_SUFFIX = ".resume.log"
 RESUME_HISTORY_MAX_BYTES = 256 * 1024
+#: The most of the account's Claude settings read for its saved defaults; a longer file does not parse, so says nothing.
+SETTINGS_READ_LIMIT = 1024 * 1024
 
 
 def resume_history_path(target: str, session_dir: Path) -> Path:
@@ -91,6 +94,37 @@ def records_seen(target: str, session_dir: Path) -> dict[str, Any]:
     return seen
 
 
+def saved_picks(session_dir: Path) -> dict[str, Any] | None:
+    """The model and effort the account has saved as its default for new Claude sessions; {} when nothing is saved,
+    None when the file cannot be read.
+
+    A pick made in a pane is saved there -- `/model`, `/config`, or Alt+P, which leaves no other trace -- so a start
+    records what was saved, and a later check compares (SYRD-1094). Read as a tenant's file: root may be the reader."""
+    from scripts import provider_resume
+
+    path = provider_resume._home_from_session_dir(session_dir) / ".claude" / "settings.json"
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            settings = json.loads(handle.read(SETTINGS_READ_LIMIT))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(settings, dict):
+        return None
+    per_model = settings.get("modelSettings")
+    efforts = {str(model): value.get("effortLevel") for model, value in per_model.items()
+               if isinstance(value, dict) and value.get("effortLevel")} if isinstance(per_model, dict) else {}
+    saved = {"model": settings.get("model"), "effort": settings.get("effortLevel"), "efforts": efforts}
+    return {key: value for key, value in saved.items() if value}
+
+
 def record_resume_decision(
     role: RoleConfig,
     session_dir: Path,
@@ -112,6 +146,11 @@ def record_resume_decision(
             "target": role.target,
             "entry": entry,
             "event": event,
+            # What this start was given: a start on the configured model is that choice (SYRD-1094).
+            "cli": role.cli[0].rsplit("/", 1)[-1] if role.cli else "",
+            "model": role.model or "",
+            "effort": role.effort or "",
+            "saved": saved_picks(session_dir),
             "session_id": session_id,
             "detail": detail,
             "records": records_seen(role.target, session_dir),

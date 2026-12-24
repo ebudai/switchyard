@@ -15,6 +15,14 @@ What a role last ran on is in its own conversation. Claude records `model` and
 counting only turns after the configuration's own `model_selected_at`, the time
 a choice was last recorded here.
 
+A pane Switchyard started on the configured model after that turn already runs
+it, whether or not it has had a turn since: the pane's launch log says so
+(`resume_history`, `_started_on`), and it is no drift. A role nobody had given
+work since its model changed refused the next start otherwise, after its
+project had been stopped (sapi, SYRD-1094). A pick made in the pane since that
+start -- a command that sets a model or effort, or a changed saved default --
+puts the turn's answer back (`_started_on` says which pick cannot be seen).
+
 Nothing here picks between the two. A role that drifted is not restarted on
 either until somebody says which one it keeps:
 - `switchyard upgrade` lists the drift on a dry run and refuses before anything
@@ -78,6 +86,14 @@ KEEP_CHOICES = (KEEP_RUNNING, KEEP_CONFIGURED)
 #: How far back from its end a transcript is read for its last turn.
 TRANSCRIPT_READ_LIMIT = 64 * 1024 * 1024
 _CHUNK = 1024 * 1024
+#: The launcher's decisions that leave a pane running the role's CLI (`role_sessions._start_role_session`).
+STARTED_EVENTS = frozenset({"fresh_started", "resumed", "resume_unverified", "fallback_started"})
+#: The provider's own commands that change what a running pane uses, as its transcript records them.
+_PICKS = ("<command-name>/model</command-name>", "<command-name>/effort</command-name>")
+#: What a command that set either prints, `/config` among them; `/config` that changed something else prints that.
+_PICKED = ("Set model to ", "Set effort level to ")
+#: `switchyard start <project> --check`: the start would be refused, and nothing was stopped (SYRD-1094).
+START_REFUSED = 76
 #: What may be taken from a transcript and printed: an identifier, never text.
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}")
 _EFFORT = re.compile(r"[a-z]{1,16}")
@@ -98,6 +114,8 @@ class RoleDrift:
     running: LastTurn
     model_differs: bool
     effort_differs: bool
+    #: Held only because the account's saved default changed since the role's pane started (`_started_on`).
+    default_changed: bool = False
 
     def describe(self) -> str:
         changes = []
@@ -105,7 +123,11 @@ class RoleDrift:
             changes.append(f"model {self.configured_model} is configured, its session last ran {self.running.model}")
         if self.effort_differs:
             changes.append(f"effort {self.configured_effort} is configured, its session last ran {self.running.effort}")
-        return f"{self.role}: " + "; ".join(changes) + f" (last turn {self.running.at or 'undated'})"
+        said = f"{self.role}: " + "; ".join(changes) + f" (last turn {self.running.at or 'undated'})"
+        if self.default_changed:
+            said += ("; the account's saved default changed since this role started, and another role's pick can be "
+                     "the reason")
+        return said
 
     def running_selection(self) -> tuple[str | None, str | None]:
         """What `--keep running` records: only the fields that differ."""
@@ -146,21 +168,21 @@ def _assistant_turn(raw: bytes) -> LastTurn | None:
     )
 
 
-def last_turn(transcript: Path, *, after: datetime | None = None) -> LastTurn | None:
-    """The model and effort of the transcript's last assistant turn, if it ran after `after`.
+def _lines_backwards(path: Path):
+    """The file's lines, newest first, without following a link; nothing for what is not a regular file.
 
-    Read backwards from the end, without following a link: a transcript can be
-    hundreds of megabytes and its last turn is near its end, and root reads it
+    Read backwards from the end, at most `TRANSCRIPT_READ_LIMIT`: a transcript can be
+    hundreds of megabytes and what is asked about is near its end, and root reads it
     during an upgrade from a directory the tenant owns.
     """
     try:
-        descriptor = os.open(transcript, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
-        return None
+        return
     with os.fdopen(descriptor, "rb") as handle:
         info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode):
-            return None
+            return
         end, carried, read = info.st_size, b"", 0
         while end > 0 and read < TRANSCRIPT_READ_LIMIT:
             start = max(0, end - min(_CHUNK, TRANSCRIPT_READ_LIMIT - read))
@@ -169,15 +191,20 @@ def last_turn(transcript: Path, *, after: datetime | None = None) -> LastTurn | 
             read, end = read + (end - start), start
             # The first piece may be the tail of a line that began earlier.
             carried = lines.pop(0) if start > 0 else b""
-            for raw in reversed(lines):
-                turn = _assistant_turn(raw)
-                if turn is None:
-                    continue
-                if after is not None:
-                    when = _parse_time(turn.at)
-                    if when is None or when <= after:
-                        return None
-                return turn
+            yield from reversed(lines)
+
+
+def last_turn(transcript: Path, *, after: datetime | None = None) -> LastTurn | None:
+    """The model and effort of the transcript's last assistant turn, if it ran after `after`."""
+    for raw in _lines_backwards(transcript):
+        turn = _assistant_turn(raw)
+        if turn is None:
+            continue
+        if after is not None:
+            when = _parse_time(turn.at)
+            if when is None or when <= after:
+                return None
+        return turn
     return None
 
 
@@ -186,31 +213,105 @@ def ran_since(transcript: Path, model: str, after: datetime) -> bool:
 
     Read backwards like `last_turn`, and only as far as the first turn at or before `after`.
     """
-    try:
-        descriptor = os.open(transcript, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return False
-    with os.fdopen(descriptor, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode):
+    for raw in _lines_backwards(transcript):
+        turn = _assistant_turn(raw)
+        if turn is None:
+            continue
+        when = _parse_time(turn.at)
+        if when is None or when <= after:
             return False
-        end, carried, read = info.st_size, b"", 0
-        while end > 0 and read < TRANSCRIPT_READ_LIMIT:
-            start = max(0, end - min(_CHUNK, TRANSCRIPT_READ_LIMIT - read))
-            handle.seek(start)
-            lines = (handle.read(end - start) + carried).split(b"\n")
-            read, end = read + (end - start), start
-            carried = lines.pop(0) if start > 0 else b""
-            for raw in reversed(lines):
-                turn = _assistant_turn(raw)
-                if turn is None:
-                    continue
-                when = _parse_time(turn.at)
-                if when is None or when <= after:
-                    return False
-                if same_model(model, turn.model):
-                    return True
+        if same_model(model, turn.model):
+            return True
     return False
+
+
+def _said_since(transcript: Path, after: datetime):
+    """What each user record newer than `after` holds, newest first: a typed command and what a command printed are
+    written as these. A subagent's records are not the pane's."""
+    for raw in _lines_backwards(transcript):
+        if b"<command-name>/" not in raw and b"<local-command-stdout>" not in raw and b'"assistant"' not in raw:
+            continue
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("isSidechain"):
+            continue
+        when = _parse_time(record.get("timestamp"))
+        if when is not None and when <= after:
+            return
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if record.get("type") == "user" and isinstance(content, str):
+            yield content
+
+
+def _says_it_set(content: str) -> bool:
+    return content.startswith("<local-command-stdout>") and any(said in content for said in _PICKED)
+
+
+def _picked_in_pane(transcript: Path, after: datetime) -> bool:
+    """Whether a model or effort was picked by a command in the conversation after `after`: `/model` or `/effort`
+    typed, or any command, `/config` among them, that says it set one."""
+    return any(said.startswith(_PICKS) or _says_it_set(said) for said in _said_since(transcript, after))
+
+
+def _saved_by_others(before: Mapping[str, Any], now: Mapping[str, Any], transcripts: Sequence[Path],
+                     after: datetime) -> bool:
+    """Whether every saved default that differs between `before` and `now` is one that another pane's transcript says
+    a command saved after `after`, so that pick was made there and not here."""
+    changed = [(word, now.get(word)) for word in ("model", "effort") if before.get(word) != now.get(word)]
+    old, new = before.get("efforts") or {}, now.get("efforts") or {}
+    changed += [("effort", new.get(model)) for model in sorted({*old, *new}) if old.get(model) != new.get(model)]
+    printed = [re.sub(r"\x1b\[[0-9;]*m", "", said).casefold() for transcript in transcripts
+               for said in _said_since(transcript, after)
+               if _says_it_set(said) and "for this session only" not in said]
+    return bool(changed) and all(
+        value and any(
+            (f"set {word} " in text if word == "model" else word in text)
+            and re.search(rf"(?<![\w-]){re.escape(str(value).split('[', 1)[0].casefold())}(?!\w)", text)
+            for text in printed
+        )
+        for word, value in changed
+    )
+
+
+def _started_on(target: str, session_dir: Path, *, turn: LastTurn, transcript: Path,
+                others: Callable[[], Sequence[Path]]) -> tuple[str, str, bool] | None:
+    """(model, effort, default_changed) of the pane's latest launch, when it is a Claude pane Switchyard started after
+    `turn` and no command in its transcript picked anything since; else None.
+
+    `default_changed` says the account's saved default differs from what it was at that launch and no other pane's
+    transcript (`others`) accounts for it: the only sign there is of an Alt+P pick, which may have been made here.
+
+    The saved default (`resume_history.saved_picks`) is the account's, which the roles share. A pick that saves nothing and prints only to the screen -- Alt+P
+    for this session only, or Alt+P of the model already saved -- cannot be told from no pick before its first turn.
+
+    Only the latest launch counts: what an earlier one was given is not what the pane ran last."""
+    from scripts.resume_history import resume_history_path, saved_picks
+
+    ran = _parse_time(turn.at)
+    if ran is None:
+        return None
+    for raw in _lines_backwards(resume_history_path(target, session_dir)):
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("by") != "launcher" or entry.get("event") not in STARTED_EVENTS:
+            continue
+        stamp = entry.get("time")
+        if entry.get("cli") != "claude" or not isinstance(stamp, (int, float)):
+            return None
+        started = datetime.fromtimestamp(stamp, timezone.utc)
+        if started <= ran or _picked_in_pane(transcript, started):
+            return None
+        saved, now = entry.get("saved"), saved_picks(session_dir)
+        if not isinstance(saved, dict) or now is None:
+            return None  # a default that cannot be compared
+        changed = saved != now and not _saved_by_others(saved, now, others(), started)
+        return str(entry.get("model") or ""), str(entry.get("effort") or ""), changed
+    return None
 
 
 def same_model(configured: str, running: str) -> bool:
@@ -276,6 +377,17 @@ def role_model_drift(
     now = datetime.now(timezone.utc)
     moved = {**_moved(config_path), **{name: (old, new, now) for name, (old, new) in (moving or {}).items()}}
     drifts: list[RoleDrift] = []
+
+    def transcript_of(role: RoleConfig) -> Path | None:
+        session_dir = launcher.role_session_dir(config, role)
+        session_id = launcher.session_id_for_role(role, session_dir)
+        if not session_id:
+            return None
+        found, location = claude_session_store_exists(
+            role, session_id, session_dir=session_dir, record=launcher._session_record_for_role(role, session_dir)
+        )
+        return Path(location) if found else None
+
     for role in config.roles if roles is None else roles:
         if launcher._role_cli_name(role) != "claude" or launcher._uses_fresh_session_per_ticket(role):
             continue
@@ -284,13 +396,8 @@ def role_model_drift(
         if not configured_model and not configured_effort:
             continue
         session_dir = launcher.role_session_dir(config, role)
-        session_id = launcher.session_id_for_role(role, session_dir)
-        if not session_id:
-            continue
-        found, location = claude_session_store_exists(
-            role, session_id, session_dir=session_dir, record=launcher._session_record_for_role(role, session_dir)
-        )
-        turn = last_turn(Path(location), after=stamps.get(role.role)) if found else None
+        transcript = transcript_of(role)
+        turn = last_turn(transcript, after=stamps.get(role.role)) if transcript else None
         if turn is None:
             continue
         model_differs = bool(configured_model) and not same_model(configured_model, turn.model)
@@ -310,12 +417,27 @@ def role_model_drift(
             model_differs = not (
                 turn.model == old
                 and matches_move
-                and not ran_since(Path(location), configured_model, at)
+                and not ran_since(transcript, configured_model, at)
             )
         effort_differs = bool(configured_effort and turn.effort) and configured_effort != turn.effort
+        default_changed = False
+        if model_differs or effort_differs:
+            def others() -> list[Path]:  # this role's own says nothing by then: a pick there has already held it
+                return [path for other in config.roles
+                        if launcher._role_cli_name(other) == "claude" and (path := transcript_of(other)) is not None]
+
+            started = _started_on(role.target, session_dir, turn=turn, transcript=transcript, others=others)
+            if started is not None:  # the pane already runs what that launch gave it (SYRD-1094)
+                left_model = model_differs and not (started[0] and same_model(configured_model, started[0]))
+                left_effort = effort_differs and configured_effort != started[1]
+                if not started[2]:
+                    model_differs, effort_differs = left_model, left_effort
+                else:  # the launch would have settled it, but for the changed default
+                    default_changed = not (left_model or left_effort)
         if model_differs or effort_differs:
             drifts.append(
-                RoleDrift(role.role, configured_model, configured_effort, turn, model_differs, effort_differs)
+                RoleDrift(role.role, configured_model, configured_effort, turn, model_differs, effort_differs,
+                          default_changed)
             )
     return drifts
 
@@ -376,12 +498,42 @@ def record_role_selections(
         launcher._write_json_atomic(artifact_path, artifact, owner_user=owner)
 
 
-def _remedy(project: str, prefix: str) -> list[str]:
-    return [
-        f"{prefix}   keep what each one ran last: switchyard reconcile-role-models {project} --keep running",
-        f"{prefix}   or put each back on its configuration: "
-        f"switchyard reconcile-role-models {project} --keep configured",
+def _remedy(project: str, prefix: str, drifts: Sequence[RoleDrift] = ()) -> list[str]:
+    """What to type, where it works: a project in its own VM is reconciled from the host through `switchyard vm`, since
+    the plain command there does not act on it (SYRD-1085, SYRD-1094)."""
+    from scripts import vm_placement
+
+    command = f"switchyard reconcile-role-models {project}"
+    where = vm_placement.on_the_host(project)
+    if where:
+        command = f"switchyard vm {project} -- sudo {command}"
+    lines = [
+        f"{prefix}   keep what each one ran last{where}: {command} --keep running",
+        f"{prefix}   or put each back on its configuration{where}: {command} --keep configured",
     ]
+    changed = [drift.role for drift in drifts if drift.default_changed]
+    if changed:
+        named = " ".join(f"--role {role}" for role in changed)
+        lines.append(f"{prefix}   where only the saved default changed ({', '.join(changed)}) and nobody picked a model "
+                     f"there, go on with the configuration{where}: {command} {named} --keep configured")
+    return lines
+
+
+def check_start_command(config: ProjectConfig, *, config_path: Path, print_func: Callable[[str], None] = print) -> int:
+    """`switchyard start <project> --check`: whether a start after a stop would be refused over a role's model. It
+    changes nothing; what stops a tenant to start it again asks first (SYRD-1094).
+
+    Every role counts, running or not: after the stop none runs."""
+    drifts = role_model_drift(config, config_path=config_path)
+    if not drifts:
+        return 0
+    for drift in drifts:
+        print_func(f"switchyard: {drift.describe()}")
+    print_func(f"switchyard: nothing was stopped: {config.project} would not start again, because the flags would "
+               "replace what those roles chose. Say which each keeps, then run this again:")
+    for line in _remedy(config.project, "switchyard:", drifts):
+        print_func(line)
+    return START_REFUSED
 
 
 def refuse_restart_on_another_model(
@@ -413,7 +565,7 @@ def refuse_restart_on_another_model(
         f"team-launcher: refusing to launch {config.project}: the flags would replace what "
         "those roles chose. Nothing was started. Say which each keeps:"
     )
-    for line in _remedy(config.project, "team-launcher:"):
+    for line in _remedy(config.project, "team-launcher:", drifts):
         print_func(line)
     return True
 
@@ -711,7 +863,7 @@ def hold_role_selections_for_upgrade(
             "what they chose. Nothing was stopped or written. Re-run with --role-models running to keep "
             "what each ran last, or --role-models configured to keep the configuration, or first:"
         )
-        for line in _remedy(config.project, "switchyard:"):
+        for line in _remedy(config.project, "switchyard:", drifts):
             print_func(line)
         return None
     if drifts:

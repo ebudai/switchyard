@@ -69,6 +69,8 @@ OPERATIONS: dict[str, tuple[object, ...]] = {
     "start": (PROJECT_ARGUMENT,),           # bare `switchyard <project>` starts or attaches
     "stop": ("stop", PROJECT_ARGUMENT),     # `switchyard stop <project>`
     "status": ("status", PROJECT_ARGUMENT), # `switchyard status <project>`
+    # Whether a start would be refused: asked before a restart stops anything; it changes nothing (SYRD-1094).
+    "start-check": ("start", PROJECT_ARGUMENT, "--check"),
     # Recovering the DIRECTOR's display slot, and only that slot. The role is
     # written out here rather than taken from the caller, so this stays one
     # fixed verb: `recover-display` cannot be aimed at another role any more
@@ -329,7 +331,8 @@ def main(argv: list[str]) -> int:
     # design: a journal that could not be written must not turn a completed
     # start or stop into a failure, and the operation's own exit status is what
     # the caller gets either way.
-    record_privileged_boundary(project, operation, caller=caller, owner=owner, code=code)
+    if operation != "start-check":  # it changed nothing, so there is no boundary to record
+        record_privileged_boundary(project, operation, caller=caller, owner=owner, code=code)
     return code
 
 

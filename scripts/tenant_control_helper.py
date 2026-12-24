@@ -49,6 +49,8 @@ def _tenant_control_can_serve(argv: Sequence[str]) -> bool:
     """
     from scripts import team_launcher as launcher
 
+    if len(argv) == 3 and argv[0].casefold() == "start" and argv[2] == "--check":
+        argv = argv[:2]  # SYRD-1094: `start <project> --check`, the question `restart` asks before it stops anything
     if len(argv) != 2:
         return False
     project = argv[1]
@@ -99,6 +101,8 @@ def _tenant_control_operation(argv: Sequence[str], project_argument: str) -> str
     if head == project_argument.casefold():
         # `switchyard <slug>` with nothing else is the ordinary start/attach.
         return "start" if len(argv) == 1 else ""
+    if head == "start" and len(argv) == 3 and argv[2] == "--check" and argv[1].casefold() == project_argument.casefold():
+        return "start-check"
     if head in launcher.TENANT_CONTROL_OPERATIONS and len(argv) == 2 and argv[1].casefold() == project_argument.casefold():
         return head
     return ""

@@ -546,6 +546,8 @@ def _build_switchyard_start_parser() -> argparse.ArgumentParser:
         help="for this stopped role, discard tracked changes and untracked files so its worktree is refreshed; "
              "ignored files and commits are kept (repeat for more roles)",
     )
+    # What `restart` asks before it stops anything: would the start be refused (SYRD-1094)?
+    parser.add_argument("--check", action="store_true", help=argparse.SUPPRESS)
     return parser
 
 

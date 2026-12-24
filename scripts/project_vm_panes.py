@@ -64,6 +64,8 @@ PANE_PROGRAM = Path(SHARED_RELEASE_CURRENT) / "scripts" / "switchyard-pane-windo
 VM_START_FAILED = 74
 #: The runner's status when the guest does not answer and nothing was run (project_vm_attach.VM_DOWN); it said why.
 VM_DOWN = 75
+#: The runner's status when a start would be refused and nothing was stopped (project_vm_attach.START_REFUSED).
+START_REFUSED = 76
 
 
 def vm_project(slug: str) -> str:
@@ -204,9 +206,21 @@ def _in_vm(slug: str, account: str, verb: str, *, run: Callable, print_func: Cal
                stdin=_users_terminal() if verb in ("start", "restart") else subprocess.DEVNULL)
     if done.returncode == VM_START_FAILED:
         return 1
-    if done.returncode not in (0, VM_DOWN) and os.geteuid() != 0:
-        print_func(f"switchyard: {slug}'s {verb} in its VM ended with status {done.returncode}. {_no_rule(slug, account)}")
+    if done.returncode == START_REFUSED:
+        print_func(f"switchyard: {slug} was not stopped: its start would be refused, for the reasons above")
+    elif done.returncode not in (0, VM_DOWN) and os.geteuid() != 0:
+        print_func(f"switchyard: {slug}'s {verb} in its VM ended with status {done.returncode}. "
+                   f"{_why(slug, account, verb, run=run)}")
     return done.returncode
+
+
+def _why(slug: str, account: str, word: str, *, run: Callable) -> str:
+    """What to say after a pane word failed: the missing panes rule only when sudo would in fact ask for a password
+    (SYRD-1094); otherwise the VM's own lines, above, are the reason."""
+    if run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-l", "-u", account, str(RUNNER), "pane", slug, word],
+           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/").returncode == 0:
+        return "The reason is above, as its VM gave it"
+    return _no_rule(slug, account)
 
 
 def _no_rule(slug: str, account: str) -> str:
@@ -247,6 +261,25 @@ def shell_command(argv: list[str], *, run: Callable = subprocess.run, execute: C
     os.chdir("/")  # the VM account may not enter the User's directory
     execute(sudo, [sudo, "-n", "-u", *tail])
     return 1  # an exec that returned (a stand-in); the real one does not
+
+
+def attach_in_vm(selection: str, words: list[str], *, run: Callable = subprocess.run,
+                 execute: Callable = os.execvp, print_func: Callable[[str], None] = print) -> int | None:
+    """`switchyard attach <project> [role]` on the host for a project in its VM, run there on this terminal
+    (SYRD-1094); None for a project whose roles are on this machine."""
+    from scripts import team_launcher as launcher, tenant_placement
+
+    try:
+        slug = launcher._resolve_switchyard_project(selection).slug
+    except SystemExit:
+        if not vm_project(selection):
+            raise
+        slug = selection  # created in its VM: there is no project of that name here (SYRD-908)
+    else:
+        if tenant_placement.moved_to(slug) != "vm":
+            return None
+    return shell_command([slug, "--", "sudo", "switchyard", "attach", slug, *words], run=run, execute=execute,
+                         print_func=print_func)
 
 
 def _facts(text: str) -> dict:
@@ -305,6 +338,9 @@ def maintenance_command(argv: list[str], *, upgrade: bool, run: Callable = subpr
     if code == VM_DOWN and upgrade:
         print_func(f"switchyard: {slug}'s VM does not answer, so its system cannot be upgraded; nothing else was run. "
                    f"`switchyard vm-restart {slug}` restarts it")
+        return code
+    if code == START_REFUSED:
+        print_func(f"switchyard: {name} {slug}: nothing else was run, and its VM was not restarted")
         return code
     if code not in (0, VM_DOWN):
         print_func(f"switchyard: {slug}'s tenant did not stop (status {code}); nothing else was run")
@@ -433,7 +469,7 @@ def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher:
         return done.returncode
     if done.returncode != 0:
         print_func(f"switchyard: {slug}'s VM did not open its window (status {done.returncode}). "
-                   f"{_no_rule(slug, account)}")
+                   f"{_why(slug, account, 'present', run=run)}")
         return 1
     handoff, problem = validated_handoff(done.stdout or "", slug)
     if problem:

@@ -195,7 +195,9 @@ def _switchyard_exec_through_tenant_control(
         # Symmetric with the open. A stop's desktop half is closing the window
         # this account owns; the owner half cannot see it or signal it
         # (SYRD-202).
-        if operation == "stop":
+        if operation == "start-check":
+            pass  # a question: there is no window half (SYRD-1094)
+        elif operation == "stop":
             code = launcher.close_desktop_presentation(project, caller=caller)
         elif operation == "recover-display":
             # A recovery reattaches the Director inside the window that is

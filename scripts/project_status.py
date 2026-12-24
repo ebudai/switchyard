@@ -316,6 +316,8 @@ def switchyard_runtime_copy_statuses(
 #: A listing walks every registered project, so the cost of an unreachable one
 #: has to be bounded rather than merely unlikely (SYRD-170).
 STATUS_PROBE_TIMEOUT_SECONDS = 3.0
+#: The row of a project that runs in its own VM since its move (SYRD-1094).
+IN_VM_STATE = "in-vm"
 
 
 def switchyard_project_statuses(
@@ -333,8 +335,25 @@ def switchyard_project_statuses(
 ) -> list[SwitchyardProjectStatus]:
     from scripts import team_launcher as launcher
 
+    from scripts import tenant_placement
+
     statuses: list[SwitchyardProjectStatus] = []
     for entry in launcher._switchyard_entries(config_dir=config_dir, registry_dir=registry_dir):
+        # SYRD-1094: a project moved into its VM has only an archived copy here; its panes read from that said
+        # "stopped" of a running project.
+        if tenant_placement.moved_to(entry.slug, registry_dir) == "vm":
+            statuses.append(
+                SwitchyardProjectStatus(
+                    name=entry.name,
+                    slug=entry.slug,
+                    state=IN_VM_STATE,
+                    panes_up=None,
+                    panes_total=None,
+                    config_path=entry.config_path,
+                    viewer_session=None,
+                )
+            )
+            continue
         try:
             config = launcher.load_project_config(entry.slug, entry.config_path)
         except (OSError, json.JSONDecodeError, SystemExit) as exc:
@@ -621,7 +640,7 @@ def switchyard_status_command(
     if project:
         statuses = [status for status in statuses if status.slug == project]
     for status in statuses:
-        if status.state == "unknown":
+        if status.state in ("unknown", IN_VM_STATE):
             continue
         try:
             configs.append(launcher.load_project_config(status.slug, status.config_path))
@@ -694,6 +713,10 @@ def switchyard_status_command(
     # and how to see it, is the difference between a status an operator can use
     # unprivileged and one that used to demand root for the whole command
     # (SYRD-241).
+    for status in statuses:
+        if status.state == IN_VM_STATE:
+            print_func(f"switchyard: {status.slug} runs in its own VM; `switchyard vm {status.slug} -- sudo switchyard "
+                       f"status {status.slug}` says what runs there")
     unreadable = [
         status for status in statuses
         if status.state == "unknown" and (project or status.error)

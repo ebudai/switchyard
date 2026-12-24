@@ -141,7 +141,7 @@ if script == "true":
     note("answers")
     sys.exit(0)
 if "switchyard-tenant-control" in script:
-    verbs = re.findall(r" (stop|start) </dev/null", script)
+    verbs = re.findall(r" (stop|start|start-check) </dev/null", script)
     note("tenant " + " ".join(verbs))
     sys.exit(0)
 note("upgrade" if "pacman -Syu" in script else "facts")
@@ -257,7 +257,7 @@ def probes(*words: str) -> list[list[str]]:
 
 
 #: What each host step is, in the events the stand-ins record.
-STOP = ["pane stop-panes", "answers", "tenant stop", "window close"]
+STOP = ["pane stop-panes", "answers", "tenant start-check", "tenant stop", "window close"]  # SYRD-1094 asks first
 UPGRADE = ["pane upgrade", "answers", "upgrade"]
 REBOOT = ["pane reboot", "answers", "facts", "unit stop", "unit start", "answers", "facts"]
 START = ["window open", "pane start", "answers", "tenant start"]
@@ -454,7 +454,7 @@ def test_root_needs_no_rule() -> None:
         tmp = Path(name)
         env = stage(tmp)
         r = switchyard(tmp, env, "vm-upgrade", SLUG, MAINT_ROOT_CALLER="1", MAINT_SUDO_UID="0", MAINT_RULE="no")
-        root_stop = ["pane stop-panes", "answers", "tenant stop"]
+        root_stop = ["pane stop-panes", "answers", "tenant start-check", "tenant stop"]
         root_start = ["pane start", "answers", "tenant start"]
         check(r.code == 0 and not any("-l" in e["argv"] for e in r.sudo)
               and r.events == root_stop + UPGRADE + REBOOT + root_start,

@@ -9,12 +9,16 @@ compared an old project with the live board, and could have started a second Dir
 was given. The answer is a refusal for every verb, a new one included, unless it is listed here:
 
 - `IN_THE_VM`: the verbs that already do their work in the VM. A bare `switchyard <slug>` is one too.
+- `CROSSES`: `attach` goes into the VM for a project that runs there (SYRD-1094), when the host holds its VM's record.
 - `READS`: `status` lists what this machine holds, and `rollout-log` reads root's own journal of it. Neither acts on
   the archived configuration. (`onboarding-readiness` takes no project: it reads every registered one's board.)
 - `NOT_OF_A_PROJECT`: `new` and `register` name a project that is not there yet, and refuse one that is.
 
 Moving a project back (`switchyard-project-vm-migrate to-host`) is its own program. It reads the archived copy, and
 does not come through here.
+
+A project created in its own VM (SYRD-908) has no copy here to refuse for, and a command that changes what a role
+runs said only that there is no such project. Those commands are refused the same way (`ROLE_COMMANDS`, SYRD-1094).
 
 A refusal changes nothing and prints the command that does the work where the project runs. It is printed before
 sudo or pkexec is asked for anything (`switchyard_invocation_requires_root`).
@@ -35,8 +39,12 @@ IN_THE_VM = frozenset({
     "start", "stop", "restart", "recover-display", "vm", "vm-upgrade", "vm-restart", "vm-install-release",
     "paste-image",
 })
+CROSSES = frozenset({"attach"})
 READS = frozenset({"status", "rollout-log"})
 NOT_OF_A_PROJECT = frozenset({"new", "register"})
+
+#: Verbs that change what a role runs, and name the project first.
+ROLE_COMMANDS = frozenset({"reconcile-role-models", "restart-role", "set-role-runtime"})
 
 #: Verbs that work only from the project's own Director pane: they refuse root, or prove the calling pane.
 DIRECTORS_PANE = frozenset({
@@ -124,6 +132,13 @@ def named(argv: Sequence[str], *, environ: Mapping[str, str] | None = None,
     return None
 
 
+def _vm_recorded(slug: str) -> bool:
+    """Whether this host holds a record it believes of the slug's VM, which is what crossing into it needs."""
+    from scripts import project_vm_panes
+
+    return bool(project_vm_panes.vm_project(slug))
+
+
 def only_in_a_vm(selection: str, *, registry_dir: Path | None = None) -> bool:
     """Whether `selection` is a project created in its own VM (SYRD-908): one that holds a VM, and has no copy here."""
     from scripts import project_vm_panes
@@ -145,6 +160,12 @@ def refusal(argv: list[str], *, environ: Mapping[str, str] | None = None, regist
         return ""
     project = named(argv, environ=environ, registry_dir=registry_dir)
     if project is None:
+        if verb in ROLE_COMMANDS and len(argv) > 1 and only_in_a_vm(argv[1], registry_dir=registry_dir):
+            slug = argv[1].strip()
+            return "\n".join([f"switchyard: {slug} runs in its own VM, so `switchyard {argv[0]}` does nothing here. "
+                              "Nothing was changed.", *there(slug, verb, list(argv))])
+        return ""
+    if verb in CROSSES and project.moved_to == "vm" and _vm_recorded(project.slug):
         return ""
     lines = [_said(project.slug, project.moved_to, project.at, f"switchyard {argv[0]}")]
     if project.moved_to != "vm":

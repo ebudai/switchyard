@@ -268,6 +268,14 @@ these verbs on such a slug.
     window (unless one is already open, or root ran it).
   - **Restart (`switchyard restart <slug>`):** keeps the VM running and acts on panes only (`stop-panes` / `restart`);
     if the VM is down it returns `VM_DOWN` without booting it. Use `switchyard vm-restart <slug>` to reboot the VM.
+- **A restart that could not start again stops nothing (SYRD-1094).** `restart`, `vm-restart` and `vm-upgrade` first
+  ask in the VM whether a start would be refused over a role's model or effort. If it would, nothing is detached,
+  stopped or restarted, the command exits 76, and it names each role and the two commands that settle it, for example
+  `switchyard vm <slug> -- sudo switchyard reconcile-role-models <slug> --keep running`. Run one, then run the restart
+  again. `switchyard stop` is not held. The question is answered by the tenant's control helper in the VM, so it is in
+  force once the host runs this release **and** the project in the VM has been upgraded to it (`switchyard upgrade`);
+  installing the release in the VM is not enough. A VM that cannot answer is said, and the restart goes on unchecked.
+  What counts as a changed model is in `docs/syrd-579-role-model-selection.md`.
 - **After a host reboot**, a VM that was running at shutdown (unit enabled) boots automatically with its board and
   listener, and its roles wait for a start; a VM stopped with `switchyard stop <slug>` (unit disabled) stays stopped.
 
@@ -277,16 +285,22 @@ acts on it. `switchyard` checks the project once, before any command loads it:
 
 - `switchyard recover-display <slug>` recovers the Director in the VM, through the same panes rule. If its session
   stopped, it comes back on its recorded conversation, and its tab in the open window shows it again.
-- `start`, `stop`, `restart`, `vm`, `vm-upgrade`, `vm-restart`, `vm-install-release`, `paste-image` and the bare
-  `switchyard <slug>` already work in the VM.
-- `status` and `rollout-log` still read what this machine holds, and `onboarding-readiness` reads every registered
-  project's board. None of them changes anything.
+- `start`, `stop`, `restart`, `vm`, `vm-upgrade`, `vm-restart`, `vm-install-release`, `paste-image`, `attach` and the
+  bare `switchyard <slug>` already work in the VM. `switchyard attach <slug> [role]` runs on your terminal; it refuses,
+  like the commands below, when this host holds no status record of the VM (SYRD-1094).
+- `status` lists a moved project as `in-vm` and names the command that says what runs there, `switchyard vm <slug> --
+  sudo switchyard status <slug>`; the archived copy is no longer read for it. `rollout-log` still reads root's own
+  journal here, and `onboarding-readiness` reads every registered project's board. None of them changes anything.
 - Every other command refuses, changes nothing, asks for no password, and prints the exact command that does the work.
   Mostly that is the same one through the VM's shell: `switchyard vm <slug> -- sudo switchyard restart-role <slug>
   main`. Commands that need an operator's approval go through `sudo pkexec` there, and commands only the Director may
   run are named for the Director's own pane. A file you name as an option is read in the VM.
 - `team-launcher <slug>` refuses too. Moving the project back (`switchyard-project-vm-migrate to-host`) is a separate
   program and works as before.
+
+A project **created** in its VM has no copy on the host. For it, `attach` goes into the VM, and
+`reconcile-role-models`, `restart-role` and `set-role-runtime` refuse and name the command that does the work there
+(SYRD-1094).
 
 A command added later is refused for a moved tenant until it is put on one of the lists in `scripts/archived_copy.py`.
 
@@ -387,6 +401,10 @@ the User runs as themself with no password (SYRD-1009):
 
 `vm-restart` is the same without the upgrade, for any other time the VM needs a restart. A VM that is already down
 is simply started.
+
+Before step 2, both ask whether the project could start again. If a role's model or effort would refuse that start,
+they say which, with the commands that settle it, stop and restart nothing, and exit 76 (see **Starting, stopping and
+restarting the tenant** above, including when that check is in force).
 
 Both go through the panes rule, as `switchyard vm` does, as two more exact words: `pane sapi upgrade` and
 `pane sapi reboot`. The runner lets in only a caller the VM records as its User, or root, and neither word takes

@@ -52,6 +52,18 @@ assistant turn of the transcript that the role's session record names.
   - it has no recorded session or transcript.
 
   An alias such as `opus` or `opus[1m]` matches the family it names.
+
+  A field the latest launch gave as configured is also no drift when that
+  launch is a Claude pane Switchyard started after the last turn and nothing
+  was picked in the pane since (SYRD-1094). A pick is: `/model` or `/effort`
+  typed; any command, `/config` among them, that prints that it set a model or
+  effort; or the account's saved default in `~/.claude/settings.json`
+  differing from what it was at that launch, which is all an Alt+P pick
+  writes. The default is the account's: a change another role's transcript
+  shows it saved holds nobody else; one nobody's shows holds the role, and the
+  refusal says so and prints the command that goes on.
+  `docs/syrd-1094-restart-checks-before-it-stops.md` names the two picks that
+  cannot be seen (Alt+P with `s`, and Alt+P on the model already saved).
 - **The `model_selected_at` stamp.** Each role's configuration can carry the
   time a choice was last recorded through Switchyard. Turns before that time
   do not count, so a choice is asked for once, and a later pick counts again.
@@ -122,10 +134,13 @@ would hand the old model back to the configuration at the next reload.
 - **Codex.** Its own model picker is not read. Codex roles are left as they
   were.
 - **Effort chosen with `/effort` and no turn since.** Such a pick leaves no
-  turn behind, so it is seen only once the role takes a turn.
+  turn behind. It is seen before a turn only where the role is otherwise
+  behind its configuration (the launch rule above); else once the role takes a
+  turn.
 - **A session-only pick.** Claude's picker can apply a model to the current
-  session only. That counts as drift like any other pick; `--keep configured`
-  answers it.
+  session only. Once the role takes a turn on it, that counts as drift like any
+  other pick; `--keep configured` answers it. Before that turn, `/model`'s is
+  still seen in the transcript, and Alt+P's leaves nothing to see.
 
 ## Tests
 

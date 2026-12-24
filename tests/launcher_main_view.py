@@ -34,6 +34,7 @@ DISPATCHERS = {
                          "from scripts import ephemeral_command", "from scripts import board_skill_cli",
                          "from scripts import onboarding_readiness", "from scripts import paste_image",
                          "from scripts import workflow_manage",
+                         "from scripts import project_vm_panes",  # SYRD-1094: `attach` into a project's VM
                          # SYRD-999: `stop` and `start` of a tenant moved into its VM, then `restart`'s own module
                          "from scripts import project_vm_panes, tenant_placement",
                          "from scripts import project_vm_panes, tenant_placement", "from scripts import tenant_restart",

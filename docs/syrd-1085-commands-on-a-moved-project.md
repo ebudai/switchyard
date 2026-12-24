@@ -9,7 +9,8 @@ board in the VM, whose port the host forwards. Had `main` matched, it could have
 `scripts/archived_copy.py` decides, from root's registry record, whether a command is aimed at a project moved off this
 machine. `switchyard_main` asks it once, before any command loads a project, and `team-launcher` asks it too. It
 refuses by default. A command is let through only if it is on one of three short lists: it works in the VM already, it
-only reads, or its project does not exist yet. The privilege wrapper asks the same check, so a refusal never asks for a
+only reads, or its project does not exist yet. Since SYRD-1094 `attach` also goes through, and crosses into the VM
+(`docs/syrd-1094-restart-checks-before-it-stops.md`). The privilege wrapper asks the same check, so a refusal never asks for a
 password first.
 
 The refusal names the command that does the work, by the way that verb accepts: `sudo` through `switchyard vm`, `pkexec`

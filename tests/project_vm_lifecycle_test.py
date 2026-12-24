@@ -228,7 +228,7 @@ def test_each_verb_reaches_the_tenants_own_helper_in_its_vm_and_nothing_here() -
         for argv, showing, sudo, helper, said in (
                 (["start", SLUG], "1", [pane("start")], [f"{SLUG} start"], f"guest: {SLUG} start done"),
                 (["stop", SLUG], "1", [pane("stop")], [f"{SLUG} stop"], f"CLOSED {SLUG} {ME}"),
-                (["restart", SLUG], "1", [pane("restart")], [f"{SLUG} stop", f"{SLUG} start"],
+                (["restart", SLUG], "1", [pane("restart")], [f"{SLUG} start-check", f"{SLUG} stop", f"{SLUG} start"],
                  f"guest: {SLUG} start done"),
                 # SYRD-1085: it loaded the archived configuration, and refused over a role the VM had changed since
                 (["recover-display", SLUG], "1", [pane("recover-display")], [f"{SLUG} recover-display"],
@@ -240,8 +240,9 @@ def test_each_verb_reaches_the_tenants_own_helper_in_its_vm_and_nothing_here() -
                   f"its slug and verb, its output passed on, and nothing of the copy here: {r.exit} {r.sudo} "
                   f"{r.helper} {r.out[-600:]} {r.err[-1200:]}")
             check(r.ssh[0] == "bash -c true" and all(f"/usr/local/lib/switchyard/{SLUG}/switchyard-tenant-control"
-                                                     in s for s in r.ssh[1:]) and len(r.ssh) == 2,
-                  f"{argv}: the guest asked first, then one script: {r.ssh}")
+                                                     in s for s in r.ssh[1:]) and len(r.ssh) == (3 if argv[0] == "restart" else 2),
+                  f"{argv}: the guest asked first, then one script; a restart asks whether it would start again "
+                  f"before it (SYRD-1094): {r.ssh}")
         stamp = tmp / "vmstate" / "vms" / SLUG / "pane-present.at"
         check(stamp.is_file() and (tmp / "vmstate" / "vms" / SLUG / "pane-present.lock").is_file(),
               "a start stamps the tabs' lock as a tab's own launch does, so no tab launches the tenant beside it")
@@ -260,11 +261,12 @@ def test_a_start_with_no_window_opens_it_as_a_host_tenants_start_does() -> None:
         check(not handoff.exists(), "the hand-off is taken, not left for a later window")
         r = switchyard(tmp, env, "restart", SLUG)
         check(r.exit == ["EXIT 0 []"] and r.sudo == [pane("stop-panes"), pane("present")]
-              and r.helper == [f"{SLUG} stop", f"{SLUG} start"] and "WINDOW" in r.out,
+              and r.helper == [f"{SLUG} start-check", f"{SLUG} stop", f"{SLUG} start"] and "WINDOW" in r.out,
               f"a restart with no window: stop-panes, then the start that opens it: {r.sudo} {r.helper} {r.err[-800:]}")
         r = switchyard(tmp, env, "restart", SLUG, LIFE_HELPER_EXIT="4")
-        check(r.exit == ["EXIT 4 []"] and r.sudo == [pane("stop-panes")] and r.helper == [f"{SLUG} stop"]
-              and "WINDOW" not in r.out, f"a stop that failed starts nothing: {r.sudo} {r.helper} {r.exit}")
+        check(r.exit == ["EXIT 4 []"] and r.sudo == [pane("stop-panes"), ["-n", "-l", *pane("stop-panes")[1:]]]  # then: is it the rule?
+              and r.helper == [f"{SLUG} start-check", f"{SLUG} stop"]  # a check it cannot answer holds nothing
+              and "could not check first" in r.err and "WINDOW" not in r.out, f"a stop that failed starts nothing: {r.sudo} {r.helper} {r.exit}")
         r = switchyard(tmp, env, "start", SLUG, LIFE_SHOWING="1")
         check(r.sudo == [pane("start")] and "WINDOW" not in r.out, f"never a second window: {r.sudo} {r.out[-300:]}")
         r = switchyard(tmp, env, "stop", SLUG, LIFE_SHOWING="0", LIFE_HELPER_EXIT="4")
@@ -302,7 +304,8 @@ def test_root_runs_the_verb_alone() -> None:
         for verb in ("start", "stop", "restart"):
             r = switchyard(tmp, env, verb, SLUG, LIFE_ROOT_CALLER="1", LIFE_SUDO_UID="0")
             check(r.exit == ["EXIT 0 []"] and r.sudo == [pane(verb)] and "WINDOW" not in r.out and "CLOSED" not in r.out
-                  and r.helper == ([f"{SLUG} stop", f"{SLUG} start"] if verb == "restart" else [f"{SLUG} {verb}"]),
+                  and r.helper == ([f"{SLUG} start-check", f"{SLUG} stop", f"{SLUG} start"] if verb == "restart"
+                                   else [f"{SLUG} {verb}"]),
                   f"pkexec {verb}: the same runner, root's caller let through for this word, no desktop here: "
                   f"{r.sudo} {r.helper} {r.out[-400:]} {r.err[-800:]}")
         r = switchyard(tmp, env, "start", SLUG, LIFE_SHOWING="1", LIFE_SUDO_UID="4242")
@@ -433,7 +436,8 @@ def test_the_runner_holds_the_tabs_lock_and_ends_their_loops_only_for_a_stop() -
                 events.clear()
                 code = attach.lifecycle(directory, info, verb, run=run, now=lambda: 1234.0,
                                         end=lambda slug: events.append(f"end {slug}") or 3)
-                check(code == 0 and events == ([f"end {SLUG}", "ssh"] if verb == "stop" else ["ssh"]),
+                check(code == 0 and events == ([f"end {SLUG}", "ssh"] if verb == "stop" else
+                                               ["ssh", "ssh"] if verb == "restart" else ["ssh"]),
                       f"{verb}: the tabs' loops end before a stop and only for one: {events}")
         check(attach.fcntl.flock is real_flock and locks == ["pane-present.lock"] * 3,
               f"each under the tabs' own lock: {locks}")
@@ -511,15 +515,15 @@ def test_a_host_tenants_restart_is_its_stop_then_its_start() -> None:
 
     program = str(ROOT / "switchyard")
     with Patched(team_launcher, _resolve_switchyard_project=lambda p: SimpleNamespace(slug="hostp")):
-        check(tenant_restart.restart_command(["hostp"], run=run) == 0 and ran == [["stop", "hostp"], ["start", "hostp"]],
-              f"stop, then start, as two runs of this launcher, each crossing as it would typed: {ran}")
+        check(tenant_restart.restart_command(["hostp"], run=run) == 0 and ran == [["start", "hostp", "--check"], ["stop", "hostp"], ["start", "hostp"]],
+              f"ask whether it would start (SYRD-1094), stop, then start, as three runs of this launcher, each crossing as it would typed: {ran}")
         ran.clear()
         codes["stop"] = 3
         out = io.StringIO()
         from contextlib import redirect_stdout
         with redirect_stdout(out):
             code = tenant_restart.restart_command(["hostp"], run=run)
-        check(code == 3 and ran == [["stop", "hostp"]] and "not started again" in out.getvalue(),
+        check(code == 3 and ran == [["start", "hostp", "--check"], ["stop", "hostp"]] and "not started again" in out.getvalue(),
               f"a stop that failed starts nothing: {ran} {out.getvalue()}")
     seen = []
     with Patched(team_launcher, _resolve_switchyard_project=lambda p: SimpleNamespace(slug=SLUG)), \
@@ -701,7 +705,7 @@ def test_vm_power_follows_tenant_stop_start_restart_and_boot_state() -> None:
         # 4. Restart while VM is UP keeps VM running (never touches unit stop/disable) for both window states!
         for showing in ("0", "1"):
             r = _run_power(tmp, env, "restart", SLUG, LIFE_SHOWING=showing)
-            check(r.exit == ["EXIT 0 []"] and r.events == ["tenant stop", "tenant start"]
+            check(r.exit == ["EXIT 0 []"] and r.events == ["tenant start-check", "tenant stop", "tenant start"]
                   and not (tmp / "down").exists() and (tmp / "enabled").exists(),
                   f"restart (showing={showing}) keeps VM up: {r.exit} {r.events} {r.err}")
 

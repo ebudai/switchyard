@@ -29,7 +29,9 @@ account for this verb, and the VM's own record says whose panes these are.
 - **start, stop, restart** (SYRD-999): the host's `switchyard start|stop|restart <slug>` for a tenant moved into its
   VM. In the guest, through the admin account, the tenant's own `switchyard-tenant-control <slug> start|stop` -- the
   bridge a host tenant's `switchyard start` goes through for its User -- its output passed through; `restart` is stop
-  then start. A start removes the window hand-off it writes, so no window is later handed a stale one. Each holds the
+  then start. Before `restart` and `stop-panes` stop or detach anything, the guest's helper is asked `start-check`
+  (SYRD-1094): a start that would be refused over a role's model ends here with `START_REFUSED` and its reasons. A guest
+  too old to answer is said, and goes on. A start removes the window hand-off it writes, so no window is later handed a stale one. Each holds the
   tabs' `pane-present.lock` throughout, and a start stamps it as a tab's own launch does, so no tab launches the
   tenant beside it and every tab reattaches after it. A stop first ends this account's attach loops for the slug
   (each tab goes inert), since a tab whose display went away launches the tenant again. Root may ask too (SUDO_UID
@@ -113,6 +115,8 @@ SSH_LOST = 255
 VM_START_FAILED = 74
 #: The runner's answer when the guest does not answer: nothing was run (EX_TEMPFAIL; a guest script's own exits are small).
 VM_DOWN = 75
+#: role_model_selection.START_REFUSED: the start that would follow a stop would be refused, so nothing was stopped.
+START_REFUSED = 76
 #: paste_image.MAX_IMAGE_BYTES: a handed-over image is refused past this, here as on a host.
 IMAGE_LIMIT = 10 * 1024 * 1024
 #: What each type a provider opens starts with (paste_image.IMAGE_TYPES' extensions).
@@ -303,6 +307,18 @@ def lifecycle_script(slug: str, verb: str, *, terminal: bool = False) -> str:
     return script
 
 
+def check_script(slug: str) -> str:
+    """In the guest: ask the tenant's control helper whether a start would be refused. Only that answer is passed on as
+    a status; any other failure -- an older release without the question, say -- is shown and does not hold the stop."""
+    helper = shlex.quote(f"{HELPERS}/{slug}/switchyard-tenant-control")
+    return ("set -uo pipefail\n" + _as_authorized(slug)
+            + f"out=$(run {helper} {shlex.quote(slug)} start-check </dev/null 2>&1); code=$?\n"
+            + f'if [ "$code" -eq {START_REFUSED} ]; then printf \'%s\\n\' "$out" >&2; exit {START_REFUSED}; fi\n'
+            + f'[ "$code" -eq 0 ] || printf \'%s\\n\' "switchyard: could not check first whether {slug} would start '
+              'again (status $code); going on" "$out" >&2\n'
+            + "exit 0\n")
+
+
 def vm_down(directory: Path, info: dict, *, run: Callable = subprocess.run) -> bool:
     """Whether the guest does not answer; if so, said, with the command that starts the VM."""
     if guest_answers(directory, info, run=run):
@@ -455,6 +471,11 @@ def lifecycle(
         guest_verb = "stop" if verb == "stop-panes" else verb
         with open(directory / "pane-present.lock", "a+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            if verb in ("restart", "stop-panes"):  # SYRD-1094: a start follows, so ask about it before any of this
+                checked = run(ssh_argv(directory, info, check_script(slug), tty=False),
+                              stdin=subprocess.DEVNULL).returncode
+                if checked == START_REFUSED:
+                    return checked
             if guest_verb == "stop":
                 ended = end(slug)
                 if ended:

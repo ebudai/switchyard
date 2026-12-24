@@ -652,6 +652,12 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         return launcher.switchyard_present_command(config, config_path=entry.config_path, args=args)
     if argv[0].casefold() == "attach":
         args = launcher._build_switchyard_attach_parser().parse_args(argv[1:])
+        from scripts import project_vm_panes
+
+        words = [*([args.role] if args.role else []), *(["--json"] if args.json else [])]
+        crossed = project_vm_panes.attach_in_vm(args.project, words)  # SYRD-1094: its roles are in its VM
+        if crossed is not None:
+            return crossed
         entry = launcher._resolve_switchyard_project(args.project)
         config = launcher._load_switchyard_project_config_for_command(entry, argv)
         return launcher.switchyard_attach_command(config, args=args)
@@ -707,8 +713,13 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         from scripts import project_vm_panes, tenant_placement
 
         if tenant_placement.moved_to(entry.slug) == "vm":  # SYRD-999: the copy that runs is in its VM; start it there
+            if args.check:  # SYRD-1094: never a start
+                print(f"switchyard: {entry.slug} runs in its own VM; `switchyard restart {entry.slug}` checks there")
+                return 2
             return project_vm_panes.lifecycle(entry.slug, "start", discard=args.discard_worktree_changes)
         config = launcher._load_switchyard_project_config_for_command(entry, argv)
+        if args.check:
+            return launcher.check_start_command(config, config_path=entry.config_path)
         problems = launcher.resume_tenant(config, config_path=entry.config_path)
         for problem in problems:
             print(f"switchyard: {problem}")

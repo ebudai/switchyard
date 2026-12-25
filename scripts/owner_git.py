@@ -5,7 +5,9 @@ as the wrong account, it leaves files that account then owns. So every git
 command Switchyard runs goes through one chokepoint, `run_owner_correct_git`.
 It works out which repository a command targets and who owns it (by the
 configured `GitOwnerRule`s, else by the path's owner), and runs the command as
-that account.
+that account. A fetch goes through `run_owner_correct_fetch`, which runs it
+through the chokepoint and tries again, for a bounded time, when another git
+process was updating the same ref (SYRD-1168).
 
 The project helpers build on that chokepoint:
 - initialising or requiring a project's repository;
@@ -31,8 +33,11 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 import stat
 import subprocess
+import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Sequence
@@ -202,6 +207,86 @@ def run_owner_correct_git(
     if owner_user == launcher.current_user_name():
         return runner(args, **kwargs)
     return runner(["sudo", "-u", owner_user, *args], **kwargs)
+
+
+#: Git's exit status for a fetch that reached the remote and found the branch, and could not write a ref.
+FETCH_REFS_NOT_UPDATED = 1
+#: How long a fetch is tried again while another git process updates the refs it writes, and the pause between tries.
+FETCH_CONTENTION_SECONDS = 10.0
+FETCH_CONTENTION_PAUSE = 0.25
+#: Git's own words (in the C locale) for a ref another process moved, made, deleted or holds locked while the fetch
+#: ran. Nothing else a fetch refuses for matches: not the remote, not a missing branch, not a ref whose name is in
+#: the way of this one (`'refs/remotes/origin/main/x' exists; cannot create`).
+FETCH_CONTENTION = re.compile(
+    r"^(?:error|fatal): (?:cannot (?:lock|update) ref '.*': "
+    r"(?:is at [0-9a-f]+ but expected [0-9a-f]+|reference already exists|reference is missing but expected [0-9a-f]+)"
+    r"|(?:cannot lock ref '.*': )?Unable to create '.*\.lock': File exists).*$", re.MULTILINE)
+
+#: Git's words, beside the same exit status, for a ref that cannot be written because another's name is in the way.
+FETCH_REF_IN_THE_WAY = re.compile(r"^error: (?:some local refs could not be updated|cannot lock ref '.*': '.*' exists; "
+                                  r"cannot create '.*')", re.MULTILINE)
+
+
+def run_owner_correct_fetch(
+    args: list[str],
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[Any]],
+    owner_rules: Sequence[GitOwnerRule] = (),
+) -> subprocess.CompletedProcess[Any]:
+    """A `git fetch` through the chokepoint, tried again while another git process updates the refs it writes.
+
+    Every start runs two fetches of the project's repository about a second apart: its own, and the one the listener
+    it has just started makes first (`commit_refresh.serve`). A role may run one in its worktree too. Git lets one
+    of them move `refs/remotes/origin/main` and fails the other, and that failed the whole start (SYRD-1168). No
+    lock is shared with them: a start may run as root, which takes no lock in the tenant's repository, and a role's
+    own `git fetch` would not take it either.
+
+    The first fetch runs, and is returned, exactly as the chokepoint runs any command, unless git exits with
+    FETCH_REFS_NOT_UPDATED: a remote that cannot be read or a missing branch is another status. Only then is it run
+    again with git's words captured, to tell this from a ref that can never be written. A retry that fails for
+    another reason says so on the terminal and is the answer: the first fetch's words were about the race. After
+    FETCH_CONTENTION_SECONDS the answer's stderr is git's own error lines, whole, which name the ref and any lock file.
+    """
+    from scripts import team_launcher as launcher
+
+    first = launcher.run_owner_correct_git(args, runner=runner, owner_rules=owner_rules)
+    if first.returncode != FETCH_REFS_NOT_UPDATED:
+        return first
+    said = ""
+
+    def heard(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        # The C locale, so git's words are the ones above. `sudo` keeps LC_* for the owner's git.
+        nonlocal said
+        proc = runner(argv, env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                      text=True, errors="replace", **kwargs)
+        said = str(getattr(proc, "stderr", "") or "")
+        return proc
+
+    deadline, waiting = time.monotonic() + FETCH_CONTENTION_SECONDS, False
+    while True:
+        said = ""
+        again = launcher.run_owner_correct_git(args, runner=heard, owner_rules=owner_rules)
+        if again.returncode == 0:
+            print("switchyard: another git process was updating the same ref; the fetch worked when tried again",
+                  file=sys.stderr, flush=True)
+            return again
+        contended = [found.group(0) for found in FETCH_CONTENTION.finditer(said)]
+        if not contended:
+            if not waiting and FETCH_REF_IN_THE_WAY.search(said):
+                return first  # nobody else's doing, and the first fetch has said it on the terminal
+            # Another failure than the one on the terminal: said there and refused like any fetch that fails so.
+            print(said, end="" if said.endswith("\n") else "\n", file=sys.stderr, flush=True)
+            again.stderr = None
+            return again
+        if time.monotonic() + FETCH_CONTENTION_PAUSE >= deadline:
+            lock = " If no git process is running there, remove that .lock file." if ".lock'" in " ".join(contended) else ""
+            again.stderr = "\n".join([*contended, f"Tried again for {FETCH_CONTENTION_SECONDS:g} seconds.{lock}"])
+            return again
+        if not waiting:
+            waiting = True
+            print("switchyard: another git process is updating the same ref; trying the fetch again for up to "
+                  f"{FETCH_CONTENTION_SECONDS:g} seconds", file=sys.stderr, flush=True)
+        time.sleep(FETCH_CONTENTION_PAUSE)
 
 
 def _git_status_porcelain(repo: Path, *, runner: Callable[..., subprocess.CompletedProcess[Any]]) -> str:

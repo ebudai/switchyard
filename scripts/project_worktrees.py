@@ -861,7 +861,7 @@ def ensure_control_repository(
     if refspec_proc.returncode != 0:
         reason = launcher._proc_failure_reason(refspec_proc, f"fetch refspec config failed with exit {refspec_proc.returncode}")
         return WorktreeProvisionResult({role.role: reason for role in config.roles})
-    fetch_proc = launcher.run_owner_correct_git(
+    fetch_proc = launcher.run_owner_correct_fetch(
         git_fetch_control_ref_args(config),
         runner=runner,
         owner_rules=_config_git_owner_rules(config),
@@ -1148,7 +1148,7 @@ def ensure_project_worktrees(
         return ensure_control_role_worktrees(config, refresh=refresh, runner=runner, discard=discard)
     if config.repository is None:
         return WorktreeProvisionResult({})
-    fetch_proc = launcher.run_owner_correct_git(
+    fetch_proc = launcher.run_owner_correct_fetch(
         git_fetch_worktree_ref_args(config),
         runner=runner,
         owner_rules=_config_git_owner_rules(config),
@@ -1209,7 +1209,7 @@ def fetch_project_worktree_ref(
         return 1
     if config.repository is None:
         return 0
-    fetch_proc = launcher.run_owner_correct_git(
+    fetch_proc = launcher.run_owner_correct_fetch(
         git_fetch_worktree_ref_args(config),
         runner=runner,
         owner_rules=_config_git_owner_rules(config),

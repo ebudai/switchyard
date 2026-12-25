@@ -410,7 +410,7 @@ def _auto_fast_forward_launcher_checkout(
             "during an approved restart window, or rerun with --allow-stale-launcher in an emergency."
         )
     before = _short_head(repo, runner=runner)
-    fetch_proc = launcher.run_owner_correct_git(git_fetch_launcher_ref_args(config, repo), runner=runner)
+    fetch_proc = launcher.run_owner_correct_fetch(git_fetch_launcher_ref_args(config, repo), runner=runner)
     if fetch_proc.returncode != 0:
         raise SystemExit(
             f"team-launcher: refusing to launch from stale checkout {repo}; "
@@ -544,7 +544,7 @@ def deploy_launcher_checkout(
     if check_proc.returncode != 0:
         print(f"team-launcher: launcher path is not a git checkout: {repo}", file=sys.stderr)
         return int(check_proc.returncode)
-    fetch_proc = launcher.run_owner_correct_git(git_fetch_launcher_ref_args(config, repo), runner=checkout_runner)
+    fetch_proc = launcher.run_owner_correct_fetch(git_fetch_launcher_ref_args(config, repo), runner=checkout_runner)
     if fetch_proc.returncode != 0:
         print(
             f"team-launcher: failed to fetch {launcher.worktree_ref(config)} in {repo}: "

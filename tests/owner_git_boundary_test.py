@@ -41,6 +41,7 @@ EXPORTED = (
     '_git_target_path_from_args',
     '_git_owner_for_target',
     '_git_owner_failure',
+    'run_owner_correct_fetch',
     'run_owner_correct_git',
     '_git_status_porcelain',
     '_run_owner_git',

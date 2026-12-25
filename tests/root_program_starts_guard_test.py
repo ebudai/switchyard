@@ -81,6 +81,7 @@ ENVIRONMENTS = {
         first_run_auth.py | desktop_transform | - | environment
         launch_environment.py | applied | os.environ | os.environ.update(clean)
         launch_environment.py | applied | os.environ | os.environ.update(saved)
+        owner_git.py | heard | argv | {**os.environ, 'LC_ALL': 'C'}
         provider_auth_status.py | _run_owner_cli_probe | args | launcher._pane_identity_scrubbed_env()
         provider_session.py | _run_provider_first_run | - | launcher._pane_identity_scrubbed_env()
         repository_hooks.py | _acting | os.environ | os.environ['HOME'] = account.pw_dir

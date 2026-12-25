@@ -315,7 +315,7 @@ from scripts.owner_git import (
     _path_is_under,
     _path_owner_user,
     _require_existing_project_git_repository,
-    run_owner_correct_git,
+    run_owner_correct_fetch, run_owner_correct_git,
     _run_owner_git,
 )
 # Pane hooks and Codex hook trust (SYRD-294), moved out whole. Named here

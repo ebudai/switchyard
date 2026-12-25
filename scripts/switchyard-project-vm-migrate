@@ -918,10 +918,10 @@ REFUSALS = (MigrationRefusal, subprocess.TimeoutExpired, OSError)
 
 
 def described(failure: BaseException) -> str:
-    """A failure in a few words: a refusal's own, or its type and words (a Ctrl-C has none)."""
-    if isinstance(failure, REFUSALS):
-        return str(failure)[:300]
-    return (type(failure).__name__ + (f": {failure}" if str(failure) else ""))[:300]
+    """A refusal's own words, in whole lines (SYRD-1168), or a failure's type and words (a Ctrl-C has none)."""
+    if isinstance(failure, MigrationRefusal):
+        return whole_lines(str(failure), cap=1600)
+    return (str(failure) if isinstance(failure, REFUSALS) else ": ".join(filter(None, (type(failure).__name__, str(failure)))))[:300]
 
 
 def tell(say: Callable[[str], None], line: str) -> None:

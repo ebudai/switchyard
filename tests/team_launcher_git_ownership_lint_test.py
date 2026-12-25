@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,9 @@ GIT_LINTED_MODULES = (
     ROOT / "scripts" / "tenant_release_target.py",
 )
 GIT_CHOKEPOINT = "run_owner_correct_git"
+#: A fetch's way to the chokepoint, which tries again while another git process updates the same ref (SYRD-1168).
+#: A fetch run straight through the chokepoint would fail the start again, so its builders may only go here.
+FETCH_CHOKEPOINT = "run_owner_correct_fetch"
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,10 @@ def _parent_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
         for child in ast.iter_child_nodes(parent):
             parents[child] = parent
     return parents
+
+
+#: `git_fetch_*_ref_args`: a builder whose command is `git fetch`.
+FETCH_BUILDER = re.compile(r"git_fetch_\w+_ref_args")
 
 
 def _is_error_message_join(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
@@ -99,7 +107,8 @@ def git_owner_chokepoint_violations(source: str, path: Path) -> list[GitOwnershi
         if not _is_git_args_builder(node):
             continue
         parent = parents.get(node)
-        if isinstance(parent, ast.Call) and _call_name(parent.func) == GIT_CHOKEPOINT:
+        chokepoint = FETCH_CHOKEPOINT if FETCH_BUILDER.fullmatch(_call_name(node.func)) else GIT_CHOKEPOINT
+        if isinstance(parent, ast.Call) and _call_name(parent.func) == chokepoint:
             continue
         if _is_error_message_join(node, parents):
             continue
@@ -107,7 +116,7 @@ def git_owner_chokepoint_violations(source: str, path: Path) -> list[GitOwnershi
             GitOwnershipLintViolation(
                 path=path,
                 line=node.lineno,
-                detail=f"git argv builder must be executed through {GIT_CHOKEPOINT}()",
+                detail=f"git argv builder must be executed through {chokepoint}()",
             )
         )
     return violations
@@ -127,12 +136,21 @@ def test_raw_runner_git_args_call_is_reported() -> None:
     source = "def fetch(runner, config):\n    return runner(git_fetch_worktree_ref_args(config))\n"
     violations = git_owner_chokepoint_violations(source, Path("bad.py"))
     assert len(violations) == 1
-    assert GIT_CHOKEPOINT in violations[0].detail
+    assert FETCH_CHOKEPOINT in violations[0].detail
 
 
 def test_owner_chokepoint_git_args_call_is_allowed() -> None:
-    source = "def fetch(runner, config):\n    return run_owner_correct_git(git_fetch_worktree_ref_args(config), runner=runner)\n"
+    source = "def clean(runner, config):\n    return run_owner_correct_git(git_clean_shared_checkout_args(config), runner=runner)\n"
     assert git_owner_chokepoint_violations(source, Path("good.py")) == []
+
+
+def test_a_fetch_goes_through_the_chokepoint_that_waits_for_another_fetch() -> None:
+    for chokepoint, reported in ((FETCH_CHOKEPOINT, 0), (GIT_CHOKEPOINT, 1)):
+        source = f"def fetch(runner, config):\n    return {chokepoint}(git_fetch_control_ref_args(config), runner=runner)\n"
+        assert len(git_owner_chokepoint_violations(source, Path("fetch.py"))) == reported, chokepoint
+    source = "def clean(runner, config):\n    return run_owner_correct_fetch(git_clean_shared_checkout_args(config), runner=runner)\n"
+    assert len(git_owner_chokepoint_violations(source, Path("clean.py"))) == 1
+    assert not FETCH_BUILDER.fullmatch("git_control_fetch_refspec_args"), "a `git config`, not a fetch"
 
 
 def test_keyword_git_args_call_is_reported() -> None:

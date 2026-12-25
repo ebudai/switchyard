@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -369,6 +370,45 @@ def test_which_roles_and_what_they_are_given() -> None:
             check(given == [expected], f"the key it starts with: own {own}: {given}")
 
 
+def test_a_config_that_is_no_file_holds_nobody_up() -> None:
+    """The project's account writes its config.yaml, and root asks about it too (SYRD-1142)."""
+
+    def answered(action: Any) -> Any:
+        """What `action` returns; None when it still waits."""
+        found: list[Any] = []
+        thread = threading.Thread(target=lambda: found.append(action()), daemon=True)
+        thread.start()
+        thread.join(20)
+        for pipe in (tenant.shared / "config.yaml", tenant.home / "pipe"):  # let one that waits go
+            if thread.is_alive() and pipe.exists():
+                with contextlib.suppress(OSError):
+                    os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+        return found[0] if found else None
+
+    with tenants() as make:
+        for label in ("a named pipe", "a link to one", "a directory"):
+            tenant = make(shared="model:\n  provider: nous\n")
+            config = tenant.shared / "config.yaml"
+            check(not hermes_openrouter.is_free_role(tenant.role, tenant.shared), "the file is read")
+            config.unlink()
+            if label == "a named pipe":
+                os.mkfifo(config)
+            elif label == "a link to one":
+                os.mkfifo(tenant.home / "pipe")
+                config.symlink_to(tenant.home / "pipe")
+            else:
+                config.mkdir()
+            check(answered(lambda: hermes_openrouter.is_free_role(tenant.role, tenant.shared)) is True,
+                  f"{label}: not waited for, and the role stays on its free model")
+            with patch.object(team_launcher, "default_pane_state_dir_for_user", return_value=tenant.home / "state"):
+                lines = answered(lambda: hermes_openrouter.status_lines([tenant.config]))
+            check(lines and lines[1:] == [f"  porter app: {MODEL}", "    not started yet"], f"{label}: `switchyard status`: {lines}")
+        tenant = make(shared="model:\n  provider: nous\n")
+        (tenant.shared / "config.yaml").rename(tenant.home / "elsewhere.yaml")
+        (tenant.shared / "config.yaml").symlink_to(tenant.home / "elsewhere.yaml")
+        check(not hermes_openrouter.is_free_role(tenant.role, tenant.shared), "a link to a file is read as ever")
+
+
 def test_what_status_says() -> None:
     counter = {"used": 60, "limit": 1000, "remaining": 940, "read_at": NOW}
     record = {"free_requests": counter, "refused": None, "answered": None, "waiting": None}
@@ -531,6 +571,7 @@ def main() -> int:
     test_when_a_turn_is_over()
     test_where_the_key_may_go()
     test_which_roles_and_what_they_are_given()
+    test_a_config_that_is_no_file_holds_nobody_up()
     test_what_status_says()
     missing = [name for name in NEEDS if shutil.which(name) is None]
     if missing:

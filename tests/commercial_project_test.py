@@ -598,6 +598,27 @@ def test_the_user_changes_it(records: Records, tmp: Path) -> None:
         for part in ("no longer fits: role research: deepseek/deepseek-chat", "no longer fits: main's fallback: qwen-max",
                      "no longer fits: complexity level 2 for claude: glm-5.4", "nothing was stopped"):
             check(part in said, f"lists what no longer fits ({part!r}): {said}")
+        # A Hermes pane that runs gets the OpenRouter exclusion only when it restarts (SYRD-1142).
+        restart = "sudo switchyard restart-role porter research"
+        check("goes on without that until it is restarted" in said and f"{restart}   (refused until the role fits, see above)" in said
+              and said.count("restart-role") == 1, f"its restart is named, and that it is refused as it is: {said}")
+        for model, named in (("anthropic/claude-sonnet-5-6", True), ("nvidia/nemotron-4-super:free", False)):
+            config["roles"][2]["model"] = model
+            config_path.write_text(json.dumps(config))
+            with mock.patch.object(training_policy, "accounts", lambda *_a, **_k: ()):
+                said = run(True, reason="it may sell")[1].splitlines()
+            check((f"switchyard:   {restart}" in said) is named and ("restart-role" in "".join(said)) is named, f"{model}: {said}")
+        config["roles"][2].update({"cli": ["claude"], "model": "claude-opus-5-6", "live_commands": ["claude"]})
+        config_path.write_text(json.dumps(config))
+        check("Hermes" not in run(True, reason="it may sell")[1], "nothing about Hermes where no role runs it")
+        local = _role(tmp, model="Qwen/Qwen3.8-27B", hermes_local=SimpleNamespace(model="Qwen/Qwen3.8-27B"))
+        here = SimpleNamespace(project="porter", run_as_user="", role_state_isolation=False, roles=[local], session_dir=tmp / "s")
+        check(project_commercial.hermes_restarts("porter", here, model_policy.read_policy("porter")) == [],
+              "nor where it runs a model served on this host, which sends OpenRouter nothing")
+        config["roles"][2].update({"cli": ["hermes"], "model": CHINESE, "live_commands": ["hermes"]})
+        config_path.write_text(json.dumps(config))
+        check("Hermes leaves out" not in run(False)[1], "nor for a project that is not commercial")
+        run(True, reason="it may sell")
 
         role_account = SimpleNamespace(project="porter", run_as_user="tenant", roles=[
             SimpleNamespace(run_as_user="porter-main")])

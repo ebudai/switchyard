@@ -628,13 +628,89 @@ os.execv(sys.argv[sys.argv.index("--") + 1], sys.argv[sys.argv.index("--") + 1:]
     row = {"service": {"name": tp.CLAUDE.name, "page": "https://evil.example"}, "training": None, "fingerprint": "f" * 32, "problem": ""}
     check(answers(json.dumps([row])) == tp.Account(tp.CLAUDE, fingerprint="f" * 32), "the page is ours, not the answer's")
     for bad in ("", "nonsense", "[]", "{}", "[1]", json.dumps([{**row, "problem": "\x1b[2J"}]), json.dumps([{**row, "fingerprint": "x"}]),
-                json.dumps([{**row, "training": "no"}]), json.dumps([{**row, "service": {"name": "a" * 500, "page": ""}}])):
-        check("could not be looked at as that account" in answers(bad).problem, f"not an answer: {bad[:60]!r}")
+                json.dumps([{**row, "training": "no"}]), json.dumps([{**row, "service": {"name": "a" * 500, "page": ""}}]),
+                "[" * 60000, '{"a":' * 12000):
+        try:
+            found = answers(bad)
+        except RecursionError:
+            found = None
+        check(found and "could not be looked at as that account" in found.problem and not getattr(found, "unseen", False), f"not an answer: {bad[:60]!r}")
+    check(not answers(json.dumps([{**row, "unseen": True}])).unseen, "its owner cannot say that nobody may look")
+    (tmp / "deep").mkdir()
+    (tmp / "deep/.claude.json").write_text("[" * 200000)
+    try:
+        found = READ("claude", home=tmp / "deep")
+    except RecursionError:
+        found = None
+    check(found and "does not say which account" in found[0].problem, f"nor does such a file end its owner's own look: {found}")
     with mock.patch.object(tp, "OWNER_SECONDS", -1.5):
         check("could not be looked at" in answers("", "exec sleep 30").problem, "one that never ends is given up")
     done = subprocess.run([sys.executable, "-I", "-c", "import os, runpy, sys; os.geteuid = lambda: 0; "
                            "runpy.run_path(sys.argv[1], run_name='__main__')", tp.__file__], input="{}", capture_output=True, text=True)
     check(done.returncode == 1 and not done.stdout and "Traceback" not in done.stderr, f"and the other half never runs as root: {done}")
+
+
+def test_the_other_starts_say_whose_account_it_is(records: Records, tmp: Path) -> None:
+    """What `restart-role` compares a pane with, and the command a failed hand-over names, are built for the owner."""
+    commercial(records, "demo")
+    role = _role(tmp, cli=["claude"], model="claude-opus-5-6", live_commands=["claude"], model_arg="--model")
+    config = SimpleNamespace(project="demo", run_as_user="its-owner", role_state_isolation=False, roles=[role],
+                             session_dir=tmp / "sessions")
+    from scripts import role_restart, runtime_handover
+
+    for label, build in (("role_restart", role_restart.expected_board_environment), ("runtime_handover", runtime_handover.provider_command)):
+        seen: list[str] = []
+        with mock.patch.object(tp, "accounts", lambda _runtime, **kwargs: seen.append(kwargs["owner"]) or (TERMS,)):
+            built = build(config, role)
+        check(built and seen == ["its-owner"], f"{label}: looked up as {seen}: {built}")
+
+
+def test_accounts_this_caller_may_not_look_at(records: Records, tmp: Path) -> None:
+    """`switchyard status` by somebody who is neither root nor the project's account (SYRD-1142)."""
+    import pwd
+
+    me, uid = pwd.getpwuid(os.geteuid()).pw_name, os.geteuid()
+    home = tmp / "owner"
+    home.mkdir()
+    (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "u-9", "organizationUuid": "o"}}))
+    refuses = tmp / "sudo"
+    refuses.write_text("#!/bin/sh\nexit 1\n")
+    refuses.chmod(0o755)
+    account = READ("claude", home=home)[0]
+    roles = [_role(tmp, role=name, cli=["claude"], model=model, live_commands=["claude"], model_arg="--model")
+             for name, model in (("main", "claude-opus-5-6"), ("ops", "claude-opus-5-6"), ("app", "deepseek/deepseek-chat"))]
+
+    def status(caller: int, owner: str = me) -> str:
+        config = SimpleNamespace(project="demo", run_as_user=owner, role_state_isolation=False, roles=roles,
+                                 session_dir=home / ".local/state/x")
+        workflow = {"roles": [{"name": "main", "fallbacks": [{"runtime": "claude", "model": "claude-sonnet-5-6"}]}]}
+        tp._OWNER_ANSWERS.clear()
+        with mock.patch.object(tp, "SUDO", str(refuses)), mock.patch.object(os, "geteuid", lambda: caller):
+            return "\n".join(project_commercial.status_lines({"demo": project_commercial.project_report(
+                "demo", config, get=lambda _c, path: {"document": workflow} if path == "/api/workflow" else {})}))
+
+    commercial(records, "demo", answered(account))
+    said = status(uid)
+    check(said.count("breaks a rule") == 1 and "as the User confirmed" in said, f"its owner sees the User's answer: {said}")
+    home.chmod(0)
+    try:
+        for owner in (me, ""):  # through the owner's own process, and where the configuration names no account
+            said = status(uid + 1, owner)
+            check("training: Claude Code on a Claude plan: could not be looked at from this account" in said, f"{owner!r}: {said}")
+            check("not checked for role main, role ops, role app, main's fallback: whether Claude Code on a Claude plan trains on "
+                  "the project's data" in said and "`sudo switchyard status demo` can" in said, f"{owner!r}: {said}")
+            check(said.count("breaks a rule") == 1 and "role app: deepseek/deepseek-chat is made by DeepSeek" in said,
+                  f"{owner!r}: no rule is said to be broken over it, and every other one counts: {said}")
+        said = status(uid + 1)
+        check("nobody can say" not in said, said)
+        for caller in (0, uid):  # nobody is left to look: root's own try, and the owner's own files
+            said = status(caller)
+            check("breaks a rule: role main: Claude Code on a Claude plan" in said and "not checked for" not in said, f"uid {caller}: {said}")
+        commercial(records, "demo", asked=False)
+        records.write("demo")
+        check("not checked for" not in status(uid + 1), "with no setting recorded no rule asks about accounts")
+    finally:
+        home.chmod(0o700)
 
 
 def test_the_model_list_counts_free_offers() -> None:
@@ -833,6 +909,8 @@ def main() -> int:
         for test, args in ((test_whose_account_each_cli_is_on, ()), (test_codex_is_found_where_a_start_finds_it, ()),
                            (test_only_the_owner_reads_and_runs_what_is_the_owners, ()),
                            (test_each_answer_at_a_start, (records,)),
+                           (test_the_other_starts_say_whose_account_it_is, (records,)),
+                           (test_accounts_this_caller_may_not_look_at, (records,)),
                            (test_a_change_of_role_and_a_switch, (records,)), (test_the_user_is_asked, (records,)),
                            (test_a_commercial_projects_hermes, (records,)), (test_the_installed_hermes, ())):
             place = tmp / test.__name__

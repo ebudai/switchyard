@@ -210,7 +210,13 @@ def project_report(slug: str, config: Any | None, *, registry_dir: Path | None =
         declared, why = board_choices(config, get=get)
         if why:
             found["unchecked"].append(f"fallbacks and complexity levels were not checked: {why}")
-        found["violations"] = model_policy.violations(policy, [*choices, *declared])
+        choices = [*choices, *declared]
+        if policy.declared:  # only then does the rule about accounts apply
+            choices, missed = training_accounts.unseen(choices)
+            found["unchecked"] += [
+                f"not checked for {', '.join(dict.fromkeys(where))}: whether {name} trains on the project's data. Its sign-in "
+                f"could not be looked at from this account; `sudo switchyard status {slug}` can" for name, where in missed.items()]
+        found["violations"] = model_policy.violations(policy, choices)
     return found
 
 
@@ -367,7 +373,26 @@ def command(slug: str, value: bool | None, *, reason: str = "", registry_dir: Pa
                        "or level above is passed over; change them when ready.")
         elif not found["unchecked"]:
             print_func("switchyard:   every role, fallback and complexity level fits.")
+        for line in hermes_restarts(entry.slug, config, model_policy.read_policy(entry.slug, registry_dir=registry_dir)):
+            print_func(f"switchyard: {line}")
     return 0
+
+
+def hermes_restarts(slug: str, config: Any, policy: model_policy.Policy) -> list[str]:
+    """What `set-commercial <project> yes` says about the Hermes panes that run already: `role_command` starts them
+    through `hermes_data_policy`, and nothing gives it to one that runs (SYRD-1142)."""
+    from scripts import hermes_openrouter, provider_resume, team_launcher as launcher, vm_placement
+
+    lines = []
+    for role, choice in zip(config.roles, configured_choices(config)):
+        if choice.runtime != "hermes" or choice.local or hermes_openrouter.is_free_role(
+                role, provider_resume.hermes_shared_home_for_session_dir(launcher.role_session_dir(config, role))):
+            continue
+        refused = model_policy.violations(policy, [choice])
+        lines.append(f"  {vm_placement.operator_restart_command(slug, role.role)}"
+                     + ("   (refused until the role fits, see above)" if refused else ""))
+    return ["Hermes leaves out OpenRouter's providers that collect data from a pane's next start on. A Hermes pane "
+            "started before the project was commercial goes on without that until it is restarted:", *lines] if lines else []
 
 
 def parser() -> argparse.ArgumentParser:

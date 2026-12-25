@@ -20,7 +20,12 @@ Only `y` counts. Enter, `n` or no answer leaves the account unconfirmed, and tak
 project. A yes holds for every project on this host that uses the same account. Signing in to another account asks
 again.
 
-`switchyard status` shows what is known of each account, for every project. It never shows which account it is.
+`switchyard status` shows what is known of each account, for every project. It never shows which account it is. Run by
+somebody who may not read the project's sign-in files, it says that the account could not be looked at from there, and
+not that a rule is broken; `sudo switchyard status <project>` can look.
+
+A Hermes pane that is running when you set a project to `yes` goes on without the exclusion of providers that collect
+data until it restarts. The command names each such role and its `restart-role` command.
 
 For a project in a VM, answer there: `switchyard vm sapi -- sudo pkexec switchyard set-commercial sapi --confirm-accounts`.
 

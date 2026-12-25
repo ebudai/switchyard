@@ -89,8 +89,12 @@ merged today can silently revert everything that landed in between. Diff the bra
 against main and look at the *shape* of the change: a stat showing thousands of deletions
 on a small ticket means the branch is stale, not that the work is large.
 
+**Testing is in batches.** One ticket gets its own suites and a quick sign-off; the whole
+suite, a VM install and the release smoke run on main once per batch ([Testing in
+batches](#testing-in-batches)). The rest of this section is about one ticket.
+
 **Reuse the recorded evidence, but prove it is about your tree first.** The implementer
-runs the complete validation and records it exactly: commit and tree, base, commands,
+runs the suites the ticket touches and records them exactly: commit and tree, base, commands,
 environment, outcomes and a baseline comparison of any failures. Audit verifies that
 record applies to the candidate and adds targeted checks of its own. That
 independently recorded audit result is evidence for the exact commit and tree it names,
@@ -102,9 +106,9 @@ review decisions, unresolved findings, the size, provenance and publication gate
 the acceptance evidence, and run focused checks where the evidence leaves a gap. A
 claim without its commit, commands and output is never evidence.
 
-Do not rerun the complete suite merely because the ticket entered Final Sign-Off. Re-run
-the broader suite yourself when you have a concrete reason the result might differ, and
-record that reason on the ticket before you start:
+Do not rerun the complete suite merely because the ticket entered Final Sign-Off; it runs
+per batch. Re-run broader tests yourself when you have a concrete reason the result might
+differ, and record that reason on the ticket before you start:
 
 - the tree changed after audit recorded its result: the candidate commit or tree, or its
   tested base, differs from the evidence (a non-mechanical rebase, a merge, or a
@@ -137,11 +141,12 @@ examples | tar -x -C <dir>`, then `python3 -I -B scripts/release_smoke.py --rele
 gives its live board's stages). NOT READY is a kick-back, whatever the suites said
 ([the release smoke](../syrd-854-release-smoke.md)).
 
-The same candidates, and any that change install or deploy tooling, are installed in a
-disposable VM before Final Sign-Off. Read Audit's VM evidence. When it is missing, or the
-candidate changed since, run `tests/vm_kit/vm_kit.py check --commit <candidate>` yourself,
-and use a VM of your own for any affected `--dry-run` Audit did not run
-([the review VM](../syrd-857-test-vm.md)). Every VM ends powered off.
+A ticket that changes installation, upgrades, project provisioning or a database migration
+is also installed in a disposable VM before you sign: reuse Audit's run when it covers this
+commit, and otherwise run `tests/vm_kit/vm_kit.py check --commit <candidate>` yourself, with a
+VM of your own for any affected `--dry-run` nobody ran ([the review VM](../syrd-857-test-vm.md)).
+No other ticket needs a VM install at Final Sign-Off; the batch does it. Every VM ends powered
+off.
 
 **Say which is which.** Name what you ran yourself and what you reused, with the commit
 the reused result covers. "The implementer's run covers `<sha>`, tree `<tree>`, which
@@ -218,6 +223,55 @@ reality once.
 
 **A skip is not a pass.** A test that silently skips because a dependency is missing is
 indistinguishable from one that passed. Insist the suite makes skips visible and counted.
+
+---
+
+## Testing in batches
+
+Testing the whole project for every ticket costs more time than the tickets themselves. So
+each ticket is tested narrowly, and main is tested whole, once for several tickets. These are
+the defaults for every project; a project without a sweep or a VM kit uses its own complete
+test run in their place.
+
+**Per ticket.**
+
+- The implementer runs the suites the ticket touches, and records them. No whole suite, unless
+  you set the ticket's test tier to `full`.
+- Audit reviews it: the recorded runs, the code, and focused checks of its own, with the
+  release smoke when served code changed. No VM install, except as below or for a risk it
+  names.
+- Your Final Sign-Off checks the commit, reads the change, and runs the release smoke when
+  served code changed. No full sweep, and no VM install.
+- **Exception:** a ticket that changes installation, upgrades, project provisioning or a
+  database migration still gets its own VM install, at Audit and at Final Sign-Off, where
+  Audit's run of the same commit counts.
+
+**Per batch**, after about five tickets and before every release. Run all of it on one commit
+of main, from a checkout of that commit:
+
+1. the full sweep, compared with the last batch's commit (`python3 tests/sweep.py --since
+   <that commit>`, which also names the commit that broke each broken suite);
+2. the VM install (`tests/vm_kit/vm_kit.py check --commit <commit>`, and the other checks your
+   project's VM kit has for a batch);
+3. the release smoke ([above](#reviewing-verify-do-not-trust)).
+
+**A new failure.** Each cause becomes a ticket at the front of the queue. After the fixes,
+run again what failed, with the suites those fixes touch. Nothing is released until that
+passes.
+
+**The record.** Write down the batch's commit, its tickets and the result where the next
+Director finds it: your handoff notes, the ones a new session reads first, unless your project
+names another place. That commit is the base of the next batch.
+
+**Test time.** When the runs of one ticket, the implementer's and Audit's over all its rounds,
+have taken more than 30 minutes of clock time, the board tells you once: the ticket, the total
+and the longest runs. Runs side by side count once. It stops nothing and does not tell the
+implementer. It counts only what declares itself, `switchyard-bounded` and `tests/sweep.py`;
+a command run without either is not counted. Your own runs, a batch among them, count for no
+ticket. If testing is what is slow, file a ticket on the slow suites. `ticket-board-read
+ticket <id>` shows a ticket's test time (`test_time`), to compare tickets later. The limit is
+`TICKET_BOARD_TEST_TIME_NOTICE` in the project's listener env file: a duration such as `45m`,
+or `off`; the listener reads it at its next start.
 
 ---
 

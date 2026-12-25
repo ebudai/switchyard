@@ -433,9 +433,11 @@ Running the same large suite again at every review stage multiplies latency and
 adds no confidence when nothing it depends on has changed. Independent review means
 independent judgment, not a duplicate computation. Each role's default:
 
-**The implementer runs the complete validation the change needs and records it
+**The implementer runs the suites the ticket touches and records them
 exactly**, on the ticket, so that a later role can tell whether the result still
-applies:
+applies. No ticket runs the whole suite, unless the Director asked for `full` on it
+(below): the Director runs it on main once per batch of tickets (`switchyard-director-guide.md`, "Testing
+in batches"). Record:
 - the candidate commit and its tree (`git rev-parse <commit>^{tree}`), and the base it
   was built on and tested against;
 - the commands that ran, or the suite manifest, precise enough to repeat;
@@ -468,10 +470,12 @@ mutation rule below); `full` lets the reviewer run the wider plan.
   `python3 -I -B scripts/release_smoke.py --release <dir> --project <any name>`).
   Repository-root suites import `scripts.ticket_board` and are not evidence for it.
   NOT READY is a kick-back.
-- Code the served board or listener loads, or install and deploy tooling: also install
-  the candidate in a disposable VM and use it as production does
-  (`tests/vm_kit/vm_kit.py check --commit <candidate> --keep-logs <dir>`, from a checkout
-  that holds the candidate). That is the real `./install`, a tenant from `switchyard new`,
+- A ticket that changes installation, upgrades, project provisioning or a database
+  migration, or a risk you name that only an installed host would show: also install the
+  candidate in a disposable VM and use it as production does. For other served code the
+  release smoke is enough, since main is installed in a VM once per batch of tickets. The
+  command is `tests/vm_kit/vm_kit.py check --commit <candidate> --keep-logs <dir>`, from a
+  checkout that holds the candidate. That is the real `./install`, a tenant from `switchyard new`,
   the real board and listener, a dry run from the Director's pane and a listener
   delivery. Run each further affected `--dry-run` in a VM of your own and record the
   output ([the review VM](../syrd-857-test-vm.md)). A failure is a kick-back.
@@ -479,9 +483,10 @@ mutation rule below); `full` lets the reviewer run the wider plan.
 
 **The Director's Final Sign-Off** verifies the exact audited or published candidate,
 the review decisions, any unresolved findings, the size, provenance and publication
-gates, and the acceptance evidence. It does not rerun the implementer's or Audit's
-complete suite merely because the ticket entered Final Sign-Off
-(`switchyard-director-guide.md`, "Reviewing: verify, do not trust").
+gates, and the acceptance evidence, and runs the release smoke when served code
+changed. It runs no full sweep, and a VM install only for a change to installation,
+upgrades, project provisioning or a database migration (`switchyard-director-guide.md`,
+"Reviewing: verify, do not trust" and "Testing in batches").
 
 **A complete rerun at Audit or Final Sign-Off needs a concrete reason, recorded
 first.** Before you start one on an unchanged candidate, post a short comment on the
@@ -513,7 +518,7 @@ When the reason concerns one area, rerun the suites for that area, not everythin
 | **Unchanged candidate**: the ticket's commit and tree, the base and the environment match the evidence | Reuse the run. Verify its provenance, read the change, run focused checks. No complete rerun. |
 | **Moved by the Publisher** onto a newer main: the ticket names the approved and the published commit, with one patch-id | Nothing. The approval stands, and Audit is not asked again. |
 | **Mechanical rebase** by the implementer, onto a main that moved: the range-diff shows the patch unchanged, and main's new commits share no files or behaviour with it | Say why it is mechanical. Reuse the run for the change, and rerun the suites that cover both the change and what main added. |
-| **Non-mechanical rebase or merge**: conflicts were resolved, or main changed code the change calls | A valid reason: the tested tree differs. Rerun the affected suites, or the complete validation when the overlap is broad. |
+| **Non-mechanical rebase or merge**: conflicts were resolved, or main changed code the change calls | A valid reason: the tested tree differs. Rerun the affected suites, and choose more widely when the overlap is broad. |
 | **Librarian documentation commit** on top of the candidate | Read its diff; the decision comment lists every path. Prose that nothing executes changes no test result, so reuse. If it touches anything a test or program reads (embedded help, executable examples, configuration, a document a test pins), rerun the suites that read those files. |
 | **Migration or runtime change** between the run and now: a new migration on main, another database version, a changed dependency or permission | A valid reason: the environment the result depends on changed. Rerun the suites that exercise it. |
 | **Flaky test**: a test failed once and passed on retry, or results differ between runs | A valid reason, for that test: rerun it enough times to tell flaky from broken, and record the counts. A complete rerun answers nothing more. |

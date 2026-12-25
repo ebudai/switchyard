@@ -1,7 +1,11 @@
 # SYRD-857: a disposable VM for reviewing a release as production runs it
 
 Audit, and the Director at Final Sign-Off, install a candidate in a throwaway
-KVM VM before they sign. They use it the way production does: the real
+KVM VM before they sign when it changes installation, upgrades, project
+provisioning or a database migration; Audit also does when it names a risk only
+an installed host would show. Other work is installed once per batch of tickets,
+on main ([testing in batches](onboarding/switchyard-director-guide.md#testing-in-batches)).
+Each time the candidate is used the way production does: the real
 `./install`, a tenant from `switchyard new`, the real board and listener, every
 affected `--dry-run`, and the listener's own record of what it delivered. The
 kit is `tests/vm_kit/`.

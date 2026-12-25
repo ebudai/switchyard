@@ -73,7 +73,7 @@ from typing import Any, Iterator
 
 from psycopg.types.json import Jsonb
 
-from . import background_child, claude_background_session as cbs, execution_lease as lease
+from . import background_child, claude_background_session as cbs, execution_lease as lease, ticket_test_time
 
 #: How long a session runs before it is recorded at all: a short command can reach no deadline.
 MIN_AGE_SECONDS = 60.0
@@ -374,6 +374,8 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
                                    | ({"folded": [list(item) for item in fold]} if fold else {}))))
             row = observed if isinstance(observed, dict) else row
             seen_at[f"{role}:{key}"] = now
+            if declared is not None and row is not None:
+                ticket_test_time.record(listener, conn, int(row["id"]), declared)  # SYRD-1127
         if row is None:
             continue
         told += _decide(conn, row, holder, role, turn, terminal, directory, table, proc_root, now, first_look=first_look)

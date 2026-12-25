@@ -404,12 +404,17 @@ just because main moved.
 
 ### Test evidence: reuse what is exact, rerun for a reason
 
-The implementer runs the complete validation and records it on the ticket: the
-candidate commit and tree, the base, the commands or suite manifest, the
-environment and tool versions the result depends on, the outcomes, and where
-each red suite fails on the base and on the candidate. Run the project's whole
-suite rather than a chosen list, and report each red suite with its result on
-the base.
+The implementer runs the suites the ticket touches and records them on the
+ticket: the candidate commit and tree, the base, the commands or suite manifest,
+the environment and tool versions the result depends on, the outcomes, and where
+each red suite fails on the base and on the candidate. Choose widely: the suites
+you changed, those that name or import a changed file, the direct callers' suites
+and the guards that scan the whole tree. No ticket runs the whole suite, unless
+the Director asked for `full` on it (below): the Director runs it on main once
+per batch of tickets.
+Run tests through `switchyard-bounded` or the project's sweep tool, so the board
+can count the ticket's test time; past 30 minutes (the project's limit) it tells
+the Director once.
 
 If the Director set the ticket's test tier (`partial` or `full`, under Flags;
 `test_tier` in `--json`; also said in your hand-off), the implementer runs at
@@ -435,9 +440,12 @@ complete suite merely because the ticket entered their stage. The default is:
    -x -C <dir>`, then `python3 -I -B scripts/release_smoke.py --release <dir>
    --project <any name>`). Repository-root suites import `scripts.ticket_board`
    and are not evidence for it. NOT READY is a kick-back.
-5. Code the served board or listener loads, or install and deploy tooling: also
-   install the candidate in a disposable VM and use it as production does,
-   from a checkout that holds the candidate: `tests/vm_kit/vm_kit.py check
+5. A ticket that changes installation, upgrades, project provisioning or a
+   database migration, or a risk you name that only an installed host would
+   show: also install the candidate in a disposable VM and use it as production
+   does. For other served code the release smoke is enough, since main is
+   installed in a VM once per batch of tickets. From a checkout that holds the
+   candidate: `tests/vm_kit/vm_kit.py check
    --commit <candidate> --keep-logs <dir>`. It runs the real `./install`, a
    tenant from `switchyard new`, the real board and listener, a dry run from
    the Director's pane and a listener delivery, then powers the VM off. Run

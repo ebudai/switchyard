@@ -85,10 +85,11 @@ and dashes in CLI subcommands.
 - Say what you ran, where, at which SHA, and what it printed, and what you
   reused. “Tests pass” is not evidence when the run belonged to another tree,
   or names no commit, commands or output.
-- The implementer records the complete validation exactly (commit and tree,
-  base, commands, environment, outcomes, baseline comparison). Audit verifies
-  it applies and runs focused checks; Final Sign-Off verifies the exact
-  candidate, decisions and gates. Neither reruns the complete suite merely
+- The implementer runs the suites the ticket touches, not the whole project's
+  (that runs on main once per batch of tickets), and records them exactly
+  (commit and tree, base, commands, environment, outcomes, baseline
+  comparison). Audit verifies it applies and runs focused checks; Final
+  Sign-Off verifies the exact candidate, decisions and gates. Neither reruns the complete suite merely
   because the ticket entered its stage: a rerun needs a named reason the result
   could differ, recorded on the ticket first (board guide, “Test evidence”).
   When the Director set a test tier (`partial` | `full`, under Flags and in the
@@ -108,8 +109,11 @@ and dashes in CLI subcommands.
   `--stages <file>` for its live board's stages). Repository-root suites are
   not evidence for served code. deploy-release runs the same smoke before it
   changes anything.
-- The same candidates, and any that change install or deploy tooling, are also
-  installed in a disposable VM before Audit signs off and before Final Sign-Off:
+- A candidate that changes installation, upgrades, project provisioning or a
+  database migration is also installed in a disposable VM before Audit signs off
+  and before Final Sign-Off, where Audit's run of the same commit counts. For
+  other served code the release smoke is enough, unless Audit names a risk only
+  an installed host would show. The command is
   `tests/vm_kit/vm_kit.py check --commit <candidate> --keep-logs <dir>`, plus
   each further affected `--dry-run` in a VM of one's own (docs/syrd-857-test-vm.md).
   Every VM ends powered off, proved gone.

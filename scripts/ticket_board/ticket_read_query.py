@@ -52,7 +52,8 @@ def select_ticket_rows(conn: Any, ticket_id: str | None = None) -> list[dict[str
         "to_regprocedure('ticket_board.audit_return_status(text)') IS NOT NULL AS audit_return, "
         "to_regprocedure('ticket_board.ticket_provider_record(text)') IS NOT NULL AS provider_record, "
         "to_regprocedure('ticket_board.ticket_complexity_status(text)') IS NOT NULL AS complexity, "
-        "to_regprocedure('ticket_board.ticket_size_status(text)') IS NOT NULL AS size"
+        "to_regprocedure('ticket_board.ticket_size_status(text)') IS NOT NULL AS size, "
+        "to_regprocedure('ticket_board.ticket_test_time(text)') IS NOT NULL AS test_time"
     ).fetchone()
     present = (dict(probe) if isinstance(probe, dict)
                else {"snooze": probe[0], "size_review": probe[1], "serial_queue": probe[2],
@@ -60,7 +61,8 @@ def select_ticket_rows(conn: Any, ticket_id: str | None = None) -> list[dict[str
                      "continuation": len(probe) > 5 and probe[5], "uat": len(probe) > 6 and probe[6],
                      "user_wait": len(probe) > 7 and probe[7], "audit_return": len(probe) > 8 and probe[8],
                      "provider_record": len(probe) > 9 and probe[9],
-                     "complexity": len(probe) > 10 and probe[10], "size": len(probe) > 11 and probe[11]}
+                     "complexity": len(probe) > 10 and probe[10], "size": len(probe) > 11 and probe[11],
+                     "test_time": len(probe) > 12 and probe[12]}
                if probe is not None else {})
     snooze_sql = (
         "ticket_board.ticket_reminder_snooze(t.id, clock_timestamp())" if present.get("snooze") else "NULL::jsonb"
@@ -87,6 +89,9 @@ def select_ticket_rows(conn: Any, ticket_id: str | None = None) -> list[dict[str
     provider_record_sql = ("ticket_board.ticket_provider_record(t.id)" if present.get("provider_record") else "NULL::jsonb")
     complexity_sql = ("ticket_board.ticket_complexity_status(t.id)" if present.get("complexity") else "NULL::jsonb")
     ticket_size_sql = "ticket_board.ticket_size_status(t.id)" if present.get("size") else "NULL::jsonb"  # SYRD-1090
+    # SYRD-1127: asked only of a ticket with a recorded run, so a board read does not call it once per ticket.
+    test_time_sql = ("CASE WHEN EXISTS (SELECT 1 FROM ticket_board.ticket_test_runs r WHERE r.ticket_id = t.id) "
+                     "THEN ticket_board.ticket_test_time(t.id) END" if present.get("test_time") else "NULL::jsonb")
     # SYRD-599: what Router classifies against, and the record of its decisions. Asked only of a
     # ticket Router holds or has decided, so a board read does not read the workflow once per ticket.
     routing_sql = ("CASE WHEN t.assignee = 'router' OR EXISTS (SELECT 1 FROM ticket_board.router_decisions d "
@@ -316,6 +321,7 @@ SELECT
     {provider_record_sql} AS provider_record,
     {complexity_sql} AS complexity,
     {ticket_size_sql} AS size,
+    {test_time_sql} AS test_time,
     COALESCE(
         (SELECT array_agg(b.blocker_ticket_id ORDER BY b.position)
          FROM ticket_board.ticket_blockers b

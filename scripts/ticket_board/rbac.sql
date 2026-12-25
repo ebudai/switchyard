@@ -503,6 +503,17 @@ GRANT EXECUTE ON FUNCTION ticket_board.prune_execution_leases() TO ticket_board_
 GRANT EXECUTE ON FUNCTION ticket_board.extend_execution_lease(bigint, integer, text) TO ticket_board_service;
 GRANT EXECUTE ON FUNCTION ticket_board.request_execution_lease_interrupt(bigint, text) TO ticket_board_service;
 
+-- SYRD-1127: test time: the listener records runs and tells the Director; the board service shows them.
+REVOKE ALL ON ticket_board.ticket_test_runs, ticket_board.ticket_test_notices FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.test_run_counts(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.ticket_test_time(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.record_ticket_test_run(bigint, timestamptz, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.note_ticket_test_time(text, integer, text) FROM PUBLIC;
+GRANT SELECT ON ticket_board.ticket_test_runs TO ticket_board_service;
+GRANT EXECUTE ON FUNCTION ticket_board.ticket_test_time(text) TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.record_ticket_test_run(bigint, timestamptz, text, text) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.note_ticket_test_time(text, integer, text) TO ticket_board_listener;
+
 -- SYRD-619: the listener asks whether a turn end is resolved before it delivers a repair prompt or its escalation.
 REVOKE ALL ON FUNCTION ticket_board.ticket_turn_end_is_resolved(text, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.ticket_turn_end_is_resolved(text, timestamptz) TO ticket_board_listener;

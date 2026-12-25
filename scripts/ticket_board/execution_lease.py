@@ -44,6 +44,8 @@ DEFAULT_MAX_DECLARED_SECONDS = 6 * 3600.0
 MAX_DECLARED_ENV = "TICKET_BOARD_LEASE_MAX_DECLARED_SECONDS"
 #: How much of a command line is kept.
 COMMAND_CHARS = 240
+#: The label of the declaration a queued sweep holds while it waits for the host's turn: a wait, not a test run.
+TURN_WAIT_LABEL = "sweep waiting for its turn"
 
 _DURATION = re.compile(r"^(\d+(?:\.\d*)?|\.\d+)([smhd]?)$")
 _UNIT = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
@@ -189,6 +191,7 @@ def declaration(directory: Path, session: int, leader_ticks: int, *, now: float,
     cap = configured_seconds(MAX_DECLARED_ENV, DEFAULT_MAX_DECLARED_SECONDS, environ)
     hard = record.get("hard") is True
     return {"deadline": min(deadline, declared_at + cap), "source": "hard" if hard else "declared", "hard": hard,
+            "declared_at": declared_at, "command": str(record.get("command") or "")[:COMMAND_CHARS],
             "label": str(record.get("label") or "")[:120], "run": str(record.get("run") or "")[:120]}
 
 

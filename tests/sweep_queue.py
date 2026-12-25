@@ -153,7 +153,7 @@ def host_turn(suites: int, root: Path, *, argv: list[str], poll: float = TURN_PO
                 told = holder
             if time.monotonic() >= renew_at and (lease.declared is not None or not lease.standing()):
                 with contextlib.suppress(OSError):
-                    lease.declare(TURN_LEASE_SECONDS, hard=False, label="sweep waiting for its turn", run="",
+                    lease.declare(TURN_LEASE_SECONDS, hard=False, label=execution_lease.TURN_WAIT_LABEL, run="",
                                   command=execution_lease.sanitize_command(["sweep.py", *argv]))
                 renew_at = time.monotonic() + TURN_LEASE_SECONDS / 3
             time.sleep(poll)

@@ -320,6 +320,9 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1118_syrd1141_hermes_default.sql": OlderCode(
         True, "adds note_hermes_default, which only the new board service's registration calls; an older listener delivers "
         "such a Director notice already queued as any Director update"),
+    "pgu1119_syrd1127_test_time.sql": OlderCode(
+        True, "adds the ticket_test_runs and ticket_test_notices tables and functions only the new listener and board "
+        "service call; an older listener records no test run and tells nobody"),
 }
 
 

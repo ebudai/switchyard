@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import (agy_usage, api_credits, demand_start, model_policy, openrouter_free, provider_fallback_ranked as ranked, provider_quota, quota_hold,
-               role_session_loss, switch_outcome, ticket_size, training_policy, zai_plan)
+               role_session_loss, shared_allowance, switch_outcome, ticket_size, training_policy, zai_plan)
 from .provider_fallback_ranked import (
     DEFAULT_PROVIDER_RANKING,
     RANKED_PROVIDERS,
@@ -1013,7 +1013,8 @@ def run(
                 continue
 
             # 1) Switch on quota hold (Ask 3 / SYRD-1039 lazy non-blocking ranked walk)
-            hold = holds.get(role) or ticket_size.outgrown_hold(conn, role_def, role, active_fb)  # SYRD-1090
+            hold = (holds.get(role) or ticket_size.outgrown_hold(conn, role_def, role, active_fb)  # SYRD-1090
+                    or shared_allowance.refused_hold(listener, conn, role_def, role, reg, active_fb))  # SYRD-1104
             if hold is not None:
                 if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold="outgrown" not in hold):
                     continue
@@ -1050,15 +1051,8 @@ def run(
                         proj_mappings, proj_fable = ranked.project_complexity_config(conn)
                         ranking = workflow.get("provider_ranking") or list(DEFAULT_PROVIDER_RANKING)
                         cur_provider = provider_id_for(cur_runtime, cur_model, limit=str(hold.get("limit") or ""))
-                        primary_provider = (
-                            provider_id_for(
-                                primary_runtime,
-                                primary_model,
-                                limit=str(active_fb.get("primary_allowance") or ""),
-                            )
-                            if active_fb is not None
-                            else ""
-                        )
+                        primary_provider = "" if active_fb is None else provider_id_for(
+                            primary_runtime, primary_model, limit=str(active_fb.get("primary_allowance") or ""))
                         ordered_provs = ranked.order_ranked_providers(
                             ranking, cur_provider=cur_provider, exclude=exclude_providers, demoted_families=demoted,
                         )
@@ -1146,7 +1140,7 @@ def run(
                     continue
 
                 if chosen is None and not usage_waiting and candidates:
-                    for idx, entry in enumerate(candidates, 1):
+                    for idx, entry in shared_allowance.ordered(conn, candidates):
                         fb_rt = str(entry["runtime"])
                         fb_model = str(entry["model"])
                         fb_billing = str(entry.get("billing") or "")
@@ -1175,9 +1169,13 @@ def run(
                                 if fb_st is not None and fb_st.out is True:
                                     continue
                         if not _target_hold(conn, fb_rt, fb_model, billing=fb_billing).get("held"):
-                            chosen = (idx, entry)
-                            break
+                            share = shared_allowance.candidate(listener, conn, role_def, role, fb_rt, fb_model, fb_billing)
+                            if share is not False:  # SYRD-1104: None while the host has not answered
+                                usage_waiting, chosen = share is None, (idx, entry)
+                                break
                 if usage_waiting or chosen is None:
+                    if not usage_waiting:
+                        shared_allowance.no_other_choice(listener, hold)
                     continue
                 idx, entry = chosen
                 meta = {
@@ -1196,7 +1194,7 @@ def run(
                     "fallback_billing": str(entry.get("billing") or ""),
                     "hold_id": hold["id"],
                     "until": hold["deadline"],
-                    "reason": ticket_size.HOLD_ERROR if "outgrown" in hold else "api_credits_exhausted" if hold.get("limit") == api_credits.API_CREDITS_ALLOWANCE else "provider_quota_hold",
+                    "reason": hold["reason"] if "reason" in hold else ticket_size.HOLD_ERROR if "outgrown" in hold else "api_credits_exhausted" if hold.get("limit") == api_credits.API_CREDITS_ALLOWANCE else "provider_quota_hold",
                 }
                 last_attempt[role] = clock()
                 if _start_switch(listener, conn, meta, environ=environ, spawn=spawn, clock=clock):
@@ -1206,14 +1204,8 @@ def run(
 
             # 2) Switch back when primary hold clears, at a fresh-session boundary (Ask 4)
             if active_fb is not None:
-                primary_hold = _target_hold(
-                    conn,
-                    active_fb["primary_runtime"],
-                    active_fb["primary_model"],
-                    billing=str(role_def.get("billing") or ""),
-                    allowance=str(active_fb.get("primary_allowance") or ""),
-                )
-                if primary_hold.get("held"):
+                if _target_hold(conn, active_fb["primary_runtime"], active_fb["primary_model"], billing=str(role_def.get("billing") or ""),
+                                allowance=str(active_fb.get("primary_allowance") or "")).get("held"):
                     continue
                 if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold=False):
                     continue

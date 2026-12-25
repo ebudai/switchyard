@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import (audit_return, autonomous_mode_ops, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, complexity_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, model_results, model_tries_ops, pull_queue, reminder_snooze,
+from . import (audit_return, autonomous_mode_ops, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, complexity_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, model_results, model_tries_ops, pull_queue, reminder_snooze, shared_allowance_ops,
                plan_candidate, plan_view, project_completion, recovery_packet, reopen_restore, report_intake, research_finding, review_answers, review_trials, router_role, size_review, ticket_size, uat_instructions, ui_delegation,
                user_events, user_wait, work_pause_ops)
 
@@ -233,6 +233,12 @@ READ_ROUTES = {
     project_completion.PATH: project_completion.status,  # SYRD-924: the completed flag and the empty spell, read-only
     complexity_ops.PATH: complexity_ops.report,  # SYRD-1036: per-level complexity & token usage report, read-only
     complexity_ops.CATALOG_PATH: complexity_ops.catalog,  # SYRD-1037: searchable complexity catalog, read-only
+    shared_allowance_ops.PATH: shared_allowance_ops.status,  # SYRD-1104: shares of the account's allowances, read-only
+}
+#: Posts that only root's own services on the host may make; each checks that itself, from the kernel.
+ROOT_ROUTES = {
+    user_events.DELIVERY_PATH: user_events.record_delivery,  # SYRD-1018: the phone bridge's delivery status
+    shared_allowance_ops.PATH: shared_allowance_ops.record,  # SYRD-1104: the answers to this board's asks
 }
 
 

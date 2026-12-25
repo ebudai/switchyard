@@ -1099,4 +1099,24 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.note_role_session_start(bigint, text),
     ticket_board.end_role_session_loss(bigint, text) TO ticket_board_listener;
 
+-- SYRD-1104 (pgu1113): shares of an allowance several projects use. The listener asks, the service passes on what the
+-- host's root service answers, and nobody touches the tables.
+REVOKE ALL ON ticket_board.shared_allowance_asks, ticket_board.shared_allowance_host
+    FROM PUBLIC, director, "user", ops, app, audit, inspector, perf, research, main, ticket_board_service,
+         ticket_board_listener;
+REVOKE ALL ON FUNCTION
+    ticket_board.shared_allowance_state(),
+    ticket_board.ask_shared_allowance(text, text, text, numeric, boolean),
+    ticket_board.end_shared_allowance_ask(uuid, text),
+    ticket_board.note_shared_allowance_reading(jsonb),
+    ticket_board.answer_shared_allowance(jsonb, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.shared_allowance_state(),
+    ticket_board.ask_shared_allowance(text, text, text, numeric, boolean),
+    ticket_board.end_shared_allowance_ask(uuid, text),
+    ticket_board.note_shared_allowance_reading(jsonb) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.shared_allowance_state(),
+    ticket_board.answer_shared_allowance(jsonb, jsonb) TO ticket_board_service;
+
 COMMIT;

@@ -1,0 +1,3 @@
+#!/bin/sh
+# The host service that shares out the API credits and free requests (SYRD-1104); see docs/shared-allowances.md.
+exec /usr/bin/python3 -I -B "$(dirname "$(readlink -f "$0")")/shared_allowances.py" "$@"

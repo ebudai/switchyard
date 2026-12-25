@@ -66,7 +66,7 @@ from .operation_role_policy import (
     TASK_ROLES,
 )
 from .peer_identity import SessionIdentity
-from . import break_glass, extension_operations, new_ticket_placement, pull_queue, report_closure, report_confirmation, report_follow_up, test_tier, ui_delegation, user_events
+from . import break_glass, extension_operations, new_ticket_placement, pull_queue, report_closure, report_confirmation, report_follow_up, test_tier, ui_delegation
 from .workflow_config import DIRECTOR_IDENTIFYING_CAPABILITIES, LEGACY_ASSIGNEE_SCOPED_OPERATIONS
 
 LOGGER = logging.getLogger(__name__)
@@ -1122,7 +1122,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
                 report_follow_up.handle(self, parsed.path.rsplit("/", 1)[1], json.loads(body or b"{}"))  # SYRD-602/677
                 return
             if parsed.path == break_glass.PATH: return break_glass.handle(self, json.loads(body or b"{}"))  # SYRD-739: grant token is the only authority
-            if parsed.path == user_events.DELIVERY_PATH: return user_events.record_delivery(self, json.loads(body or b"{}"))  # SYRD-1018: root bridge delivery status
+            if root_only := extension_operations.ROOT_ROUTES.get(parsed.path): return root_only(self, json.loads(body or b"{}"))  # SYRD-1018/1104: root's host services
             self.require_http_write_token()
             if parsed.path == "/api/upload":
                 content_type = self.headers.get("Content-Type", "")

@@ -4,6 +4,9 @@ Switchyard can spend a User's monthly Anthropic API credits before falling back
 to Claude plan quota or other providers, using the `claude-sdk` pane runtime
 backed by Anthropic's Python `claude-agent-sdk` (SYRD-1032, SYRD-1033).
 
+When several projects use the same credits, a host service shares them out, so that no ticket starts on a rest too small
+for it: see [Shared allowances](shared-allowances.md).
+
 ## Why `claude-sdk` is separate from `claude`
 
 The `claude` CLI runs against a Claude subscription plan (`claude.ai` OAuth).

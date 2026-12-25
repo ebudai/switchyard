@@ -168,6 +168,19 @@ def record_path(state_dir: str | Path, target: str) -> Path:
     return Path(state_dir).expanduser() / f"{safe}.openrouter.json"
 
 
+#: Beside the records: how many requests a minute each role may send, while other projects use the account too (SYRD-1104).
+PACE_FILE, PACE_FRESH_SECONDS = "openrouter-pace.json", 300.0
+
+
+def pace(record: Path | None, *, now: float) -> int | None:
+    """The role's requests a minute as the listener last wrote them; None when nobody shares them out."""
+    try:
+        found = json.loads(record.with_name(PACE_FILE).read_text(encoding="utf-8")) if record is not None else None
+        return int(found["a_minute"]) if found and 0 <= now - float(found["at"]) < PACE_FRESH_SECONDS and int(found["a_minute"]) >= 1 else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
 def write_record(path: Path, record: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")

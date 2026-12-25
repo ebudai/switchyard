@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from . import (agy_usage, api_credits, model_choice, model_cost, model_outcomes, model_policy, openrouter_free, provider_fallback,
-               provider_fallback_ranked as ranked, session_context, ticket_complexity as tc, ticket_size, training_policy)
+               provider_fallback_ranked as ranked, session_context, shared_allowance, ticket_complexity as tc, ticket_size, training_policy)
 from .model_choice import Level, Offer, Setting
 
 PASS_SECONDS = 60.0
@@ -234,7 +234,8 @@ def choose(
         return res  # it was started before the tries were on
 
     def usable(other: str, model: str) -> bool:
-        return other == way or ready(listener, gate, conn, other, model, home=home)
+        return other == way or ready(listener, gate, conn, other, model, home=home) and shared_allowance.granted(
+            conn, role, ticket_id, _RUNTIMES[other], model)  # SYRD-1104
 
     if decision and info.get("begun"):
         setting = Setting(decision["runtime"], decision["model"], decision["effort"])

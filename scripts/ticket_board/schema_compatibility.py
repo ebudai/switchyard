@@ -299,6 +299,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds hold_outlives_switch, which only the board's own functions call, and replaces the functions that end, "
         "clear and look up holds with the same signatures. An older listener never says a role is moving, and the record of "
         "its switch still puts the hold right"),
+    "pgu1113_syrd1104_shared_allowances.sql": OlderCode(
+        True, "adds two tables and functions that only the new listener and board service call; "
+        "provider_target_hold_until keeps its signature and also reports a refusal another project met, which it forgets "
+        "10 minutes after the host's service last wrote. Older code starts every ticket without asking"),
 }
 
 

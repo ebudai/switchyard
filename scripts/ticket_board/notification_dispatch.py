@@ -510,6 +510,19 @@ class NotificationDispatch:
             # show the starting turn's own marks rather than nothing (SYRD-734). The notice is in, so it is
             # acknowledged with its receipt still watched, not settled as missed.
             unconfirmed_reason = delivery_proof.RECEIPT_PENDING
+        ticket_blocked = False
+        if ticket_id:
+            try:
+                blocked_row = conn.execute(
+                    "SELECT ticket_board.ticket_has_unresolved_blockers(%s::text) AS blocked",
+                    (ticket_id,),
+                ).fetchone()
+                if isinstance(blocked_row, dict):
+                    ticket_blocked = bool(blocked_row.get("blocked"))
+                elif isinstance(blocked_row, (tuple, list)) and blocked_row:
+                    ticket_blocked = bool(blocked_row[0])
+            except Exception:
+                ticket_blocked = False
         if submission is not True:
             self.logger.warning(
                 "Notification %s for %s was sent to %s but its receipt is not witnessed (%s); "
@@ -532,6 +545,8 @@ class NotificationDispatch:
                 "waited_seconds": self.submission_confirm_seconds(),
                 "since": send_started_at,
             }
+            if ticket_blocked:
+                unconfirmed_detail["ticket_blocked"] = True
             self.ledger.trace(
                 conn,
                 notification_id=notification_id,
@@ -553,6 +568,21 @@ class NotificationDispatch:
                 self.ledger.ack(conn, notification_id)
             self.ledger.forget(notification_id)
             return False
+        send_detail = self._delivery_diagnostic_detail(
+            target=target,
+            message=message,
+            attempts=attempts,
+            activity_trace=activity_trace,
+            before=composer_before,
+            after=composer_after,
+            decision="send",
+            reason=activity_trace.reason,
+            directorctl_diagnostic=directorctl_diagnostic,
+        ) | {"submission": {"witnessed": submission, "since": send_started_at,
+                            # SYRD-728: the turn it started, by the recipient's own hook; no later turn is it.
+                            "turn": director_capacity.started_turn(gate, target, send_started_at)}}
+        if ticket_blocked:
+            send_detail["ticket_blocked"] = True
         self.ledger.trace(
             conn,
             notification_id=notification_id,
@@ -563,19 +593,7 @@ class NotificationDispatch:
             pane_busy=pane_busy,
             busy_reason=activity_trace.reason,
             region_digest=activity_trace.region_digest,
-            detail=self._delivery_diagnostic_detail(
-                target=target,
-                message=message,
-                attempts=attempts,
-                activity_trace=activity_trace,
-                before=composer_before,
-                after=composer_after,
-                decision="send",
-                reason=activity_trace.reason,
-                directorctl_diagnostic=directorctl_diagnostic,
-            ) | {"submission": {"witnessed": submission, "since": send_started_at,
-                                # SYRD-728: the turn it started, by the recipient's own hook; no later turn is it.
-                                "turn": director_capacity.started_turn(gate, target, send_started_at)}},
+            detail=send_detail,
         )
         self.ledger.trace(
             conn,

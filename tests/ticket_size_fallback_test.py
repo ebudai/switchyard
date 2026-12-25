@@ -51,11 +51,12 @@ class Said(logging.Handler):
 class Office:
     """`main`, ephemeral on Claude with the fallbacks given, and a listener that may switch it."""
 
-    def __init__(self, cluster, name: str, folder: Path, fallbacks: Any, document: dict | None = None) -> None:
+    def __init__(self, cluster, name: str, folder: Path, fallbacks: Any, document: dict | None = None,
+                 *, runtime: str = "claude") -> None:
         document = document or rrt.example(False)
         for role in document["roles"]:
             if role["name"] == "main":
-                role.update(runtime="claude", ephemeral=True, fallbacks=fallbacks)
+                role.update(runtime=runtime, ephemeral=True, fallbacks=fallbacks)
         self.board = rrt.Board(cluster, name, document)
         self.state = folder / name
         self.state.mkdir(parents=True)

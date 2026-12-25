@@ -105,5 +105,8 @@ files could read it. The credit limit on the key covers that case.
 - **Several OpenRouter accounts in one project:** the roles are held separately. When both run out on the same day, the
   Director gets one notice, for the first. `ticket-board-read holds` shows both.
 
+Several projects on one account: [Shared allowances](shared-allowances.md) says how the day's requests and the requests a
+minute are shared out between them.
+
 For a test without the network, `SWITCHYARD_OPENROUTER_ENDPOINT` names a stand-in on `http://127.0.0.1`; no other address
 is accepted.

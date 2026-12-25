@@ -7,6 +7,7 @@ it extends, it
 * forwards one thing: a chat request for the role's declared model, rebuilt from the fields in `FORWARDED`. Another
   model is refused, whoever in Hermes asks for it -- a helper task, a tool, `/model` -- and what OpenRouter charges for
   beside the model (plugins, its server tools, a list of other models) never leaves;
+* keeps to the role's part of the requests a minute, where the host shares them out (`openrouter_free.pace`);
 * waits out a full provider and the per-minute limit itself, and answers what no wait ends with `FINAL`, which Hermes
   does not send again;
 * records each refusal and each answer for the board's hold (`openrouter_free.record_path`).
@@ -83,6 +84,7 @@ class OpenRouterProxy(claude_sdk_proxy.LoopbackAuthProxy):
         self._open = 0  # of those, how many have no answer yet
         #: The latest request with tools, a turn's own, and how long after its refusal the turn is over; None: not refused.
         self._turn_request, self._over_after = 0, None
+        self._starts: list[float] = []  # when the last minute's requests went
         self._counted = -1  # of those, how many when the day's counter was last read
         self._listed: bytes | None = None
         self.record: dict[str, Any] = {
@@ -238,6 +240,8 @@ class OpenRouterProxy(claude_sdk_proxy.LoopbackAuthProxy):
         waiting_since: float | None = None
         try:
             while True:
+                if not self._take_turn(handler):
+                    return None  # Hermes gave this request up
                 refusal = self._attempt(handler, body, streams)
                 if refusal is None:
                     return None
@@ -256,6 +260,20 @@ class OpenRouterProxy(claude_sdk_proxy.LoopbackAuthProxy):
                     self.record["waits"] = [*self.record["waits"], [waiting_since, time.time()]][-MOST_WAITS:]
                 self._note(waiting=None)
         return self._refuse(handler, refusal)
+
+    def _take_turn(self, handler: Any) -> bool:
+        """Wait until the role may send one more this minute; whether Hermes is still there."""
+        while True:
+            now = time.monotonic()
+            most = openrouter_free.pace(self.path, now=time.time())
+            with self._lock:
+                self._starts = [at for at in self._starts if now - at < 60.0]
+                if most is None or len(self._starts) < most:
+                    self._starts.append(now)
+                    return True
+                pause = 60.0 - (now - self._starts[-most])
+            if not self._sleep(handler, max(pause, 0.05)):
+                return False
 
     @staticmethod
     def _sleep(handler: Any, seconds: float) -> bool:

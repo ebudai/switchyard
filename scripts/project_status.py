@@ -690,6 +690,10 @@ def switchyard_status_command(
 
         if waiting := waiting_notices.status_json(configs):  # SYRD-1089: only while a pane holds one back
             payload["waiting_notices"] = waiting
+        from scripts import shared_allowance_status
+
+        if shared := shared_allowance_status.status_json(configs):  # SYRD-1104: only where the host's service runs
+            payload["shared_allowances"] = shared
         if postgres_warning:
             payload["postgres_warning"] = postgres_warning
         if desktop_warnings:
@@ -772,7 +776,8 @@ def switchyard_status_command(
         print_func("")
         for line in pause_lines:
             print_func(line)
-    from scripts import agy_token_use, complexity_status, hermes_local_profile, hermes_openrouter, provider_fallback_status, waiting_notices
+    from scripts import (agy_token_use, complexity_status, hermes_local_profile, hermes_openrouter, provider_fallback_status, shared_allowance_status,
+                         waiting_notices)
 
     # SYRD-1089: a role whose notice waits for its pane, and why.
     if waiting_lines := waiting_notices.status_lines(configs):
@@ -782,6 +787,7 @@ def switchyard_status_command(
     # SYRD-1025/1036: actual runtime, model, fallback state, and per-level complexity & usage from each running board.
     for block in (provider_fallback_status.status_lines(configs), complexity_status.status_lines(configs), hermes_local_profile.status_lines(configs),
                   hermes_openrouter.status_lines(configs),  # SYRD-1091: the free requests left today
+                  shared_allowance_status.status_lines(configs),  # SYRD-1104: what projects share, and who reserved it
                   agy_token_use.status_lines(configs, runner=runner)):  # SYRD-1067: agy's own counters, per role
         if block:
             print_func("")

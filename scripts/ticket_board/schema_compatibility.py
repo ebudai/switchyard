@@ -314,6 +314,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds a nullable column to ticket_role_sessions and four functions older code does not call, and replaces the "
         "functions that write and read session rows with the same signatures. An older listener never says that a ticket was "
         "given to its pane, so the use of the rounds it records stays unknown, and so does when a stage was handed over"),
+    "pgu1117_syrd1149_create_during_delivery.sql": OlderCode(
+        True, "replaces next_ticket_id, create_ticket and file_bug with the same signatures and results, and adds one "
+        "function only they call: a creation takes other locks, which older code never names"),
 }
 
 

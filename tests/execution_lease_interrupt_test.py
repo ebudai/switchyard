@@ -118,7 +118,7 @@ class Gate:
 
 def listener(state_dir: Path) -> SimpleNamespace:
     gate = Gate(state_dir)
-    return SimpleNamespace(activity_gate=gate.is_working, activity_hold=SimpleNamespace(_terminal_states=lambda: {"done"}),
+    return SimpleNamespace(activity_gate=gate.is_working, activity_hold=SimpleNamespace(_terminal_states=lambda: {"done"}, begin_pass=lambda conn: None),
                            logger=SimpleNamespace(warning=lambda *a: (_ for _ in ()).throw(AssertionError(a[0] % a[1:]))))
 
 

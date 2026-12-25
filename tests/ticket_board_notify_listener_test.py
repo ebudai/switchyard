@@ -1234,11 +1234,8 @@ def test_hook_busy_requeues_with_exponential_backoff() -> None:
             delays.append(conn.requeued[0][1][1])
 
     assert sent == []
-    assert delays == [
-        f"{DEFAULT_REQUEUE_BASE_SECONDS:g} seconds",
-        f"{DEFAULT_REQUEUE_BASE_SECONDS * 2:g} seconds",
-        f"{DEFAULT_REQUEUE_MAX_SECONDS:g} seconds",
-    ]
+    # SYRD-1109: a pane that is only busy is tried again within 15 seconds, however long it has been busy.
+    assert delays == [f"{DEFAULT_REQUEUE_BASE_SECONDS:g} seconds", f"{DEFAULT_REQUEUE_BASE_SECONDS * 2:g} seconds", "15 seconds"]
 
 
 def test_backoff_sequence_is_pinned_to_five_minute_cap() -> None:
@@ -1258,15 +1255,14 @@ def test_backoff_sequence_is_pinned_to_five_minute_cap() -> None:
     ]
 
 
-def test_busy_backoff_attempts_stay_below_ten_in_five_minutes() -> None:
-    elapsed = 0.0
-    attempts = 0
+def test_only_a_busy_pane_is_held_to_fifteen_seconds() -> None:
     listener = taking_listener(conninfo="", poll_seconds=0)
-    while elapsed < 5 * 60:
-        attempts += 1
-        elapsed += listener.ledger.backoff_seconds(attempts)
-
-    assert attempts < 10
+    delays: list[str] = []
+    for error in ("pane busy", "finish current"):
+        conn = FakeConnection([])
+        listener.ledger.requeue(conn, 1, 9, error)
+        delays.append(conn.requeued[0][1][1])
+    assert delays == ["15 seconds", f"{DEFAULT_REQUEUE_MAX_SECONDS:g} seconds"], delays
 
 
 def test_finish_current_backoff_attempts_stay_below_ten_in_five_minutes() -> None:

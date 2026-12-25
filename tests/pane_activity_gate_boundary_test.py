@@ -223,11 +223,12 @@ GOLDEN = {
 REACHED: set[str] = set()
 #: Measured on the candidate: what importing the module alone loads -- its package, nothing else but tmux_target, the
 #: stdlib-only leaf that names its tmux targets exactly (SYRD-832).
-DEFAULT_MODULES_LOADED = ['scripts.ticket_board', 'scripts.ticket_board.tmux_target']
-#: The module's imports at load: the standard library only, and tmux_target, its stdlib-only leaf for exact targets (SYRD-832).
+DEFAULT_MODULES_LOADED = ['scripts.ticket_board', 'scripts.ticket_board.pane_sweep', 'scripts.ticket_board.tmux_target']
+#: The module's imports at load: the standard library only, and tmux_target, its stdlib-only leaf for exact targets (SYRD-832),
+#: and pane_sweep, the stdlib-only leaf that looks at several panes together (SYRD-1109).
 MODULE_IMPORTS = ["from __future__ import annotations", "import hashlib", "import os", "import re", "import subprocess", "import time",
                   "from dataclasses import dataclass", "from datetime import datetime, timezone", "from pathlib import Path", "from typing import Any, Callable, Sequence",
-                  "from .tmux_target import exact_tmux_target"]
+                  "from . import pane_sweep", "from .tmux_target import exact_tmux_target"]
 #: The call-time import every function and method that reads notify_listener starts with.
 CALL_TIME_IMPORT = "from . import notify_listener as listener"
 

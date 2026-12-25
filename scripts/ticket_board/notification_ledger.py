@@ -21,6 +21,11 @@ from typing import Any, Callable
 from . import background_hold, composer_hold
 
 
+#: A pane that is only busy is tried again this soon at the latest (SYRD-1109). Doubling up to five minutes left a
+#: notice waiting long after its pane was free, whenever no round caught the idle moment.
+BUSY_REQUEUE_CAP_SECONDS = 15.0
+
+
 class NotificationLedger:
     def __init__(self, *, logger: Any, requeue_base_seconds: float, requeue_max_seconds: float) -> None:
         self.logger = logger
@@ -105,6 +110,10 @@ SELECT ticket_board.record_notification_trace(
             (notification_id, reason),
         )
 
+    def begin_pass(self, conn: Any) -> None:
+        """A delivery pass begins: the claim leaves out what this pass then holds for a busy pane (SYRD-1109)."""
+        conn.execute("SELECT set_config('ticket_board.delivery_pass_began', clock_timestamp()::text, false)")
+
     def requeue(
         self,
         conn: Any,
@@ -114,7 +123,10 @@ SELECT ticket_board.record_notification_trace(
         *,
         delay_seconds: float | None = None,
     ) -> None:
-        delay_seconds = self.backoff_seconds(attempts) if delay_seconds is None else delay_seconds
+        if delay_seconds is None:
+            delay_seconds = self.backoff_seconds(attempts)
+            if error == "pane busy":  # the words reset_notification_backoff_for_idle_roles matches too
+                delay_seconds = min(delay_seconds, BUSY_REQUEUE_CAP_SECONDS)
         if error.startswith(background_hold.OWNER_BACKGROUND_WORK):
             background_hold.note(self, conn, notification_id, background_hold.OWNER_BACKGROUND_WORK)  # SYRD-557
         conn.execute(

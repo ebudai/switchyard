@@ -49,7 +49,7 @@ from .pane_activity_gate import (
 )
 from .idle_nudges import IdleNudges
 from . import reminder_snooze
-from . import background_authorization, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, complexity_session, delivery_proof, execution_lease_pass, handoff_children, listener_health, open_ticket_hold, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, role_session_loss, shared_allowance, stall_episode, tool_denials, work_pause
+from . import background_authorization, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, complexity_session, delivery_proof, execution_lease_pass, handoff_children, listener_health, open_ticket_hold, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, role_session_loss, shared_allowance, stall_episode, tool_denials, work_pause, turn_end_wake
 from .notification_ledger import NotificationLedger
 from .notification_activity_hold import (
     NotificationActivityHold, ActivityTrace, StartingTrace, SELF_REMINDER_KINDS,
@@ -751,7 +751,7 @@ WHERE (r.definition->>'active')::boolean
                 gate.director_target = self.role_targets.get("director", gate.director_target)
 
     def process_due_notifications(self, conn: Any, *, max_notifications: int | None = None) -> int:
-        self.refresh_workflow(conn)
+        self.refresh_workflow(conn); self.activity_hold.begin_pass(conn)  # SYRD-1109: what one pass looks at, once
         delivered = 0
         while not self.stop_event.is_set():
             if max_notifications is not None and self.delivered_count >= max_notifications:
@@ -1102,8 +1102,7 @@ WHERE (r.definition->>'active')::boolean
         return delivered
 
     def _wait_for_notification(self, conn: Any) -> bool:
-        notifications = conn.notifies(timeout=self._wait_timeout_seconds(conn), stop_after=1)
-        return next(iter(notifications), None) is not None
+        return turn_end_wake.wait(self, conn)  # SYRD-1109
 
     def _log_missing_hook_state(self) -> None:
         gate_owner = getattr(self.activity_gate, "__self__", None)

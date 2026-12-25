@@ -303,6 +303,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds two tables and functions that only the new listener and board service call; "
         "provider_target_hold_until keeps its signature and also reports a refusal another project met, which it forgets "
         "10 minutes after the host's service last wrote. Older code starts every ticket without asking"),
+    "pgu1114_syrd1109_user_decisions_first.sql": OlderCode(
+        True, "replaces claim_notification with the same signature and rows: the order of due notices changes, and a listener "
+        "that names when its pass began is not handed a busy hold of that pass again. Older code names none"),
 }
 
 

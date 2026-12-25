@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
+from . import pane_sweep
 from .tmux_target import exact_tmux_target
 
 
@@ -524,11 +525,10 @@ class PaneActivityGate:
         idle_since: dict[str, str] = {}
         # Not idle: the turn ended, the work did not (SYRD-538).
         working = self.background_work_roles(checked_roles)
-        for role in checked_roles:
-            target = self.role_targets.get(role)
-            if target is None or role in working:
-                continue
-            if self.eligibility_busy(target):
+        busy = pane_sweep.busy_by_role(self, [role for role in checked_roles if role not in working])
+        for role in busy:
+            target = self.role_targets[role]
+            if busy[role]:
                 self._forget_confirmed_idle(target)
                 continue
             state = self.state_store.read(target)
@@ -548,13 +548,13 @@ class PaneActivityGate:
         # A turn that ended on live background work did not end the work: it is no unresolved turn (SYRD-538, SYRD-1016).
         working = self.background_work_roles(sorted(idle_states))
         sources = listener.IDLE_TURN_END_SOURCES
-        for role, state in idle_states.items():
-            if state.source not in sources or role in working:
-                continue
+        ended = [role for role, state in idle_states.items() if state.source in sources and role not in working]
+        busy = pane_sweep.busy_by_role(self, ended)
+        for role in ended:
             target = self.role_targets.get(role)
             # Consult the live gate before minting a reminder (SYRD-32), then re-read so a Stop with background_work
             # landing right after agy's PostInvocation during the probe cannot mint a stale reminder (SYRD-1016).
-            if target is None or self.eligibility_busy(target):
+            if target is None or busy[role]:
                 if target is not None:
                     self._forget_confirmed_idle(target)
                 continue

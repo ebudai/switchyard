@@ -36,6 +36,7 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures/syrd1089_claude_fresh_scre
 WORKER = "pgu-app:0.0"
 WITHIN_SECONDS = 15.0
 CUT = ("narrow_command", "narrow_streaming", "narrow_shell", "narrowest_command", "narrow_ready", "cut_footer")
+LATE = ("help_open", "footer_cut_late", "work_late")
 CHECKS = 0
 
 
@@ -60,10 +61,17 @@ class Pane:
         at = self.captures
         name = {"snow": "ready_a", "status_line": ("ready_a", "ready_b")[at % 2], "still": "ready_a", "draft": "ready_a", "resumed": "ready_a",
                 "draft_typed_late": "ready_a", "spinner_alone": "turn_spinner", "cut_footer": "ready_a",
-                "question": "ready_a", "settles_on_question": "ready_a", "no_composer": "blank"}.get(self.show, self.show)
+                "question": "ready_a", "settles_on_question": "ready_a", "no_composer": "blank",
+                "help_open": "ready_a", "footer_cut_late": "ready_a", "work_late": "ready_a"}.get(self.show, self.show)
         rows, (x, y) = list(SCREENS[name]["lines"]), SCREENS[name]["cursor"]
         if self.show == "cut_footer":  # wide enough, but something else filled the line first
             rows = [row.split(" (shift+tab")[0] + " · 12 files changed · es…" if "⏵⏵" in row else row for row in rows]
+        if self.show == "help_open":  # `?`: the help stands where the mode line was
+            rows = [row if "⏵⏵" not in row else "  ! for bash mode        double tap esc to clear input" for row in rows]
+        if self.show == "footer_cut_late" and at >= 2:  # whole at the first look only
+            rows = [row.split(" (shift+tab")[0] + " · 12 files changed · es…" if "⏵⏵" in row else row for row in rows]
+        if self.show == "work_late" and at >= 2:  # a turn that begins after the first look
+            rows = [row + " · esc to interrupt" if "⏵⏵" in row else row for row in rows]
         if self.show == "spinner_alone":  # should the footer ever lose its hint
             rows = [row.replace(" · esc to interrupt", "") for row in rows]
         if self.show == "draft" or (self.show == "draft_typed_late" and at >= 2):
@@ -75,7 +83,7 @@ class Pane:
         if self.show == "resumed":  # what an earlier process's turn left in the transcript
             rows[0], rows[2] = f"  drawn {at}", "✻ Sautéed for 1s · done 5:43 AM · 1 shell still running"
         if self.show in ("turn_spinner", "spinner_alone", "turn_streaming", "shell_running", "no_composer", "draft",
-                         "cut_footer") or self.show.startswith("narrow"):
+                         "cut_footer", "help_open", "footer_cut_late", "work_late") or self.show.startswith("narrow"):
             rows[0] = f"  drawn {at}"
         if self.show in ("snow", "settles_on_question") and rows[y].startswith("❯"):
             for _ in range(12):  # flakes over the empty cells, the composer's own row included
@@ -139,6 +147,8 @@ def gate_cases(nl) -> dict:
         "shell_running": dict(show="shell_running", source=hook, ago=30),
         # A pane too narrow for the footer's hint, or one whose hint is cut.
         **{name: dict(show=name, source=hook, ago=30) for name in CUT},
+        # What the first look saw is not enough: each look asks again (SYRD-1089, Audit's three).
+        **{name: dict(show=name, source=hook, ago=30) for name in LATE},
         "tool_called": dict(show="snow", source=hook, ago=30, tool_at=20),
         # Not provably fresh: a turn ran here, or the start time is unknown.
         "after_a_turn": dict(show="snow", source=stop, ago=900, at=300, turn_at=200),
@@ -368,7 +378,7 @@ def main() -> int:
     check(gate["draft_typed_while_looking"] == [[True, "human_composing"]] * 2,
           f"a draft begun while the gate looks: {gate['draft_typed_while_looking']}")
     check(gate["draft"] == [[True, "human_composing"]] * 2, f"a half-typed draft: {gate['draft']}")
-    for name in ("turn_spinner", "spinner_alone", "turn_streaming", "shell_running", *CUT):
+    for name in ("turn_spinner", "spinner_alone", "turn_streaming", "shell_running", *CUT, *LATE):
         check(gate[name] == [moving] * 2, f"{name}: a turn or command no hook reported still holds: {gate[name]}")
     check(gate["tool_called"] == [moving] * 2, f"a tool ran in this process: {gate['tool_called']}")
     check(gate["cleared_after_a_turn"] == [moving] * 2, f"a turn ran in this process: {gate['cleared_after_a_turn']}")

@@ -93,7 +93,7 @@ def test_public_aliases_and_bounded_source_owner() -> None:
     owner_class = next(node for node in owner_tree.body if isinstance(node, ast.ClassDef) and node.name == "NotificationActivityHold")
     listener_class = next(node for node in listener_tree.body if isinstance(node, ast.ClassDef) and node.name == "TicketBoardNotifyListener")
     moved = {
-        "_activity_trace", "_activity_state_for_notification", "_should_defer_for_activity",
+        "begin_pass", "_activity_trace", "_activity_state_for_notification", "_should_defer_for_activity",
         "_reminder_is_stale_for_activity", "_drop_stale_reminder",
         "_release_prior_turn_hold", "_owner_already_notified_at",
     }

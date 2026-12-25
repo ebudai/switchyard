@@ -143,6 +143,13 @@ class NotificationActivityHold:
         #: descendants. Keyed by notification, because the bound belongs to the
         #: handoff that is waiting rather than to the pane it waits on.
         self._prior_turn_hold_started_at: dict[int, float] = {}
+        #: SYRD-1109: the panes this delivery pass has found busy at a first look, and what it saw.
+        self._busy_this_pass: dict[str, ActivityTrace] = {}
+
+    def begin_pass(self, conn: Any) -> None:
+        """A delivery pass begins: each held notice is looked at once in it, and each busy pane once (SYRD-1109)."""
+        self._busy_this_pass.clear()
+        self.ledger.begin_pass(conn)
 
     @staticmethod
     def _decode_text(value: Any) -> str:
@@ -209,8 +216,15 @@ class NotificationActivityHold:
             if callable(pre_send_full_busy):
                 pane_busy = bool(pre_send_full_busy(target))
                 return self._owned_leftovers(conn, role, target, pane_busy, self._activity_trace(target, pane_busy))
+        # SYRD-1109: a pane found busy stays so for the rest of the pass. A look at a moving screen takes over a second,
+        # and a dozen notices held for one pane held up every other role's. Only "busy" is reused: a send has its own looks.
+        if not pre_send_recheck and target in self._busy_this_pass:
+            return True, self._busy_this_pass[target]
         pane_busy = self.activity_gate()(target)
-        return pane_busy, self._activity_trace(target, pane_busy)
+        trace = self._activity_trace(target, pane_busy)
+        if not pre_send_recheck and self._should_defer_for_activity(trace):
+            self._busy_this_pass[target] = trace
+        return pane_busy, trace
 
     def _owned_leftovers(self, conn: Any, role: str, target: str, pane_busy: bool,
                          trace: ActivityTrace) -> tuple[bool, ActivityTrace]:

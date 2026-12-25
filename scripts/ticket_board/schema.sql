@@ -2706,7 +2706,19 @@ BEGIN
         WHERE q.next_attempt_at <= p_now
           AND (q.claimed_at IS NULL OR q.claimed_at <= p_now - p_claim_timeout)
           AND q.dead_lettered_at IS NULL
-        ORDER BY q.next_attempt_at, q.id
+          -- SYRD-1109: a delivery pass looks once at a notice it holds for a busy pane. That hold comes due again within
+          -- seconds, so a pass over many of them could find the first due before it reached the last, and never end. The
+          -- listener says when its pass began; a caller that does not is left nothing out.
+          AND NOT coalesce(q.last_error = 'pane busy'
+                           AND q.updated_at >= nullif(current_setting('ticket_board.delivery_pass_began', true), '')::timestamptz,
+                           false)
+        -- SYRD-1109: among what is due, the User's decisions go first: a ticket leaving User Review (accepted or sent
+        -- back), a question asked there, and the User's own comment or edit. A lease or hold alert queued before them
+        -- would otherwise take the pane first and keep it busy.
+        ORDER BY (coalesce(q.payload ->> 'kind' = 'uat_question', false)
+                  OR coalesce(q.payload ->> 'old_state' = 'user_review', false)
+                  OR coalesce(split_part(q.payload ->> 'actor', ' ', 1) = 'user', false)) DESC,
+                 q.next_attempt_at, q.id
         LIMIT 1
         FOR UPDATE SKIP LOCKED
     ),

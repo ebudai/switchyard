@@ -592,11 +592,16 @@ def require_agent_clis_for_new_tenant(
     for line in report:
         print_func(line)
 
+    from scripts import provider_auth_status
+
     for cli, verdict in list(blocked.items()):
         alternatives = [
             name
             for name in sorted(launcher.FIRST_RUN_AUTH_STATUS_COMMANDS)
             if name != cli
+            # Never suggested in another's place: each needs something of its own, a paid API key or a role's
+            # endpoint (SYRD-1098).
+            and name not in provider_auth_status.SWITCHYARD_PROGRAMS
             and classify_agent_cli(name, which=which, account=account).serves_a_new_owner
         ]
         # The executable we already found is the obvious source, and offering it
@@ -721,11 +726,12 @@ def verify_agent_clis_for_owner(
     running" is the question a version mismatch makes someone ask days later
     (SYRD-210).
     """
-    from scripts import team_launcher as launcher
+    from scripts import provider_auth_status, team_launcher as launcher
 
     results: list[OwnerCliVerification] = []
     for cli in dict.fromkeys(cli for _role, cli in role_clis):
-        binary = agent_cli_binary(cli)
+        # Switchyard's own programs by path, as the precheck took them: the owner's PATH has none (SYRD-1098).
+        binary = provider_auth_status.program_path(agent_cli_binary(cli))
         located = launcher._run_owner_cli_probe(
             owner_user=owner_user,
             owner_home=owner_home,

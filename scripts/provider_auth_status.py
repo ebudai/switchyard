@@ -107,7 +107,10 @@ def login_command(cli: str) -> list[str]:
 
     if cli in VM_LOGIN_COMMANDS and _in_project_vm():
         return list(VM_LOGIN_COMMANDS[cli])
-    return list(launcher.FIRST_RUN_AUTH_LOGIN_COMMANDS.get(cli, ()))
+    # Switchyard's own programs are named by path, as the probe names them: this command is run, and printed for a
+    # person to run, on the owner's PATH (SYRD-1098).
+    command = list(launcher.FIRST_RUN_AUTH_LOGIN_COMMANDS.get(cli, ()))
+    return [program_path(command[0]), *command[1:]] if command else []
 
 
 def vm_sign_in_note(cli: str) -> str:

@@ -344,10 +344,13 @@ def classify_agent_cli(
     where `which claude` worked for the operator was told claude was installed
     nowhere at all (SYRD-236).
     """
-    from scripts import team_launcher as launcher
+    from scripts import provider_auth_status, team_launcher as launcher
 
     binary = agent_cli_binary(cli)
-    host_wide = which(binary, path=launcher.DEFAULT_PANE_BASE_PATH) or ""
+    # A program this release ships is there for every owner: a role's pane has it on PATH, the base PATH and the
+    # invoking human need not (SYRD-1098).
+    own = provider_auth_status.program_path(binary)
+    host_wide = own if own != binary else which(binary, path=launcher.DEFAULT_PANE_BASE_PATH) or ""
     if host_wide:
         return AgentCliAvailability(
             cli=cli, scope=AGENT_CLI_SCOPE_HOST_WIDE, host_wide_path=str(host_wide)

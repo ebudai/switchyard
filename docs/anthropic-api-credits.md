@@ -39,14 +39,20 @@ execs (`/opt/switchyard/claude-sdk-venv`):
 sudo python3 -m venv /opt/switchyard/claude-sdk-venv && sudo /opt/switchyard/claude-sdk-venv/bin/pip install 'claude-agent-sdk==0.2.204'
 ```
 
-Verify that `claude-sdk` is on `PATH` (staged into `/usr/local/lib/switchyard/<project>`
-during project provisioning) and that its auth check validates both the SDK
-install and `~/.config/switchyard/anthropic-api-credits.key`:
+`claude-sdk` is a program of Switchyard's own, staged into the project's command
+folder, `/usr/local/lib/switchyard/<project>`, when the project is provisioned
+or upgraded. A role's pane has that folder on `PATH`; your own shell does not,
+so give the path. As the project's owner account, with your project's name in
+place of `syrd`:
 
 ```bash
-claude-sdk --version
-claude-sdk --check-auth   # exits 0 once the key file and SDK venv are present
+/usr/local/lib/switchyard/syrd/claude-sdk --version
+/usr/local/lib/switchyard/syrd/claude-sdk --check-auth
 ```
+
+The auth check exits 0 once both the SDK install and the key file
+(`~/.config/switchyard/anthropic-api-credits.key`, step 2) are there, and
+otherwise says which is missing.
 
 ## 2. Store the API key outside the repo
 

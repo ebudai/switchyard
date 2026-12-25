@@ -26,7 +26,9 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT)]
 from scripts import first_run_auth, first_run_setup, provider_auth_status, team_launcher, vm_placement  # noqa: E402
 
 CHECKS = 0
-TABLE = {cli: list(command) for cli, command in team_launcher.FIRST_RUN_AUTH_LOGIN_COMMANDS.items()}
+# Switchyard's own programs are named by path, on any machine (SYRD-1098).
+TABLE = {cli: [str(ROOT / "scripts" / cli), *command[1:]] if cli in ("claude-sdk", "claude-glm") else list(command)
+         for cli, command in team_launcher.FIRST_RUN_AUTH_LOGIN_COMMANDS.items()}
 
 
 def check(condition: object, detail: object) -> None:

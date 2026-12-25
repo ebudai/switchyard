@@ -1800,8 +1800,11 @@ while paused the board, the listener, every pane and every conversation stay up,
 - **One resume ends either mode**: `ticket-board-write resume-work`, with `--reason-file PATH` only if you want a
   reason recorded; a resume needs none. What waited is then checked
   again and goes once if it is still current; a notice the pause made moot is dropped, and nothing goes twice. After
-  a stop, each role that was interrupted is told once that work resumed. You can change mode without resuming in
-  between.
+  a stop, each role that was interrupted is told once that work resumed. Every other role holding active, runnable
+  work is told too. An implementer whose only open tickets are queued behind one in another role's hands (in review,
+  say) is **not** started: you get one notice naming the role, the tickets and what they wait behind. A queued ticket
+  cannot be submitted until it is the active one; to have the role work ahead anyway, send it a line naming the
+  ticket. You can change mode without resuming in between.
 
 Every set, change and resume is recorded with who and when. A set or a change also needs a reason; a resume's reason
 is optional, and one left out reads "no reason given". Only you and the User may do them; the User has the

@@ -404,6 +404,8 @@ only you and the User may do them (the User from the board page).
 - **Stop now**: drain, and each busy role's running turn is interrupted with its runtime's own interrupt
   (nothing killed, conversations kept). Each interrupted role is told once to record where it is; background
   commands are reported to you with pid and ticket. The resume tells each such role once that work resumed.
+- **At a resume**, each role with active, runnable work is told to carry on. An implementer with only queued tickets
+  is not started: you get one notice naming them. Send it a line if it should work ahead.
 
 Your pane is exempt, a person typing into any pane still works, and the Publisher keeps publishing. Held notices go
 once at the resume if still current. Stall, idle-owner and lease clocks do not run while paused. Read it with

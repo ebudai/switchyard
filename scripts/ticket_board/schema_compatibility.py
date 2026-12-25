@@ -327,6 +327,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds four functions and four triggers, and replaces notify_ticket_owner_in_place_change and "
         "ticket_was_handed_over with the same signatures: the end of a hold queues an ordinary hand-off where it queued a "
         "change notice. An older listener delivers it as any other, and marks no notice as only news"),
+    "pgu1121_syrd1151_resume_names_not_started.sql": OlderCode(
+        True, "replaces resume_work and work_pause_notice_is_current with the same signatures, adding one result key and "
+        "one Director notice kind; an older listener does not know that kind, and judges its notice as any ticket update"),
 }
 
 

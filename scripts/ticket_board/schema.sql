@@ -24486,6 +24486,11 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_bo
             SELECT FROM ticket_board.work_pauses p
              WHERE p.id = (p_payload->>'pause')::bigint AND p.ended_at IS NOT NULL)
             AND NOT EXISTS (SELECT FROM ticket_board.work_pauses p WHERE p.id > (p_payload->>'pause')::bigint)
+        -- SYRD-1151: the Director's list of who was not started, for as long as the resume it came with is the latest.
+        WHEN 'work_resume_not_started' THEN EXISTS (
+            SELECT FROM ticket_board.work_pauses p
+             WHERE p.id = (p_payload->>'pause')::bigint AND p.ended_at IS NOT NULL)
+            AND NOT EXISTS (SELECT FROM ticket_board.work_pauses p WHERE p.id > (p_payload->>'pause')::bigint)
         WHEN 'work_pause_background' THEN EXISTS (
             SELECT FROM ticket_board.work_pauses p
              WHERE p.id = (p_payload->>'pause')::bigint AND p.ended_at IS NULL)
@@ -30223,6 +30228,9 @@ DECLARE
     told text[] := '{}';
     released integer := 0;
     now_at timestamptz := clock_timestamp();
+    listed text;
+    not_started text[] := '{}';
+    held jsonb;
 BEGIN
     actor := ticket_board.work_pause_actor('resume_work');
     PERFORM pg_advisory_xact_lock(hashtext('ticket_board.work_pauses'));
@@ -30284,11 +30292,57 @@ BEGIN
     END LOOP;
     -- SYRD-1038: if autonomous mode was turned on during the pause and is still on,
     -- now that the pause has ended release Director-review tickets and wake queued work.
+    -- SYRD-1151: what each waiting implementer's slot holds before the releases, to tell whom they moved on.
+    SELECT coalesce(jsonb_object_agg(w.assignee, ticket_board.ticket_current_reserved_ticket(w.assignee)), '{}')
+      INTO held
+      FROM (SELECT DISTINCT t.assignee FROM ticket_board.tickets t WHERE ticket_board.ticket_serial_waiting(t.id)) w;
     PERFORM ticket_board.apply_autonomous_mode_releases();
+    -- SYRD-1151: an implementer told nothing above whose runnable tickets only wait in its serial queue -- behind one in
+    -- another role's hands -- sits idle after a restart with nobody aware. The Director is told, once per pause, which
+    -- tickets and what they wait behind. The role itself is not: a queued ticket cannot be submitted. A role the
+    -- releases just gave its next ticket is left out: its hand-off starts it.
+    SELECT string_agg(format('%s: %s%s queued behind %s.', q.role, array_to_string(q.ids[1:5], ', '),
+                             CASE WHEN cardinality(q.ids) > 5 THEN format(' and %s more', cardinality(q.ids) - 5)
+                                  ELSE '' END,
+                             coalesce((SELECT format('%s (%s, with %s%s)', h.id, h.state,
+                                                     coalesce(nullif(h.assignee, ''), 'nobody'),
+                                                     CASE WHEN ticket_board.ticket_awaiting_role_is_active(
+                                                                   hs.awaiting_role, hs.awaiting_since_at, now_at)
+                                                          THEN ', waiting on ' || hs.awaiting_role ELSE '' END)
+                                         FROM ticket_board.tickets h
+                                         JOIN ticket_board.ticket_notification_state hs ON hs.ticket_id = h.id
+                                        WHERE h.id = ticket_board.ticket_current_reserved_ticket(q.role)),
+                                      'no active ticket')), ' ' ORDER BY q.role),
+           (array_agg(q.ids[1] ORDER BY q.role))[1], coalesce(array_agg(q.role ORDER BY q.role), '{}')
+      INTO listed, anchor, not_started
+      FROM (SELECT t.assignee AS role, array_agg(t.id ORDER BY t.ticket_number) AS ids
+              FROM ticket_board.tickets t
+              JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id
+             WHERE ticket_board.ticket_serial_waiting(t.id)
+               AND NOT (t.assignee = ANY(told))
+               AND ticket_board.ticket_current_reserved_ticket(t.assignee) IS NOT DISTINCT FROM held->>t.assignee
+               AND NOT EXISTS (SELECT 1 FROM ticket_board.ticket_blockers tb
+                                 LEFT JOIN ticket_board.tickets blocker ON blocker.id = tb.blocker_ticket_id
+                                WHERE tb.ticket_id = t.id
+                                  AND (blocker.id IS NULL OR blocker.state NOT IN ('done', 'cancelled')))
+               AND NOT (ticket_board.ticket_awaiting_role_is_active(ns.awaiting_role, ns.awaiting_since_at, now_at)
+                        AND ns.awaiting_role IS DISTINCT FROM t.assignee)
+             GROUP BY t.assignee) q;
+    IF listed IS NOT NULL THEN
+        PERFORM ticket_board.enqueue_notification(
+            anchor, 'ticket_update', 'director',
+            format('WORK RESUMED (pause %s ended): not started, though open -- %s A queued ticket cannot be submitted '
+                   'until it is the active one, so the board asks nobody to start it. To have a role work ahead all the '
+                   'same, send it a line naming the ticket.', cur.id, listed),
+            jsonb_build_object('kind', 'work_resume_not_started', 'reason', 'work_resume_not_started', 'pause', cur.id,
+                               'roles', to_jsonb(not_started), 'id', anchor, 'target_role', 'director'),
+            format('work-resume-not-started:%s', cur.id));
+    END IF;
     PERFORM pg_notify('ticket_board_state_transition',
                       jsonb_build_object('kind', 'work_resumed', 'pause', cur.id)::text);
     RETURN jsonb_build_object('pause', cur.id, 'resumed', true, 'by', actor, 'mode', cur.mode,
-                              'released_notices', released, 'told', to_jsonb(told));
+                              'released_notices', released, 'told', to_jsonb(told),
+                              'not_started', to_jsonb(not_started));
 END;
 $$;
 

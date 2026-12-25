@@ -524,12 +524,12 @@ WHERE id = %s
             row = conn.execute("SELECT ticket_board.blocker_review_is_current(%s::jsonb) AS current", (payload,)).fetchone()
             return target_role == "director" and bool(row["current"] if isinstance(row, dict) else row[0])
         # SYRD-756: the pause's queued notices, whatever the ticket they hang on does, while they still say something
-        # true: a resume notice while no pause stands, and the background report while its pause stands. Only the
-        # report is the Director's.
+        # true: a resume notice and the Director's not-started list while no pause stands, and the background report while
+        # its pause stands. The report and the list are the Director's.
         if kind in work_pause.NOTICE_KINDS:
             row = conn.execute("SELECT ticket_board.work_pause_notice_is_current(%s::jsonb) AS current", (payload,)).fetchone()
             return bool(row and (row["current"] if isinstance(row, dict) else row[0])) and (
-                (target_role == "director") == (kind == "work_pause_background"))
+                (target_role == "director") == (kind in work_pause.DIRECTOR_NOTICE_KINDS))
         # SYRD-616: a role is told its own command was interrupted, whatever its ticket has done since.
         if kind == "execution_lease_interrupted":
             return target_role != "director"

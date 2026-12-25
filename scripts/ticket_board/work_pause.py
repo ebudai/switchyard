@@ -49,9 +49,10 @@ from .claude_sdk_turns import KEPT_SOURCE, SELF_STARTED_SOURCE
 from .tmux_target import exact_tmux_target
 
 HOLD_ERROR = "work_paused"
-#: The pause's own queued notices: the resume's, and the Director's background report. The board decides whether each
+#: The pause's own queued notices: the resume's, and the Director's two (background commands, roles not started). The board decides whether each
 #: is still current (notification_eligibility); the stop notice is typed by `run`, not queued.
-NOTICE_KINDS = frozenset({"work_resumed", "work_pause_background"})
+DIRECTOR_NOTICE_KINDS = frozenset({"work_pause_background", "work_resume_not_started"})
+NOTICE_KINDS = DIRECTOR_NOTICE_KINDS | {"work_resumed"}
 #: How often a held notice asks again while the pause stands; the resume makes it due at once.
 RECHECK_SECONDS = 300.0
 #: Each runtime's own interrupt for a running turn, as tmux key names (measured, tests/fixtures/syrd756_probe).

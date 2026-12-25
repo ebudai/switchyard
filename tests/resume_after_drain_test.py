@@ -128,11 +128,65 @@ def scenario() -> dict:
             resume = as_role("director", "SELECT ticket_board.resume_work('back')")
             seen["drain"] = (str(drain)[:120], resume if isinstance(resume, dict) else str(resume)[:300],
                              resumed_notices())
+            drain_result = resume if isinstance(resume, dict) else {}
             sent = board.one_pass()
             seen["drain delivered"] = [(t, m[:160]) for t, m in sent if "WORK RESUMED" in m]
             # The wait cleared before the cases after: an awaited ticket is not nudged, and the stop's case is its own.
             board.sql("UPDATE ticket_board.ticket_notification_state SET awaiting_role = '', awaiting_since_at = NULL "
                       "WHERE ticket_id = 'PGU-1';")
+
+            # SYRD-1151: main's active PGU-1 moves to review, another role's; its PGU-3 (and the blocked PGU-13) stay
+            # queued behind it. The drain's resume cannot start main, and tells the Director so, once.
+            seen["not started when all were told"] = drain_result.get("not_started")
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            board.sql("BEGIN; SET LOCAL session_replication_role = replica; "
+                      "UPDATE ticket_board.tickets SET state = 'audit', assignee = 'audit' WHERE id = 'PGU-1'; COMMIT;")
+            ticket("PGU-13", "in_progress", "main")
+            board.sql("INSERT INTO ticket_board.ticket_blockers (ticket_id, blocker_ticket_id, position) "
+                      "VALUES ('PGU-13', 'PGU-9', 0);")
+            for number in range(14, 20):  # a long queue: the notice names five and counts the rest
+                ticket(f"PGU-{number}", "in_progress", "main")
+            # PGU-14's blocker is done, and PGU-15 waits on main itself (SYRD-967): both still count.
+            ticket("PGU-23", "done", "unassigned")
+            board.sql("INSERT INTO ticket_board.ticket_blockers (ticket_id, blocker_ticket_id, position) "
+                      "VALUES ('PGU-14', 'PGU-23', 0);")
+            board.sql("UPDATE ticket_board.ticket_notification_state SET awaiting_role = 'main', "
+                      "awaiting_since_at = clock_timestamp() WHERE ticket_id = 'PGU-15';")
+            # PGU-20, queued too, waits on the Director: not work to start. ops's PGU-22 is queued behind its own PGU-6,
+            # which waits on the Director: ops is not started either, and the notice says why.
+            ticket("PGU-20", "in_progress", "main")
+            ticket("PGU-22", "in_progress", "ops")
+            board.sql("UPDATE ticket_board.ticket_notification_state SET awaiting_role = 'director', "
+                      "awaiting_since_at = clock_timestamp() WHERE ticket_id = 'PGU-20';")
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            as_role("director", "SELECT ticket_board.pause_work('drain', 'reboot again')")
+            resume = as_role("director", "SELECT ticket_board.resume_work('back')")
+            queued_rows = json.loads(board.sql(
+                "SELECT coalesce(json_agg(json_build_array(target_role, ticket_id, message) ORDER BY id), '[]')::text "
+                "FROM ticket_board.ticket_notification_queue WHERE payload->>'kind' = 'work_resume_not_started';"))
+            current = ("SELECT bool_and(ticket_board.work_pause_notice_is_current(payload))::text FROM (SELECT "
+                       f"'{{\"kind\": \"work_resume_not_started\", \"pause\": {resume['pause']}}}'::jsonb AS payload) p;")
+            was_current = board.sql(current)
+            sent = board.one_pass()
+            sent += board.one_pass()
+            seen["not started"] = (board.reservation("main"), board.waiting("PGU-3"), resume, queued_rows,
+                                   [(target, m) for target, m in sent if "not started, though open" in m],
+                                   [m for target, m in sent if target == "pgu-main:0.0" and "WORK RESUMED" in m])
+            as_role("director", "SELECT ticket_board.pause_work('stop', 'and again')")
+            again = as_role("director", "SELECT ticket_board.resume_work('back')")
+            seen["not started after a stop"] = (again.get("not_started") if isinstance(again, dict) else str(again)[:300],
+                                                board.sql("SELECT count(*) FROM ticket_board.ticket_notification_queue "
+                                                          "WHERE payload->>'kind' = 'work_resume_not_started';"))
+            seen["not-started list, its resume then a later one"] = (was_current, board.sql(current))
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            board.sql("BEGIN; SET LOCAL session_replication_role = replica; UPDATE ticket_board.tickets SET state = "
+                      "'cancelled', assignee = 'unassigned' WHERE id IN ('PGU-14', 'PGU-15', 'PGU-16', 'PGU-17', "
+                      "'PGU-18', 'PGU-19', 'PGU-20', 'PGU-22'); COMMIT;")
+            board.sql("BEGIN; SET LOCAL session_replication_role = replica; "
+                      "UPDATE ticket_board.tickets SET state = 'in_progress', assignee = 'main' WHERE id = 'PGU-1'; "
+                      "DELETE FROM ticket_board.ticket_blockers WHERE ticket_id = 'PGU-13'; "
+                      "UPDATE ticket_board.tickets SET state = 'cancelled', assignee = 'unassigned' WHERE id = 'PGU-13'; "
+                      "COMMIT;")
 
             # A stop: main interrupted by it (as the listener records), audit holds active work it never touched.
             board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
@@ -360,8 +414,54 @@ def scenario() -> dict:
     return seen
 
 
+def autonomous_scenario() -> dict:
+    """SYRD-1151: the resume's autonomous releases hand main its next ticket, so main is not listed as not started."""
+    import psycopg
+    import user_review_serial_release_test as urs
+    import ticket_board_write_api_test as fixture
+    from temporary_cluster import temporary_cluster
+
+    with temporary_cluster(prefix="s1151", shutdown="immediate") as cluster:
+        admin = urs.build_board(fixture, cluster, ROOT, "board")
+        board = urs.Board(fixture, cluster, admin, "board", "a")
+        service = fixture.conninfo(cluster.socket_dir, cluster.port, "board", fixture.SERVICE_ROLE)
+        try:
+            board.app.apply_workflow(urs.workflow(ROOT), expected_revision=0, dry_run=False, caller_role="director")
+
+            def as_director(statement: str):
+                with psycopg.connect(service) as conn:
+                    conn.execute("SELECT set_config('ticket_board.caller_role', 'director', true)")
+                    return conn.execute(statement).fetchone()[0]
+
+            for tid in ("PGU-1", "PGU-2", "PGU-3"):
+                fixture.seed_postgres_ticket(admin, tid, title=tid, state="analysis", assignee="director",
+                                             commit_exempt=True)
+                board.act(tid, "route", "director", state="in_progress", assignee="main")
+                board.one_pass()
+            # PGU-1 reaches the Director's own review, still holding main's slot; PGU-2 and PGU-3 wait behind it.
+            board.sql("BEGIN; SET LOCAL session_replication_role = replica; "
+                      "UPDATE ticket_board.tickets SET state = 'dat', assignee = 'director' WHERE id = 'PGU-1'; COMMIT;")
+            before = (board.reservation("main"), board.waiting("PGU-2"), board.waiting("PGU-3"))
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            as_director("SELECT ticket_board.pause_work('drain', 'reboot')")
+            as_director("SELECT ticket_board.set_autonomous_mode(true, 'out of quota')")
+            resume = as_director("SELECT ticket_board.resume_work('back')")
+            sent = board.one_pass()
+            sent += board.one_pass()
+            return {"before": before, "after": board.reservation("main"), "resume": resume,
+                    "director": [m for target, m in sent if "not started, though open" in m],
+                    "main": [m for target, m in sent if target == "pgu-main:0.0" and "PGU-2" in m]}
+        finally:
+            board.close()
+
+
 def main() -> int:
     got = scenario()
+    autonomous = autonomous_scenario()
+    check(autonomous["before"] == ("PGU-1", "t", "t") and autonomous["after"] == "PGU-2",
+          f"PGU-2 and PGU-3 wait behind PGU-1 in dat; the resume's release hands main PGU-2: {autonomous}")
+    check(autonomous["resume"].get("not_started") == [] and autonomous["director"] == [] and autonomous["main"],
+          f"SYRD-1151: main was just started on PGU-2, so nothing says it was not: {autonomous}")
     check(got["queued"] == ["t", "PGU-1"], f"PGU-3 waits behind main's active PGU-1, which holds its slot: {got['queued']} "
                                             f"{got['routed']}")
     blocked_key = "inspector's blocked work not serial-waiting"
@@ -384,6 +484,25 @@ def main() -> int:
     check(len(got["drain delivered"]) == 1 and got["drain delivered"][0][0] == "pgu-main:0.0"
           and "Carry on with PGU-1" in got["drain delivered"][0][1],
           f"and it is delivered to main's pane: {got['drain delivered']}")
+    check(got["not started when all were told"] == [],
+          f"SYRD-1151: PGU-3 queued behind the active PGU-1 main was told of is no role left unstarted: "
+          f"{got['not started when all were told']}")
+    reserved, waiting, resume, rows, told_director, told_main = got["not started"]
+    check(reserved == "PGU-1" and waiting == "t", f"main's slot is PGU-1, in review, and PGU-3 waits: {reserved} {waiting}")
+    check(isinstance(resume, dict) and resume.get("not_started") == ["main", "ops"] and "main" not in resume.get("told", []),
+          f"SYRD-1151: main is not started, and the resume says so: {resume}")
+    check([r[:2] for r in rows] == [["director", "PGU-3"]]
+          and "main: PGU-3, PGU-14, PGU-15, PGU-16, PGU-17 and 2 more queued behind PGU-1 (audit, with audit)." in rows[0][2]
+          and "ops: PGU-22 queued behind PGU-6 (in_progress, with ops, waiting on director)." in rows[0][2]
+          and "PGU-13" not in rows[0][2],
+          f"one notice: each role, its queued tickets and behind what; neither the blocked PGU-13 nor the waiting PGU-20 "
+          f"counted: {rows}")
+    check(got["not-started list, its resume then a later one"] == ("true", "false"),
+          f"the list is current until a later pause: {got['not-started list, its resume then a later one']}")
+    check(len(told_director) == 1 and told_director[0][0] == "pgu-director:0.0" and told_main == [],
+          f"delivered once, to the Director alone: {told_director} {told_main}")
+    check(got["not started after a stop"] == (["main", "ops"], "1"),
+          f"a stop's resume says it too: {got['not started after a stop']}")
     stop, interrupted, resume, notices = got["stop"]
     roles = sorted(n[0] for n in notices)
     check(interrupted is True and isinstance(resume, dict) and roles == ["audit", "main"]

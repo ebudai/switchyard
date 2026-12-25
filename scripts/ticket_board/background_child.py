@@ -309,9 +309,10 @@ def _one_value(row: Any) -> bool:
 def origins(conn: Any, holders: Iterable[Holder]) -> dict[str, dict[str, Any]]:
     """The board's record of each ticket the holders were started for, by holder key; holders with none are absent.
 
-    A holder's execution lease names the ticket that was its role's active work
-    when it was recorded (SYRD-616), and that comes first; a worktree it runs
-    in or names, second.
+    A holder's execution lease names the ticket its command was started for, as
+    `execution_lease_pass.role_ticket` could tell when it was first recorded
+    (SYRD-616, SYRD-1120): that comes first; a worktree it runs in or names,
+    second.
     """
     holders = list(holders)
     leased = _lease_tickets(conn, holders)

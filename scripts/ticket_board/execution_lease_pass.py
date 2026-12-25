@@ -144,6 +144,29 @@ def role_ticket(conn: Any, role: str, terminal: set[str], holder: background_chi
     return had[0] if len(had) == 1 else ""
 
 
+def leased_tickets(conn: Any, role: str, holders: list[background_child.Holder], table: list, proc_root: Path,
+                   pane_pid: int) -> dict[str, str]:
+    """The ticket of the lease each of `role`'s commands is under, by holder key: "" where that lease names none, and
+    absent for a command under no lease. A session folded into a lease is under it (SYRD-840), whether the lease's last
+    look recorded it or it was started from inside one since."""
+    rows = _rows(conn, "SELECT child, ticket_id, pid, start_ticks, evidence, ended_at FROM ticket_board.execution_leases "
+                       "WHERE role = %s AND (ended_at IS NULL OR child = ANY(%s::text[]))",
+                 (role, [holder.key for holder in holders]))
+    own = {_text(row["child"]): _text(row["ticket_id"]) for row in rows}
+    held = {session: _text(row["ticket_id"]) for row in rows if row["ended_at"] is None
+            for session in lease_sessions(row, table, proc_root)}
+    parent_of, session_of = {int(row[0]): int(row[1]) for row in table}, {int(row[0]): int(row[3]) for row in table
+                                                                           if len(row) > 3}
+    found = {}
+    for holder in holders:
+        session = holder.session if holder.session in held else _outer(holder, set(held), parent_of, session_of, pane_pid)
+        if holder.key in own:
+            found[holder.key] = own[holder.key]
+        elif session in held:
+            found[holder.key] = held[session]
+    return found
+
+
 def _left_at(conn: Any, role: str, ticket: str) -> float:
     """When the ticket left the role: the first notice traced for it after the last one that found it with the role. Its
     present assignment, which can only be later, when the trace does not say."""

@@ -44,8 +44,8 @@ progress. It is not busy, so the notice went out, as SYRD-101 decided for a
 leftover poll loop.
 
 **The ticket was still Audit's.** The sweep's execution lease named a ticket
-Audit still held (the lease records the role's active work when the command
-started). SYRD-583 already reads that ticket, and releases at once when the
+Audit still held (the lease records the ticket the command was started for,
+which need not be the role's active ticket; SYRD-1120). SYRD-583 already reads that ticket, and releases at once when the
 ticket is no longer the role's. Nothing used the other answer: that the ticket
 is still the role's.
 
@@ -59,7 +59,7 @@ ticket's work held it while the turn ran.
   terminal.
 - **Only an open lease counts.** The listener leases every command of the
   role's that runs 60 s, or at once when `switchyard-bounded` declares it. The
-  lease names the role's work at that moment. A worktree alone is not enough:
+  lease names the ticket the command was started for (SYRD-1120). A worktree alone is not enough:
   SYRD-636 decided that a quiet job a queued ticket's worktree left behind is
   delivered past and reported at the hand-over, and that stays so.
 

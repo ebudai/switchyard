@@ -377,8 +377,12 @@ def _report_background(listener: Any, conn: Any, gate: Any, pause_id: int, role:
     if not holders:
         return
     terminal = listener.activity_hold._terminal_states()
+    # The ticket a command's lease was recorded under (SYRD-1120); worked out only for one with no lease, as a kick-back
+    # since it started would name another (SYRD-1152).
+    leased = execution_lease_pass.leased_tickets(conn, role, holders, table, Path(gate.proc_root), pane_pid)
     commands = [{"pid": h.pid, **({"pgid": h.pgid} if h.pgid > 0 else {}), "command": h.summary,
-                 "ticket": execution_lease_pass.role_ticket(conn, role, terminal, h)}
+                 "ticket": leased[h.key] if h.key in leased
+                 else execution_lease_pass.role_ticket(conn, role, terminal, h)}
                 for h in holders]
     if _one(conn, "SELECT ticket_board.report_work_pause_background(%s, %s, %s::jsonb)",
             (pause_id, role, json.dumps(commands))):

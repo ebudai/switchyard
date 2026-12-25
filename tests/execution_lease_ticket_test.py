@@ -10,6 +10,7 @@ suite's own process is App's pane, and what it starts in a session of its own is
 
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
@@ -62,6 +63,7 @@ class Pane:
         started = next(float(row[4]) for row in read_process_table() if int(row[0]) == os.getpid())
         self.gate.LAUNCHER_SEED_SETTLE_SECONDS = time.time() - started
         self.jobs: list[subprocess.Popen] = []
+        self.inner: list[int] = []  # sessions a case's commands started
         self.conn = psycopg.connect(board.listener_url, autocommit=True)
 
     def routed(self, to: str = "app") -> str:
@@ -89,6 +91,32 @@ class Pane:
         time.sleep(APART)
         return job.pid
 
+    def nesting(self) -> tuple[subprocess.Popen, "callable"]:
+        """A command which, when told to, starts a session of its own: the command, and the telling."""
+        go, said = self.root / f"go-{len(self.jobs)}", self.root / f"inner-{len(self.jobs)}"
+        time.sleep(APART)
+        job = subprocess.Popen(
+            [sys.executable, "-c", "import os, subprocess, sys, time\n"
+             "while not os.path.exists(sys.argv[1]): time.sleep(0.05)\n"
+             "child = subprocess.Popen(['sleep', '1152'], start_new_session=True, stdout=subprocess.DEVNULL, "
+             "stderr=subprocess.DEVNULL)\n"
+             "open(sys.argv[2] + '.new', 'w').write(str(child.pid)); os.rename(sys.argv[2] + '.new', sys.argv[2])\n"
+             "time.sleep(1152)", str(go), str(said)], cwd=self.root, start_new_session=True, stdin=subprocess.DEVNULL)
+        self.jobs.append(job)
+        time.sleep(APART)
+
+        def nest() -> int:
+            go.touch()
+            deadline = time.monotonic() + 30
+            while not said.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            check(said.exists(), "the command started its session")
+            self.inner.append(int(said.read_text()))
+            time.sleep(APART)
+            return self.inner[-1]
+
+        return job, nest
+
     def look(self) -> int:
         """One pass; how many alerts it raised."""
         listener = SimpleNamespace(logger=logging.getLogger("syrd1120"))
@@ -107,6 +135,15 @@ class Pane:
             "SELECT coalesce(json_agg(message ORDER BY id), '[]')::text FROM ticket_board.ticket_notification_queue "
             "WHERE target_role = 'director' AND payload->>'kind' = 'execution_lease';")) if f"pid {pid} " in text]
 
+    def report(self) -> dict[int, str]:
+        """What a work pause would tell the Director of the commands this case started: each one's ticket, by pid."""
+        with mock.patch.object(work_pause, "_one", side_effect=lambda _conn, _sql, params: json.loads(params[2])) as report:
+            work_pause._report_background(
+                SimpleNamespace(activity_hold=SimpleNamespace(_terminal_states=lambda: TERMINAL),
+                                logger=logging.getLogger("syrd1120")), self.conn, self.gate, 1, "app", "pgu-app:0.0")
+        ours = {job.pid for job in self.jobs} | set(self.inner)  # whatever else runs under this process is not the case's
+        return {c["pid"]: c["ticket"] for c in json.loads(report.call_args.args[2][2]) if c["pid"] in ours}
+
     def holder(self, pid: int) -> background_child.Holder:
         sample = nl.descendant_work_sample(os.getpid(), list(read_process_table()))
         return next(h for h in background_child.describe(sample, sample.detached, (), proc_root=Path("/proc")) if h.pid == pid)
@@ -116,11 +153,21 @@ class Pane:
         holder = self.holder(pid)
         return background_child.lapsed(background_child.origins(self.conn, [holder]).get(holder.key), "app", TERMINAL)
 
+    def end_inner(self) -> None:
+        for pid in self.inner:
+            try:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)  # adopted by this process, or gone already
+            except (ProcessLookupError, ChildProcessError):
+                pass
+        self.inner = []
+
     def clear(self) -> None:
         for job in self.jobs:
             job.kill()
             job.wait(timeout=10)
         self.jobs = []
+        self.end_inner()
         self.look()
         self.board.sql("SET session_replication_role = replica; UPDATE ticket_board.tickets SET state = 'done', assignee = 'unassigned';"
                        "DELETE FROM ticket_board.serial_focus; DELETE FROM ticket_board.ticket_notification_queue;")
@@ -200,10 +247,7 @@ def no_guess(pane: Pane) -> None:
     pane.look()
     check(pane.lease(either) == ("", "running"), f"{second} or {third}, nothing says which: {pane.lease(either)}")
     check(pane.lease(named) == (third, "running"), f"it runs in {third}'s worktree: {pane.lease(named)}")
-    with mock.patch.object(work_pause, "_one", side_effect=lambda _conn, _sql, params: json.loads(params[2])) as report:
-        work_pause._report_background(SimpleNamespace(activity_hold=SimpleNamespace(_terminal_states=lambda: TERMINAL),
-                                                      logger=logging.getLogger("syrd1120")), pane.conn, pane.gate, 1, "app", "pgu-app:0.0")
-    said = {c["pid"]: c["ticket"] for c in json.loads(report.call_args.args[2][2])}
+    said = pane.report()
     check(said == {alone: "", either: "", named: third}, f"a pause's report names each command's own ticket: {said}")
     pane.look()
     check(all(pane.told(pid) == [] for pid in (alone, either, named)), "none of them is stale")
@@ -212,6 +256,54 @@ def no_guess(pane: Pane) -> None:
     stray = pane.started(pane.root / third.lower())
     pane.look()
     check(pane.lease(stray) == (second, "running"), f"{second} is the one App has: {pane.lease(stray)}")
+
+
+def a_report_after_a_kick_back(pane: Pane) -> None:
+    """SYRD-1152: a pause's report names the ticket a command's lease has, not the one it would be filed under now."""
+    first = pane.routed()
+    pane.submitted(first)
+    alone = pane.started()  # nothing of App's but the ticket in review: its lease names none
+    second = pane.routed()
+    after = pane.started()
+    check(pane.look() == 0 and (pane.lease(alone), pane.lease(after)) == (("", "running"), (second, "running")),
+          f"the leases: {pane.lease(alone)} {pane.lease(after)}")
+    pane.did(first, "audit_kick_back", "audit", reason="one thing", problems=1, review_effort="normal")
+    late = pane.started()  # no lease yet
+    now = lp.role_ticket(pane.conn, "app", TERMINAL, pane.holder(after))
+    check(now == first, f"worked out afresh, {second}'s command would be {first}'s: {now!r}")
+    said = pane.report()
+    check(said == {alone: "", after: second, late: first},
+          f"each leased command keeps its lease's ticket, none included; the one without a lease is worked out: {said}")
+
+
+def a_session_folded_into_a_lease(pane: Pane) -> None:
+    """A session started inside a leased command has no lease of its own (SYRD-840): it is under that one (SYRD-1152)."""
+    first = pane.routed()
+    pane.submitted(first)
+    second = pane.routed()
+    command, nest = pane.nesting()
+    check(pane.look() == 0 and pane.lease(command.pid) == (second, "running"), f"{second}'s: {pane.lease(command.pid)}")
+    inner = nest()  # since the lease's last look: nothing has recorded it
+    pane.did(first, "audit_kick_back", "audit", reason="one thing", problems=1, review_effort="normal")
+    now = lp.role_ticket(pane.conn, "app", TERMINAL, pane.holder(inner))
+    check(now == first, f"worked out afresh, it would be {first}'s: {now!r}")
+    both = {command.pid: second, inner: second}
+    said = pane.report()
+    check(said == both, f"started inside the command since the last look, it is under its lease: {said}")
+    pane.look()
+    check(pane.board.sql(f"SELECT count(*) FROM ticket_board.execution_leases WHERE pid = {inner};") == "0",
+          "and it gets no lease of its own")
+    # The command ends and its session is adopted by the pane: only the lease's record of it says whose it is.
+    libc = ctypes.CDLL(None)
+    libc.prctl(36, 1)  # PR_SET_CHILD_SUBREAPER
+    try:
+        command.kill()
+        command.wait(timeout=10)
+        time.sleep(APART)
+        said = pane.report()
+        check(said == {inner: second}, f"the lease's record of the folded session: {said}")
+    finally:
+        libc.prctl(36, 0)
 
 
 def the_active_ticket(pane: Pane) -> None:
@@ -238,7 +330,8 @@ def main() -> int:
         board = rrt.Board(cluster, "leases", example())
         pane = Pane(board, Path(tmp))
         try:
-            for case in (one_in_review_and_the_next, later_stages_of_the_review, no_trace_of_it, no_guess, the_active_ticket):
+            for case in (one_in_review_and_the_next, later_stages_of_the_review, no_trace_of_it, no_guess, a_report_after_a_kick_back, a_session_folded_into_a_lease,
+                         the_active_ticket):
                 if not chosen or case.__name__ in chosen:
                     case(pane)
                     pane.clear()
@@ -246,6 +339,7 @@ def main() -> int:
             for job in pane.jobs:
                 job.kill()
                 job.wait(timeout=10)
+            pane.end_inner()
             pane.conn.close()
             board.close()
     print(f"execution_lease_ticket_test: {CHECKS} checks ok")

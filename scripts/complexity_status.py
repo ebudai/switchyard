@@ -53,9 +53,6 @@ def format_project_lines(project: str, payload: dict[str, Any] | None) -> list[s
             f"verdicts={v.get('fit', 0)}/{v.get('too_high', 0)}/{v.get('too_low', 0)}/{v.get('unrated', 0)} "
             f"avg={avg}{b_note}"
         )
-    warn = str(((payload.get("recent_pattern") or {}).get("anchoring_warning")) or "").strip()
-    if warn:
-        lines.append(f"  {project}  warning  {warn}")
     return lines
 
 

@@ -115,7 +115,10 @@ def test_a_message_that_starts_partway_through_a_name() -> None:
                         ("setfacl: a/f: refused", "setfacl: b/f: refused"),
                         ("AssertionError: ['unshare', '--user']", "AssertionError: ['unshare', '--mount']"),
                         ("AssertionError: ('refused', 1)", "AssertionError: ('denied', 1)"),
-                        ("AssertionError: {'why': 'held: stale'}", "AssertionError: {'why': 'held: gone'}")):
+                        ("AssertionError: {'why': 'held: stale'}", "AssertionError: {'why': 'held: gone'}"),
+                        # A quote that starts `'s` closes nothing: the word before it is whole, not a cut name.
+                        ("app's pane is gone", "ops's pane is gone"),
+                        ("AssertionError: app's pane is gone", "AssertionError: ops's pane is gone")):
         check(same(left) != same(right), f"what tells two failures apart is kept: {same(left)} / {same(right)}")
     for folder in ("tests", "scripts", "docs"):
         check(same(f"{folder}/a.py: refused") == f"{folder}/a.py: refused", f"the checkout's own path: {same(folder + '/a.py: refused')}")

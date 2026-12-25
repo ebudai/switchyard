@@ -472,6 +472,12 @@ What to expect from it:
 - Each reviewer is asked about its own reviews only, so several auditors still work in parallel.
 - No clock ends the wait. If the reviewer goes quiet, it is prompted about the open review, and then
   you are told. Settle that review, and the next one goes out.
+- A ticket that was held before its hand-off went out is handed over when the hold ends (SYRD-1150):
+  you clear its blockers, release an external blocker, clear its wait or end manual control. The owner
+  gets one ordinary hand-off, which follows the rules above and carries your reason: `PGU-12 -- Title
+  entered Audit, released by director: external blocker released (operator:eric): the key is in place`.
+  After a cleared wait it goes out half a minute later, or with your next comment, whichever is first.
+  An owner that had the ticket before the hold is told of the change instead, and keeps its conversation.
 - The same holds for every ephemeral role: Librarian, Router, and an implementer asked a question
   about somebody else's ticket (`request-dependency`, `await-role`). The question waits until its own
   ticket is submitted or waits on somebody.

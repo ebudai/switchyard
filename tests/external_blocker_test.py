@@ -280,8 +280,9 @@ def run(cluster, root: Path) -> None:
               and released[0]["text"] == (f"External blocker {REF} released: The board now verifies against "
                                           f"/data/git/fixpatch.\nThis board resolves commit {wanted}."),
               f"the release is on the record, with the full commit the board resolved: {released}")
-        check(queued(admin, "PGU-4") == [("ticket_update", "ops")],
-              f"and the owner is told: {queued(admin, 'PGU-4')}")
+        # Blocked before Ops was ever handed it, so now it is (SYRD-1150).
+        check(queued(admin, "PGU-4") == [("transition", "ops")],
+              f"and the owner is handed the ticket: {queued(admin, 'PGU-4')}")
         code, output = cli(board, "director", "release-external-blocker", "PGU-4", "--ref", REF, "--reason", "again")
         check(code != 0 and f"ticket PGU-4 has no external blocker {REF}" in output,
               f"a release is one release: {output}")

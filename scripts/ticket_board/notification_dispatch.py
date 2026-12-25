@@ -326,6 +326,9 @@ class NotificationDispatch:
         self.ledger.trace(conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role,
                           kind=kind, event=delivery_proof.UNSUBMITTED_EVENT, pane_busy=False, busy_reason=reason,
                           region_digest="", detail={"composer_length": len(after or ""),
+                                                    # SYRD-1150: submitted later, it is recorded as sent, and is still news.
+                                                    **({"only_news": True} if kind != "transition" and self._only_news(
+                                                        conn, ticket_id, target_role) else {}),
                                                     **({"error_output": error_output[-500:]} if error_output else {})})
         delivery_proof.park_unsubmitted(conn, notification_id, target, sent_at, after or "", "" if shown else typed)
         self.parked_text[notification_id] = typed
@@ -367,6 +370,25 @@ class NotificationDispatch:
                          target, phase)
         self.ledger.requeue(conn, notification_id, attempts, DRAFT_HOLD_ERROR)
         return False
+
+    def _only_news(self, conn: Any, ticket_id: str, target_role: str) -> bool:
+        """Whether a notice that is no hand-off brings the role news of a ticket it was not handed: held, or its hand-off
+        still queued. Asked at the send, as neither can be read afterwards (SYRD-1150)."""
+        if not ticket_id:
+            return False
+        try:
+            present = conn.execute("SELECT to_regprocedure('ticket_board.ticket_notice_is_news(text,text)') IS NOT NULL "
+                                   "AS news").fetchone()
+            if not (present.get("news") if isinstance(present, dict) else present and present[0]):
+                return False  # a board from before the function
+            row = conn.execute("SELECT ticket_board.ticket_notice_is_news(%s::text, %s::text) AS news",
+                               (ticket_id, target_role)).fetchone()
+        except Exception as exc:
+            self.logger.warning("Could not tell whether a notice about %s is only news to %s: %s", ticket_id, target_role, exc)
+            return False
+        if isinstance(row, dict):
+            return row.get("news") is True
+        return isinstance(row, (tuple, list)) and bool(row) and row[0] is True
 
     def _await_submission(self, target: str, since: float) -> tuple[bool | None, str]:
         """Wait, bounded, for the recipient's own hooks to record a turn.
@@ -523,6 +545,7 @@ class NotificationDispatch:
                     ticket_blocked = bool(blocked_row[0])
             except Exception:
                 ticket_blocked = False
+        only_news = kind != "transition" and self._only_news(conn, ticket_id, target_role)
         if submission is not True:
             self.logger.warning(
                 "Notification %s for %s was sent to %s but its receipt is not witnessed (%s); "
@@ -547,6 +570,8 @@ class NotificationDispatch:
             }
             if ticket_blocked:
                 unconfirmed_detail["ticket_blocked"] = True
+            if only_news:
+                unconfirmed_detail["only_news"] = True
             self.ledger.trace(
                 conn,
                 notification_id=notification_id,
@@ -583,6 +608,8 @@ class NotificationDispatch:
                             "turn": director_capacity.started_turn(gate, target, send_started_at)}}
         if ticket_blocked:
             send_detail["ticket_blocked"] = True
+        if only_news:
+            send_detail["only_news"] = True
         self.ledger.trace(
             conn,
             notification_id=notification_id,

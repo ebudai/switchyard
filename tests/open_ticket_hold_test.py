@@ -429,6 +429,8 @@ def released(rig: Rig, half: int) -> None:
             rig.turn_ends("audit")
         mark = len(rig.typed)
         release(first)
+        # A cleared wait's hand-off waits half a minute for the comment that follows it (SYRD-1150).
+        rig.sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() WHERE payload ? 'moment';")
         rig.passes(2)
         rig.turn_ends("audit")
         # An earlier owner's own notice may still wait for its busy pane. It says nothing about this reviewer.

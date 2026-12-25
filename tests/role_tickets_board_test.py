@@ -27,6 +27,9 @@ from ticket_size_test import new_ticket  # noqa: E402
 
 MIGRATIONS = ROOT / "scripts/ticket_board/migrations"
 MIGRATION = MIGRATIONS / "pgu1115_syrd1167_only_the_running_ticket_moves.sql"
+#: What replaced one of its functions since.
+REPLACED_BY = ROOT / "scripts/ticket_board/migrations/pgu1120_syrd1150_hand_over_after_hold.sql"
+FUNCTION = r"^CREATE OR REPLACE FUNCTION .*?^\$\$;"
 #: What the board holds about main and one ticket, as the upgrade keeps it.
 RECORDS = """SELECT jsonb_build_object(
     'clears', (SELECT jsonb_agg(to_jsonb(c)) FROM ticket_board.ticket_role_session_clears c WHERE c.ticket_id = '{ticket}' AND c.role = 'main'),
@@ -237,8 +240,14 @@ def upgrade(desk: Desk) -> None:
 
 def grants(desk: Desk) -> None:
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()  # each function by its text: two of the names have overloads
-    functions = re.findall(r"^CREATE OR REPLACE FUNCTION .*?^\$\$;", MIGRATION.read_text(), re.S | re.M)
-    check(len(functions) == 4 and all(schema.count(one) == 1 for one in functions), "a new board and an upgraded one run the same functions")
+    functions = re.findall(FUNCTION, MIGRATION.read_text(), re.S | re.M)
+    replaced = re.findall(FUNCTION, REPLACED_BY.read_text(), re.S | re.M)
+    name = lambda one: one.split("(", 1)[0]  # noqa: E731
+    now = [next((new for new in replaced if name(new) == name(one)), one) for one in functions]
+    check(len(functions) == 4 and [name(a) for a, b in zip(functions, now) if a != b]
+          == ["CREATE OR REPLACE FUNCTION ticket_board.ticket_was_handed_over"], "one of them has a newer text (SYRD-1150)")
+    functions = now
+    check(all(schema.count(one) == 1 for one in functions), "a new board and an upgraded one run the same functions")
     for call in ("ticket_was_handed_over(text, text)", "role_current_tickets(text)"):
         may = desk.board.sql("SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles WHERE rolname LIKE 'ticket_board%' AND NOT rolsuper "
                              f"AND has_function_privilege(rolname, 'ticket_board.{call}', 'EXECUTE');").split(",")

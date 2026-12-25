@@ -202,6 +202,7 @@ def _in_vm(slug: str, account: str, verb: str, *, run: Callable, print_func: Cal
         print_func(f"switchyard: {slug} runs in its own VM; starting its VM if stopped and starting the tenant there")
     else:
         print_func(f"switchyard: {slug} runs in its own VM; {verb} there")
+    sys.stdout.flush()
     done = run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug, verb],
                stdin=_users_terminal() if verb in ("start", "restart") else subprocess.DEVNULL)
     if done.returncode == VM_START_FAILED:
@@ -209,17 +210,18 @@ def _in_vm(slug: str, account: str, verb: str, *, run: Callable, print_func: Cal
     if done.returncode == START_REFUSED:
         print_func(f"switchyard: {slug} was not stopped: its start would be refused, for the reasons above")
     elif done.returncode not in (0, VM_DOWN) and os.geteuid() != 0:
-        print_func(f"switchyard: {slug}'s {verb} in its VM ended with status {done.returncode}. "
-                   f"{_why(slug, account, verb, run=run)}")
+        why = _why(slug, account, verb, run=run, code=done.returncode)
+        if why:
+            print_func(f"switchyard: {slug}'s {verb} in its VM ended with status {done.returncode}. {why}")
     return done.returncode
 
 
-def _why(slug: str, account: str, word: str, *, run: Callable) -> str:
+def _why(slug: str, account: str, word: str, *, run: Callable, code: int = 1) -> str:
     """What to say after a pane word failed: the missing panes rule only when sudo would in fact ask for a password
-    (SYRD-1094); otherwise the VM's own lines, above, are the reason."""
+    (SYRD-1094); nothing when the VM already said why (status 1 or Ctrl-C 130, SYRD-1122); otherwise a neutral note."""
     if run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-l", "-u", account, str(RUNNER), "pane", slug, word],
            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/").returncode == 0:
-        return "The reason is above, as its VM gave it"
+        return "" if code in (1, 130) else "The reason is above, as its VM gave it"
     return _no_rule(slug, account)
 
 
@@ -563,6 +565,7 @@ def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher:
                    "to its VM); not opening another")
         return 0
     print_func(f"switchyard: {slug} runs in its own VM; starting it there and opening its window here")
+    sys.stdout.flush()
     done = run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug,
                 "present"], stdin=_users_terminal(), stdout=subprocess.PIPE, text=True)
     if done.returncode == VM_START_FAILED:  # SYRD-1028: the runner already said why the VM did not start
@@ -570,8 +573,9 @@ def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher:
     if done.returncode == VM_DOWN:  # SYRD-999: the VM said why, and named its start
         return done.returncode
     if done.returncode != 0:
-        print_func(f"switchyard: {slug}'s VM did not open its window (status {done.returncode}). "
-                   f"{_why(slug, account, 'present', run=run)}")
+        why = _why(slug, account, "present", run=run, code=done.returncode)
+        if why:
+            print_func(f"switchyard: {slug}'s VM did not open its window (status {done.returncode}). {why}")
         return 1
     handoff, problem = validated_handoff(done.stdout or "", slug)
     if problem:

@@ -685,10 +685,15 @@ def test_the_missing_rule_is_named_only_when_sudo_would_ask() -> None:
                 act(said.append)
             last = said[-1]
             probe = calls[-1]
-            check(("--desktop-user" in last) == named and ("The reason is above" in last) != named
-                  and "status 1" in last and probe[1:5] == ["-n", "-l", "-u", ME]
+            check(probe[1:5] == ["-n", "-l", "-u", ME]
                   and probe[-3:-1] == ["pane", SLUG] and probe[-1] == calls[0][-1],
-                  f"sudo {'would ask' if named else 'runs it'}: {said} {probe}")
+                  f"probes the exact pane word: {said} {probe}")
+            if named:
+                check("--desktop-user" in last and "status 1" in last,
+                      f"sudo would ask: names the missing panes rule: {said} {probe}")
+            else:
+                check(len(said) == 1 and "--desktop-user" not in last and "status 1" not in last,
+                      f"sudo runs it: leaves out the closing line so the VM's reason comes last: {said} {probe}")
 
 
 # --- from the host -----------------------------------------------------------------------------------------------------

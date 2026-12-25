@@ -211,8 +211,15 @@ def aborted_message(progress: dict[str, Any] | None) -> str:
 
 def interrupted(arguments: Sequence[str], interrupt: BaseException) -> tuple[str, int]:
     """What `switchyard` says when Ctrl-C ends a command, and its exit status: for `new`, how far it got and how to
-    remove what it left; for any other command, one line. Never a traceback."""
+    remove what it left; for any other command, one line (naming the host command inside a project VM, SYRD-1122).
+    Never a traceback."""
     command = arguments[0] if arguments else "command"
     if command == "new":
         return aborted_message(new_progress(interrupt.__traceback__)), 130
+    from scripts import vm_placement
+
+    vm_slug = vm_placement.declared_project()
+    if vm_slug and (command == vm_slug or (command == "start" and len(arguments) >= 2 and arguments[1] == vm_slug)):
+        return (f"switchyard: {command} aborted (Ctrl-C); nothing after the step it was in ran. "
+                f"Run `switchyard {vm_slug}` on the host to try again."), 130
     return f"switchyard: {command} aborted (Ctrl-C); nothing after the step it was in ran.", 130

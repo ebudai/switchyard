@@ -89,4 +89,5 @@ now name the command for it instead of "unknown project"; `attach` runs there.
 ## The closing message
 
 The missing panes rule was named after any failed start in a VM. It is now named only when `sudo -n -l` says sudo
-would ask for a password; otherwise the message says the reason is above, as the VM gave it.
+would ask for a password; when the VM already gave its reason (status 1 or Ctrl-C 130) the closing line is omitted so
+the VM's reason and command come last, and for other non-zero statuses it gives a neutral note with the status.

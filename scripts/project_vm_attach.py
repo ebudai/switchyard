@@ -645,6 +645,7 @@ def present(directory: Path, info: dict, *, run: Callable = subprocess.run,
                stdout=subprocess.PIPE, text=True)
     text = (done.stdout or "")[:HANDOFF_LIMIT + 1]
     if done.returncode == 0 and len(text) > HANDOFF_LIMIT:
+        print(f"switchyard-project-vm: {slug}'s VM handed back a hand-off over {HANDOFF_LIMIT} bytes", file=sys.stderr)
         return 1, ""
     return done.returncode, text
 
@@ -858,7 +859,8 @@ def main(directory: Path, info: dict, words: list[str], environ: dict | None = N
             if code == 0:
                 (directory / "pane-present.at").write_text(str(time.time()))
     if code != 0:
-        print(f"switchyard-project-vm: {info['slug']}'s launch in its VM ended with status {code}", file=sys.stderr)
+        if code not in (1, 130):
+            print(f"switchyard-project-vm: {info['slug']}'s launch in its VM ended with status {code}", file=sys.stderr)
         return code or 1
     try:
         json.loads(text)

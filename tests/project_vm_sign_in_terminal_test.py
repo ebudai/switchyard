@@ -55,7 +55,7 @@ import os, sys, json
 sys.dont_write_bytecode = True
 sys.path[:0] = [{scripts!r}, {root!r}]
 from pathlib import Path
-from scripts import first_run_auth, team_launcher, vm_placement
+from scripts import first_run_auth, setup_abort, team_launcher, vm_placement
 
 tmp = Path({tmp!r})
 home = tmp / "guest-home"
@@ -74,7 +74,12 @@ config = team_launcher.ProjectConfig(
     pane_launcher=None, repository=None, control_repository=None, worktree_base=None, worktree_remote="",
     worktree_branch="", roles=[role],
 )
-report = first_run_auth.run_first_run_auth_phase(config, owner_user={me!r}, owner_home=home)
+try:
+    report = first_run_auth.run_first_run_auth_phase(config, owner_user={me!r}, owner_home=home)
+except KeyboardInterrupt as exc:
+    message, code = setup_abort.interrupted(["vmp"], exc)
+    print(message, file=sys.stderr)
+    sys.exit(code)
 if first_run_auth.stop_before_launch_for_unauthenticated_providers(report):
     sys.exit(1)
 state = home / ".local/state/switchyard/projects/vmp"
@@ -121,12 +126,20 @@ STANDIN_SUDO = """\
 #!{python} -I
 import os, sys
 args = sys.argv[1:]
+probe = False
 while args and args[0].startswith("-"):
     flag = args.pop(0)
-    if flag == "-u":
+    if flag == "-l":
+        probe = True
+    elif flag == "-u":
         args.pop(0)
+if probe:
+    sys.exit(1 if os.environ.get("SUDO_NO_RULE") == "1" else 0)
 runner = {runner!r}
 if args[0] == runner:
+    if os.environ.get("SUDO_NO_RULE") == "1":
+        sys.stderr.write("sudo: a password is required\\n")
+        sys.exit(1)
     with open({log!r}, "a") as handle:
         handle.write("%s %d\\n" % (args[-1], os.isatty(0)))
     os.execv(sys.executable, [sys.executable, "-B", {driver!r}, *args[1:]])
@@ -281,13 +294,15 @@ class Route:
                      "ssh.log", "sudo.log", "window.json", "vmdir/pane-present.at"):
             (self.tmp / name).unlink(missing_ok=True)
 
-    def on_a_terminal(self, argv: list[str], *, code: str = CODE, seconds: float = 60.0, **env: str):
+    def on_a_terminal(self, argv: list[str], *, code: str = CODE, send: bytes | None = None,
+                      seconds: float = 60.0, **env: str):
         """(status, everything the terminal showed): `argv` on a pty of its own; the code is pasted when asked."""
         pid, master = pty.fork()
         if pid == 0:
             os.chdir(self.tmp)
             os.execve(argv[0], argv, {**self.env, **env})
         shown, pasted, deadline = b"", False, time.monotonic() + seconds
+        payload = (code.encode() + b"\r") if send is None else send
         try:
             while time.monotonic() < deadline:
                 ready, _, _ = select.select([master], [], [], 0.1)
@@ -306,7 +321,7 @@ class Route:
                 shown += data
                 if not pasted and b"Paste code here" in shown:
                     time.sleep(0.3)  # the person reads it first
-                    os.write(master, code.encode() + b"\r")
+                    os.write(master, payload)
                     pasted = True
             raise AssertionError(f"FAILED CHECK: {argv[-1]} did not finish on a terminal; it showed:\n"
                                  f"{shown.decode('utf-8', 'replace')}")
@@ -383,6 +398,12 @@ def test_with_nowhere_to_read_the_question_nothing_is_asked(route: Route) -> Non
     check("-tt" not in (route.tmp / "ssh.log").read_text(), "and asks ssh for no terminal")
 
 
+def _last_nonempty_line(shown: str) -> str:
+    cleaned = [re.sub(r"\x1b(?:\][^\x07]*\x07|\[[0-9;?]*[ -/]*[@-~])", "", line).strip() for line in shown.splitlines()]
+    lines = [line for line in cleaned if line]
+    return lines[-1] if lines else ""
+
+
 def test_a_sign_in_that_fails_stops_the_start_there(route: Route) -> None:
     for words, showing in (("open", "0"), ("start", "2")):
         route.reset()
@@ -391,11 +412,89 @@ def test_a_sign_in_that_fails_stops_the_start_there(route: Route) -> None:
         told_command(shown)
         check(not (route.tmp / "window.json").exists() and "No such file" not in shown,
               f"{words}: no window, and nothing is read from a launch that stopped:\n{shown}")
+        check("has no panes rule" not in shown and "did not open its window" not in shown
+              and "ended with status" not in shown,
+              f"{words}: wrong code leaves out the sudo hint and closing wrapper:\n{shown}")
+        check("On the host, from a terminal, run each command above" in _last_nonempty_line(shown),
+              f"{words}: wrong code ends with the VM's own reason and command, not a host wrapper: {_last_nonempty_line(shown)!r}")
+
+    # Ctrl-C during sign-in: ends with the VM's own reason and command, no sudo hint.
+    for words, showing in (("open", "0"), ("start", "2")):
+        route.reset()
+        status, shown = route.on_a_terminal(route.host(words), send=b"\x03", SHOWING=showing)
+        check(status != 0, f"{words}: Ctrl-C stops the start ({status}):\n{shown}")
+        check("has no panes rule" not in shown and "did not open its window" not in shown
+              and "ended with status" not in shown,
+              f"{words}: Ctrl-C leaves out the sudo hint and closing wrapper:\n{shown}")
+        last = _last_nonempty_line(shown)
+        check("aborted (Ctrl-C)" in last and f"switchyard {SLUG}" in last,
+              f"{words}: Ctrl-C ends with the VM's own reason and command: {last!r}")
+
+    # setup_abort.interrupted names the host start command only for a start (bare slug or `start <slug>`), not `stop`.
+    from scripts import setup_abort, vm_placement
+
+    saved_declared = vm_placement.declared_project
+    try:
+        vm_placement.declared_project = lambda **k: SLUG
+        for start_args in ([SLUG], ["start", SLUG]):
+            msg, code = setup_abort.interrupted(start_args, KeyboardInterrupt())
+            check(code == 130 and f"switchyard {SLUG}" in msg,
+                  f"interrupted({start_args}) in VM names host command: {msg!r}")
+        for other_args in (["stop", SLUG], ["add-role", SLUG]):
+            msg, code = setup_abort.interrupted(other_args, KeyboardInterrupt())
+            check(code == 130 and f"switchyard {SLUG}" not in msg,
+                  f"interrupted({other_args}) in VM does not name start command: {msg!r}")
+    finally:
+        vm_placement.declared_project = saved_declared
+
+    # When sudo really asked for a password (no panes rule), the hint about the panes rule IS still printed.
+    for words, showing in (("open", "0"), ("start", "2")):
+        route.reset()
+        status, shown = route.without_a_terminal(route.host(words), SHOWING=showing, SUDO_NO_RULE="1")
+        check(status != 0 and "has no panes rule" in shown and "--desktop-user" in shown,
+              f"{words}: missing panes rule still prints the sudo hint ({status}):\n{shown}")
+
+    # Failures without a reason: too-long hand-off prints its own message, and status 3 prints a neutral status line.
+    import contextlib
+    import io
+    from scripts import project_vm_attach as attach, project_vm_panes as panes, team_launcher
+
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code, text = attach.present(
+            route.tmp / "vmdir", {"slug": SLUG, "ssh_port": 40022},
+            run=lambda *a, **k: SimpleNamespace(returncode=0, stdout="x" * (attach.HANDOFF_LIMIT + 10)),
+        )
+    check(code == 1 and text == "" and f"over {attach.HANDOFF_LIMIT} bytes" in err.getvalue(),
+          f"too-long hand-off prints its own message: {code} {err.getvalue()!r}")
+
+    def run_exit_3(argv, **_kwargs):
+        return SimpleNamespace(returncode=0 if "-l" in argv else 3, stdout="")
+
+    saved_untrusted = team_launcher.untrusted_root_executable_reasons
+    saved_vm_project, saved_showing = panes.vm_project, panes.showing
+    try:
+        team_launcher.untrusted_root_executable_reasons = lambda *a, **k: []
+        panes.vm_project = lambda slug: ME
+        panes.showing = lambda slug, uid, proc=None: 0
+        for act_name, act in (
+            ("open", lambda say: panes.open_windows(SLUG, run=run_exit_3, print_func=say)),
+            ("start", lambda say: panes._in_vm(SLUG, ME, "start", run=run_exit_3, print_func=say)),
+        ):
+            said: list[str] = []
+            act(said.append)
+            last = said[-1]
+            check("status 3" in last and "The reason is above" in last
+                  and "has no panes rule" not in last and "--desktop-user" not in last,
+                  f"{act_name} exit 3: neutral status line without sudo hint: {said}")
+    finally:
+        team_launcher.untrusted_root_executable_reasons = saved_untrusted
+        panes.vm_project, panes.showing = saved_vm_project, saved_showing
 
 
 #: One sign-in phase, in this process, with every step a person answers recorded instead of run.
 def run_phase(route: Route, *, in_vm: bool, status: dict[str, str]):
-    from scripts import first_run_auth, team_launcher, vm_placement
+    from scripts import first_run_auth, setup_abort, team_launcher, vm_placement
 
     home = route.tmp / "phase-home"
     home.mkdir(exist_ok=True)
@@ -418,8 +517,9 @@ def run_phase(route: Route, *, in_vm: bool, status: dict[str, str]):
 
         return run
 
+    announced: list[str] = []
     stand_ins = {"build_first_run_setup_manifest": lambda *a, **k: manifest,
-                 "print_first_run_setup_manifest": lambda *a, **k: None,
+                 "print_first_run_setup_manifest": lambda *a, **k: announced.append("manifest"),
                  "_cli_auth_status": lambda cli, **k: status[cli], "_run_owner_cli_until": recorded("step"),
                  "_run_provider_first_run": recorded("setup"), "_workdir_is_trusted": lambda *a, **k: False}
     saved = {name: getattr(team_launcher, name) for name in stand_ins}
@@ -437,13 +537,14 @@ def run_phase(route: Route, *, in_vm: bool, status: dict[str, str]):
         sys.stdin, vm_placement.declared_project = stdin, declared
         for name, value in saved.items():
             setattr(team_launcher, name, value)
-    return report, asked, "\n".join(said)
+    return report, asked, announced, "\n".join(said)
 
 
 def test_without_a_terminal_no_step_a_person_answers_is_run(route: Route) -> None:
     status = {"claude": "unauthenticated", "codex": "authenticated", "agy": "not_installed", "copilot": "access_denied"}
-    report, asked, said = run_phase(route, in_vm=True, status=status)
+    report, asked, announced, said = run_phase(route, in_vm=True, status=status)
     check(not asked, f"no sign-in, first run or trust step was started: {asked}")
+    check(not announced, f"with no terminal, setup steps that will not be run are not announced: {announced}")
     check(sorted(report.unauthenticated_roles) == ["claude", "copilot"] and sorted(report.missing_cli_roles) == ["agy"]
           and "copilot" in report.access_denied, f"each is reported as what it is: {report}")
     check([cli for cli, _ in report.incomplete_provider_setup] == ["claude"], f"claude's first run is unfinished: {report}")
@@ -455,14 +556,15 @@ def test_without_a_terminal_no_step_a_person_answers_is_run(route: Route) -> Non
     check("setup-claude" not in said, f"a signed-out CLI is told its sign-in once, not its first run too: {said}")
     check(" copilot login --device-code" in said, f"each CLI's own login for a VM, not the host's: {said}")
 
-    report, asked, said = run_phase(route, in_vm=True, status={"claude": "authenticated"})
-    check(not asked and "setup-claude" in said and report.sign_in_commands.keys() == {"claude"},
-          f"signed in with its first run unfinished: the command is the first run's: {said}")
+    report, asked, announced, said = run_phase(route, in_vm=True, status={"claude": "authenticated"})
+    check(not asked and not announced and "setup-claude" in said and report.sign_in_commands.keys() == {"claude"},
+          f"signed in with its first run unfinished: not announced, command is the first run's: {announced} {said}")
 
 
 def test_a_host_is_asked_as_before_whatever_its_input(route: Route) -> None:
-    report, asked, said = run_phase(route, in_vm=False, status={"claude": "unauthenticated"})
+    report, asked, announced, said = run_phase(route, in_vm=False, status={"claude": "unauthenticated"})
     check(asked == ["step claude", "setup claude", "step claude"], f"sign-in, first run, trust, as before: {asked}")
+    check(announced == ["manifest"], f"on a host, setup steps are announced as before: {announced}")
     check(not report.sign_in_commands and not report.unasked_in_vm and "switchyard vm" not in said,
           f"and nothing about a VM: {said}")
 
@@ -485,6 +587,50 @@ def test_without_a_terminal_nothing_is_asked_and_the_command_is_said(route: Rout
               f"{words}: no sign-in process was started: {route.calls()}")
         check(not (route.tmp / "guest-home/claude-login.pid").exists(), f"{words}: none left behind")
         check("-tt" not in (route.tmp / "ssh.log").read_text(), f"{words}: no terminal is asked of ssh")
+        check("has no panes rule" not in shown and "did not open its window" not in shown
+              and "ended with status" not in shown,
+              f"{words}: stopped sign-in leaves out the sudo hint and closing wrapper:\n{shown}")
+        check("On the host, from a terminal, run each command above" in _last_nonempty_line(shown),
+              f"{words}: stopped sign-in ends with the VM's own reason and command: {_last_nonempty_line(shown)!r}")
+
+
+def test_pinning_present_once_stale_handoff_and_restart_stop(route: Route) -> None:
+    """SYRD-1122: pin the four invariants that were unchecked in SYRD-1080."""
+    from scripts import project_vm_attach as attach
+
+    # 1. `present` with a terminal launches the tenant once (replacing handoff_script with present_script fails this).
+    scripts_run: list[str] = []
+
+    def fake_run(argv, **_kwargs):
+        scripts_run.append(argv[-1])
+        return SimpleNamespace(returncode=0, stdout='{"ok": true}')
+
+    code, text = attach.present(route.tmp / "vmdir", {"slug": SLUG, "ssh_port": 40022}, run=fake_run, terminal=True)
+    check(code == 0 and text == '{"ok": true}' and len(scripts_run) == 2,
+          f"present with terminal runs two ssh commands: {code} {scripts_run}")
+    launches = [s for s in scripts_run if "switchyard-tenant-control" in s]
+    check(len(launches) == 1 and "switchyard-tenant-control" not in scripts_run[1],
+          f"present with terminal launches the tenant once, not in the hand-off read: {scripts_run}")
+
+    # 2. `signing_in_script` removes an old hand-off file before the launch.
+    sign_script = attach.signing_in_script(SLUG)
+    check(f"{SLUG}-presentation-handoff.json" in sign_script
+          and '\nsudo -n rm -f "$out"\n' in sign_script
+          and sign_script.index('\nsudo -n rm -f "$out"\n') < sign_script.index("\nrun "),
+          f"signing_in_script removes stale hand-off before launch: {sign_script}")
+
+    # 3. `restart` does not give the stop step the terminal (both in lifecycle_script and through host sudo).
+    restart_script = attach.lifecycle_script(SLUG, "restart", terminal=True)
+    check(f"switchyard-tenant-control {SLUG} stop </dev/null || exit $?" in restart_script,
+          f"lifecycle_script(restart, terminal=True) gives stop /dev/null: {restart_script}")
+    check(f"switchyard-tenant-control {SLUG} start || exit $?" in restart_script,
+          f"lifecycle_script(restart, terminal=True) gives start the terminal: {restart_script}")
+    route.reset()
+    status, shown = route.on_a_terminal(route.host("restart"), SHOWING="0")
+    check(status == 0 and "WINDOW OPENED" in shown, f"restart with no window open ({status}):\n{shown}")
+    sudo_lines = (route.tmp / "sudo.log").read_text().splitlines()
+    check(sudo_lines == ["stop-panes 0", "present 1"],
+          f"restart gives stop-panes no terminal and present the terminal: {sudo_lines}")
 
 
 def test_a_tab_reattaching_after_a_vm_restart_asks_nothing(route: Route) -> None:

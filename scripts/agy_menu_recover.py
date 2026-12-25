@@ -13,10 +13,13 @@ reconnection:
    leases, active quota/safety holds, and live turns or background commands),
    passing `--while-holding` for the role's current reserved ticket so the
    conversation resumes on it.
-3. Ignores ONLY the stuck menu's own `provider_prompt:agy_quota_limit` or
+3. Builds the replacement from what the board records the role as running now
+   (`provider_fallback_switch.running_role`), so a role on an `agy` fallback
+   comes back on it, and the recorded fallback stays (SYRD-1131).
+4. Ignores ONLY the stuck menu's own `provider_prompt:agy_quota_limit` or
    `provider_prompt:menu` busy reason when checking pane idleness; any live turn
    or background child work under the pane is refused.
-4. Stops the old pane, starts the replacement with the role's configured resume
+5. Stops the old pane, starts the replacement with the role's configured resume
    rules (resuming the recorded conversation), awaits board registration, and
    reconnects display slots.
 """
@@ -94,7 +97,7 @@ def recover_agy_menu(
     process_table_reader: Callable[[], list[Any]] | None = None,
 ) -> dict[str, Any]:
     """Verify and restart one `agy` role with its conversation resumed; returns a JSON-serializable dict."""
-    from scripts import launch_environment, role_restart, team_launcher as launcher
+    from scripts import launch_environment, provider_fallback_switch, role_restart, team_launcher as launcher
     from scripts.ticket_board import peer_identity
 
     root = proc_root or peer_identity.PROC_ROOT
@@ -118,6 +121,15 @@ def recover_agy_menu(
             launcher.tmux_has_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         ).returncode == 0
         old_pane = role_restart._process(launcher.pane_pid_for_role(role, runner=role_runner), root) if alive else None
+        try:
+            role = provider_fallback_switch.running_role(
+                config, role, registration=facts["registration"], pane=old_pane, opener=opener, proc_root=root)
+        except (OSError, ValueError) as exc:
+            return {"status": "refused", "role": role.role, "transient": True, "pane_killed": False,
+                    "detail": f"the board did not say what {role.role} runs now ({exc})"}
+        if launcher._command_name(role.cli[0]) != "agy":
+            return {"status": "refused", "role": role.role, "transient": False, "pane_killed": False,
+                    "detail": f"the board records {role.role} on {launcher._command_name(role.cli[0])}, not agy"}
         state_dir = pane_state_dir or launcher.default_pane_state_dir_for_user(
             config.run_as_user or launcher.current_user_name(), project=config.project
         )
@@ -145,6 +157,9 @@ def recover_agy_menu(
                     config, role, session_dir=session_dir, pane_state_dir=state_dir, role_runner=role_runner
                 )
             ]
+        if not problems:
+            refusal = provider_fallback_switch._start_refusal(role, session_dir)
+            problems = [refusal] if refusal else []
         if problems:
             return {"status": "refused", "role": role.role, "pane_killed": False, "detail": "; ".join(problems)}
 

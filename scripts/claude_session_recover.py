@@ -16,7 +16,9 @@ as `scripts/worker_admission.py`:
    `claude daemon run` detached session(s) that belonged to that old pane (by
    exact PID + start_ticks, SIGTERM then SIGKILL after a short grace) so the
    conversation lock is released cleanly before resuming.
-4. Starts the replacement pane with `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` and the
+4. Starts the replacement pane, on the program, model and effort the board
+   records the role as running now (`provider_fallback_switch.running_role`,
+   SYRD-1131), with `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` and the
    recorded conversation (`--resume`), waits for board registration, and
    reconnects any display slots showing the role.
 """
@@ -108,7 +110,7 @@ def recover_role(
     killpg: Callable[[int, int], None] = os.killpg,
 ) -> dict[str, Any]:
     """Verify and recover one backgrounded Claude role; returns a JSON-serializable result dict."""
-    from scripts import launch_environment, role_restart
+    from scripts import launch_environment, provider_fallback_switch, role_restart
     from scripts import team_launcher as launcher
     from scripts.ticket_board import (
         claude_background_session as cbs,
@@ -126,8 +128,6 @@ def recover_role(
     role = known[role_name]
     if role.role == "director":
         return {"status": "refused", "role": role.role, "detail": "never auto-recovers director"}
-    if launcher._command_name(role.cli[0]) not in ("claude", "claude-glm"):
-        return {"status": "refused", "role": role.role, "detail": "not a claude role"}
     try:
         lock = role_restart._lock(config, role)
     except role_restart.Refused as exc:
@@ -149,6 +149,14 @@ def recover_role(
         registration = facts["registration"] or {}
         if pane is None or (registration.get("process_pid"), registration.get("process_start_time")) != pane:
             return {"status": "refused", "role": role.role, "detail": "pane does not match registered provider"}
+        try:
+            role = provider_fallback_switch.running_role(
+                config, role, registration=registration, pane=pane, opener=opener, proc_root=root)
+        except (OSError, ValueError) as exc:
+            return {"status": "refused", "role": role.role,
+                    "detail": f"the board did not say what {role.role} runs now ({exc})"}
+        if launcher._command_name(role.cli[0]) not in ("claude", "claude-glm"):
+            return {"status": "refused", "role": role.role, "detail": "not a claude role"}
         table = list(process_table_reader() if process_table_reader is not None else gate_mod.read_process_table(proc_root=root))
         sample = nl.descendant_work_sample(pane[0], table)
         daemon_roots, other_roots = cbs.partition_detached(sample, table=table, proc_root=root)
@@ -185,6 +193,9 @@ def recover_role(
             config, role, session_dir=session_dir, pane_state_dir=state_dir, role_runner=role_runner)
         if preflight:
             return {"status": "refused", "role": role.role, "detail": "; ".join(preflight)}
+        refusal = provider_fallback_switch._start_refusal(role, session_dir)
+        if refusal:
+            return {"status": "refused", "role": role.role, "detail": refusal}
 
         verified_daemons = [(pid, lease.start_ticks(pid, root)) for pid in daemon_roots]
         role_runner(launcher.tmux_kill_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

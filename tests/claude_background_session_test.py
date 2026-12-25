@@ -52,6 +52,7 @@ real claude_session_recover, real role_command, and real role_restart:
 from __future__ import annotations
 
 import json
+import io
 import os
 import signal
 import subprocess
@@ -776,8 +777,11 @@ def test_recover_role_and_manual_restart() -> None:
         director = _make_role("director", ["claude"], td)
         config = SimpleNamespace(
             project="pgu", roles=[director, role], run_as_user="", session_dir=session_dir,
-            role_state_isolation=False,
+            role_state_isolation=False, board_url="http://board",
         )
+
+        def no_fallbacks(_url, timeout=5.0):  # SYRD-1131: the board records no fallback for the role
+            return io.BytesIO(b'{"roles": []}')
 
         # Director is never auto-recovered
         r_dir = claude_session_recover.recover_role(config, config_path=td / "pgu.json", role_name="director")
@@ -847,7 +851,7 @@ def test_recover_role_and_manual_restart() -> None:
             rec_store.write("pgu-audit:0.0", "busy", source="claude.UserPromptSubmit", now=1700001005.0)
             r_busy = claude_session_recover.recover_role(
                 config, config_path=td / "pgu.json", role_name="audit",
-                runner=fake_runner, ensure=fake_ensure, sleep=fake_sleep, clock=lambda: clock_val[0],
+                runner=fake_runner, opener=no_fallbacks, ensure=fake_ensure, sleep=fake_sleep, clock=lambda: clock_val[0],
                 proc_root=proc_root, pane_state_dir=rec_state_dir, process_table_reader=lambda: table,
                 killpg=fake_killpg,
             )
@@ -858,7 +862,7 @@ def test_recover_role_and_manual_restart() -> None:
             rec_screen[0] = list(SCREENS["normal_idle_enabled"])
             r_norm = claude_session_recover.recover_role(
                 config, config_path=td / "pgu.json", role_name="audit",
-                runner=fake_runner, ensure=fake_ensure, sleep=fake_sleep, clock=lambda: clock_val[0],
+                runner=fake_runner, opener=no_fallbacks, ensure=fake_ensure, sleep=fake_sleep, clock=lambda: clock_val[0],
                 proc_root=proc_root, pane_state_dir=rec_state_dir, process_table_reader=lambda: table,
                 killpg=fake_killpg,
             )
@@ -868,7 +872,7 @@ def test_recover_role_and_manual_restart() -> None:
 
             ans = claude_session_recover.recover_role(
                 config, config_path=td / "pgu.json", role_name="audit",
-                runner=fake_runner, ensure=fake_ensure, sleep=fake_sleep, clock=lambda: clock_val[0],
+                runner=fake_runner, opener=no_fallbacks, ensure=fake_ensure, sleep=fake_sleep, clock=lambda: clock_val[0],
                 proc_root=proc_root, pane_state_dir=rec_state_dir, process_table_reader=lambda: table,
                 killpg=fake_killpg,
             )
@@ -927,7 +931,7 @@ def test_recover_role_and_manual_restart() -> None:
              mock.patch.object(role_restart, "board_facts", return_value=fake_facts):
             r_other = claude_session_recover.recover_role(
                 config, config_path=td / "pgu.json", role_name="audit",
-                runner=fake_runner, proc_root=proc_root, pane_state_dir=rec_state_dir,
+                runner=fake_runner, opener=no_fallbacks, proc_root=proc_root, pane_state_dir=rec_state_dir,
                 process_table_reader=lambda: table_with_other)
         check(r_other["status"] == "refused" and str(other_work_pid) in r_other["detail"],
               f"recover_role must refuse when non-daemon child work runs under pane: {r_other}")
@@ -935,7 +939,7 @@ def test_recover_role_and_manual_restart() -> None:
              mock.patch.object(role_restart, "board_facts", return_value=facts_real_lease):
             r_lease = claude_session_recover.recover_role(
                 config, config_path=td / "pgu.json", role_name="audit",
-                runner=fake_runner, proc_root=proc_root, pane_state_dir=rec_state_dir,
+                runner=fake_runner, opener=no_fallbacks, proc_root=proc_root, pane_state_dir=rec_state_dir,
                 process_table_reader=lambda: table)
         check(r_lease["status"] == "refused" and "187" in r_lease["detail"],
               f"recover_role must refuse when non-daemon lease is open: {r_lease}")
@@ -945,7 +949,7 @@ def test_recover_role_and_manual_restart() -> None:
              mock.patch.object(role_restart, "board_facts", return_value=facts_held):
             r_held = claude_session_recover.recover_role(
                 config, config_path=td / "pgu.json", role_name="audit",
-                runner=fake_runner, proc_root=proc_root, pane_state_dir=rec_state_dir,
+                runner=fake_runner, opener=no_fallbacks, proc_root=proc_root, pane_state_dir=rec_state_dir,
                 process_table_reader=lambda: table)
         check(r_held["status"] == "refused" and "hold" in r_held["detail"],
               f"recover_role must refuse when provider hold is active: {r_held}")
@@ -955,7 +959,7 @@ def test_recover_role_and_manual_restart() -> None:
              mock.patch.object(role_restart, "board_facts", return_value=fake_facts):
             r_clean = claude_session_recover.recover_role(
                 config, config_path=td / "pgu.json", role_name="audit",
-                runner=fake_runner, proc_root=proc_root, pane_state_dir=rec_state_dir,
+                runner=fake_runner, opener=no_fallbacks, proc_root=proc_root, pane_state_dir=rec_state_dir,
                 process_table_reader=lambda: table_clean)
         check(r_clean["status"] == "already_healthy",
               f"recover_role must never auto-kill without a live daemon child: {r_clean}")

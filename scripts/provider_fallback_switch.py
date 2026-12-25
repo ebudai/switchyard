@@ -121,6 +121,49 @@ def override_role_config(
     )
 
 
+def running_role(
+    config: Any,
+    role: Any,
+    *,
+    registration: dict[str, Any] | None,
+    pane: tuple[int, int] | None,
+    opener: Callable[..., Any] = urllib_request.urlopen,
+    proc_root: Path = Path("/proc"),
+) -> Any:
+    """`role` as the board records it running now: the program, its model and its effort (SYRD-1131).
+
+    The launcher's entry names the role's own program, so whatever restarts a pane from that entry alone moves a
+    role off its fallback while the board still records it there. The program is the board's record. The model and
+    effort are those the registered pane was started with, which is what the board's health records, and without a
+    pane to read, a fallback's recorded model. A role on its own program and setting is returned as it is.
+    Raises OSError or ValueError when the board does not say.
+    """
+    from scripts import role_command, role_restart, team_launcher as launcher
+    from scripts.ticket_board import listener_health, runtime_catalog
+
+    info = role_restart._get(f"{str(config.board_url).rstrip('/')}/api/provider-fallbacks", opener)
+    record = next((row for row in info.get("roles") or [] if row.get("role") == role.role), {})
+    own = launcher._command_name(role.cli[0])
+    on_fallback = record.get("mode") == "fallback"
+    runtime = str(record.get("active_runtime") or own)
+    model = effort = ""
+    registration = registration or {}
+    if pane is not None and registration.get("runtime") == runtime \
+            and (registration.get("process_pid"), registration.get("process_start_time")) == pane:
+        model = listener_health.model_of(pane[0], proc=proc_root) or ""
+        if runtime_catalog.runtime_takes_effort(runtime):
+            effort = listener_health.effort_of(pane[0], proc=proc_root) or ""
+    if not model and on_fallback:
+        model = str(record.get("active_model") or "")
+    if runtime == own:
+        configured = role_command.started_model(role).removesuffix("[1m]")
+        if not on_fallback and model in ("", configured) and effort in ("", role.effort):
+            return role
+        model, effort = model or configured, effort or role.effort
+    return override_role_config(
+        role, runtime=runtime, model=model, effort=effort, billing=str(record.get("active_billing") or ""))
+
+
 def _fresh_primary_config(role: Any, *, declared: dict[str, Any] | None = None) -> Any:
     """Return the role's primary RoleConfig with fresh-session semantics and declared billing so restore starts clean."""
     from scripts import team_launcher as launcher

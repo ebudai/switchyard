@@ -178,6 +178,8 @@ def main() -> int:
                     body = {"reservations": {"app": {"ticket": "P1061-1", "state": "in_progress"}}}
                 elif url.endswith("/api/execution-leases"):
                     body = {"leases": list(board_state["leases"])}
+                elif url.endswith("/api/provider-fallbacks"):
+                    body = {"roles": [{"role": "app", "mode": "primary", "active_runtime": "agy"}]}
                 elif url.endswith("/api/provider-holds"):
                     body = {"holds": list(board_state["holds"]), "accounts": {"held": []}}
                 else:

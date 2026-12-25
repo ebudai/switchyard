@@ -78,7 +78,7 @@ ROOT = HERE.parent
 sys.path.insert(1, str(ROOT))
 from scripts.ticket_board import execution_lease  # noqa: E402
 from sweep_failures import (  # noqa: E402
-    _failure_line, _is_drift_only, _normalize_failure_line, _same_failure,
+    _failure_line, _is_drift_only, _normalized_failure, _same_failure, folders_header,
 )
 import sweep_queue  # noqa: E402
 from sweep_queue import (  # noqa: E402
@@ -412,6 +412,7 @@ def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
             argv, env = command(plan_), host_env(plan_, scratch, root, reqs=reqs)
         with log.open("w", encoding="utf-8") as out:
             out.write(f"# {plan_.suite}: {plan_.where}{' (' + plan_.why + ')' if plan_.why else ''}\n")
+            out.write(folders_header(plan_.suite, scratch, root))
             out.flush()
             if watch is not None:
                 watch.start()  # here, so that nothing the sweep itself reads of the checkout counts
@@ -858,7 +859,7 @@ class _Comparison:
                     and cached.status in ("FAIL", "TIMEOUT")
                     and not _is_drift_only(cached)
                     and not _is_drift_only(result)
-                    and _normalize_failure_line(_failure_line(result)) == _normalize_failure_line(_failure_line(cached))):
+                    and _normalized_failure(result) == _normalized_failure(cached)):
                 self.reused_base += 1
                 if prior_tree != self.base_tree:
                     self.reused_earlier += 1
@@ -880,7 +881,7 @@ class _Comparison:
             self._save(key, base, reads)
             self._rerun_beside(result, new=False)
             return
-        if _is_drift_only(result) or _normalize_failure_line(_failure_line(result)) != _normalize_failure_line(_failure_line(base)):
+        if _is_drift_only(result) or _normalized_failure(result) != _normalized_failure(base):
             self._differing.append((result, base, key))
             return
         if self.use_cache and self._failed_so_before(key, base):
@@ -963,7 +964,7 @@ class _Comparison:
                 self._save(key, base, reads)
             base_line = _failure_line(base)
             if not base_green and not _is_drift_only(result) \
-                    and _normalize_failure_line(_failure_line(result)) == _normalize_failure_line(base_line):
+                    and _normalized_failure(result) == _normalized_failure(base):
                 self.verdicts["also red there"].append(stem)
                 continue
             rerun = self._run_candidate(result)
@@ -972,7 +973,7 @@ class _Comparison:
             here_line = _failure_line(rerun)
             if base_green:
                 self.verdicts["broken here"].append(stem)
-            elif _normalize_failure_line(here_line) == _normalize_failure_line(base_line):
+            elif _normalized_failure(rerun) == _normalized_failure(base):
                 self.verdicts["also red there"].append(stem)
             else:
                 self.verdicts["broken here"].append(stem)

@@ -5,6 +5,7 @@ Part of `tests/sweep.py`.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
 import typing
@@ -13,8 +14,29 @@ if typing.TYPE_CHECKING:
     from sweep import Result
 
 _ABS_PATH_RE = re.compile(r"(?:(?<=^)|(?<=[\s'\"(\[{=:,]))/[^\s'\"()\[\]{},:;]+")
-_HEX_RE = re.compile(r"\b[0-9a-fA-F]{7,}\b")
+# What differs from one run to the next of the very same failure (SYRD-1107): an id, a time, a duration, and numbers.
+_UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b")
+_TIME_RE = re.compile(r"\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z\b|[+-]\d\d(?::?\d\d)?)?")
+_DURATION_RE = re.compile(r"\b\d+(?:\.\d+)?(?=(?:ms|s)\b)")
 _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+_HEX_RE = re.compile(r"\b[0-9a-fA-F]{7,}\b")  # after the numbers: a long process id is one of those, not a hash
+# A suite that prints only the end of what was said (`said[-600:]`) can start partway through a throwaway name. That
+# partial first part says nothing. It is taken out only where a message can begin: a wider rule would also forget
+# quoted words that tell two failures apart.
+_START = r"""^(?:[\w.]*(?:Error|Exception): )?(?:FAILED CHECK: )?"""
+# A relative path, up to its first `/`: at the start (in a tuple or quotes too), or after a label when it still shows a
+# temporary tree. A path into the checkout is not a cut one, so its first folder still counts.
+_CUT_PATH_RE = re.compile(rf"""((?:{_START}(?:\((?:-?\d+, )?)?['"]?)|(?<=: )(?=[^\s'"]*(?:/tmp/|\.[a-z0-9_]{{8}}/)))"""
+                          r"""(?!(?:\.github|config|deploy|docker|docs|examples|scripts|skills|tests|ticket-board-ts)/)"""
+                          r"""[\w.-]+(/[^\s'"()\[\]{},:;<>\\]*)""")
+# The last name of a path, cut: a word at the very start with a closing quote and no opening one.
+_CUT_NAME_RE = re.compile(rf"""({_START})[\w.-]+(?=\\?['"](?![A-Za-z]))""")
+_MADE_NAME_RE = re.compile(r"\.[a-z0-9_]{8}(?=/|$)")  # what `mkdtemp` appends
+
+
+def _without_cut_names(line: str) -> str:
+    line = _CUT_PATH_RE.sub(lambda m: m[1] + "<cut>" + _MADE_NAME_RE.sub(".<made>", m[2]), line)
+    return _CUT_NAME_RE.sub(r"\1<cut>", line)
 
 
 def _log_without_drift(result: Result) -> tuple[list[str], bool]:
@@ -63,14 +85,38 @@ def _failure_line(result: Result) -> str:
     return lines[-1] if lines else ""
 
 
-def _normalize_failure_line(line: str) -> str:
-    """Normalize a failure line by stripping absolute paths, hex hashes and numbers."""
-    text = _ABS_PATH_RE.sub("<path>", line)
-    text = _HEX_RE.sub("<hex>", text)
-    text = _NUM_RE.sub("<num>", text)
+def folders_header(suite: str, *folders: Path) -> str:
+    """The log line naming the folders this run used, which its failure may quote; a saved base log keeps it."""
+    return f"# {suite}: folders {json.dumps([str(folder) for folder in folders])}\n"
+
+
+def _run_folders(result: Result) -> list[str]:
+    start = f"# {result.plan.suite}: folders "
+    try:
+        with result.log.open(encoding="utf-8", errors="replace") as log:
+            log.readline()
+            line = log.readline()
+        return json.loads(line[len(start):]) if line.startswith(start) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _normalize_failure_line(line: str, folders: typing.Sequence[str] = ()) -> str:
+    """Normalize a failure line by stripping the run's folders, absolute paths, ids, times and numbers."""
+    for folder in folders:
+        # Wherever it stands (after `">`, after a `\n` in a repr), with the throwaway names beneath it.
+        line = re.sub(re.escape(folder) + r"(?![\w-]|\.[\w-])(?:/[^\s'\"()\[\]{},:;<>\\]*)?", "<path>", line)
+    text = _ABS_PATH_RE.sub("<path>", _without_cut_names(line))
+    for pattern, stands_for in ((_UUID_RE, "<id>"), (_TIME_RE, "<time>"), (_DURATION_RE, "<num>"),
+                                (_NUM_RE, "<num>"), (_HEX_RE, "<num>")):
+        text = pattern.sub(stands_for, text)
     return " ".join(text.split())
+
+
+def _normalized_failure(result: Result) -> str:
+    return _normalize_failure_line(_failure_line(result), _run_folders(result))
 
 
 def _same_failure(one: Result, other: Result) -> bool:
     return (one.status == "TIMEOUT") == (other.status == "TIMEOUT") \
-        and _normalize_failure_line(_failure_line(one)) == _normalize_failure_line(_failure_line(other))
+        and _normalized_failure(one) == _normalized_failure(other)

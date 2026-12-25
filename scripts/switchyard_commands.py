@@ -151,6 +151,8 @@ SWITCHYARD_COMMANDS = (
     "vm-restart",
     # Install a host-verified Switchyard release into a project VM without upgrading or restarting its tenant (SYRD-1014).
     "vm-install-release",
+    # Show or change a project VM's memory and CPUs from the host (SYRD-1115).
+    "vm-resize",
     # Adopts one legacy conversation of the control role's, begun outside its worktree, so its normal start
     # resumes it: a preview, then an apply from the live control role's own pane (SYRD-694).
     "adopt-conversation",
@@ -218,6 +220,7 @@ SWITCHYARD_UNPRIVILEGED_COMMANDS = frozenset(
         "reconcile-role-models", "restart-role", "finish-upgrade", "worker-pool", "ephemeral", "privileged-action",
         "status",
         "paste-image", "adopt-conversation", "local-model", "vm", "vm-upgrade", "vm-restart", "vm-install-release",
+        "vm-resize",
     }
 )
 SWITCHYARD_PRIVILEGED_COMMANDS = frozenset(
@@ -284,6 +287,7 @@ Commands:
   vm-restart       restart a project VM, its tenant stopped and started around it (the User)
   vm-install-release
                    install a host Switchyard release into a project VM without upgrading its tenant (the User)
+  vm-resize        show or change a project VM's memory and CPUs (the User)
   adopt-conversation
                    let the control role resume one legacy conversation of its own
   local-model      preview, install and control the opt-in host-wide local model service

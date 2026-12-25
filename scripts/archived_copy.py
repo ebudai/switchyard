@@ -36,7 +36,7 @@ from typing import Mapping, Sequence
 from scripts import tenant_placement
 
 IN_THE_VM = frozenset({
-    "start", "stop", "restart", "recover-display", "vm", "vm-upgrade", "vm-restart", "vm-install-release",
+    "start", "stop", "restart", "recover-display", "vm", "vm-upgrade", "vm-restart", "vm-install-release", "vm-resize",
     "paste-image",
 })
 CROSSES = frozenset({"attach"})

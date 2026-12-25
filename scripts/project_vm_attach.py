@@ -781,7 +781,8 @@ def main(directory: Path, info: dict, words: list[str], environ: dict | None = N
          restart: Callable[[], object] | None = None, start_vm: Callable[[], object] | None = None,
          stop_vm: Callable[[], object] | None = None, enable_vm: Callable[[], object] | None = None,
          disable_vm: Callable[[], object] | None = None, unit_active: Callable[[], bool] | None = None,
-         status: Callable[[], dict] | None = None) -> int:
+         status: Callable[[], dict] | None = None,
+         resize: Callable[[list[str]], int] | None = None) -> int:
     environ = dict(os.environ if environ is None else environ)
     if words == ["shell"] and ssh is not None:  # SYRD-1005: `switchyard vm SLUG`, as the runner's own ssh verb
         try:
@@ -814,6 +815,13 @@ def main(directory: Path, info: dict, words: list[str], environ: dict | None = N
             print(f"switchyard-project-vm: {refusal}", file=sys.stderr)
             return 2
         return vm_release.install_release_in_guest(directory, info, words[1])
+    if words[:1] == ["resize"] and resize is not None:  # SYRD-1115: `switchyard vm-resize SLUG [--mem-gib N] [--cpus N]`
+        try:
+            check_caller(info, environ, root=True)
+        except PaneRefusal as refusal:
+            print(f"switchyard-project-vm: {refusal}", file=sys.stderr)
+            return 2
+        return resize(words[1:])
     if words[:1] == ["image"]:
         try:
             ext, role = check_image_words(words)

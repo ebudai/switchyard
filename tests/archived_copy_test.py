@@ -282,7 +282,7 @@ def test_every_verb_is_accounted_for(root: Path) -> None:
 
     exempt = archived_copy.IN_THE_VM | archived_copy.READS | archived_copy.NOT_OF_A_PROJECT
     check(exempt == {"start", "stop", "restart", "recover-display", "vm", "vm-upgrade", "vm-restart",
-                     "vm-install-release", "paste-image", "status", "rollout-log", "new", "register"},
+                     "vm-install-release", "vm-resize", "paste-image", "status", "rollout-log", "new", "register"},
           f"a verb let through to the archived copy is a decision, made here too: {sorted(exempt)}")
     check(set(VERBS) | exempt == set(team_launcher.SWITCHYARD_COMMANDS) and not set(VERBS) & exempt,
           f"every recognized verb is run above or let through: "

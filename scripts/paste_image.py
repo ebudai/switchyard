@@ -448,6 +448,8 @@ def vm_shell(argv: Sequence[str]) -> int:
         return project_vm_panes.shell_command(rest)
     if name == "vm-install-release":
         return project_vm_panes.install_release_command(rest)
+    if name == "vm-resize":
+        return project_vm_panes.resize_command(rest)
     return project_vm_panes.maintenance_command(rest, upgrade=name == "vm-upgrade")
 
 

@@ -435,6 +435,108 @@ def install_release_command(
     return done.returncode
 
 
+def resize_command(
+    argv: list[str],
+    *,
+    run: Callable = subprocess.run,
+    process_launcher: Callable | None = None,
+    print_func: Callable[[str], None] = print,
+) -> int:
+    """`switchyard vm-resize <slug> [--mem-gib N] [--cpus N] [--restart]` (SYRD-1115): show or change a project VM's
+    memory and CPUs, checking every invariant before stopping or changing anything."""
+    usage = ("switchyard: usage: switchyard vm-resize <slug> [--mem-gib N] [--cpus N] [--restart]: "
+             "show or change a project VM's memory and CPUs")
+    if not argv or argv[0].startswith("-"):
+        print_func(usage)
+        return 2
+    slug = argv[0]
+    mem_gib: int | None = None
+    cpus: int | None = None
+    restart = False
+    i = 1
+    while i < len(argv):
+        word = argv[i]
+        if word == "--mem-gib":
+            if i + 1 >= len(argv) or not argv[i + 1].isdigit() or int(argv[i + 1]) < 1:
+                print_func("switchyard: --mem-gib needs a whole number of GiB (>= 1); nothing was changed")
+                return 2
+            mem_gib = int(argv[i + 1])
+            i += 2
+        elif word == "--cpus":
+            if i + 1 >= len(argv) or not argv[i + 1].isdigit() or int(argv[i + 1]) < 1:
+                print_func("switchyard: --cpus needs a whole number (>= 1); nothing was changed")
+                return 2
+            cpus = int(argv[i + 1])
+            i += 2
+        elif word == "--restart":
+            restart = True
+            i += 1
+        else:
+            print_func(usage)
+            return 2
+    if restart and mem_gib is None and cpus is None:
+        print_func("switchyard: --restart requires --mem-gib or --cpus; nothing was changed")
+        return 2
+    account = vm_project(slug)
+    if not account:
+        print_func(f"switchyard: {slug!r} has no project VM on this host (no record of one it believes in "
+                   f"{board_identity.VM_STATUS_DIR}); `switchyard status` lists this host's projects. Nothing was run")
+        return 1
+    sudo = os.environ.get("SWITCHYARD_SUDO_BIN", "sudo")
+    resize_args = [
+        *(["--mem-gib", str(mem_gib)] if mem_gib is not None else []),
+        *(["--cpus", str(cpus)] if cpus is not None else []),
+    ]
+    probe_tails: list[list[str]] = [[account, str(RUNNER), "pane", slug, "resize", *resize_args]]
+    if restart:
+        probe_tails.append([account, str(RUNNER), "pane", slug, "stop-panes"])
+        probe_tails.append([account, str(RUNNER), "pane", slug, "stop"])
+        probe_tails.append([account, str(RUNNER), "pane", slug, "start"])
+    for tail in (probe_tails if os.geteuid() != 0 else []):
+        if run([sudo, "-n", "-l", "-u", *tail], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+               stderr=subprocess.DEVNULL, cwd="/").returncode != 0:
+            print_func(f"switchyard: sudo would ask for a password to reach {slug}'s VM; nothing was run. "
+                       f"{_no_rule(slug, account)}")
+            return 1
+    os.chdir("/")  # the VM account may not enter the User's directory
+    if not restart:
+        return run([sudo, "-n", "-u", account, str(RUNNER), "pane", slug, "resize", *resize_args],
+                   stdin=subprocess.DEVNULL).returncode
+
+    # --restart: check memory, LimitMEMLOCK and arguments BEFORE stopping the VM.
+    pre = run([sudo, "-n", "-u", account, str(RUNNER), "pane", slug, "resize",
+               "--check-only", "--allow-running", *resize_args], stdin=subprocess.DEVNULL)
+    if pre.returncode != 0:
+        return pre.returncode
+    # SYRD-1094: ask the guest whether a start would be refused before stopping panes or powering off the VM.
+    checked = lifecycle(slug, "stop", power_vm=False, run=run, process_launcher=process_launcher,
+                        print_func=print_func)
+    if checked == START_REFUSED:
+        print_func(f"switchyard: vm-resize {slug}: nothing else was run, and its VM was not stopped or resized")
+        return checked
+    if checked not in (0, VM_DOWN):
+        print_func(f"switchyard: {slug}'s tenant did not stop cleanly (status {checked}); its VM size was not "
+                   f"changed (start it again with: switchyard start {slug})")
+        return checked
+    stopped = lifecycle(slug, "stop", power_vm=True, run=run, process_launcher=process_launcher,
+                        print_func=print_func)
+    if stopped not in (0, VM_DOWN):
+        print_func(f"switchyard: {slug}'s VM did not stop (status {stopped}); its size was not changed, but its "
+                   f"tenant was already stopped (bring it back with: switchyard start {slug})")
+        return stopped
+    done = run([sudo, "-n", "-u", account, str(RUNNER), "pane", slug, "resize", *resize_args],
+               stdin=subprocess.DEVNULL)
+    if done.returncode != 0:
+        print_func(f"switchyard: {slug}'s resize was refused after stopping its VM (status {done.returncode}); "
+                   "starting it again at its old size")
+        restarted = lifecycle(slug, "start", run=run, process_launcher=process_launcher, print_func=print_func)
+        if restarted != 0:
+            print_func(f"switchyard: {slug}'s VM did not start again at its old size (status {restarted}); "
+                       f"start it with: switchyard start {slug}")
+        return done.returncode
+    return lifecycle(slug, "start", run=run, process_launcher=process_launcher, print_func=print_func)
+
+
 def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher: Callable | None = None,
                  print_func: Callable[[str], None] = print) -> int:
     from scripts import team_launcher as launcher

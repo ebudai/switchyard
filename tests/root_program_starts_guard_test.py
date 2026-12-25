@@ -180,6 +180,7 @@ PROGRAMS = {
         project_vm_panes.py | install_release_command | sudo
         project_vm_panes.py | maintenance_command | sudo
         project_vm_panes.py | open_windows | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo')
+        project_vm_panes.py | resize_command | sudo
         project_vm_panes.py | shell_command | sudo
         switchyard-integrate | main | args.sudo
         switchyard-publish | main | args.sudo

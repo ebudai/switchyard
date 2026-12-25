@@ -13,8 +13,9 @@
 #     a member of the kvm group. It alone runs project VMs (decision 4), never switchyard-agent, whose roles share a uid;
 #   - lingering for it, so its user manager starts at boot (and with it every project VM it has enabled) and stops
 #     at shutdown (and with it every VM, each guest asked to power off first);
-#   - a drop-in for its user manager, user@<uid>.service: LimitMEMLOCK (--memlock-gib, default 32) so qemu may lock a
-#     passthrough guest's memory, and a stop timeout long enough for every guest to power off;
+#   - a drop-in for its user manager, user@<uid>.service: LimitMEMLOCK (--memlock-gib, default 32 on first setup,
+#     kept as-is on later runs when omitted) so qemu may lock a passthrough guest's memory, and a stop timeout long
+#     enough for every guest to power off;
 #   - /var/lib/switchyard-vm-status, the account's, mode 0755: the host-side status records any account reads;
 #   - nftables (the host package, if missing), and a rule the VM account's connections never pass: none of them may open
 #     one to an address of the host's own other than loopback (SYRD-919). A guest's root that renumbers itself would
@@ -38,7 +39,8 @@
 set -euo pipefail
 
 ACCOUNT=switchyard-vm
-MEMLOCK_GIB=32
+MEMLOCK_GIB=""
+DEFAULT_MEMLOCK_GIB=32
 UNDO=0
 DESKTOP_USERS=()
 REPORT_CREDENTIALS=()
@@ -88,7 +90,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ $ACCOUNT =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--account must be a plain account name: $ACCOUNT"
-[[ $MEMLOCK_GIB =~ ^[0-9]{1,4}$ && $MEMLOCK_GIB -ge 1 ]] || die "--memlock-gib must be a whole number of GiB: $MEMLOCK_GIB"
+if [[ -n $MEMLOCK_GIB ]]; then
+    [[ $MEMLOCK_GIB =~ ^[0-9]{1,4}$ && $MEMLOCK_GIB -ge 1 ]] || die "--memlock-gib must be a whole number of GiB: $MEMLOCK_GIB"
+fi
 for user in "${DESKTOP_USERS[@]}"; do
     [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--desktop-user must be a plain account name: $user"
     [[ $user != root && $user != "$ACCOUNT" ]] || die "--desktop-user cannot be root or the VM account: $user"
@@ -168,10 +172,18 @@ echo "host-reach rule: loaded (uid $uid opens no connection to the host's own ad
 
 dropin=$(dropin_for "$uid")
 install -d -m 0755 "${dropin%/*}"
+if [[ -n $MEMLOCK_GIB ]]; then
+    memlock_value=$((MEMLOCK_GIB << 30))
+elif [[ -f $dropin ]]; then
+    existing_memlock=$(awk -F= '/^LimitMEMLOCK=/{val=$2} END{print val}' "$dropin" 2>/dev/null || true)
+    memlock_value=${existing_memlock:-$((DEFAULT_MEMLOCK_GIB << 30))}
+else
+    memlock_value=$((DEFAULT_MEMLOCK_GIB << 30))
+fi
 new=$(printf '%s\n' \
     "# SYRD-905: the project VM account's user manager, and so every VM it runs." \
     "[Service]" \
-    "LimitMEMLOCK=$((MEMLOCK_GIB << 30))" \
+    "LimitMEMLOCK=$memlock_value" \
     "TimeoutStopSec=$STOP_TIMEOUT")
 changed=0
 if [[ ! -e $dropin || $(cat "$dropin") != "$new" ]]; then

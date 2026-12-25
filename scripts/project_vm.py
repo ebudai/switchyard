@@ -10,6 +10,8 @@
     switchyard-project-vm pane SLUG present | attach SLOT | image EXT [ROLE] | start | stop | restart
                                           (the host's window, Ctrl-V and `switchyard start|stop|restart`, via sudo)
     switchyard-project-vm pane SLUG shell [-- COMMAND...]   (`switchyard vm SLUG`, the same way: SYRD-1005)
+    switchyard-project-vm pane SLUG resize [--mem-gib N] [--cpus N]   (`switchyard vm-resize SLUG`, SYRD-1115)
+    switchyard-project-vm resize SLUG [--mem-gib N] [--cpus N]
     switchyard-project-vm start SLUG | stop SLUG
     switchyard-project-vm status [SLUG] [--json]
     switchyard-project-vm ssh SLUG [-- COMMAND...]
@@ -58,6 +60,7 @@ import project_vm_gpu as gpu  # noqa: E402
 import project_vm_host_ports as host_ports  # noqa: E402
 import project_vm_lanes as lanes  # noqa: E402
 import project_vm_release as vm_release  # noqa: E402
+import project_vm_resize as vm_resize  # noqa: E402
 import project_vm_reports as reports  # noqa: E402
 import project_vm_status as status  # noqa: E402
 import vm_placement  # noqa: E402
@@ -516,9 +519,39 @@ def create(root: Path, status_dir: Path, slug: str, *, cpus: int, mem_mib: int, 
 # --- start, stop, remove, ssh ------------------------------------------------------------------------------------
 
 
+def unit_state(slug: str) -> str:
+    """The systemd user unit state string for `slug` (e.g. active, inactive, failed)."""
+    return (systemctl("is-active", unit_name(slug), check=False).stdout or "").strip()
+
+
 def unit_active(slug: str) -> bool:
     """Whether this VM's user service is currently active."""
     return systemctl("is-active", "--quiet", unit_name(slug), check=False).returncode == 0
+
+
+def resize_vm_cmd(
+    root: Path,
+    status_dir: Path,
+    slug: str,
+    *,
+    mem_gib: int | None = None,
+    cpus: int | None = None,
+    check_only: bool = False,
+    allow_running: bool = False,
+) -> dict:
+    """Inspect or resize a project VM's memory and CPUs (SYRD-1115)."""
+    refuse_root()
+    slug = check_slug(slug)
+    try:
+        return vm_resize.resize_vm(
+            root, status_dir, slug, mem_gib=mem_gib, cpus=cpus, check_only=check_only,
+            allow_running=allow_running, unit_text_fn=unit_text, unit_path_fn=unit_path,
+            memory_max_mib_fn=memory_max_mib, unit_state_fn=unit_state,
+            daemon_reload_fn=lambda: systemctl("daemon-reload"),
+            status_read_fn=status.read, status_write_fn=status.write, say=say,
+        )
+    except vm_resize.ResizeRefusal as refusal:
+        raise RunnerError(str(refusal)) from None
 
 
 def enable_vm(slug: str) -> None:
@@ -689,6 +722,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("remove", help="delete a stopped project VM: its disk, keys and unit")
     p.add_argument("slug")
     p.add_argument("--confirm", default="", help="the slug again")
+    p = sub.add_parser("resize", help="show or change a project VM's memory and CPUs (SYRD-1115)")
+    p.add_argument("slug")
+    p.add_argument("--mem-gib", type=int, help="guest memory in GiB (>= 1)")
+    p.add_argument("--cpus", type=int, help="virtual CPUs (>= 1)")
+    p.add_argument("--check-only", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--allow-running", action="store_true", help=argparse.SUPPRESS)
     sub.add_parser("fetch-image", help="download and verify the Arch cloud image once")
     p = sub.add_parser("release-notice", help="SLUG inspect [--commit SHA] | SLUG tell: host release-notice bridge "
                                               "(run as the VM account by root's release_notice.py, SYRD-1014)")
@@ -696,11 +735,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=("inspect", "tell"))
     p.add_argument("--commit", default="", help="inspect: check whether the guest board already recorded this commit")
     sub.add_parser("pane", help="SLUG present | SLUG attach SLOT | SLUG image EXT [ROLE] | SLUG start|stop|restart | "
-                                "SLUG upgrade|reboot | SLUG install-release COMMIT | SLUG shell [-- COMMAND...]: "
+                                "SLUG upgrade|reboot | SLUG install-release COMMIT | SLUG resize [--mem-gib N] "
+                                "[--cpus N] | SLUG shell [-- COMMAND...]: "
                                 "what the host window's tabs, its Ctrl-V and the host's `switchyard start|stop|restart`, "
-                                "`switchyard vm-upgrade|vm-restart|vm-install-release` and `switchyard vm` run, "
-                                "through the sudoers rule the host setup's --desktop-user installs "
-                                "(SYRD-908, SYRD-910, SYRD-999, SYRD-1009, SYRD-1005, SYRD-1014)")
+                                "`switchyard vm-upgrade|vm-restart|vm-install-release|vm-resize` and `switchyard vm` "
+                                "run, through the sudoers rule the host setup's --desktop-user installs "
+                                "(SYRD-908, SYRD-910, SYRD-999, SYRD-1009, SYRD-1005, SYRD-1014, SYRD-1115)")
     argv = list(sys.argv[1:] if argv is None else argv)
     words = argv[argv.index("--") + 1:] if "--" in argv else []
     head = argv[:argv.index("--")] if "--" in argv else argv
@@ -715,7 +755,8 @@ def main(argv: list[str] | None = None) -> int:
         refuse_root()
         if len(head) < at + 3:
             print("switchyard-project-vm: pane SLUG present | attach SLOT | image EXT [ROLE] | start | stop | restart "
-                  "| upgrade | reboot | install-release COMMIT | shell [-- COMMAND...]", file=sys.stderr)
+                  "| upgrade | reboot | install-release COMMIT | resize [--mem-gib N] [--cpus N] | "
+                  "shell [-- COMMAND...]", file=sys.stderr)
             return 2
         directory = vm_dir(state_root(options.state_dir), head[at + 1])
         try:
@@ -736,6 +777,22 @@ def main(argv: list[str] | None = None) -> int:
             _quiet(stop_vm, root, slug, disable=False)
             _quiet(start_vm, root, slug, enable=False)
 
+        def _pane_resize(resize_words: list[str]) -> int:
+            try:
+                mem_gib, cpus, check_only, allow_running = vm_resize.parse_resize_words(resize_words)
+            except vm_resize.ResizeRefusal as refusal:
+                print(f"switchyard-project-vm: {refusal}", file=sys.stderr)
+                return 2
+            try:
+                resize_vm_cmd(root, Path(options.status_dir), slug, mem_gib=mem_gib, cpus=cpus,
+                              check_only=check_only, allow_running=allow_running)
+            except SystemExit as stop:
+                if isinstance(stop.code, str):
+                    print(stop.code, file=sys.stderr)
+                    return 1
+                return int(stop.code or 1)
+            return 0
+
         return panes.main(directory, info, head[at + 2:], command=words if "--" in argv else None,
                           ssh=lambda command: ssh_vm(root, slug, command), restart=restart,
                           start_vm=lambda: _quiet(start_vm, root, slug),
@@ -743,7 +800,8 @@ def main(argv: list[str] | None = None) -> int:
                           enable_vm=lambda: _quiet(enable_vm, slug),
                           disable_vm=lambda: _quiet(disable_vm, slug),
                           unit_active=lambda: unit_active(slug),
-                          status=lambda: status.read(Path(options.status_dir), slug))
+                          status=lambda: status.read(Path(options.status_dir), slug),
+                          resize=_pane_resize)
     if "_supervise" in head:  # the unit's own command: not for people
         at = head.index("_supervise")
         options = parser.parse_args([*head[:at], "status"])
@@ -774,6 +832,9 @@ def main(argv: list[str] | None = None) -> int:
         stop_vm(root, args.slug)
     elif args.command == "remove":
         remove(root, status_dir, args.slug, confirm=args.confirm)
+    elif args.command == "resize":
+        resize_vm_cmd(root, status_dir, args.slug, mem_gib=args.mem_gib, cpus=args.cpus,
+                      check_only=args.check_only, allow_running=args.allow_running)
     elif args.command == "ssh":
         return ssh_vm(root, args.slug, words)
     elif args.command == "fetch-image":

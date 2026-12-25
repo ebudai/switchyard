@@ -2,7 +2,9 @@
 """A cold sweep: each named suite (or `--all`) run where it can work, from nothing of the invoking pane (SYRD-815).
 
     python3 tests/sweep.py [--root TREE] [--out DIR] [--jobs N] [--timeout SECONDS] [--no-sandbox]
-                           [--against COMMIT] [--no-base-cache] (--all | SUITE...)
+                           [--against COMMIT] [--no-base-cache] [--record] (--all | SUITE...)
+    python3 tests/sweep.py --affected --against COMMIT [--list]    # the suites the change since COMMIT touches
+    python3 tests/sweep.py --since COMMIT                          # everything, and who broke what since COMMIT
 
 A SUITE is `tests/<name>.py`, `<name>.py`, `<name>.sh` or `<name>`. `--all` runs every `tests/*_test.py` and
 `tests/*_test.sh` in one pool, excluding only suites declared explicit-only in `tests/sweep_requirements.py` (each
@@ -41,6 +43,10 @@ once-per-run probe is reported in its own **could not run here** list with that 
 there**, and does not change the exit status (SYRD-1064). The exit status is non-zero only when something is broken
 here, or a new suite is red. It never runs as root: guard-only suites (SYRD-808) are not for a sweep that does.
 
+`--affected` picks the suites a change touches and says why (`sweep_pick`). `--since COMMIT` sweeps everything, keeps
+what each passing suite opened for `--affected` to pick by (`--record` does so for any other run of a committed tree),
+and names the commit that broke each broken suite (`sweep_trace`, SYRD-1119).
+
 The sweep tells the board how long its own guards let it run (SYRD-882): ceil(suites / jobs) x timeout, twice for a
 retry, plus one more timeout, declared for its session as `switchyard-bounded --expect` declares one, and withdrawn
 when it ends. So the Director hears only of a sweep that outlives its own guard -- a hang -- not of every long healthy
@@ -78,9 +84,11 @@ ROOT = HERE.parent
 sys.path.insert(1, str(ROOT))
 from scripts.ticket_board import execution_lease  # noqa: E402
 from sweep_failures import (  # noqa: E402
-    _failure_line, _is_drift_only, _normalized_failure, _same_failure, folders_header,
+    _failure_line, _is_drift_only, _normalize_failure_line, _normalized_failure, _same_failure, folders_header,
 )
+import sweep_pick  # noqa: E402
 import sweep_queue  # noqa: E402
+import sweep_trace  # noqa: E402
 from sweep_queue import (  # noqa: E402
     TURN_LEASE_SECONDS, TURN_SUITES, Scheduler, choose_jobs, choose_turn_jobs, host_turn, load_times, save_times,
     turn_suites, write_atomically,
@@ -88,7 +96,7 @@ from sweep_queue import (  # noqa: E402
 from sweep_reads import ReadWatch, unread_change  # noqa: E402
 
 #: The tool's own files: a base result saved by another version of any of them is not trusted.
-TOOL_FILES = ("sweep.py", "sweep_failures.py", "sweep_queue.py", "sweep_reads.py")
+TOOL_FILES = ("sweep.py", "sweep_failures.py", "sweep_pick.py", "sweep_queue.py", "sweep_reads.py", "sweep_trace.py")
 
 PATH = "/usr/local/bin:/usr/bin:/bin"
 LIVE_PANE_STORES = ("TICKET_BOARD_PANE_SESSION_DIR", "TICKET_BOARD_PANE_STATE_DIR")
@@ -789,35 +797,13 @@ class _Comparison:
         self.reused_earlier = 0
         self._alone_reruns: list[tuple[Result, bool]] = []  # (candidate, new here) still failing side by side
         self._differing: list[tuple[Result, Result, dict[str, object]]] = []  # (candidate, base, cache key)
-        self._checkouts: list[tuple[contextlib.AbstractContextManager, Path]] = []
-        self._free: list[Path] = []
-        self._checkout_lock = threading.Lock()
-
-    # -- base checkouts: one for each base run going at once, so that what each reads can be told apart
-
-    @contextlib.contextmanager
-    def _checkout(self) -> Iterator[Path]:
-        with self._checkout_lock:
-            if self._free:
-                tree = self._free.pop()
-            else:
-                made = _clean_checkout(self.root, self.base_commit)
-                tree = made.__enter__()
-                self._checkouts.append((made, tree))
-        try:
-            yield tree
-        finally:
-            with self._checkout_lock:
-                self._free.append(tree)
+        self._checkouts = sweep_trace.Checkouts(lambda: _clean_checkout(root, base_commit))
 
     def close(self) -> None:
-        while self._checkouts:
-            made, _tree = self._checkouts.pop()
-            made.__exit__(None, None, None)
-        self._free.clear()
+        self._checkouts.close()
 
     def _run_base(self, suite: str, out: Path, *, allow_retry: bool = True) -> tuple[Result, object]:
-        with self._checkout() as tree:
+        with self._checkouts.one() as tree:
             watch = ReadWatch(tree)
             try:
                 out.mkdir(parents=True, exist_ok=True)
@@ -988,6 +974,25 @@ class _Comparison:
         if self.base_tree:
             _prune_base_cache(self.cache_dir, self.base_tree)
 
+    # -- since: which commit broke it
+
+    def bad_at(self, commit: str, suite: str) -> bool:
+        """Whether `suite`, run alone on `commit`, fails as it does here: for one red on the base too, differently."""
+        if not _git_object_exists(self.root, f"{commit}:{suite}"):
+            return False
+        reqs = _requirements_from_bytes(_git_show_bytes(self.root, f"{commit}:tests/sweep_requirements.py"), commit)
+        out = self.out / "trace" / commit[:8]
+        out.mkdir(parents=True, exist_ok=True)
+        with _clean_checkout(self.root, commit) as tree:
+            result = run_suite(plan(suite, sandbox=self.sandbox, reqs=reqs, root=tree), root=tree, out=out,
+                               timeout=self.timeout, reqs=reqs)
+        if result.status == "INTERRUPTED":
+            raise _Interrupted(signal.SIGTERM)
+        if self._base_passes(result):
+            return False
+        now = self.different_failures.get(Path(suite).stem)
+        return now is None or _normalized_failure(result) == _normalize_failure_line(now[0])
+
 
 def budget(suites: int, jobs: int, timeout: float, *, against: bool = False) -> float:
     """How long this sweep's own guards let it run: every round of `jobs` suites up to `timeout`, twice for a retry
@@ -1090,12 +1095,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="number of parallel suites (default: chosen from cores and current load)")
     parser.add_argument("--timeout", type=float, default=1500)
     parser.add_argument("--no-sandbox", action="store_true")
+    parser.add_argument("--affected", action="store_true",
+                        help="pick the suites the change since --against touches, and say why")
+    parser.add_argument("--list", action="store_true", help="with --affected: print the pick and stop")
+    parser.add_argument("--since", metavar="COMMIT", default=None,
+                        help="--all --against COMMIT, and name the commit that broke each broken suite")
+    parser.add_argument("--record", action="store_true",
+                        help="keep what each passing suite opened, for --affected to pick by")
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(raw_argv)
-    if args.all and args.suites:
-        parser.error("--all cannot be combined with named suites")
-    if not args.all and not args.suites:
-        parser.error("name at least one suite, or pass --all")
+    sweep_trace.check_arguments(parser, args)
     if os.geteuid() == 0:
         raise SystemExit("sweep: refusing to run as root; guard-only suites are never run as root (SYRD-808)")
 
@@ -1104,8 +1113,17 @@ def main(argv: list[str] | None = None) -> int:
     commit, tree, dirty = _git_info(root)
     base_commit = _resolve_commit(root, args.against) if args.against else None
     reqs = _requirements_for(root)
+    if args.record and (commit is None or dirty):
+        raise SystemExit("sweep: --since and --record need a committed tree: what a suite opened is kept by commit")
+    since = sweep_trace.commits_since(root, base_commit) if args.since else []
+    records_path = default_base_cache_dir().parent / "sweep-reads.json"
     excluded: list[tuple[str, str]] = []
-    if args.all:
+    picked = None
+    if args.affected:
+        everything, excluded = discover_all(root, reqs=reqs)
+        picked = sweep_pick.pick(root, base_commit, everything, sweep_trace.load_records(records_path))
+        suite_names = list(picked.taken)
+    elif args.all:
         suite_names, excluded = discover_all(root, reqs=reqs)
     else:
         suite_names = list(args.suites)
@@ -1120,6 +1138,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"sweep: chose {jobs} jobs", flush=True)
     else:
         jobs = max(1, args.jobs)
+    if picked is not None:
+        for line in sweep_trace.describe(picked, seconds=load_times(default_times_path()), jobs=jobs,
+                                         untimed=UNTIMED_SECONDS):
+            print(line, flush=True)
+        if args.list or not plans:
+            return 0
 
     interrupted: list[int] = []
     prev_handlers: dict[int, object] = {}
@@ -1141,6 +1165,7 @@ def main(argv: list[str] | None = None) -> int:
     could_not_run: dict[str, list[str]] = {}
     runnable_failed: list[Result] = []
     times_path = default_times_path()
+    recorder, blamed = None, {}
     try:
         with host_turn(len(plans), root, argv=raw_argv) if large else contextlib.nullcontext(0.0) as waited:
             own = declare(len(plans), jobs, args.timeout, raw_argv, against=base_commit is not None)
@@ -1167,14 +1192,22 @@ def main(argv: list[str] | None = None) -> int:
                 if comparison is not None:
                     comparison.red(result)
 
+            def run_here(plan_: Plan, tree_: Path = root, watch: "ReadWatch | None" = None) -> Result:
+                return run_suite(plan_, root=tree_, out=out, timeout=args.timeout, reqs=reqs, watch=watch)
+            if args.record:
+                checkouts = sweep_trace.Checkouts(lambda: _clean_checkout(root, commit))
+                recorder = sweep_trace.Recorder(records_path, commit, checkouts, run_here, _Comparison._base_passes)
+            first_run = recorder.run if recorder is not None else run_here
             times = load_times(times_path)
             for p in plans:  # longest first; one never timed goes after the long ones and before the short
-                scheduler.add(times.get(p.suite, UNTIMED_SECONDS),
-                              lambda p=p: run_suite(p, root=root, out=out, timeout=args.timeout, reqs=reqs),
-                              first_pass_done)
+                scheduler.add(times.get(p.suite, UNTIMED_SECONDS), lambda p=p: first_run(p), first_pass_done)
             scheduler.run()
             if comparison is not None:
                 comparison.finish()
+                if args.since:
+                    broken = comparison.verdicts["broken here"] + comparison.verdicts["new here"]
+                    stems = {Path(p.suite).stem: p.suite for p in plans}
+                    blamed = sweep_trace.trace(root, since, [stems[name] for name in broken], comparison.bad_at)
     except _Interrupted as exc:
         _drain_active()
         return 128 + exc.signum
@@ -1184,6 +1217,9 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if comparison is not None:
             comparison.close()
+        if recorder is not None:
+            recorder.checkouts.close()
+            recorder.save()
         save_times(times_path, results_by_suite.values())
         if own is not None:
             own.withdraw()
@@ -1202,6 +1238,8 @@ def main(argv: list[str] | None = None) -> int:
                    drift_only=comparison.drift_only if comparison else None, could_not_run=could_not_run,
                    reused_base=comparison.reused_base if comparison else 0,
                    reused_earlier=comparison.reused_earlier if comparison else 0, waited=waited)
+    for suite, culprit in blamed.items():
+        print(f"sweep: {Path(suite).stem} was broken by {culprit}")
     if verdicts is not None:
         return 1 if (verdicts["broken here"] or verdicts["new here"]) else 0
     return 1 if runnable_failed else 0

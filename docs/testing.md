@@ -24,17 +24,75 @@ and the functions of its own that they call, in the order they run.
 
 ## A cold sweep
 
-Implementer's full sweep against `origin/main`:
+A ticket runs the suites its change touches:
 
 ```
-python3 tests/sweep.py --all --against origin/main
+python3 tests/sweep.py --affected --against HEAD^
+```
+
+The full sweep on main, which covers several tickets at once:
+
+```
+python3 tests/sweep.py --since <the last commit a full sweep passed>
 ```
 
 General invocation:
 
 ```
-python3 tests/sweep.py [--root TREE] [--out DIR] [--jobs N] [--against COMMIT] [--no-base-cache] (--all | <suite>...)
+python3 tests/sweep.py [--root TREE] [--out DIR] [--jobs N] [--against COMMIT] [--no-base-cache] [--record] (--all | <suite>...)
 ```
+
+### Only what a change touches
+
+`--affected --against COMMIT` compares the working tree, uncommitted and new
+files included, with `COMMIT`, picks the suites that change touches, prints why
+it took each, how many of all they are and about how long they need, and runs
+them as `--against` does. `--list` stops after the pick. A suite is taken when:
+
+- it is changed or new;
+- it imports or names a changed file: as a module (also in code it hands to a
+  Python of its own), as a path, as the last part of a path it builds, as a line
+  of a shell script, or by a folder that holds only data (migrations, fixtures,
+  skills);
+- it is a guard: it finds files of the checkout by listing them (read from its
+  source), or is a `*_lint_test`;
+- the last recorded full sweep saw it open a changed file;
+- or, where there is no record for it, anything it or a test helper of its own
+  imports or names leads to a changed file, through the helpers or the program.
+
+In doubt a suite is taken. Records are what make the pick small. The program is
+one connected group, so without them a change to any part of it takes nearly
+every suite. `--since`, and `--record` with any other run, keep what each
+passing suite opened (watched by inotify, each suite in a checkout of its own),
+in `~/.cache/switchyard/sweep-reads.json`; they need a committed tree. A failing
+run keeps nothing, so the suite's earlier record stands. A record also stops
+holding where a file that has changed since now imports or names a changed file,
+and it is not used for a suite that clones the
+checkout or runs the installer: those run a copy taken out of git, which the
+watch does not see.
+
+The pick can still be most of the suites, for a file most of them open, and the
+tool says so. It offers no shorter list by function used: which functions a
+suite reaches through the commands it starts cannot be read from names.
+
+`--affected` does not replace the full sweep: what a suite does with a changed
+file is only found by running it.
+
+### Who broke it
+
+`--since COMMIT` runs everything (`--all --against COMMIT --record`). Then each
+suite that is **broken here** or **new here** is run alone on commits between
+`COMMIT` and `HEAD`, halving the range each time, and the commit found is run
+once more. The summary ends with a line for each:
+
+```
+sweep: <suite> was broken by <commit> <subject>
+```
+
+A suite that fails and then passes on that commit is reported as `no commit for
+certain`. `COMMIT` has to be behind `HEAD`; on a merge it follows first parents.
+
+### How a run goes
 
 **One large sweep at a time** (SYRD-1112). A run of 100 suites or more takes the
 host's turn, a lock on `/tmp/switchyard-sweep.turn` that the kernel drops when

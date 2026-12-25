@@ -1,0 +1,364 @@
+"""Which suites a change touches (SYRD-1119), for `tests/sweep.py --affected`.
+
+Part of `tests/sweep.py`. A suite is taken when it is changed or new, when it imports or names a changed file, when it finds files by
+listing the checkout, or when it reaches a changed file. The last is read from what a recorded full sweep saw it open
+(`sweep_trace`), or, for a suite with no usable record, from everything its imports and names lead to, its test
+helpers' among them. In doubt, a suite is taken.
+
+The program is one connected group, so a change to a part of it can take most suites. There is no shorter list by
+function used: which functions a suite reaches through the commands it starts cannot be read from names.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import subprocess
+import warnings
+
+_TOKEN = re.compile(r"[\w./@-]+")
+_DOTTED = re.compile(r"(?:scripts|tests)(?:\.\w+)+")
+#: An import written in code a program hands to a Python of its own (`python -c`, a written module).
+_CODE_IMPORT = re.compile(r"(?:^|[;\n])[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import[ \t]+([\w \t,()]+)|import[ \t]+([\w.]+))")
+_GLOBS = {"glob", "rglob", "iterdir", "walk", "listdir", "scandir"}
+_GIT_LISTS = {"ls-files", "ls-tree", "grep"}
+#: Code of a suite's own that takes the checkout's current files out of git, and runs that copy: what it was seen to
+#: open then says nothing about what it ran. Taking an older commit to compare against is not this.
+_COPIES_CHECKOUT = re.compile(r"[\"']clone[\"'][^)\]]*?\b(?:ROOT|REPO|REPO_ROOT|__file__)\b"
+                              r"|\bgit\s+clone\b[^\n]*\$\{?(?:ROOT|REPO)\b|[\"']archive[\"'],\s*[\"']HEAD[\"']")
+#: The programs that do the same to the checkout they are run from.
+_INSTALLERS = {"install", "scripts/install-switchyard"}
+_NO_EDGES = (".md", ".json", ".sql", ".txt", ".png", ".jpg", ".html", ".css")
+SUITE_RE = re.compile(r"tests/[^/]+_test\.(?:py|sh)")
+
+
+def _git(root: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(root), *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise SystemExit(f"sweep: git {' '.join(args)} failed in {root}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def changes(root: Path, base: str) -> dict[str, str]:
+    """Every path that differs between `base` and the working tree, new untracked files included: path -> A, M or D."""
+    fields = _git(root, "diff", "--name-status", "--no-renames", "-z", base).split("\0")[:-1]
+    changed = {path: status[0] for status, path in zip(fields[0::2], fields[1::2])}
+    for path in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        if path:
+            changed[path] = "A"
+    return changed
+
+
+@dataclass
+class _Source:
+    imports: set[str]
+    names: set[str]
+    lists: str = ""  # how it finds files of the checkout by listing, if it does
+    copies: bool = False
+
+
+class Tree:
+    """The files of a checkout and what each one imports or names."""
+
+    def __init__(self, root: Path, changed: Iterable[str] = ()) -> None:
+        self.root = root
+        listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
+        # A removed file is kept among the names: whoever still names it is what its removal breaks.
+        self.files = {path for path in listed if path} | set(changed)
+        self.by_name: dict[str, list[str]] = {}
+        self.folders: dict[str, list[str]] = {}
+        for path in self.files:
+            self.by_name.setdefault(path.rsplit("/", 1)[-1], []).append(path)
+            parts = path.split("/")[:-1]
+            for depth in range(len(parts)):
+                self.folders.setdefault("/".join(parts[:depth + 1]), []).append(path)
+        #: Folders naming which means every file in them: the ones that hold no program.
+        self.data_folders: dict[str, list[str]] = {}
+        for folder, inside in self.folders.items():
+            if not any(path.endswith(".py") for path in inside):
+                self.data_folders.setdefault(folder.rsplit("/", 1)[-1], []).extend(inside)
+        self._sources: dict[str, _Source] = {}
+
+    def text(self, path: str) -> str:
+        try:
+            return (self.root / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def _module(self, dotted: str, user: str) -> str | None:
+        relative = dotted.replace(".", "/")
+        here = user.rsplit("/", 1)[0] + "/" if "/" in user else ""
+        for prefix in (here, "", "tests/", "scripts/", "scripts/ticket_board/"):
+            for suffix in (".py", "/__init__.py"):
+                if prefix + relative + suffix in self.files:
+                    return prefix + relative + suffix
+        return None
+
+    def _named(self, value: str) -> set[str]:
+        """The files a piece of text names: by path, by a path's tail, by module, or whole by file name."""
+        found: set[str] = set()
+        for token in _TOKEN.findall(value):
+            token = token.removeprefix("./").rstrip(".")
+            if token in self.files:
+                found.add(token)
+            elif "/" in token:
+                tail = token.rsplit("/", 1)[-1]
+                found.update(path for path in self.by_name.get(tail, ())
+                             if token.endswith("/" + path) or path.endswith("/" + token.lstrip("/")))
+                if token.strip("/") in self.folders:
+                    found.update(self.data_folders.get(tail, ()))
+            elif _DOTTED.fullmatch(token):
+                module = self._module(token, "")
+                if module:
+                    found.add(module)
+        whole = value.strip()
+        if "." in whole or "-" in whole or "_" in whole:
+            found.update(self.by_name.get(whole, ()))
+        return found
+
+    def _last_part(self, value: str) -> set[str]:
+        """What the last part of a built path names: `ROOT / "scripts" / "switchyard"`, `DOCS / "onboarding"`."""
+        return set(self.by_name.get(value, ())) | set(self.data_folders.get(value, ())) | self._named(value)
+
+    def source(self, path: str) -> _Source:
+        known = self._sources.get(path)
+        if known is None:
+            known = self._sources[path] = self._read(path)
+        return known
+
+    def _read(self, path: str) -> _Source:
+        if path.endswith(_NO_EDGES):
+            return _Source(set(), set())
+        text = self.text(path)
+        first = text.split("\n", 1)[0]
+        if path.endswith(".py") or (first.startswith("#!") and "python" in first):
+            try:
+                with warnings.catch_warnings():  # a file's own warnings are its suite's to report
+                    warnings.simplefilter("ignore")
+                    parsed = ast.parse(text)
+                return self._read_python(path, parsed, text)
+            except (SyntaxError, ValueError):
+                return _Source(set(), self._named(text))
+        names: set[str] = set()
+        if path.endswith(".sh") or first.startswith("#!") or path == "install":
+            for line in text.splitlines():
+                if not line.lstrip().startswith("#"):
+                    names |= self._named(line)
+        names.discard(path)
+        return _Source(set(), names, copies=bool(_COPIES_CHECKOUT.search(text)))
+
+    def _read_python(self, path: str, parsed: ast.Module, text: str) -> _Source:
+        imports: set[str] = set()
+        names: set[str] = set()
+        in_tests = path.startswith("tests/")
+        skip: set[int] = set()  # docstrings, and the inner parts of a path built in steps
+        nodes = list(ast.walk(parsed))  # once: walking is most of what a pick costs
+        for node in nodes:
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+                first = node.body[0]
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                    skip.add(id(first.value))
+
+        def add_import(dotted: str) -> None:
+            module = self._module(dotted, path) if dotted else None
+            if module:
+                imports.add(module)
+
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    add_import(alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module or ""
+                if node.level:
+                    base = ".".join(path.split("/")[:-node.level] + ([base] if base else []))
+                add_import(base)
+                for alias in node.names:
+                    add_import(f"{base}.{alias.name}" if base else alias.name)
+            elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+                if isinstance(node.left, ast.BinOp):
+                    skip.add(id(node.left))
+                part = node.right
+                if id(node) not in skip and isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    names |= self._last_part(part.value)
+            elif isinstance(node, ast.Call):
+                func = node.func
+                called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if called in ("join", "joinpath", "Path") and node.args:
+                    part = node.args[-1]
+                    if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                        names |= self._last_part(part.value)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
+                value = node.value
+                if "import " in value:
+                    for found in _CODE_IMPORT.finditer(value):
+                        add_import(found[1] or found[3])
+                        for name in re.findall(r"\w+", found[2] or ""):
+                            add_import(f"{found[1]}.{name}")
+                # In the program, a path written in a sentence is help for a reader, not a file it opens.
+                if in_tests or not any(c.isspace() for c in value.strip()):
+                    names |= self._named(value)
+        imports.discard(path)
+        names.discard(path)
+        return _Source(imports, names, lists=_lists(nodes) if in_tests else "",
+                       copies=bool(_COPIES_CHECKOUT.search(text)))
+
+    def reaching(self, targets: Iterable[str], *, through_program: bool) -> dict[str, str]:
+        """Every file that leads to one of `targets`, each with the next file on its way there. Without
+        `through_program`, only a step a test helper takes is followed further."""
+        users: dict[str, list[str]] = {}
+        importers: dict[str, set[str]] = {}
+        for path in self.files:
+            source = self.source(path)
+            for used in source.imports | source.names:
+                users.setdefault(used, []).append(path)
+            for used in source.imports:
+                importers.setdefault(used, set()).add(path)
+        found: dict[str, str] = {target: "" for target in targets}
+        waiting = sorted(found)
+        first = set(waiting)
+        for used in waiting:  # grows as it is read
+            if not through_program and used not in first and not used.startswith("tests/"):
+                continue
+            # A suite that only names another (a list of suites) does not run it; one that imports it does.
+            named = through_program or used in first or not SUITE_RE.fullmatch(used)
+            for user in sorted(users.get(used, ()) if named else importers.get(used, ())):
+                if user not in found:
+                    found[user] = used
+                    waiting.append(user)
+        return found
+
+    def own(self, suite: str) -> list[str]:
+        """`suite` and the test helpers it leads to, a suite it imports among them."""
+        seen, waiting = {suite}, [suite]
+        for path in waiting:
+            source = self.source(path)
+            helpers = {used for used in source.names if not SUITE_RE.fullmatch(used)}
+            for used in source.imports | helpers:
+                if used.startswith("tests/") and used not in seen:
+                    seen.add(used)
+                    waiting.append(used)
+        return waiting
+
+
+def _lists(nodes: list[ast.AST]) -> str:
+    """How a test finds files of its own checkout by listing them, or ''."""
+    rooted: set[str] = set()
+
+    def is_rooted(node: ast.AST) -> bool:
+        return any(isinstance(n, ast.Name) and (n.id == "__file__" or n.id in rooted) for n in ast.walk(node))
+
+    assigned = [node for node in nodes if isinstance(node, ast.Assign)]
+    for _ in range(3):
+        for node in assigned:
+            if is_rooted(node.value):
+                rooted.update(target.id for target in node.targets if isinstance(target, ast.Name))
+    for node in nodes:
+        if isinstance(node, ast.Constant) and node.value in _GIT_LISTS:
+            return "asks git which files there are"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _GLOBS:
+            listed = node.func.value
+            if isinstance(listed, ast.Name) and listed.id == "os" and node.args:
+                listed = node.args[0]
+            if is_rooted(listed) and ".venv" not in ast.unparse(listed):
+                return f"lists {ast.unparse(listed)[:60]}"
+    return ""
+
+
+def _affected_since(tree: Tree, targets: set[str], recorded: str, base: str) -> set[str] | None:
+    """`targets`, and each file changed between the recorded commit and the base that now imports or names one: a
+    record from before then cannot show that step. None when the commit is not known here."""
+    done = subprocess.run(["git", "-C", str(tree.root), "diff", "--name-only", "--no-renames", "-z", recorded, base],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    moved = {path for path in done.stdout.split("\0") if path in tree.files}
+    affected = set(targets)
+    while True:
+        more = {path for path in moved - affected if (tree.source(path).imports | tree.source(path).names) & affected}
+        if not more:
+            return affected
+        affected |= more
+
+
+@dataclass
+class Pick:
+    taken: dict[str, str]  # suite -> why, in the order of the suites given
+    total: int
+    changed: dict[str, str]
+    recorded: int  # suites judged by a record
+    static: int  # suites judged by everything they reach, for want of one
+
+
+def _short(path: str) -> str:
+    return path.removeprefix("scripts/")
+
+
+def _way(found: dict[str, str], suite: str) -> str:
+    """How `suite` gets to a changed file, from `Tree.reaching`."""
+    steps = []
+    at = found[suite]
+    while at:
+        steps.append(at)
+        at = found[at]
+    if len(steps) == 1:
+        return _short(steps[0])
+    return f"{_short(steps[-1])} (from {_short(steps[0])}{', ' + str(len(steps) - 2) + ' steps' if len(steps) > 2 else ''})"
+
+
+def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | None = None) -> Pick:
+    """The suites of `suites` that the change from `base` to the working tree of `root` touches, each with why."""
+    changed = changes(root, base)
+    tree = Tree(root, changed)
+    targets = set(changed)
+    direct = tree.reaching(targets, through_program=False)
+    whole: dict[str, str] | None = None
+    since: dict[str, set[str] | None] = {}
+    taken: dict[str, str] = {}
+    recorded = static = 0
+    # A data file new to a folder is found by whoever reads the ones beside it.
+    beside = {path for new, status in changed.items() if status == "A" and not new.endswith((".py", ".sh"))
+              and not new.startswith(("docs/", "tests/")) and "/" in new
+              for path in tree.folders.get(new.rsplit("/", 1)[0], ()) if path.endswith(Path(new).suffix)}
+    for suite in suites:
+        if not changed:
+            break
+        if suite in changed:
+            taken[suite] = "new" if changed[suite] == "A" else "changed"
+            continue
+        named = (tree.source(suite).imports | tree.source(suite).names) & targets
+        if named:
+            taken[suite] = f"imports or names {_short(min(named))}"
+            continue
+        own = tree.own(suite)
+        lists = tree.source(suite).lists
+        if lists or suite.endswith("_lint_test.py"):
+            taken[suite] = f"a guard: {lists or 'lint'}"
+            continue
+        record = (records or {}).get(suite)
+        affected = None
+        if record and not (record.get("git") and (_INSTALLERS & set(record.get("files", ()))
+                                                  or any(tree.source(path).copies for path in own))):
+            commit = str(record.get("commit", ""))
+            if commit not in since:
+                since[commit] = _affected_since(tree, targets, commit, base)
+            affected = since[commit]
+        if affected is not None:
+            recorded += 1
+            opened = set(record.get("files", ())) & (affected | beside)
+            if opened:
+                path = min(opened)
+                taken[suite] = f"opened {_short(path)} when swept at {str(record['commit'])[:8]}"
+            continue
+        static += 1
+        if suite in direct:
+            taken[suite] = f"imports or names {_way(direct, suite)}"
+            continue
+        if whole is None:
+            whole = tree.reaching(targets, through_program=True)
+        if suite in whole:
+            taken[suite] = f"reaches {_way(whole, suite)}"
+    return Pick(taken, len(suites), changed, recorded, static)

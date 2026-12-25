@@ -275,6 +275,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
 PY
 }
 
+# The canary is started in the caller's own shell and its pid left in the caller's `canary_pid`, never printed for a
+# `$(...)` to collect: a process started inside a command substitution is not the caller's child, so `wait` returns at
+# once and the canary was still serving its port when the check had returned (SYRD-1138).
 start_canary_direct() {
     local release_dir="$1"
     local port="$2"
@@ -296,12 +299,22 @@ start_canary_direct() {
                 --frames "$frame_dir" \
                 --assets "$asset_dir"
     ) >"$canary_log" 2>&1 &
-    printf '%s\n' "$!"
+    canary_pid=$!
 }
 
+# Returns only when the canary has exited. It is disposable, so one that does not stop on SIGTERM is killed.
 stop_canary_direct() {
     local pid="$1"
+    local deadline=$((SECONDS + 10))
     kill "$pid" >/dev/null 2>&1 || true
+    while kill -0 "$pid" >/dev/null 2>&1; do
+        if (( SECONDS >= deadline )); then
+            log "canary did not stop on SIGTERM; killing it"
+            kill -KILL "$pid" >/dev/null 2>&1 || true
+            break
+        fi
+        sleep 0.1
+    done
     wait "$pid" >/dev/null 2>&1 || true
 }
 
@@ -362,7 +375,7 @@ run_release_canary() {
     local release_dir="$1"
     local scope="$2"
     local canary_user="$BOARD_CANARY_USER"
-    local port socket_root socket_path frame_dir asset_dir unit_name current_user canary_log pid="" status=0
+    local port socket_root socket_path frame_dir asset_dir unit_name current_user canary_log canary_pid="" status=0
     if [[ "${TICKET_BOARD_SKIP_CANARY:-}" == "1" ]]; then
         log "skipping deploy canary because TICKET_BOARD_SKIP_CANARY=1"
         return 0
@@ -384,7 +397,7 @@ run_release_canary() {
     log "starting deploy canary for $release_dir as $canary_user on port $port"
     current_user="$(id -un)"
     if [[ "$current_user" == "$canary_user" ]]; then
-        pid="$(start_canary_direct "$release_dir" "$port" "$socket_path" "$frame_dir" "$canary_log" "$asset_dir")"
+        start_canary_direct "$release_dir" "$port" "$socket_path" "$frame_dir" "$canary_log" "$asset_dir"
     else
         start_canary_systemd "$release_dir" "$port" "$socket_path" "$frame_dir" "$unit_name" "$canary_user" "$canary_log" "$asset_dir" || status=$?
     fi
@@ -392,8 +405,8 @@ run_release_canary() {
         smoke_check_url "http://$BOARD_HOST:$port$SMOKE_PATH" "$BOARD_CANARY_TIMEOUT_SECONDS" \
             "http://$BOARD_HOST:$port$SMOKE_DATABASE_PATH" || status=$?
     fi
-    if [[ -n "$pid" ]]; then
-        stop_canary_direct "$pid"
+    if [[ -n "$canary_pid" ]]; then
+        stop_canary_direct "$canary_pid"
     else
         if (( status != 0 )); then
             systemctl_system status "$unit_name" --no-pager -l >&2 || true

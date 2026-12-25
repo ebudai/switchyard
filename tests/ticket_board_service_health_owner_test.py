@@ -8,7 +8,8 @@ from beside itself. This drives the real scripts from a copy of the two files:
 
   * a whole copy runs, and a copy missing the health file fails loudly before
     any command, so a deploy can never proceed without its canary;
-  * the canary's own lifecycle: start, check, stop, clean up, report;
+  * the canary's own lifecycle: start, check, stop, clean up, report, and the
+    process gone by the time the check returns, however slowly it stops;
   * the deploy's order around it: canary before activation, rollback after a
     failed live check, and a canary failure that stops before activation;
   * functions a caller redefines after sourcing, in either file, are the ones
@@ -21,16 +22,20 @@ is a fake on 127.0.0.1 or a temporary Unix socket.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / "scripts" / "ticket-board-service.sh"
@@ -57,13 +62,20 @@ HEALTH_FUNCTIONS = (
 REFUSED = ("systemctl", "sudo", "pkexec", "loginctl", "systemd-run", "journalctl")
 
 #: The release's board, for the canary: answers every read (the smoke's /api/build and /api/workflow), or refuses to
-#: start.
+#: start. It records its own pid, can answer every read with a failure, and can be slow to stop or ignore SIGTERM.
 FAKE_RELEASE_BOARD = '''#!/usr/bin/env python3
-import argparse, json, os, sys
+import argparse, json, os, signal, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 if os.environ.get("FAKE_CANARY_FAIL") == "1":
     print("fake release board: refusing to start", file=sys.stderr)
     raise SystemExit(3)
+if os.environ.get("FAKE_CANARY_PIDFILE"):
+    with open(os.environ["FAKE_CANARY_PIDFILE"], "w") as handle:
+        handle.write(str(os.getpid()))
+if os.environ.get("FAKE_CANARY_STOP") == "slow":
+    signal.signal(signal.SIGTERM, lambda *a: (time.sleep(1), os._exit(0)))
+elif os.environ.get("FAKE_CANARY_STOP") == "ignore":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 parser = argparse.ArgumentParser()
 for flag in ("--host", "--unix-socket", "--frames", "--assets"):
     parser.add_argument(flag, default="")
@@ -72,7 +84,8 @@ args = parser.parse_args()
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         body = json.dumps({"build_id": "canary"}).encode()
-        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.send_response(int(os.environ.get("FAKE_CANARY_STATUS", "200")))
+        self.send_header("Content-Length", str(len(body))); self.end_headers()
         self.wfile.write(body)
     def log_message(self, *a):
         pass
@@ -118,10 +131,12 @@ class LiveHandler(BaseHTTPRequestHandler):
         return
 
 
-def free_port() -> int:
+@contextmanager
+def dead_port() -> Iterator[str]:
+    """A port that refuses connections: held bound, so no other run's board can take it and answer (SYRD-1138)."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+        yield str(sock.getsockname()[1])
 
 
 class Fixture:
@@ -234,18 +249,59 @@ def test_whole_copy_runs_and_lone_copy_fails_before_any_command(fx: Fixture) -> 
     assert not (fx.owner / "syrd516-ticketboard-live").exists(), "a lone copy created release state"
 
 
+def checked_canary(fx: Fixture, **extra: str) -> subprocess.CompletedProcess[str]:
+    """Run the canary and say, from the same shell as it returns or dies, whether the canary process still exists."""
+    pidfile = fx.tmp / "canary.pid"
+    pidfile.unlink(missing_ok=True)
+    body = (
+        'report() { if kill -0 "$(cat "$FAKE_CANARY_PIDFILE")" 2>/dev/null; then echo canary-alive; '
+        "else echo canary-gone; fi; }\n"
+        "trap report EXIT\n"
+        f"run_release_canary {fx.release} user"
+    )
+    try:
+        return fx.sourced(body, FAKE_CANARY_PIDFILE=str(pidfile), **extra)
+    finally:
+        # A canary the script left behind fails the check above; do not leave it on the host too.
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def adopt_orphans(on: bool) -> None:
+    """Take in this process's orphaned descendants and leave them unreaped, as a deploy's supervisor may."""
+    assert ctypes.CDLL(None).prctl(36, int(on), 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
+
+
+def test_canary_is_gone_when_the_check_returns(fx: Fixture) -> None:
+    # A canary that is not the script's own child would stay a zombie here, and look as if it would not stop.
+    adopt_orphans(True)
+    # A board takes a moment to stop (the real one polls twice, half a second each); one may not stop at all.
+    for stop in ("", "slow", "ignore"):
+        passed = checked_canary(fx, FAKE_CANARY_STOP=stop)
+        assert passed.returncode == 0, (stop, passed.stderr)
+        assert passed.stdout == "canary-gone\n", (stop, passed.stdout, passed.stderr)
+        assert f"canary-pass for {fx.release}" in passed.stderr, (stop, passed.stderr)
+        assert ("did not stop on SIGTERM; killing it" in passed.stderr) == (stop == "ignore"), (stop, passed.stderr)
+    # A canary that serves but fails its check is stopped too, before the deploy dies.
+    refused = checked_canary(fx, FAKE_CANARY_STATUS="500", FAKE_CANARY_STOP="slow")
+    assert refused.returncode == 1 and "canary failed" in refused.stderr, refused.stderr
+    assert refused.stdout == "canary-gone\n", (refused.stdout, refused.stderr)
+    assert fx.leftovers() == [], fx.leftovers()
+    assert fx.refused() == [], fx.refused()
+    adopt_orphans(False)
+
+
 def test_canary_lifecycle(fx: Fixture) -> None:
     passed = fx.sourced(f"run_release_canary {fx.release} user")
     assert passed.returncode == 0, passed.stderr
     assert f"canary-pass for {fx.release}" in passed.stderr, passed.stderr
     assert fx.leftovers() == [], fx.leftovers()
-    # The canary board is gone once the check returns, not merely unreferenced.
-    port = int(re.search(r" on port (\d+)$", passed.stderr, flags=re.M).group(1))
-    with socket.socket() as probe:
-        probe.settimeout(2)
-        assert probe.connect_ex(("127.0.0.1", port)) != 0, f"the canary is still serving on port {port}"
 
-    failed = fx.sourced(f"run_release_canary {fx.release} user", FAKE_CANARY_FAIL="1")
+    with dead_port() as port:
+        failed = fx.sourced(f"run_release_canary {fx.release} user", FAKE_CANARY_FAIL="1", BOARD_CANARY_PORT=port)
     assert failed.returncode == 1, failed.stderr
     lines = failed.stderr.splitlines()
     assert "[ticket-board-service] canary log follows:" in lines, lines
@@ -288,16 +344,18 @@ def test_redefinitions_after_sourcing_are_the_ones_that_run(fx: Fixture) -> None
 
 
 def deploy(fx: Fixture, build_id: str | None, **extra: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    server = None
-    port = free_port()
-    if build_id is not None:
+    def run(port: str) -> subprocess.CompletedProcess[str]:
+        return fx.sourced(ORCHESTRATION_RECORDERS + "deploy_restart_service", BOARD_PORT=port, **extra)
+
+    if build_id is None:
+        with dead_port() as port:
+            result = run(port)
+    else:
         server = LiveBoard(build_id)
-        port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        result = fx.sourced(ORCHESTRATION_RECORDERS + "deploy_restart_service", BOARD_PORT=str(port), **extra)
-    finally:
-        if server is not None:
+        try:
+            result = run(str(server.server_address[1]))
+        finally:
             server.shutdown()
     return result, [line for line in result.stdout.splitlines() if line.startswith("STEP ")]
 
@@ -322,7 +380,8 @@ def test_deploy_order_around_the_health_checks(fx: Fixture) -> None:
             "STEP rollback user /previous/release", "STEP start_listener",
         ], (label, steps)
 
-    broken, steps = deploy(fx, "abc123", FAKE_CANARY_FAIL="1")
+    with dead_port() as port:
+        broken, steps = deploy(fx, "abc123", FAKE_CANARY_FAIL="1", BOARD_CANARY_PORT=port)
     assert broken.returncode == 1 and "canary failed" in broken.stderr, broken.stderr
     assert steps == ["STEP assert_user_manager_identity", "STEP stop_listener", "STEP migrate"], steps
     assert fx.leftovers() == [], fx.leftovers()
@@ -335,6 +394,7 @@ def main() -> int:
     for case in (
         test_whole_copy_runs_and_lone_copy_fails_before_any_command,
         test_canary_lifecycle,
+        test_canary_is_gone_when_the_check_returns,
         test_redefinitions_after_sourcing_are_the_ones_that_run,
         test_deploy_order_around_the_health_checks,
     ):

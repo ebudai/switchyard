@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""SYRD-1106: `codex exec` gets `--effort` where that Codex has it; the interactive one keeps `-c`.
+"""SYRD-1106: `codex exec` gets `--effort` where that Codex has it; the interactive one refuses that flag.
 
 codex-cli 0.180.0 calls `-c model_reasoning_effort=...` deprecated and gives
 `exec` an `--effort` flag. The interactive `codex` and `codex resume`, which
-role panes run, refuse that flag. The one `codex exec` with an effort is the
+role panes run, refuse that flag; a pane picks its own form (SYRD-1147,
+`codex_pane_effort_test.py`), and what is run here is the `-c` one. The one `codex exec` with an effort is the
 model check, which asks the installed Codex's `exec --help` which form to use.
 
 The real-Codex check runs in its own network and process namespace against a
@@ -204,7 +205,7 @@ def test_only_a_codex_is_asked_for_exec_help() -> None:
         check(helps == [] and len(probes) == 1 and "--effort high" in probes[0], f"claude's own flag: {helps} {probes}")
 
 
-def test_an_interactive_pane_keeps_the_config_form() -> None:
+def test_the_launcher_writes_the_config_form_for_a_pane() -> None:
     with tempfile.TemporaryDirectory(prefix="syrd1106-pane.") as raw:
         root = Path(raw)
         command = tl.cli_command_for_role(load_role(root, "codex", effort="high"), session_dir=root / "s")

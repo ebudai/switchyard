@@ -259,7 +259,8 @@ def test_first_run_setup_manifest_prints_every_step_before_first_interactive_com
         "recurs per project/workdir even when the owner user is reused; "
         "interactive repository trust today, not account login",
         "switchyard: manual security approval: "
-        "codex hook trust needs 2 approvals for owner user otto-agent; run /hooks once in any Codex pane as that owner. "
+        "codex hook trust needs 2 approvals for owner user otto-agent; run /hooks once as that owner, in `codex` started in a terminal or in a Codex pane restarted since the hooks "
+        "changed; a pane that was already running keeps the approval to itself. "
         "This trust is shared by affected Codex roles: ops. "
         "Approvals: session_start (new project, never trusted); stop (new project, never trusted)",
     ]

@@ -95,8 +95,8 @@ def codex_hook_current_hash(event_key: str, group: dict[str, Any], handler: dict
     return f"sha256:{hashlib.sha256(serialized).hexdigest()}"
 
 
-def codex_command_hook_trust_entries(owner_home: Path) -> list[tuple[str, str, str]]:
-    hooks_path = owner_home / ".codex" / "hooks.json"
+def codex_command_hook_trust_entries(owner_home: Path | None = None, *, codex_home: Path | None = None) -> list[tuple[str, str, str]]:
+    hooks_path = (codex_home or owner_home / ".codex") / "hooks.json"
     hooks_config = read_json_object(hooks_path)
     hooks = hooks_config.get("hooks")
     if not isinstance(hooks, dict):
@@ -123,8 +123,8 @@ def codex_command_hook_trust_entries(owner_home: Path) -> list[tuple[str, str, s
     return entries
 
 
-def codex_trusted_hashes(owner_home: Path) -> dict[str, str]:
-    config = read_toml_object(owner_home / ".codex" / "config.toml")
+def codex_trusted_hashes(owner_home: Path | None = None, *, codex_home: Path | None = None) -> dict[str, str]:
+    config = read_toml_object((codex_home or owner_home / ".codex") / "config.toml")
     hooks = config.get("hooks")
     if not isinstance(hooks, dict):
         return {}

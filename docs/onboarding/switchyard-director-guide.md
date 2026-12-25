@@ -1288,7 +1288,8 @@ time, so with N busy, the next ticket waits in `ready` until one is free.
 - Preparing a new worker may leave a step only a person can take, and the
   command names it. Two are common: a Codex worker's folder trust for its new
   worktree, and re-approving Codex's hooks, which adding roles changes (run
-  `/hooks` once in any Codex pane as the project's owner). `switchyard
+  `/hooks` once as the project's owner, in `codex` started in a terminal or in a
+  Codex pane restarted since the hooks changed). `switchyard
   worker-pool <project> start <worker>` refuses a worker until its step is done,
   and says which.
 - After `disable`, run `switchyard recover-display <project>` to bring back the

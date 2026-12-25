@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import codex_effort
 from .build_identity import board_build_id
 from .peer_identity import SessionIdentity, read_process, session_is_live
 
@@ -77,7 +78,7 @@ def effort_of(pid: int, *, proc: Path = Path("/proc")) -> str | None:
             nxt = words[index + 1]
             if nxt.startswith("model_reasoning_effort="):
                 return nxt.split("=", 1)[1].strip("\"'") or None
-    return None
+    return codex_effort.effort_in(words)  # SYRD-1147: a Codex given its effort through a profile of Switchyard's
 
 
 def hermes_effort_of(pid: int, *, proc: Path = Path("/proc")) -> str | None:

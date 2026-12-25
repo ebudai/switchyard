@@ -5,7 +5,9 @@ differently. This module holds those per-CLI adapter tables:
 - unattended/approval flags (`YOLO_ARGS_BY_CLI`);
 - startup arguments;
 - how a reasoning effort is passed (`EFFORT_STYLE_BY_CLI`). For Codex that is
-  the TOML override `-c model_reasoning_effort="<level>"`; Hermes takes none
+  the TOML override `-c model_reasoning_effort="<level>"`, which the pane
+  turns into the form its installed Codex takes (`ticket_board/codex_effort.py`,
+  SYRD-1147); Hermes takes none
   on its command line, only in its home's config.yaml (SYRD-546);
 - the model flag and resume conventions `_role_from_json` defaults a role to.
 
@@ -162,7 +164,8 @@ def codex_exec_effort_args(role: RoleConfig, exec_help: str) -> list[str]:
 
     codex-cli 0.180.0 calls `-c model_reasoning_effort=...` deprecated and gives
     `exec` an `--effort` flag. The interactive `codex` a pane runs has no such
-    flag and refuses it, so panes keep the `-c` form (SYRD-1106). Empty or
+    flag and refuses it; a pane decides for itself, from that program's own
+    help (`ticket_board/codex_effort.py`, SYRD-1147). Empty or
     unrecognised help keeps the `-c` form, which every Codex reads.
     """
     if role.effort and re.search(r"^\s+--effort <", exec_help, re.MULTILINE):
@@ -438,6 +441,11 @@ def cli_command_for_role(
         # SYRD-1032: Load ANTHROPIC_API_KEY from the tenant-uid-only key file at process start so it
         # reaches only this API-billed role's process and never appears in argv, tmux commands, or logs.
         command = api_credits.api_credits_exec_command(command)
+    elif cli_name == "codex":
+        # SYRD-1147: the pane, as its own account, gives Codex the effort in the form that Codex takes.
+        from scripts.ticket_board import codex_effort
+
+        command = codex_effort.pane_command(role.target, command)
     claude_unset = api_credits.CLAUDE_FORBIDDEN_API_ENV_KEYS if cli_name == "claude" else ()
     env_prefix = [
         "env",

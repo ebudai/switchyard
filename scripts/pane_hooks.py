@@ -200,7 +200,8 @@ def _format_codex_hook_trust_report(
     approvals = "; ".join(f"{mismatch.event} ({_codex_hook_trust_reason(mismatch)})" for mismatch in mismatches)
     return (
         f"codex hook trust needs {count} approval{plural} for {owner}; "
-        f"run /hooks once in any Codex pane as that owner. "
+        f"run /hooks once as that owner, in `codex` started in a terminal or in a Codex pane restarted since the hooks "
+        f"changed; a pane that was already running keeps the approval to itself. "
         f"This trust is shared by affected Codex roles: {roles}. "
         f"Approvals: {approvals}"
     )

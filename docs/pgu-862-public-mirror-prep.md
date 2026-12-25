@@ -198,7 +198,7 @@ and hook-management code.
 - Folder trust is also interactive and role/workdir specific. The manifest
   reports it as `switchyard: folder trust <cli>: role <role> at <workdir>; ...`.
 - Codex hook trust can require an explicit `/hooks` approval. The manifest says
-  `codex hook trust needs <n> approval(s) ... run /hooks once in any Codex pane...`.
+  `codex hook trust needs <n> approval(s) ... run /hooks once as that owner...`.
 - Model probes can fail with `model probe failed with exit <code>`,
   `model probe did not confirm model-ok`, or `model answered but completed no
   tool call: the reply did not carry the token from

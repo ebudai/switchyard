@@ -246,6 +246,8 @@ PROGRAMS = {
         ticket_board/api_credits.py | start | sys.executable
         ticket_board/board_notifications.py | send_director_message | DEFAULT_DIRECTORCTL
         ticket_board/claude_background_session.py | run | sys.executable
+        ticket_board/codex_effort.py | main | command[0]
+        ticket_board/codex_effort.py | read_help | words[0]
         ticket_board/complexity_session.py | _launch_switch | sys.executable
         ticket_board/demand_start.py | trigger | sys.executable
         ticket_board/notification_dispatch.py | submit | self.directorctl_bin

@@ -145,7 +145,8 @@ def test_first_run_auth_phase_reports_stale_codex_hook_trust_without_writing_con
         "0 login step(s), 0 provider setup step(s), 0 folder trust step(s), 2 codex hook approval(s), 0 missing CLI(s)",
         "switchyard: manual security approval: "
         "codex hook trust needs 2 approvals for owner user otto-agent; "
-        "run /hooks once in any Codex pane as that owner. "
+        "run /hooks once as that owner, in `codex` started in a terminal or in a Codex pane restarted since the hooks "
+        "changed; a pane that was already running keeps the approval to itself. "
         "This trust is shared by affected Codex roles: ops, main, app. "
         "Approvals: session_start (new project, never trusted); stop (new project, never trusted)"
     ]
@@ -156,7 +157,8 @@ def test_first_run_auth_phase_reports_stale_codex_hook_trust_without_writing_con
     team_launcher.report_first_run_auth_warnings(report, print_func=output.append)
     assert output == [
         "warning: switchyard: codex hook trust needs 2 approvals for owner user otto-agent; "
-        "run /hooks once in any Codex pane as that owner. "
+        "run /hooks once as that owner, in `codex` started in a terminal or in a Codex pane restarted since the hooks "
+        "changed; a pane that was already running keeps the approval to itself. "
         "This trust is shared by affected Codex roles: ops, main, app. "
         "Approvals: session_start (new project, never trusted); stop (new project, never trusted)"
     ]

@@ -889,8 +889,8 @@ def _command_tail(command: list[str]) -> list[str]:
         if token == "-u":
             index += 2
             continue
-        if "=" not in token:
-            return command[index:]
+        if "=" not in token:  # SYRD-1147: a Codex with an effort is named after the program that starts it
+            return command[index + 6:] if command[index + 3:][:1] == ["--pane"] else command[index:]
         index += 1
     return []
 

@@ -1768,8 +1768,20 @@ Each role entry contains:
   (SYRD-111).
 - `model_arg`: optional model flag, defaulting to `--model`.
 - `effort`: optional effort selector. Claude receives it as `--effort <value>`;
-  Codex receives it as `-c reasoning_effort=<value>`; Agy omits a separate
-  effort flag.
+  Agy omits a separate effort flag. A Codex pane asks its installed Codex which
+  form it takes: `--effort <value>` where its help lists that flag, else a
+  profile of the pane's own (`--profile switchyard-<pane>-<value>`, the file
+  `$CODEX_HOME/switchyard-<pane>-<value>.config.toml`), else
+  `-c model_reasoning_effort="<value>"`. The `-c` form, which newer versions
+  call deprecated, also stays when the role's `extra_args` name a `--profile`,
+  when the project's `.codex/config.toml` sets `model_reasoning_effort`, which
+  would outrank a profile, or while Codex has a question about trust to ask --
+  the folder, or a hook in `hooks.json` that is new or changed -- so that the
+  answer lands in the shared `config.toml`, for every role. When hooks change
+  while a pane runs on a profile, approve them in `codex` started in a terminal,
+  or in that pane once it is restarted: `/hooks` in the pane that was already
+  running counts for it alone. The project's account writes the profile at each
+  start; settings you change in the pane are kept in it.
 - `compact_at`: optional compaction limit for the role's agy, whether agy is its
   runtime or a fallback, set with `switchyard set-role-runtime --compact-at`;
   `200K` when unset

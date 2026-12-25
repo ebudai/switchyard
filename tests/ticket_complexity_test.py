@@ -15,7 +15,7 @@ Covers every requirement from SYRD-1036 and the User's 2026-12-21 decisions:
 * Audit calibration verdicts (`fit`, `too_high`, `too_low`, `unrated`) on sign-off/kick-back +
   optional +1 raise (max 3) on kick-back (undoable by Director); refused on sign-off or at level 3.
 * Anti-anchoring pattern & warning on `/api/complexity-report`, `ticket-board-read director`,
-  `ticket-board-read complexity`, Board UI, and `switchyard status`.
+  `ticket-board-read complexity`; not printed by `switchyard status` (SYRD-1140), not on the Board UI.
 * Token usage capture from Claude JSONL (deduped by message.id), Codex JSONL (`token_count`), and
   agy allowance bucket fallback, aggregated per complexity level vs unrated baseline.
 * `scripts/router_canary.py` scoring optional `expect_complexity` + token usage.
@@ -548,12 +548,22 @@ def test_end_to_end_board_router_audit_listener_ui_and_rbac() -> None:
             check("WARNING (anti-anchoring):" in tc.format_complexity_report(rep),
                   "CLI text report renders anchoring warning")
 
-            # 8. switchyard status projection (`complexity_status`) while 4-streak is active.
+            # 8. switchyard status projection (`complexity_status`) while the 4-streak is active (SYRD-1140):
+            #    the level rows print, the calibration warning does not, and ticket-board-read complexity still does.
             fake_cfg = SimpleNamespace(project="syrd", board_url=url)
             status_lines = complexity_status.status_lines([fake_cfg])
             check(status_lines and status_lines[0] == "COMPLEXITY & USAGE"
-                  and any("all complexity 3" in line for line in status_lines),
-                  f"complexity_status lines with anchoring warning: {status_lines}")
+                  and any("level 3" in line for line in status_lines)
+                  and not any("all complexity 3" in line or "warning" in line.lower() for line in status_lines),
+                  f"switchyard status prints the rows and no calibration warning: {status_lines}")
+            import io
+            from contextlib import redirect_stdout
+            buf_streak = io.StringIO()
+            with redirect_stdout(buf_streak):
+                rc_streak = read_client.main(["--board-url", url, "complexity"])
+            check(rc_streak == 0 and "WARNING (anti-anchoring):" in buf_streak.getvalue()
+                  and "all complexity 3" in buf_streak.getvalue(),
+                  f"ticket-board-read complexity still prints the warning: rc={rc_streak}")
 
             # 7b. CLI round-trip: read_client director shows anchoring warning, then set-complexity=2 breaks the streak!
             import io

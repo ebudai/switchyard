@@ -13,6 +13,7 @@ import heapq
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 import time
 
@@ -25,6 +26,7 @@ TURN_FILE = "/tmp/switchyard-sweep.turn"
 TURN_FILE_ENV = "SWITCHYARD_SWEEP_TURN_FILE"
 TURN_POLL_SECONDS = 2.0
 TURN_LEASE_SECONDS = 1800.0  # what a waiting sweep declares, renewed every third of it while it waits
+_FLOCK = "hhqqi0q"  # Linux's struct flock: type, whence, start, length, pid
 
 
 def choose_jobs(*, cpus: int | None = None, load: float | None = None) -> int:
@@ -131,32 +133,68 @@ def _open_turn(path: Path) -> int:
             return fd
 
 
+def _byte_lock(fd: int, command: int, start: int, length: int) -> tuple:
+    return struct.unpack(_FLOCK, fcntl.fcntl(fd, command, struct.pack(_FLOCK, fcntl.F_WRLCK, os.SEEK_SET, start,
+                                                                      length, 0)))
+
+
+def _join_queue(fd: int) -> int:
+    """A place in line for the turn: one byte of the turn file, locked at the offset that is the moment of arrival, so
+    an earlier sweep holds a lower byte. The kernel drops the lock with the process (SYRD-1186)."""
+    place = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    while True:
+        try:
+            _byte_lock(fd, fcntl.F_OFD_SETLK, place, 1)
+            return place
+        except (BlockingIOError, PermissionError):
+            place += 1
+
+
+def _waiting_between(fd: int, start: int, end: int) -> int:
+    """How many places in [start, end) are held. The kernel names one lock at a time, in no order: count both sides."""
+    if end <= start:
+        return 0
+    kind, _, found, length, _ = _byte_lock(fd, fcntl.F_OFD_GETLK, start, end - start)
+    if kind == fcntl.F_UNLCK:
+        return 0
+    return 1 + _waiting_between(fd, start, found) + _waiting_between(fd, found + length, end)
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
 @contextlib.contextmanager
 def host_turn(suites: int, root: Path, *, argv: list[str], poll: float = TURN_POLL_SECONDS) -> Iterator[float]:
-    """The host's one large sweep: yields the seconds waited for it. The lock goes with the process, so a holder that
-    died or was killed leaves the turn to the next one. While it waits it keeps a declaration standing for its session,
-    so the wait is not taken for a stuck command, and prints whom it waits for."""
+    """The host's one large sweep: yields the seconds waited for it. It goes to whoever has waited longest. The lock
+    goes with the process, so a holder or a waiter that died or was killed is passed over. While it waits it keeps a
+    declaration standing for its session, so the wait is not taken for a stuck command, and prints its place in line and
+    whom it waits for. The `flock` alone lets a sweep run, so trees from before the line still take turns with these."""
     fd = _open_turn(turn_path())
     lease = execution_lease.SessionLease()
     started = time.monotonic()
     try:
         told, renew_at = None, 0.0
+        place = _join_queue(fd)
         while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                pass
+            ahead = _waiting_between(fd, 1, place)
+            if not ahead:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    pass
             holder = os.pread(fd, 400, 0).decode("utf-8", errors="replace").strip() or "another sweep"
-            if holder != told:
-                print(f"sweep: waiting for its turn; running now: {holder}", flush=True)
-                told = holder
+            if (ahead, holder) != told:
+                print(f"sweep: waiting for its turn, {_ordinal(ahead + 1)}; running now: {holder}", flush=True)
+                told = (ahead, holder)
             if time.monotonic() >= renew_at and (lease.declared is not None or not lease.standing()):
                 with contextlib.suppress(OSError):
                     lease.declare(TURN_LEASE_SECONDS, hard=False, label=execution_lease.TURN_WAIT_LABEL, run="",
                                   command=execution_lease.sanitize_command(["sweep.py", *argv]))
                 renew_at = time.monotonic() + TURN_LEASE_SECONDS / 3
             time.sleep(poll)
+        fcntl.fcntl(fd, fcntl.F_OFD_SETLK, struct.pack(_FLOCK, fcntl.F_UNLCK, os.SEEK_SET, place, 1, 0))
         lease.withdraw()
         os.ftruncate(fd, 0)
         os.pwrite(fd, f"pid {os.getpid()}, {suites} suites of {root}, since {time.strftime('%H:%M:%S')}".encode(), 0)

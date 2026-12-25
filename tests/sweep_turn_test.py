@@ -6,6 +6,7 @@ nothing that changed.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import contextlib
 import fcntl
 import io
@@ -133,7 +134,7 @@ def test_one_large_sweep_at_a_time_and_a_dead_holder_leaves_the_turn() -> None:
                   f"the first sweep holds the turn: {first_log.read_text()}")
             second, second_log = start(waiting, f"second {ending}")
             until(lambda: "waiting for its turn" in second_log.read_text(), f"the second says it waits: {second_log.read_text()}")
-            check(f"running now: pid {first.pid}, 2 suites of {holding}" in second_log.read_text() and not ran.exists(),
+            check(f"waiting for its turn, 1st; running now: pid {first.pid}, 2 suites of {holding}" in second_log.read_text() and not ran.exists(),
                   f"it names whom it waits for and runs nothing meanwhile: {second_log.read_text()}")
             small, small_log = start(waiting, f"small {ending}", "also_test")
             until(lambda: small.poll() is not None, f"a run of fewer suites does not wait: {small_log.read_text()}")
@@ -158,6 +159,146 @@ def test_one_large_sweep_at_a_time_and_a_dead_holder_leaves_the_turn() -> None:
                 proc.wait(timeout=5)
         for path in (holding, waiting, tmp):
             shutil.rmtree(path, ignore_errors=True)
+
+
+#: One sweep's wait for the turn, with no board declaration: says when it has it, and keeps it until told to stop.
+WAITER = """
+import os, sys, time, types
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]).parent)]  # tests/, and the tree for `scripts`: from any directory
+import sweep_queue
+sweep_queue.execution_lease.SessionLease = lambda: types.SimpleNamespace(
+    declared=None, standing=lambda: True, withdraw=lambda: None)
+name, held, release = sys.argv[2:5]
+with sweep_queue.host_turn(200, name, argv=[], poll=float(sys.argv[5])):
+    with open(held, "a") as out:
+        out.write(name + " ")
+    while not os.path.exists(release):
+        time.sleep(0.01)
+"""
+
+
+def _until(condition, what: Callable[[], str]) -> None:
+    deadline = time.monotonic() + 30
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    check(condition(), what())  # said after the wait, so that a failure shows what had been printed by then
+
+
+class _Line:
+    """A turn file that is held, and waiters that come to it one after another."""
+
+    def __init__(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="sweep-line."))
+        self.held, self.release = self.tmp / "held", self.tmp / "release"
+        self.env = {**os.environ, "SWITCHYARD_SWEEP_TURN_FILE": str(self.tmp / "turn")}
+        self.procs: list[subprocess.Popen] = []
+        self.holder = sweep_queue._open_turn(self.tmp / "turn")
+
+    def hold(self) -> None:
+        """Take the turn as a tree from before the line does: the `flock` and nothing else."""
+        fcntl.flock(self.holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def old_version_gets_the_turn(self) -> bool:
+        try:
+            self.hold()
+        except BlockingIOError:
+            return False
+        fcntl.flock(self.holder, fcntl.LOCK_UN)
+        return True
+
+    def waiter(self, name: str, poll: float, *, held: bool = True) -> subprocess.Popen:
+        """Start a waiter and see it in line; with the turn not `held`, running is as good an answer."""
+        log = self.tmp / f"{name}.txt"
+        with log.open("w") as out:
+            proc = subprocess.Popen([sys.executable, "-B", "-c", WAITER, str(HERE), name, str(self.held),
+                                     str(self.release), str(poll)],
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=self.env)
+        self.procs.append(proc)
+        _until(lambda: "waiting for its turn" in log.read_text() or (not held and name in self.order()),
+               lambda: f"{name} says it waits: {log.read_text()}")
+        return proc
+
+    def said(self, name: str) -> str:
+        return (self.tmp / f"{name}.txt").read_text()
+
+    def order(self) -> list[str]:
+        return self.held.read_text().split() if self.held.exists() else []
+
+    def close(self) -> None:
+        self.release.touch()
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+        os.close(self.holder)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def test_the_turn_goes_to_the_sweep_that_has_waited_longest() -> None:
+    for attempt in range(3):
+        line = _Line()
+        try:
+            line.hold()
+            # The later a waiter came, the more often it looks: whoever looks first must not be who gets the turn.
+            procs = [line.waiter(name, poll) for name, poll in (("a", 0.4), ("b", 0.1), ("c", 0.02))]
+            for name, place in (("a", "1st"), ("b", "2nd"), ("c", "3rd")):
+                check(f"waiting for its turn, {place}; running now:" in line.said(name),
+                      f"{name} is told its place: {line.said(name)}")
+            line.release.touch()
+            fcntl.flock(line.holder, fcntl.LOCK_UN)
+            check([p.wait(timeout=30) for p in procs] == [0, 0, 0] and line.order() == ["a", "b", "c"],
+                  f"attempt {attempt}: they get the turn in the order they came: {line.order()}")
+        finally:
+            line.close()
+
+
+def test_a_newcomer_to_a_freed_turn_does_not_go_first() -> None:
+    line = _Line()
+    try:
+        line.hold()
+        # The first looks again only after seconds: the newcomer comes while the turn is free and not yet taken.
+        first = line.waiter("first", 5.0)
+        fcntl.flock(line.holder, fcntl.LOCK_UN)
+        newcomer = line.waiter("newcomer", 0.02, held=False)
+        line.release.touch()
+        check([first.wait(timeout=30), newcomer.wait(timeout=30)] == [0, 0] and line.order() == ["first", "newcomer"],
+              f"the one already waiting gets the freed turn, not the newcomer: {line.order()}")
+    finally:
+        line.close()
+
+
+def test_a_killed_waiter_does_not_hold_up_the_next() -> None:
+    line = _Line()
+    try:
+        line.hold()
+        first, second = line.waiter("first", 0.05), line.waiter("second", 0.05)
+        first.kill()
+        first.wait(timeout=30)
+        _until(lambda: "waiting for its turn, 1st" in line.said("second"),
+               lambda: f"the second moves up: {line.said('second')}")
+        line.release.touch()
+        fcntl.flock(line.holder, fcntl.LOCK_UN)
+        check(second.wait(timeout=30) == 0 and line.order() == ["second"],
+              f"the second gets the turn past a killed first: {line.order()}")
+    finally:
+        line.close()
+
+
+def test_a_version_without_the_line_never_runs_beside_one_with_it() -> None:
+    line = _Line()
+    try:
+        line.hold()
+        new = line.waiter("new", 0.02)
+        time.sleep(0.3)
+        check(line.order() == [] and new.poll() is None, f"the new one waits while an old one runs: {line.order()}")
+        fcntl.flock(line.holder, fcntl.LOCK_UN)
+        _until(lambda: line.order() == ["new"], lambda: f"the new one gets the turn: {line.said('new')}")
+        check(not line.old_version_gets_the_turn(), "an old one does not get the turn while a new one runs")
+        line.release.touch()
+        check(new.wait(timeout=30) == 0 and line.old_version_gets_the_turn(), "and gets it once the new one has ended")
+    finally:
+        line.close()
 
 
 def _wait_for_a_held_turn(*, stands_already: bool) -> list[str]:
@@ -192,7 +333,8 @@ def _wait_for_a_held_turn(*, stands_already: bool) -> list[str]:
             if len(polls) == 3:
                 fcntl.flock(other, fcntl.LOCK_UN)
 
-        clock = types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep, strftime=time.strftime)
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep, strftime=time.strftime,
+                                      clock_gettime_ns=time.clock_gettime_ns, CLOCK_BOOTTIME=time.CLOCK_BOOTTIME)
         with mock.patch.dict(os.environ, {"SWITCHYARD_SWEEP_TURN_FILE": str(tmp / "turn")}), \
                 mock.patch.object(sweep_queue.execution_lease, "SessionLease", FakeLease), \
                 mock.patch.object(sweep_queue, "time", clock), contextlib.redirect_stdout(io.StringIO()):

@@ -110,11 +110,17 @@ certain`. `COMMIT` has to be behind `HEAD`; on a merge it follows first parents.
 
 **One large sweep at a time** (SYRD-1112). A run of 100 suites or more takes the
 host's turn, a lock on `/tmp/switchyard-sweep.turn` that the kernel drops when
-its holder ends or is killed. A second one waits, prints whom it waits for, and
-starts when the turn is free; there is no time limit on the wait. While it waits
-it keeps its own declaration standing, so the wait is not reported as a stuck
-command: do not wrap a sweep in `switchyard-bounded`, whose outer budget would
-then have to cover the wait too. Smaller runs do not wait.
+its holder ends or is killed. Others wait in line, first come, first served
+(SYRD-1186), each printing its place and whom it waits for; there is no time
+limit on the wait, and a waiter that died or was killed is passed over. A sweep
+of a tree from before the line still takes turns with these, never at the same
+time, but it does not queue: it can get in ahead of its place.
+
+**Do not put a time limit around a sweep**: no `timeout`, and no
+`switchyard-bounded`. Either one counts the wait, and can end the sweep before it
+has run one suite. A sweep already ends a hanging suite by itself (`--timeout`,
+per suite), and while it waits it keeps its own declaration standing, so the wait
+is not reported as a stuck command. Smaller runs do not wait.
 
 Without `--jobs`, the sweep that holds the turn uses three quarters of the cores
 (24 of 32). A smaller run chooses from the core count and the current 1-minute

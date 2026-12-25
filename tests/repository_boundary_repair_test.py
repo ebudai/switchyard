@@ -381,6 +381,7 @@ def fixture(root: Path) -> tuple[Path, Path, Path, Any]:
     (control / "objects").mkdir(parents=True)
     store = home / f"{PROJECT}-source-cache.git"
     (store / "objects").mkdir(parents=True)
+    (store / "refs").mkdir()  # a store the board opens at all (SYRD-1130)
     for path in (root, root / "home"):
         os.chmod(path, 0o711)
     for path in home.rglob("*"):

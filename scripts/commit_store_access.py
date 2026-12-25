@@ -9,14 +9,19 @@ a path another account owns is not ours to re-mode or traverse-grant
 `/data/git` -- `sapi-agent:sapi-agent 0750` -- on the way to MEFP's store
 (SYRD-604).
 
+Which store the board opens at all is the board reader's own rule
+(`commit_cache_reader.cache_reader`), asked here rather than copied: a store
+named through a link, or whose `.git` is a file, is refused whatever its
+access, and another account's ownership refuses nothing (SYRD-1130). Access
+is this module's part.
+
 This reads the answer from the filesystem. Every component of the path, and
 everything git reads to resolve a commit in the layout the verifier opens (a
-working repository's `.git`, directory or gitfile; the common directory; the
+working repository's `.git`; the common directory; the
 whole `objects`, `refs` and `reftable` trees; every alternate object store),
 is judged from its mode bits and POSIX ACL against the identity the board
 unit runs with: the service user, and the unit's
-`Group=`/`SupplementaryGroups=`. A working repository another account owns is
-refused by git's own ownership check, which no grant changes. Nothing is tried
+`Group=`/`SupplementaryGroups=`. Nothing is tried
 as the caller, because the callers are root and the operator, who pass checks
 the service fails (reachability is read from the bits). `getfacl` is the only
 program it runs.
@@ -36,8 +41,10 @@ import shlex
 import stat
 import subprocess
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Sequence
+
+from scripts.ticket_board.commit_cache_reader import cache_reader
 
 #: The single files git reads from a repository before it resolves a commit:
 #: HEAD from the git directory, the rest from the common directory. Checked
@@ -51,6 +58,8 @@ COMMON_FILES = ("config", "packed-refs", "shallow")
 COMMON_TREES = ("objects", "refs", "reftable")
 #: How deep `objects/info/alternates` may chain, as git itself bounds it.
 ALTERNATE_DEPTH = 5
+#: How many links one path may go through, as the kernel bounds it.
+LINK_DEPTH = 40
 
 
 class OperatorDependency(str):
@@ -249,9 +258,8 @@ class _Walk:
             self.closed.append(Closed(path, want, None, False))
             return False
         if stat.S_ISLNK(status.st_mode):
-            target = os.path.realpath(path)
-            self.ancestors(target)
-            return self.need(target, want)
+            self.ancestors(path)
+            return self.need(os.path.realpath(path), want)
         if not stat.S_ISDIR(status.st_mode):
             want = want.replace("x", "")
         entries = table[path] if table is not None and table.get(path) else _acl(path, self.runner)
@@ -260,9 +268,32 @@ class _Walk:
         return True
 
     def ancestors(self, path: str) -> None:
-        parts = PurePosixPath(path).parts
-        for index in range(len(parts) - 1):
-            self.need(str(PurePosixPath(*parts[: index + 1])), "x")
+        """Search permission on every directory passed through to reach `path`, one link at a time.
+
+        A link in the path, or at the end of it, can lead to another link: the directories of the ones between
+        are named neither by `path` nor by where it ends up, and each of them is passed through.
+        """
+        at, *pending = PurePosixPath(os.path.join(os.getcwd(), path)).parts
+        links = 0
+        while pending:
+            self.need(at, "x")
+            name = pending.pop(0)
+            if name == "..":
+                at = os.path.dirname(at)
+                continue
+            step = os.path.join(at, name)
+            try:
+                target = os.readlink(step)
+            except OSError:  # not a link; or absent or unexaminable, which the next step's `need` finds
+                at = step
+                continue
+            links += 1
+            if links > LINK_DEPTH:
+                return
+            parts = PurePosixPath(target).parts
+            if os.path.isabs(target):
+                at, parts = parts[0], parts[1:]
+            pending[:0] = parts
 
     def tree(self, top: str) -> None:
         """Every directory listable and every file readable, all the way down, through links.
@@ -274,13 +305,15 @@ class _Walk:
         walked once, which is also what stops a link cycle (audit of 7fa34b51).
         """
         real = os.path.realpath(top)
-        if not os.path.isdir(real) or real in self.walked:
+        if not os.path.isdir(real):
+            return
+        if real != top:
+            self.ancestors(top)  # each name for a tree is its own way there, even for one already walked
+        if real in self.walked:
             return
         self.walked.add(real)
-        if real != top:
-            self.ancestors(real)
-            if real not in self.roots:
-                self.roots.append(real)
+        if real != top and real not in self.roots:
+            self.roots.append(real)
         table = _acl_tree(real, self.runner)
         for directory, subdirectories, files in os.walk(real, followlinks=False):
             self.need(directory, "rx", table)
@@ -306,8 +339,9 @@ class _Walk:
         common = gitdir
         pointer = self.read(os.path.join(gitdir, "commondir"))
         if pointer is not None and pointer.strip():
-            common = os.path.realpath(os.path.join(gitdir, pointer.strip()))
-            self.ancestors(common)
+            named = os.path.join(gitdir, pointer.strip())
+            common = os.path.realpath(named)
+            self.ancestors(named)
             self.need(common, "rx")
             self.roots.append(common)
         for name in COMMON_FILES:
@@ -324,38 +358,51 @@ class _Walk:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            alternate = os.path.realpath(os.path.join(objects, line))
+            named = os.path.join(objects, line)
+            alternate = os.path.realpath(named)
+            self.ancestors(named)
             if alternate in self.roots:
                 continue
             self.roots.append(alternate)
-            self.ancestors(alternate)
             if self.need(alternate, "rx"):
                 self.tree(alternate)
                 self.alternates(alternate, depth + 1)
 
 
-def _gitfile_target(path: str, base: str) -> str | None:
+def _may_be_placeholder(store: str) -> bool:
+    """An empty directory: provisioning creates the store so that it can be granted on, and the launcher clones
+    into it later (SYRD-161). Not cloned yet, like an absent one. A caller who cannot list it cannot say it is not.
+    """
     try:
-        with open(path, encoding="utf-8") as handle:
-            first = handle.readline().strip()
+        if not stat.S_ISDIR(os.lstat(store).st_mode):
+            return False
+        with os.scandir(store) as entries:
+            return next(entries, None) is None
+    except PermissionError:
+        return True
     except OSError:
-        return None
-    if not first.startswith("gitdir:"):
-        return None
-    return os.path.realpath(os.path.join(base, first[len("gitdir:"):].strip()))
+        return False
+
+
+def reader_refusal(store: str) -> str:
+    """Why the board's reader opens this store in no case, or "" when only access can stop it."""
+    try:
+        cache_reader(Path(store), may_read=lambda _path: True)
+    except ValueError as exc:
+        return "" if _may_be_placeholder(store) else str(exc)
+    except OSError:
+        pass  # the caller could not look; the walk names what is closed
+    return ""
 
 
 def closed_components(store: str, identity: ServiceIdentity, *,
-                      runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run) -> tuple[list[Closed], list[str], str]:
+                      runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run) -> tuple[list[Closed], list[str]]:
     """What the identity cannot use of everything a verifier opening the store reads.
 
-    The layout is the verifier's own (`commit_cache.commit_repo_git_args`):
-    a store holding `.git` is a working repository opened with `git -C`, and
-    anything else is a git directory opened with `--git-dir`. Returned: the
-    closed components, the repository trees they belong to (for the grant),
-    and why git itself would refuse the repository whatever the bits say --
-    `git -C` on a repository another account owns is "dubious ownership"
-    unless `safe.directory` names it, and the verifier passes none.
+    The layout is the verifier's own, and `reader_refusal` has already turned
+    away what it never opens: a store holding `.git` is read through that
+    directory, and anything else is the git directory itself. Returned: the
+    closed components and the repository trees they belong to (for the grant).
 
     Asked only of a store that exists. A component the caller cannot even
     examine is closed as well -- whether the service can reach the store has
@@ -363,41 +410,16 @@ def closed_components(store: str, identity: ServiceIdentity, *,
     """
     resolved = os.path.realpath(store)
     walk = _Walk(identity, runner)
-    walk.ancestors(resolved)
+    walk.ancestors(store)  # by the name it is configured under: every link on the way, not only where they end
     dotgit = os.path.join(resolved, ".git")
-    refused = ""
-    if os.path.exists(dotgit):
+    if os.path.isdir(dotgit):
         walk.need(resolved, "x")
-        if os.path.isdir(dotgit):
-            gitdir = os.path.realpath(dotgit)
-            if gitdir != dotgit:
-                walk.ancestors(gitdir)
-            walk.need(gitdir, "rx")
-            owned = [resolved, gitdir]
-        else:
-            walk.need(dotgit, "r")
-            gitdir = _gitfile_target(dotgit, resolved)
-            if gitdir is None:
-                return walk.closed + [Closed(dotgit, "r", None, False)], walk.roots, refused
-            walk.ancestors(gitdir)
-            walk.need(gitdir, "rx")
-            owned = [resolved, dotgit, gitdir]
-        foreign = sorted({path for path in owned if os.stat(path).st_uid != identity.uid})
-        if foreign:
-            refused = (
-                f"{store} is a working repository the verifier opens with `git -C`, and git refuses one "
-                f"another account owns ({', '.join(f'{path} is {_user_name(os.stat(path).st_uid)}' for path in foreign)}) "
-                "as dubious ownership unless safe.directory names it, which the verifier does not pass. "
-                "No grant changes that: point commit_git_dir at a bare repository, which the verifier "
-                f"opens with --git-dir, or have it owned by {identity.user}"
-            )
-        if os.path.isdir(dotgit):
-            walk.roots.append(dotgit)
-        walk.repository(gitdir)
+        walk.need(dotgit, "rx")
+        walk.repository(dotgit)
     else:
         walk.need(resolved, "rx")
         walk.repository(resolved)
-    return walk.closed, walk.roots, refused
+    return walk.closed, walk.roots
 
 
 def grant_commands(closed: Sequence[Closed], roots: Sequence[str], principal: str) -> list[str]:
@@ -478,9 +500,12 @@ def phase_grants(plan: Any, store: str) -> Callable[[str], bool]:
 
 
 def _absent(store: str) -> bool:
-    """Known not to exist. A store this caller cannot even look at is not known absent."""
+    """Known not to exist. A store this caller cannot even look at is not known absent.
+
+    A link to nothing is there: the board refuses it as a link.
+    """
     try:
-        os.stat(store)
+        os.lstat(store)
     except FileNotFoundError:
         return True
     except OSError:
@@ -506,18 +531,36 @@ def commit_store_problems(plan: Any, *,
     if not stores:
         return []
     project = str(getattr(plan, "project", "") or "this project")
+    problems: list[str] = []
+    readable = []
+    for store in stores:
+        refusal = reader_refusal(store)
+        if not refusal:
+            readable.append(store)
+            continue
+        problems.append(OperatorDependency(
+            f"{project}'s board refuses its commit store {store} and verifies no commit from it: {refusal}. "
+            "repair-boundary cannot close this and no grant changes it. Name the repository itself instead, a "
+            "bare repository or a checkout whose `.git` is a directory, neither one a link, with "
+            f"`sudo switchyard upgrade {project} --deploy-ref <commit> --commit-git-dir <path>`, where <commit> is "
+            f"the deployed release `pkexec switchyard release-status {project}` shows and <path> is the whole list "
+            "of stores, since it replaces the recorded one. The board takes the new path only when the release is "
+            "deployed, so run the deployment command the upgrade prints. Then run "
+            f"`pkexec switchyard repair-boundary {project}` to confirm."
+        ))
+    if not readable:
+        return problems
     identity, problem = service_identity(plan)
     if identity is None:
-        return [OperatorDependency(
+        return problems + [OperatorDependency(
             f"whether {project}'s board can read its commit store was not checked: {problem}"
         )]
     owner_home = str(getattr(plan, "owner_home", "") or "")
     group = str(getattr(plan, "roles_group", "") or "")
     principal = f"g:{group}" if group else f"u:{identity.user}"
-    problems: list[str] = []
-    for store in stores:
-        closed, roots, refused = closed_components(store, identity, runner=runner)
-        if not closed and not refused:
+    for store in readable:
+        closed, roots = closed_components(store, identity, runner=runner)
+        if not closed:
             continue
         # Judged by where each closed component really is, not by where the
         # store is named: an in-home store whose objects are a link out of the
@@ -525,16 +568,16 @@ def commit_store_problems(plan: Any, *,
         # needs a grant the boundary phase never makes (audit of edbbb456).
         grants = phase_grants(plan, store)
         outside = [item for item in closed if not grants(item.path)]
-        shown = outside[0] if outside else None if refused else closed[0]
+        shown = outside[0] if outside else closed[0]
         reason = (
             f"{identity.describe()}, the account {project}'s board verifies commits as, cannot read "
-            f"its commit store {store}: {_describe(shown) if shown else refused}"
+            f"its commit store {store}: {_describe(shown)}"
         )
-        if not outside and not refused:
+        if not outside:
             problems.append(reason)
             continue
-        first = shown.path if shown else store
-        owner = _user_name(shown.status.st_uid) if shown and shown.status is not None else "its owner"
+        first = shown.path
+        owner = _user_name(shown.status.st_uid) if shown.status is not None else "its owner"
         why = (
             "this plan has board_service_traversal=false, so the boundary phase grants it nothing"
             if not bool(getattr(plan, "board_service_traversal", True))
@@ -544,11 +587,7 @@ def commit_store_problems(plan: Any, *,
             else f"{first} is not something the boundary phase grants -- it grants only {owner_home}, the "
             f"directories down to {store}, and that store's own tree, never a link out of it -- and "
             "Switchyard will not change a path it does not grant"
-            if outside
-            else "the boundary phase only grants read, and that is not what stops it"
         )
-        if outside and refused:
-            why += f". Separately, {refused}"
         commands = grant_commands(outside, roots, principal) if all(c.status is not None for c in outside) else []
         remedy = (
             f" If {owner}, or root for them, agrees to it, the read/traverse-only grant is: "

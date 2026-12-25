@@ -197,6 +197,8 @@ def switchyard_repair_boundary_command(
                     "switchyard: the repair runs as root and does not follow a link, cross a mount or "
                     f"act on a replaced directory, so it refuses. Nothing was changed. Put back what "
                     f"{slug}'s plan names there, then run this again."
+                    + (" Where the plan itself names the link, change the plan as the operator dependency "
+                       "above says." if dependencies else "")
                 )
                 detail = f"refused: {refusal}"
                 return 1

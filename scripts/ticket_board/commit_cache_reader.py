@@ -13,7 +13,7 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 
 #: The only git the size review runs in the cache: reads of objects
@@ -60,7 +60,21 @@ class CacheReader:
         return [*self.command_prefix(), *args], self.environment()
 
 
-def cache_reader(commit_git_dir: Path) -> CacheReader:
+def _is_directory(path: Path) -> bool:
+    """`Path.is_dir`, except that a caller who may not look is told so, not that nothing is there."""
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except PermissionError as exc:
+        raise PermissionError(f"the board cannot read its trusted commit cache {path.parent}: {exc.strerror}") from None
+    except OSError:
+        return False
+
+
+def _may_read(path: Path) -> bool:
+    return os.access(path, os.R_OK | os.X_OK)
+
+
+def cache_reader(commit_git_dir: Path, *, may_read: Callable[[Path], bool] = _may_read) -> CacheReader:
     """The reader for one configured cache; ValueError says why there is none.
 
     A bare repository is its own git directory; a checkout's is its `.git`
@@ -68,6 +82,11 @@ def cache_reader(commit_git_dir: Path) -> CacheReader:
     account's repository, so it is refused, as is a linked checkout's `.git`
     file. Whether the board can open it is asked of its own account, and a
     refusal is a PermissionError, which access grants repair.
+
+    This is the one rule for which store the board reads. `repair-boundary`
+    asks it here too (SYRD-1130), as an account that is not the board's, so it
+    passes `may_read` and judges the board's access from the filesystem; a
+    PermissionError then says only that the caller could not look.
     """
     path = Path(commit_git_dir)
     try:
@@ -88,9 +107,9 @@ def cache_reader(commit_git_dir: Path) -> CacheReader:
     if not stat.S_ISDIR(mode):
         raise ValueError(f"the trusted commit cache {git_dir} is not a git directory")
     for needed in (git_dir, git_dir / "objects", git_dir / "refs"):
-        if needed != git_dir and not needed.is_dir():
+        if needed != git_dir and not _is_directory(needed):
             raise ValueError(f"the trusted commit cache {git_dir} is not a git repository: it has no {needed.name}")
-        if not os.access(needed, os.R_OK | os.X_OK):
+        if not may_read(needed):
             raise PermissionError(f"the board cannot read its trusted commit cache {git_dir}: "
                                   f"no read access to {needed}")
     return CacheReader(git_dir)

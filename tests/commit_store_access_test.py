@@ -10,9 +10,9 @@ boundary repaired. It never asked whether the store was reachable.
 Here the kernel is the referee. A user namespace with the invoking account's
 subuid and subgid ranges mapped gives real uids, real groups and real ACLs;
 `/etc/passwd` and `/etc/group` are bind-mounted so the accounts have MEFP's
-names. Every verdict the probe gives is checked against `git` run with exactly
-the unit's identity (`setpriv`), and the repair is run against root's own
-installed packet. Nothing outside the temporary tree is touched.
+names. Every verdict the probe gives is compared with the board's own reader
+(`commit_cache`) run with exactly the unit's identity (`setpriv`), and the repair
+is run against root's own installed packet (SYRD-1130). Nothing outside the temporary tree is touched.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 for entry in (ROOT, Path(__file__).resolve().parent):
@@ -36,7 +37,7 @@ import live_boundary  # noqa: E402
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
 
 from scripts import team_launcher as launcher  # noqa: E402
-from scripts.commit_store_access import OperatorDependency, commit_store_problems  # noqa: E402
+from scripts.commit_store_access import OperatorDependency, commit_store_problems, reader_refusal  # noqa: E402
 from scripts.ticket_board.project_provision import build_plan, repository_boundary_phase  # noqa: E402
 from resume_provision_test import SEAM, namespaces_available  # noqa: E402
 
@@ -73,28 +74,24 @@ def as_board(argv: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-def git_opens(store: Path, commit: str) -> bool:
-    """The open `commit_store_problems` judges, `git -C` or `--git-dir`, made as the unit's identity."""
-    opened = ["-C", str(store)] if (store / ".git").exists() else [f"--git-dir={store}"]
-    return as_board(["git", *opened, "cat-file", "-e", f"{commit}^{{commit}}"]).returncode == 0
+#: The verifier's own call (`commit_cache.resolve_known_commit`), run whole.
+BOARD_CALL = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from ticket_board.commit_cache import resolve_known_commit
+print("resolved" if resolve_known_commit((Path(sys.argv[2]),), sys.argv[3])[0] else "refused")
+"""
+#: A copy of the board's package the unit's identity can read, made by `name_the_accounts`.
+BOARD_CODE: list[Path] = []
 
 
 def board_verifies(store: Path, commit: str) -> bool:
-    """The verifier's own call (`commit_cache.resolve_known_commit`), made as the unit's identity."""
-    from scripts.ticket_board.commit_cache import commit_repo_git_args
-
-    try:
-        prefix = commit_repo_git_args(store)
-    except ValueError:
-        return False
-    return as_board([*prefix, "cat-file", "-e", f"{commit}^{{commit}}"]).returncode == 0
-
-
-def board_refuses_the_shape(store: Path) -> bool:
-    """A store the board's reader opens in no case (SYRD-699): one named through a link, or whose `.git` is a file.
-
-    The probe does not know this yet and judges such a store by what git could read there."""
-    return store.is_symlink() or (store / ".git").is_file()
+    """The verifier, reader and git both, as the unit's identity. Never in this process: it is root here, and
+    passes every access question the reader asks."""
+    done = as_board([sys.executable, "-I", "-B", "-c", BOARD_CALL, str(BOARD_CODE[-1]), str(store), commit])
+    assert done.returncode == 0 and done.stdout.strip() in ("resolved", "refused"), (done.stdout, done.stderr)
+    return done.stdout.strip() == "resolved"
 
 
 def name_the_accounts(root: Path) -> None:
@@ -124,6 +121,12 @@ def name_the_accounts(root: Path) -> None:
     subprocess.run(["mount", "--make-rprivate", "/"], check=True)
     run(["mount", "--bind", str(passwd), "/etc/passwd"])
     run(["mount", "--bind", str(group), "/etc/group"])
+    code = root / "board-code"
+    shutil.copytree(ROOT / "scripts" / "ticket_board", code / "ticket_board",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for item in [code, *code.rglob("*")]:
+        os.chmod(item, 0o755 if item.is_dir() else 0o644)
+    BOARD_CODE.append(code)
     stubs = root / "bin"
     stubs.mkdir()
     (stubs / "sudo").write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
@@ -158,6 +161,22 @@ def bare_store(path: Path, scratch: Path) -> str:
     return commit
 
 
+def sideways_dir(path: Path, common: Path, commit: str) -> None:
+    """A git directory the board accepts (`objects`, `refs`) whose `commondir` sends git elsewhere."""
+    (path / "objects").mkdir(parents=True)
+    (path / "refs").mkdir()
+    (path / "HEAD").write_text(commit + "\n", encoding="utf-8")
+    (path / "commondir").write_text(f"{common}\n", encoding="utf-8")
+
+
+def denying(real, blind: Path):
+    def call(path, *args, **kwargs):
+        if os.fspath(path) == str(blind):
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+    return call
+
+
 def own(path: Path, uid: int, gid: int, directory_mode: int = 0o750, file_mode: int = 0o640) -> None:
     for item in [path, *path.rglob("*")]:
         os.lchown(item, uid, gid)
@@ -189,16 +208,25 @@ def plan_for(home: Path, store: str, **overrides):
     return build_plan(**arguments)
 
 
-def probe_matches_kernel(plan, store: Path, commit: str, expect: bool, what: str,
-                         board: bool | None = None) -> list[str]:
-    """The probe says what the kernel does; `board`, where the board's own reader answers otherwise."""
+def probe_matches_board(plan, store: Path, commit: str, expect: bool, what: str) -> list[str]:
+    """The check and the board's own reader, run as the unit's identity, give the same answer."""
     problems = commit_store_problems(plan)
     check((problems == []) is expect, f"{what}: probe says {problems}")
-    check(git_opens(store, commit) is expect, f"{what}: the kernel disagrees with the probe ({expect})")
-    if board is None:
-        board = expect and not board_refuses_the_shape(store)
-    check(board_verifies(store, commit) is board, f"{what}: the board's own reader does not answer {board}")
+    check(board_verifies(store, commit) is expect, f"{what}: the board's own reader does not answer {expect}")
     return problems
+
+
+def refused_shape(problems: list[str], store: Path, why: str, what: str) -> None:
+    """A store the board opens in no case: one dependency naming why and what to do, and no grant."""
+    check(len(problems) == 1 and isinstance(problems[0], OperatorDependency), f"{what}: {problems}")
+    text = problems[0]
+    check(f"refuses its commit store {store} and verifies no commit from it: " in text and why in text, f"{what}: {text}")
+    # The commands run in this order in a VM (SYRD-1130): the release is named, and the board's unit takes the new
+    # path only at the deployment the upgrade prints.
+    steps = [f"`sudo switchyard upgrade {PROJECT} --deploy-ref <commit> --commit-git-dir <path>`",
+             f"`pkexec switchyard release-status {PROJECT}`", "run the deployment command the upgrade prints",
+             f"`pkexec switchyard repair-boundary {PROJECT}`"]
+    check(all(step in text for step in steps) and "setfacl" not in text, f"{what}: {text}")
 
 
 def probe_cases(root: Path) -> None:
@@ -217,7 +245,7 @@ def probe_cases(root: Path) -> None:
 
     # 1. MEFP's shape: the first closed component is named with its owner,
     #    mode and the identity it refuses, and it is an operator dependency.
-    problems = probe_matches_kernel(plan, store, commit, False, "MEFP shape")
+    problems = probe_matches_board(plan, store, commit, False, "MEFP shape")
     check(len(problems) == 1 and isinstance(problems[0], OperatorDependency), f"one dependency: {problems}")
     text = problems[0]
     check(f"{git_root} is {FOREIGN}:{FOREIGN} mode 0750, and no ACL entry gives it traverse (--x)" in text, text)
@@ -234,28 +262,28 @@ def probe_cases(root: Path) -> None:
     for command in commands:
         run(shlex.split(command))
     check([(p, u, g, m) for p, u, g, m, _a in snapshot(git_root)] == owners_before, "the remedy changed a mode or owner")
-    probe_matches_kernel(plan, store, commit, True, "after the printed grant")
+    probe_matches_board(plan, store, commit, True, "after the printed grant")
     check(as_board(["touch", str(store / "objects" / "planted")]).returncode != 0, "the grant gave write")
     run(["setfacl", "-R", "-b", str(git_root)])
 
     # 3. Ancestor open, store closed: the store itself is what is named.
     os.chmod(git_root, 0o751)
-    problems = probe_matches_kernel(plan, store, commit, False, "store closed")
+    problems = probe_matches_board(plan, store, commit, False, "store closed")
     check(f"{store} is {FOREIGN}:{FOREIGN} mode 0750" in problems[0], problems[0])
 
     # 4. Reachable through the owning group: the unit's group owns both.
     for item in [git_root, store, *store.rglob("*")]:
         os.lchown(item, FOREIGN_UID, OWNER_UID)
-    probe_matches_kernel(plan, store, commit, True, "owning group is the tenant group")
+    probe_matches_board(plan, store, commit, True, "owning group is the tenant group")
 
     # 5. Owning group matched but granting nothing beats 'other': denied.
     os.chmod(git_root, 0o705)
-    probe_matches_kernel(plan, store, commit, False, "group class matched, other ignored")
+    probe_matches_board(plan, store, commit, False, "group class matched, other ignored")
     os.chmod(git_root, 0o750)
 
     # 6. A named entry for the service user beats its group and 'other'.
     run(["setfacl", "-m", f"u:{SERVICE}:---", str(store)])
-    probe_matches_kernel(plan, store, commit, False, "named user entry denies")
+    probe_matches_board(plan, store, commit, False, "named user entry denies")
     run(["setfacl", "-b", str(store)])
     foreign(git_root, 0o750)
     foreign(store, 0o750)
@@ -263,9 +291,9 @@ def probe_cases(root: Path) -> None:
     # 7. Named group entries, and a mask that clips them.
     run(["setfacl", "-m", f"g:{OWNER}:--x", str(git_root)])
     run(["setfacl", "-R", "-m", f"g:{OWNER}:rX", str(store)])
-    probe_matches_kernel(plan, store, commit, True, "named group entries")
+    probe_matches_board(plan, store, commit, True, "named group entries")
     run(["setfacl", "-n", "-m", "m::---", str(git_root)])
-    problems = probe_matches_kernel(plan, store, commit, False, "mask clips the named entry")
+    problems = probe_matches_board(plan, store, commit, False, "mask clips the named entry")
     check("and its ACL does not give it traverse (--x)" in problems[0], problems[0])
     run(["setfacl", "-m", "m::r-x", str(git_root)])
 
@@ -273,7 +301,7 @@ def probe_cases(root: Path) -> None:
     #    gives it: not reachable, and the kernel run as the unit agrees.
     run(["setfacl", "-x", f"g:{OWNER}", str(git_root)])
     run(["setfacl", "-m", f"g:{SHARED}:--x", str(git_root)])
-    problems = probe_matches_kernel(plan, store, commit, False, "the shared account's own group")
+    problems = probe_matches_board(plan, store, commit, False, "the shared account's own group")
     check(f"groups {OWNER})" in problems[0] and SHARED not in problems[0].split(":")[0], problems[0])
     run(["setfacl", "-x", f"g:{SHARED}", str(git_root)])
     run(["setfacl", "-m", f"g:{OWNER}:--x", str(git_root)])
@@ -281,10 +309,10 @@ def probe_cases(root: Path) -> None:
     # 9. Inside the repository: an unreadable objects directory is named.
     os.chmod(store / "objects", 0o700)
     run(["setfacl", "-m", f"g:{OWNER}:---", str(store / "objects")])
-    problems = probe_matches_kernel(plan, store, commit, False, "objects closed")
+    problems = probe_matches_board(plan, store, commit, False, "objects closed")
     check(f"{store / 'objects'} is" in problems[0], problems[0])
     run(["setfacl", "-m", f"g:{OWNER}:r-x", str(store / "objects")])
-    probe_matches_kernel(plan, store, commit, True, "objects reopened")
+    probe_matches_board(plan, store, commit, True, "objects reopened")
 
     # 10. A store not cloned yet is not an access objection; a store reached
     #     through a link is judged where it resolves.
@@ -296,20 +324,28 @@ def probe_cases(root: Path) -> None:
           and "nobody-here does not exist" in problems[0], f"present store, unknown service: {problems}")
     link = data / "link.git"
     link.symlink_to(store)
-    check(commit_store_problems(plan_for(home, str(link))) == [], "a link to a readable store objected")
+    linked = plan_for(home, str(link))
+    check(board_verifies(store, commit), "fixture: the store itself is readable here")
+    refused_shape(probe_matches_board(linked, link, commit, False, "link to a readable store"),
+                  link, f"{link} is a symlink", "link to a readable store")
     run(["setfacl", "-x", f"g:{OWNER}", str(git_root)])
-    problems = commit_store_problems(plan_for(home, str(link)))
-    check(len(problems) == 1 and f"{git_root} is" in problems[0], f"link to closed store: {problems}")
-    # The grant for a store reached through a link is made on the store, and works.
+    refused_shape(probe_matches_board(linked, link, commit, False, "link to a closed store"),
+                  link, f"{link} is a symlink", "link to a closed store")
     run(["setfacl", "-m", f"g:{OWNER}:--x", str(git_root)])
-    run(["setfacl", "-R", "-b", str(store)])
-    link_plan = plan_for(home, str(link))
-    problems = probe_matches_kernel(link_plan, link, commit, False, "link to a closed store")
-    commands = [part.strip("`") for part in problems[0].split("the read/traverse-only grant is: ", 1)[1]
-                .split(". Then run", 1)[0].split("; ")]
-    check(commands == [f"sudo setfacl -R -m g:{OWNER}:rX,d:g:{OWNER}:rX {store}"], f"{commands}")
-    run(shlex.split(commands[0]))
-    probe_matches_kernel(link_plan, link, commit, True, "link, after the printed grant")
+    # A link to nothing is there, and refused; only a name with nothing at it is not cloned yet.
+    dangling = data / "dangling.git"
+    dangling.symlink_to(data / "nowhere.git")
+    refused_shape(commit_store_problems(plan_for(home, str(dangling))), dangling, f"{dangling} is a symlink",
+                  "dangling link")
+    # A caller who may not look (readiness run by an operator) has found no
+    # refusal: the walk names what is closed. Never "it has no objects".
+    for name, blind in (("lstat", store), ("stat", store / "objects")):
+        with mock.patch.object(os, name, denying(getattr(os, name), blind)):
+            check(reader_refusal(str(store)) == "", f"unexaminable {blind} was called a refused store")
+    # The refusal needs no service identity, and does not hide that the rest was not checked.
+    problems = commit_store_problems(plan_for(home, f"{link}{os.pathsep}{store}", service_user="nobody-here"))
+    check(len(problems) == 2 and "is a symlink" in problems[0] and "nobody-here does not exist" in problems[1],
+          f"one linked and one plain store, unknown service: {problems}")
     run(["setfacl", "-x", f"g:{OWNER}", str(git_root)])
 
     # 11. In the owner home: an ordinary objection the repair offers to close;
@@ -343,13 +379,32 @@ def layout_cases(root: Path, home: Path) -> None:
     commit = bare_store(bare, lab)
     own(bare, FOREIGN_UID, OWNER_UID)
     plan = plan_for(home, str(bare))
-    probe_matches_kernel(plan, bare, commit, True, "group-readable bare store")
+    probe_matches_board(plan, bare, commit, True, "group-readable bare store")
     loose = bare / "objects" / commit[:2] / commit[2:]
     check(loose.is_file(), "fixture: the commit must be a loose object")
     os.chmod(loose, 0o000)
-    problems = probe_matches_kernel(plan, bare, commit, False, "loose commit object closed")
+    problems = probe_matches_board(plan, bare, commit, False, "loose commit object closed")
     check(f"{loose} is {FOREIGN}:{OWNER} mode 0000" in problems[0], problems[0])
     os.chmod(loose, 0o640)
+
+    # 12b. Search alone is not enough where the board lists: the git directory,
+    #      a checkout's `.git`, the object database. A checkout's own top is only passed through.
+    listed = lab / "listed.git"
+    listed_commit = bare_store(listed, lab)
+    checkout = lab / "checkout"
+    checkout_commit = working_repo(checkout)
+    own(listed, FOREIGN_UID, OWNER_UID)
+    own(checkout, FOREIGN_UID, OWNER_UID)
+    for store, wanted, closed, mode in ((listed, listed_commit, listed, 0o710),
+                                        (listed, listed_commit, listed / "objects", 0o710),
+                                        (checkout, checkout_commit, checkout / ".git", 0o710),
+                                        (checkout, checkout_commit, checkout, 0o700)):
+        os.chmod(closed, mode)
+        problems = probe_matches_board(plan_for(home, str(store)), store, wanted, False, f"{closed} at {mode:o}")
+        check(f"{closed} is {FOREIGN}:{OWNER} mode 0{mode:o}" in problems[0], problems[0])
+        os.chmod(closed, 0o750)
+    os.chmod(checkout, 0o710)
+    probe_matches_board(plan_for(home, str(checkout)), checkout, checkout_commit, True, "a checkout top searched only")
 
     # 13. Packed storage: the pack closed, its index open.
     git(f"--git-dir={bare}", "repack", "-q", "-a", "-d")
@@ -357,9 +412,9 @@ def layout_cases(root: Path, home: Path) -> None:
     own(bare, FOREIGN_UID, OWNER_UID)
     check(not loose.exists(), "fixture: the commit must now be packed")
     pack = next((bare / "objects" / "pack").glob("*.pack"))
-    probe_matches_kernel(plan, bare, commit, True, "packed and readable")
+    probe_matches_board(plan, bare, commit, True, "packed and readable")
     os.chmod(pack, 0o600)
-    problems = probe_matches_kernel(plan, bare, commit, False, "pack closed")
+    problems = probe_matches_board(plan, bare, commit, False, "pack closed")
     check(f"{pack} is" in problems[0], problems[0])
     os.chmod(pack, 0o640)
 
@@ -369,22 +424,47 @@ def layout_cases(root: Path, home: Path) -> None:
     commit = working_repo(work)
     own(work, SERVICE_UID, OWNER_UID)
     plan = plan_for(home, str(work))
-    probe_matches_kernel(plan, work, commit, True, "working repository the service owns")
+    probe_matches_board(plan, work, commit, True, "working repository the service owns")
     os.chmod(work / ".git", 0o000)
-    problems = probe_matches_kernel(plan, work, commit, False, "working repository with .git closed")
+    problems = probe_matches_board(plan, work, commit, False, "working repository with .git closed")
     check(f"{work / '.git'} is {SERVICE}:{OWNER} mode 0000" in problems[0], problems[0])
     os.chmod(work / ".git", 0o750)
 
-    # 15. The same repository owned by another account is readable and still
-    #     refused: git's ownership check, which no grant changes. The board
-    #     itself reads it: its reader names the one directory it trusts (SYRD-699).
+    # 15. The same repository owned by another account is read: the board's
+    #     reader names the one git directory it trusts (SYRD-699), so git's
+    #     ownership check refuses nothing and nobody is asked for a decision.
     own(work, FOREIGN_UID, OWNER_UID)
-    problems = probe_matches_kernel(plan, work, commit, False, "working repository another account owns",
-                                    board=True)
-    check(isinstance(problems[0], OperatorDependency) and "dubious ownership" in problems[0]
-          and f"{work} is {FOREIGN}" in problems[0] and "setfacl" not in problems[0], problems[0])
+    probe_matches_board(plan, work, commit, True, "working repository another account owns")
+    # A `.git` that is a link is refused like a linked store.
+    moved_git = lab / "work-git"
+    shutil.move(str(work / ".git"), str(moved_git))
+    (work / ".git").symlink_to(moved_git)
+    refused_shape(probe_matches_board(plan, work, commit, False, "working repository with a linked .git"),
+                  work, f"{work / '.git'} is a symlink", "linked .git")
+    # A directory holding something that is no repository is refused too. An
+    # empty one is the store provisioning creates before anything is cloned into
+    # it: not cloned yet, like an absent one, but its access is still judged.
+    empty = lab / "empty.git"
+    empty.mkdir()
+    own(empty, SERVICE_UID, OWNER_UID)
+    check(commit_store_problems(plan_for(home, str(empty))) == [], "an empty placeholder was objected to")
+    os.chmod(empty, 0o000)
+    problems = commit_store_problems(plan_for(home, str(empty)))
+    check(len(problems) == 1 and f"{empty} is {SERVICE}:{OWNER} mode 0000" in problems[0], f"closed placeholder: {problems}")
+    with mock.patch.object(os, "scandir", denying(os.scandir, empty)):
+        check(reader_refusal(str(empty)) == "", "a placeholder nobody could list was called a refused store")
+    os.chmod(empty, 0o750)
+    (lab / "to-empty.git").symlink_to(empty)
+    refused_shape(probe_matches_board(plan_for(home, str(lab / "to-empty.git")), lab / "to-empty.git", commit, False,
+                                      "link to a placeholder"),
+                  lab / "to-empty.git", "is a symlink", "link to a placeholder")
+    (empty / "objects").mkdir()
+    own(empty, SERVICE_UID, OWNER_UID)
+    refused_shape(probe_matches_board(plan_for(home, str(empty)), empty, commit, False, "not a repository"),
+                  empty, "is not a git repository: it has no refs", "not a repository")
 
-    # 16. A gitfile: `.git` names a git directory kept elsewhere.
+    # 16. A gitfile: `.git` names a git directory kept elsewhere. The board
+    #     opens no such store, however readable; the git directory it names is one.
     separate, vault = lab / "separate", lab / "vault"
     gitdir = vault / "separate.git"
     vault.mkdir()
@@ -392,52 +472,55 @@ def layout_cases(root: Path, home: Path) -> None:
     own(separate, SERVICE_UID, OWNER_UID)
     own(vault, SERVICE_UID, OWNER_UID)
     plan = plan_for(home, str(separate))
-    probe_matches_kernel(plan, separate, commit, True, "gitfile layout")
-    os.chmod(vault, 0o000)
-    problems = probe_matches_kernel(plan, separate, commit, False, "the directory above the gitfile's target closed")
-    check(f"{vault} is {SERVICE}:{OWNER} mode 0000" in problems[0], problems[0])
-    os.chmod(vault, 0o750)
-    os.chmod(gitdir / "objects", 0o000)
-    problems = probe_matches_kernel(plan, separate, commit, False, "gitfile's git directory closed")
-    check(f"{gitdir / 'objects'} is" in problems[0], problems[0])
-    os.chmod(gitdir / "objects", 0o750)
+    refused_shape(probe_matches_board(plan, separate, commit, False, "gitfile layout"),
+                  separate, f"{separate / '.git'} is not a git directory", "gitfile")
+    probe_matches_board(plan_for(home, str(gitdir)), gitdir, commit, True, "the git directory a gitfile names")
 
-    # 17. A linked worktree: HEAD in its own git directory, objects in the
-    #     common one named by `commondir`.
+    # 17. A linked worktree is the same: its `.git` is a file.
     main, linked = lab / "main", lab / "linked"
     commit = working_repo(main)
     git("-C", str(main), "worktree", "add", "-q", "--detach", str(linked))
     own(main, SERVICE_UID, OWNER_UID)
     own(linked, SERVICE_UID, OWNER_UID)
-    plan = plan_for(home, str(linked))
-    probe_matches_kernel(plan, linked, commit, True, "linked worktree")
-    os.chmod(main, 0o000)
-    problems = probe_matches_kernel(plan, linked, commit, False, "the main worktree above the common directory closed")
-    check(f"{main} is {SERVICE}:{OWNER} mode 0000" in problems[0], problems[0])
-    os.chmod(main, 0o750)
-    os.chmod(main / ".git" / "objects", 0o000)
-    problems = probe_matches_kernel(plan, linked, commit, False, "linked worktree's common objects closed")
-    check(f"{main / '.git' / 'objects'} is" in problems[0], problems[0])
-    os.chmod(main / ".git" / "objects", 0o750)
+    refused_shape(probe_matches_board(plan_for(home, str(linked)), linked, commit, False, "linked worktree"),
+                  linked, f"{linked / '.git'} is not a git directory", "linked worktree")
+    probe_matches_board(plan_for(home, str(main)), main, commit, True, "the main checkout of that worktree")
 
     # 17b. A git directory whose `commondir` names a repository elsewhere:
     #      the directories above that one are on the path too.
-    elsewhere, sideways, front = lab / "elsewhere", lab / "sideways", lab / "front"
+    elsewhere, sideways = lab / "elsewhere", lab / "sideways"
     elsewhere.mkdir()
     commit = bare_store(elsewhere / "common.git", lab)
-    sideways.mkdir()
-    (sideways / "HEAD").write_text(commit + "\n", encoding="utf-8")
-    (sideways / "commondir").write_text(f"{elsewhere / 'common.git'}\n", encoding="utf-8")
-    front.mkdir()
-    (front / ".git").write_text(f"gitdir: {sideways}\n", encoding="utf-8")
-    for path in (elsewhere, sideways, front):
+    sideways_dir(sideways, elsewhere / "common.git", commit)
+    for path in (elsewhere, sideways):
         own(path, SERVICE_UID, OWNER_UID)
-    plan = plan_for(home, str(front))
-    probe_matches_kernel(plan, front, commit, True, "commondir elsewhere")
+    plan = plan_for(home, str(sideways))
+    probe_matches_board(plan, sideways, commit, True, "commondir elsewhere")
     os.chmod(elsewhere, 0o000)
-    problems = probe_matches_kernel(plan, front, commit, False, "the directory above a commondir elsewhere closed")
+    problems = probe_matches_board(plan, sideways, commit, False, "the directory above a commondir elsewhere closed")
     check(f"{elsewhere} is {SERVICE}:{OWNER} mode 0000" in problems[0], problems[0])
     os.chmod(elsewhere, 0o750)
+
+    # 17c. A store reached through a linked parent directory: the board reads
+    #      it (only the store's own name may not be a link), and the closed side
+    #      of the link is on the way as much as the target is.
+    reached, naming = lab / "reached", lab / "naming"
+    reached.mkdir()
+    naming.mkdir()
+    commit = bare_store(reached / "store.git", lab)
+    (naming / "via").symlink_to(reached)
+    own(reached, SERVICE_UID, OWNER_UID)
+    os.lchown(naming, SERVICE_UID, OWNER_UID)
+    os.chmod(naming, 0o750)
+    named = naming / "via" / "store.git"
+    plan = plan_for(home, str(named))
+    probe_matches_board(plan, named, commit, True, "store through a linked parent")
+    os.chmod(naming, 0o000)
+    problems = probe_matches_board(plan, named, commit, False, "the linked parent's own side closed")
+    check(f"{naming} is {SERVICE}:{OWNER} mode 0000" in problems[0], problems[0])
+    os.chmod(naming, 0o750)
+
+    linked_chain_cases(lab, home)
 
     # 18. Alternates: the commit lives in another repository's objects.
     source, shared = lab / "source.git", lab / "shared.git"
@@ -448,23 +531,23 @@ def layout_cases(root: Path, home: Path) -> None:
     check((shared / "objects" / "info" / "alternates").is_file()
           and not (shared / "objects" / commit[:2]).exists(), "fixture: the commit must be only in the alternate")
     plan = plan_for(home, str(shared))
-    probe_matches_kernel(plan, shared, commit, True, "alternate readable")
+    probe_matches_board(plan, shared, commit, True, "alternate readable")
     os.chmod(source / "objects", 0o700)
-    problems = probe_matches_kernel(plan, shared, commit, False, "alternate object store closed")
+    problems = probe_matches_board(plan, shared, commit, False, "alternate object store closed")
     check(f"{source / 'objects'} is" in problems[0], problems[0])
     os.chmod(source / "objects", 0o750)
     os.chmod(source, 0o700)
-    problems = probe_matches_kernel(plan, shared, commit, False, "the repository above the alternate closed")
+    problems = probe_matches_board(plan, shared, commit, False, "the repository above the alternate closed")
     check(f"{source} is {FOREIGN}:{OWNER} mode 0700" in problems[0], problems[0])
     os.chmod(source / "objects", 0o700)
-    problems = probe_matches_kernel(plan, shared, commit, False, "the alternate and the repository above it closed")
+    problems = probe_matches_board(plan, shared, commit, False, "the alternate and the repository above it closed")
     commands = [part.strip("`") for part in problems[0].split("the read/traverse-only grant is: ", 1)[1]
                 .split(". Then run", 1)[0].split("; ")]
     check(commands == [f"sudo setfacl -m g:{OWNER}:--x {source}",
                        f"sudo setfacl -R -m g:{OWNER}:rX,d:g:{OWNER}:rX {source / 'objects'}"], f"{commands}")
     for command in commands:
         run(shlex.split(command))
-    probe_matches_kernel(plan, shared, commit, True, "after the printed grant on the alternate")
+    probe_matches_board(plan, shared, commit, True, "after the printed grant on the alternate")
 
     # 19. `objects` itself a link to a directory elsewhere (the audit's second
     #     reproduction of 7fa34b51): git follows it, and so does the probe.
@@ -476,20 +559,20 @@ def layout_cases(root: Path, home: Path) -> None:
     own(linked_db, FOREIGN_UID, OWNER_UID)
     own(moved.parent, FOREIGN_UID, OWNER_UID)
     plan = plan_for(home, str(linked_db))
-    probe_matches_kernel(plan, linked_db, commit, True, "objects is a link, target readable")
+    probe_matches_board(plan, linked_db, commit, True, "objects is a link, target readable")
     target = moved / commit[:2] / commit[2:]
     os.chmod(target, 0o000)
-    problems = probe_matches_kernel(plan, linked_db, commit, False, "objects is a link, commit object closed")
+    problems = probe_matches_board(plan, linked_db, commit, False, "objects is a link, commit object closed")
     check(f"{target} is {FOREIGN}:{OWNER} mode 0000" in problems[0], problems[0])
     commands = [part.strip("`") for part in problems[0].split("the read/traverse-only grant is: ", 1)[1]
                 .split(". Then run", 1)[0].split("; ")]
     check(commands == [f"sudo setfacl -R -m g:{OWNER}:rX,d:g:{OWNER}:rX {moved}"], f"{commands}")
     run(shlex.split(commands[0]))
-    probe_matches_kernel(plan, linked_db, commit, True, "objects is a link, after the printed grant")
+    probe_matches_board(plan, linked_db, commit, True, "objects is a link, after the printed grant")
     run(["setfacl", "-R", "-b", str(moved)])
     os.chmod(target, 0o640)
     os.chmod(moved.parent, 0o700)
-    problems = probe_matches_kernel(plan, linked_db, commit, False, "objects is a link, the target's parent closed")
+    problems = probe_matches_board(plan, linked_db, commit, False, "objects is a link, the target's parent closed")
     check(f"{moved.parent} is {FOREIGN}:{OWNER} mode 0700" in problems[0], problems[0])
     os.chmod(moved.parent, 0o750)
 
@@ -502,22 +585,107 @@ def layout_cases(root: Path, home: Path) -> None:
     own(fanned, FOREIGN_UID, OWNER_UID)
     own(elsewhere_fan, FOREIGN_UID, OWNER_UID)
     plan = plan_for(home, str(fanned))
-    probe_matches_kernel(plan, fanned, commit, True, "fan-out link, target readable")
+    probe_matches_board(plan, fanned, commit, True, "fan-out link, target readable")
     target = elsewhere_fan / commit[:2] / commit[2:]
     os.chmod(target, 0o000)
-    problems = probe_matches_kernel(plan, fanned, commit, False, "fan-out link, commit object closed")
+    problems = probe_matches_board(plan, fanned, commit, False, "fan-out link, commit object closed")
     check(f"{target} is {FOREIGN}:{OWNER} mode 0000" in problems[0], problems[0])
     os.chmod(target, 0o640)
     os.chmod(elsewhere_fan / commit[:2], 0o700)
-    problems = probe_matches_kernel(plan, fanned, commit, False, "fan-out link, target directory closed")
+    problems = probe_matches_board(plan, fanned, commit, False, "fan-out link, target directory closed")
     check(f"{elsewhere_fan / commit[:2]} is {FOREIGN}:{OWNER} mode 0700" in problems[0], problems[0])
     os.chmod(elsewhere_fan / commit[:2], 0o750)
 
     # 21. A link cycle inside the object database ends; it is walked once.
     (fanned / "objects" / "loop").symlink_to(fanned / "objects")
-    probe_matches_kernel(plan, fanned, commit, True, "a link cycle in the object database")
+    probe_matches_board(plan, fanned, commit, True, "a link cycle in the object database")
 
     in_home_external_cases(lab, home)
+
+
+def chain(where: Path, target: Path, *, relative: bool = False) -> tuple[Path, Path]:
+    """A link to `target` that goes through a second link: the name, and the directory only the second one is in.
+    Neither the name nor where it ends up mentions that directory. `relative` writes both as `../x`."""
+    named, middle = where / "A", where / "B"
+    for path in (where, named, middle):
+        path.mkdir()
+        os.chmod(path, 0o755)
+    (middle / "l2").symlink_to(os.path.relpath(target, middle) if relative else target)
+    (named / "l1").symlink_to(os.path.relpath(middle / "l2", named) if relative else middle / "l2")
+    return named / "l1", middle
+
+
+def linked_chain_cases(lab: Path, home: Path) -> None:
+    """Every link on the way is passed through, wherever git or the board meets one (audit of f9ab2b93)."""
+    def compare(store: Path, commit: str, middle: Path, what: str) -> None:
+        plan = plan_for(home, str(store))
+        probe_matches_board(plan, store, commit, True, f"{what}: chain open")
+        os.lchown(middle, FOREIGN_UID, FOREIGN_UID)
+        os.chmod(middle, 0o700)
+        problems = probe_matches_board(plan, store, commit, False, f"{what}: the chain's middle closed")
+        check(f"{middle} is {FOREIGN}:{FOREIGN} mode 0700" in problems[0], problems[0])
+        os.chmod(middle, 0o755)
+
+    def seeded(name: str) -> tuple[Path, str]:
+        top = lab / name
+        top.mkdir()
+        os.chmod(top, 0o755)
+        commit = bare_store(top / "r.git", lab)
+        own(top, FOREIGN_UID, OWNER_UID)
+        return top, commit
+
+    # a linked parent of the store, the links written the way most are: `../x`
+    top, commit = seeded("chain-parent-target")
+    link, middle = chain(lab / "chain-parent", top, relative=True)
+    check(os.readlink(link).startswith("../") and os.readlink(middle / "l2").startswith("../"), "fixture: relative")
+    compare(link / "r.git", commit, middle, "linked parents")
+    # `objects` itself
+    top, commit = seeded("chain-objects-target")
+    moved = lab / "chain-objects-moved"
+    shutil.move(str(top / "r.git" / "objects"), str(moved))
+    link, middle = chain(lab / "chain-objects", moved)
+    (top / "r.git" / "objects").symlink_to(link)
+    compare(top / "r.git", commit, middle, "linked objects")
+    # a second name for a tree already walked is a way of its own: `refs` goes
+    # through the chain to a directory a link in `objects` already led to, and
+    # `objects` is walked first
+    top, commit = seeded("chain-twice-target")
+    shared_refs = lab / "chain-twice-refs"
+    shutil.move(str(top / "r.git" / "refs"), str(shared_refs))
+    own(shared_refs, FOREIGN_UID, OWNER_UID)
+    (top / "r.git" / "objects" / "zz").symlink_to(shared_refs)
+    link, middle = chain(lab / "chain-twice", shared_refs)
+    (top / "r.git" / "refs").symlink_to(link)
+    compare(top / "r.git", commit, middle, "a second name for a walked tree")
+    # one object file
+    top, commit = seeded("chain-object-target")
+    loose = top / "r.git" / "objects" / commit[:2] / commit[2:]
+    kept = lab / "chain-object-kept"
+    kept.mkdir()
+    shutil.move(str(loose), str(kept / loose.name))
+    own(kept, FOREIGN_UID, OWNER_UID)
+    link, middle = chain(lab / "chain-object", kept / loose.name)
+    loose.symlink_to(link)
+    compare(top / "r.git", commit, middle, "linked object file")
+    # a link that leads to itself ends the walk, and is reported
+    loop = lab / "loop"
+    loop.symlink_to(loop)
+    problems = commit_store_problems(plan_for(home, str(loop / "r.git")))
+    check(len(problems) == 1 and str(loop) in problems[0], f"a store under a link loop: {problems}")
+    # an alternate, and a commondir, naming a chain
+    top, commit = seeded("chain-alternate-target")
+    shared = lab / "chain-shared.git"
+    git("clone", "-q", "--bare", "--shared", str(top / "r.git"), str(shared))
+    own(shared, FOREIGN_UID, OWNER_UID)
+    link, middle = chain(lab / "chain-alternate", top / "r.git" / "objects")
+    (shared / "objects" / "info" / "alternates").write_text(f"{link}\n", encoding="utf-8")
+    compare(shared, commit, middle, "linked alternate")
+    top, commit = seeded("chain-common-target")
+    link, middle = chain(lab / "chain-common", top / "r.git")
+    sideways = lab / "chain-sideways"
+    sideways_dir(sideways, link, commit)
+    own(sideways, FOREIGN_UID, OWNER_UID)
+    compare(sideways, commit, middle, "linked commondir")
 
 
 def remedy_of(problem: str) -> list[str]:
@@ -538,7 +706,7 @@ def in_home_external_cases(lab: Path, home: Path) -> None:
     os.chmod(out, 0o755)
 
     def dependency(plan, store, commit, what, named):
-        problems = probe_matches_kernel(plan, store, commit, False, what)
+        problems = probe_matches_board(plan, store, commit, False, what)
         check(len(problems) == 1 and isinstance(problems[0], OperatorDependency)
               and f"{named} is" in problems[0] and "not something the boundary phase grants" in problems[0],
               f"{what}: {problems}")
@@ -552,13 +720,13 @@ def in_home_external_cases(lab: Path, home: Path) -> None:
     own(store, OWNER_UID, OWNER_UID)
     own(out / "objects", FOREIGN_UID, OWNER_UID)
     plan = plan_for(home, str(store))
-    probe_matches_kernel(plan, store, commit, True, "in-home store, objects outside, readable")
+    probe_matches_board(plan, store, commit, True, "in-home store, objects outside, readable")
     target = out / "objects" / commit[:2] / commit[2:]
     os.chmod(target, 0o000)
     problem = dependency(plan, store, commit, "in-home store, external commit object closed", target)
     check(remedy_of(problem) == [f"sudo setfacl -R -m g:{OWNER}:rX,d:g:{OWNER}:rX {out / 'objects'}"], problem)
     run(shlex.split(remedy_of(problem)[0]))
-    probe_matches_kernel(plan, store, commit, True, "in-home store, after the printed external grant")
+    probe_matches_board(plan, store, commit, True, "in-home store, after the printed external grant")
     # Closed inside the store's own tree as well: still the outside one decides.
     run(["setfacl", "-R", "-b", str(out / "objects")])
     os.chmod(store / "HEAD", 0o600)
@@ -568,31 +736,17 @@ def in_home_external_cases(lab: Path, home: Path) -> None:
     os.chmod(store / "HEAD", 0o640)
     os.chmod(target, 0o640)
 
-    # 23. The same for a gitfile target, a commondir and an alternate out of the home.
-    front, gitdir = home / "front", out / "front.git"
-    commit = working_repo(front, f"--separate-git-dir={gitdir}")
-    own(front, SERVICE_UID, OWNER_UID)
-    own(gitdir, SERVICE_UID, OWNER_UID)
-    plan = plan_for(home, str(front))
-    probe_matches_kernel(plan, front, commit, True, "in-home gitfile to outside, readable")
-    os.chmod(gitdir / "objects", 0o000)
-    dependency(plan, front, commit, "in-home gitfile, external objects closed", gitdir / "objects")
-    os.chmod(gitdir / "objects", 0o750)
-
+    # 23. The same for a commondir and an alternate out of the home.
     common = out / "common.git"
     commit = bare_store(common, lab)
-    sideways, linked = home / "sideways", home / "linked"
-    sideways.mkdir()
-    (sideways / "HEAD").write_text(commit + "\n", encoding="utf-8")
-    (sideways / "commondir").write_text(f"{common}\n", encoding="utf-8")
-    linked.mkdir()
-    (linked / ".git").write_text(f"gitdir: {sideways}\n", encoding="utf-8")
-    for path in (common, sideways, linked):
+    sideways = home / "sideways"
+    sideways_dir(sideways, common, commit)
+    for path in (common, sideways):
         own(path, SERVICE_UID, OWNER_UID)
-    plan = plan_for(home, str(linked))
-    probe_matches_kernel(plan, linked, commit, True, "in-home commondir to outside, readable")
+    plan = plan_for(home, str(sideways))
+    probe_matches_board(plan, sideways, commit, True, "in-home commondir to outside, readable")
     os.chmod(common / "objects", 0o000)
-    dependency(plan, linked, commit, "in-home commondir, external objects closed", common / "objects")
+    dependency(plan, sideways, commit, "in-home commondir, external objects closed", common / "objects")
     os.chmod(common / "objects", 0o750)
 
     source, shared = out / "source.git", home / "shared.git"
@@ -601,32 +755,39 @@ def in_home_external_cases(lab: Path, home: Path) -> None:
     own(source, FOREIGN_UID, OWNER_UID)
     own(shared, OWNER_UID, OWNER_UID)
     plan = plan_for(home, str(shared))
-    probe_matches_kernel(plan, shared, commit, True, "in-home alternate to outside, readable")
+    probe_matches_board(plan, shared, commit, True, "in-home alternate to outside, readable")
     os.chmod(source / "objects", 0o700)
     dependency(plan, shared, commit, "in-home alternate, external objects closed", source / "objects")
     os.chmod(source / "objects", 0o750)
 
-    # 23b. An in-home working repository another account owns: git refuses it
-    #      whatever the bits say, and a closed file the phase would grant does
-    #      not hide that.
+    # 23b. An in-home working repository another account owns: only its bits
+    #      stand in the way, and those the repair's own grant covers.
     foreign_work = home / "foreign-work"
     commit = working_repo(foreign_work)
     own(foreign_work, FOREIGN_UID, OWNER_UID)
     plan = plan_for(home, str(foreign_work))
+    probe_matches_board(plan, foreign_work, commit, True, "in-home foreign working repository")
     os.chmod(foreign_work / ".git" / "HEAD", 0o600)
-    problems = probe_matches_kernel(plan, foreign_work, commit, False, "in-home foreign working repository")
-    check(len(problems) == 1 and isinstance(problems[0], OperatorDependency) and "dubious ownership" in problems[0],
+    problems = probe_matches_board(plan, foreign_work, commit, False, "in-home foreign working repository, closed")
+    check(len(problems) == 1 and not isinstance(problems[0], OperatorDependency)
+          and f"{foreign_work / '.git' / 'HEAD'} is {FOREIGN}" in problems[0],
           f"in-home foreign working repository: {problems}")
 
-    # 24. An in-home store named through a link: the repair would act on the
-    #     link's target, so even a target inside the home is not its to grant.
+    # 24. An in-home store named through a link is refused by the board; one
+    #     reached through a linked parent is read, but the repair grants nothing
+    #     through a link, so closed it is an operator's.
     real = home / "real.git"
     commit = bare_store(real, lab)
     own(real, OWNER_UID, OWNER_UID)
     (home / "via-link.git").symlink_to(real)
+    refused_shape(probe_matches_board(plan_for(home, str(home / "via-link.git")), home / "via-link.git", commit,
+                                      False, "in-home store named through a link"),
+                  home / "via-link.git", "is a symlink", "in-home link")
+    (home / "via-dir").symlink_to(home)
     os.chmod(real, 0o700)
-    plan = plan_for(home, str(home / "via-link.git"))
-    problems = probe_matches_kernel(plan, home / "via-link.git", commit, False, "in-home store named through a link")
+    through = home / "via-dir" / "real.git"
+    problems = probe_matches_board(plan_for(home, str(through)), through, commit, False,
+                                   "in-home store through a linked parent")
     check(isinstance(problems[0], OperatorDependency) and "not something the boundary phase grants" in problems[0],
           problems[0])
     os.chmod(real, 0o750)
@@ -727,6 +888,21 @@ def repair_cases(root: Path) -> None:
         status, said = repair(PROJECT, apply=True)
     check(status == 0 and any("already closed" in line for line in said), f"{said}")
     check(board_verifies(store, commit), "the board cannot resolve a commit after the grant")
+
+    # 5b. A path the helper refuses with nothing for an operator: no sentence
+    #     sends them to a dependency that was not printed.
+    was = base.with_name("worktrees-was")
+    shutil.move(str(base), str(was))
+    base.symlink_to(was)
+    os.chmod(was, 0o755)
+    with identity():
+        status, said = repair(PROJECT)
+    joined = "\n".join(said)
+    check(status == 1 and f"{base} is a symbolic link" in joined and "operator outside" not in joined, joined)
+    check(said[-1].endswith("then run this again.") and "operator dependency" not in joined, f"{said[-3:]}")
+    base.unlink()
+    shutil.move(str(was), str(base))
+    os.chmod(base, 0o750)
 
     # 6. Readable down to the top-level `objects`, but not the commit object:
     #    neither the dry run nor the apply may call that closed.
@@ -862,6 +1038,9 @@ def in_home_repair_cases(root: Path, journal_entries, readiness, repair, identit
         # The no-follow helper refuses it while previewing, before anything runs (SYRD-605).
         check(status == 1 and f"{store} is a symbolic link; root does not follow it" in joined and "Nothing was changed" in joined
               and "repository boundary is closed" not in joined, f"linked store, apply={apply}: {joined}")
+        # The board refuses that store too, and the last line an operator reads points at what says so.
+        check(f"refuses its commit store {store}" in joined
+              and said[-1].endswith("change the plan as the operator dependency above says."), f"{said[-3:]}")
         check(outcome()["detail"].startswith(f"refused: {store} is a symbolic link"), f"{outcome()}")
     check(snapshot(victim) == untouched and os.stat(victim).st_uid == FOREIGN_UID, "the repair changed the link's target")
 

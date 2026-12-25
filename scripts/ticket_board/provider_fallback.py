@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import (agy_usage, api_credits, demand_start, model_policy, openrouter_free, provider_fallback_ranked as ranked, provider_quota, quota_hold,
-               role_session_loss, shared_allowance, switch_outcome, ticket_size, training_policy, zai_plan)
+               role_session_loss, role_tickets, shared_allowance, switch_outcome, ticket_size, training_policy, zai_plan)
 from .provider_fallback_ranked import (
     DEFAULT_PROVIDER_RANKING,
     RANKED_PROVIDERS,
@@ -568,16 +568,8 @@ def _open_lease_roles(conn: Any) -> set[str]:
 
 
 def _in_flight_tickets_for_role(conn: Any, role: str) -> list[str]:
-    rows = conn.execute(
-        "SELECT t.id FROM ticket_board.tickets t "
-        "JOIN ticket_board.workflow_stages s ON s.name = t.state "
-        "WHERE NOT s.is_terminal AND t.assignee = %s AND NOT t.manually_controlled "
-        "AND coalesce(t.queued_for_assignee, '') = '' AND coalesce(t.queued_behind_ticket, '') = '' "
-        "AND NOT EXISTS (SELECT 1 FROM ticket_board.ticket_blockers b WHERE b.ticket_id = t.id AND NOT b.resolved) "
-        "ORDER BY t.ticket_number",
-        (role,),
-    ).fetchall()
-    return [_text(r["id"] if isinstance(r, dict) else r[0]) for r in rows]
+    """What the role is on, or the one ticket it takes next; never the rest of its queue (SYRD-1167)."""
+    return role_tickets.current(conn, role)
 
 
 def _all_clears_pending(conn: Any, tickets: list[str], role: str) -> bool:
@@ -1045,7 +1037,7 @@ def run(
                     )
                     if fallback_level is not None:
                         demoted = ranked.review_independence_demoted_families(
-                            conn, workflow, role_def, role, registrations, active_fbs, health_models, in_flight,
+                            conn, workflow, role_def, role, registrations, active_fbs, health_models, role_tickets.queue(conn, role),
                             model_family_fn=model_family, live_model_fn=_live_model, logger=listener.logger,
                         )
                         proj_mappings, proj_fable = ranked.project_complexity_config(conn)
@@ -1204,15 +1196,10 @@ def run(
 
             # 2) Switch back when primary hold clears, at a fresh-session boundary (Ask 4)
             if active_fb is not None:
-                if _target_hold(conn, active_fb["primary_runtime"], active_fb["primary_model"], billing=str(role_def.get("billing") or ""),
-                                allowance=str(active_fb.get("primary_allowance") or "")).get("held"):
-                    continue
-                if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold=False):
-                    continue
-                in_flight = _in_flight_tickets_for_role(conn, role)
-                if in_flight and not _all_clears_pending(conn, in_flight, role):
-                    # Keep the active in-flight ticket on its working fallback conversation;
-                    # switch back as soon as the role reaches its next fresh session.
+                # The ticket it is on keeps its working fallback conversation; the role goes back before it starts another.
+                # What waits in its queue has no conversation to lose (SYRD-1167).
+                if (not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold=False)
+                        or not role_tickets.goes_back(conn, role_def, role, active_fb)):
                     continue
                 meta = {
                     "action": "restore",

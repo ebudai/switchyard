@@ -435,6 +435,8 @@ def test_end_to_end_ranked_fallbacks(cluster: Any, tmp: Path) -> None:
         try:
             with psycopg.connect(admin_url, autocommit=True) as aconn, psycopg.connect(listener_url, autocommit=True) as lconn:
                 listener.refresh_workflow(lconn)
+                # main is working on its ticket: only that moves with it (SYRD-1167).
+                lconn.execute("SELECT ticket_board.record_role_session_clear(%s, 'main')", (t1,))
 
                 # 1. Implementer on agy-gemini, Audit on claude -> demotes claude -> picks codex at level 2 (gpt-6.1-terra high)
                 _create_hold(aconn, "main", "agy", limit="gemini")
@@ -529,6 +531,7 @@ def test_end_to_end_ranked_fallbacks(cluster: Any, tmp: Path) -> None:
                     "SELECT ticket_board.note_ticket_role_session(%s, 'main', 'agy', 'gemini-4-neon-medium', '', 1, NULL)",
                     (t2,),
                 )
+                lconn.execute("SELECT ticket_board.record_role_session_clear(%s, 'audit')", (t2,))  # audit is reviewing it
                 _create_hold(aconn, "audit", "claude")
                 na1 = provider_fallback.run(listener, lconn, environ=env, clock=lambda: 6000.0)
                 check(na1 == 1, f"audit should switch to codex (gemini demoted), got {na1}")

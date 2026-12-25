@@ -759,6 +759,56 @@ def round2_fixes(host: Host, north: Desk, south: Desk, west: Desk) -> None:
     check((shown["amount"], shown["left"]) == (1000.0, 3.0), ("forged counter must not raise free requests", shown))
 
 
+def a_queue(host: Host, north: Desk, west: Desk) -> None:
+    """A role with a queue asks for the ticket that is about to start, and for no other (SYRD-1167)."""
+    host.credits(1000.0)
+    host.turn()
+    first, second, third = (north.ticket(f"In a queue {n}", "medium") for n in range(3))
+    for _ in range(2):
+        north.deliver()
+        north.look()
+    check(north.asks() == north.asks(first) == [(CREDITS, "", False)], north.asks())
+    host.service.pass_once(everyone=True)
+    north.deliver()
+    check(north.got(first) and not north.got(second), north.sent)
+    host.turn()
+    check(north.asks() == north.asks(first) == [(CREDITS, "granted", False)], north.asks())
+    north.clear_desk(first)
+    for _ in range(2):
+        host.turn()
+        north.deliver()
+    check(north.got(second) and north.asks(second) and not north.asks(third), (north.asks(second), north.asks(third)))
+    # A review role has no slot, and its reviews may arrive together: the second asks when its turn comes.
+    north.clear_desk(second, third)
+    document = rrt.example(False)
+    for role in document["roles"]:
+        if role["name"] in ("main", "audit"):
+            role.update(runtime="claude-sdk", ephemeral=True, fallbacks=[PLAN])
+    north.board.app.apply_workflow(document, expected_revision=1, dry_run=False, caller_role="director")
+    north.board.sql("UPDATE ticket_board.role_runtime_assignments SET runtime = 'claude-sdk' WHERE role = 'audit';")
+    north.look()
+    reviews = [north.ticket(f"To review {n}", "medium") for n in range(2)]
+    for ticket in reviews:
+        check("ok" in north.board.act(ticket, "force_move", "director", state="audit", assignee="audit"))
+    for _ in range(2):
+        north.deliver()
+    check([len(north.asks(ticket)) for ticket in reviews] == [1, 0], [north.asks(ticket) for ticket in reviews])
+    waits_for = lambda: shared_allowance._starting(conn, shared_allowance.state_of(conn), "audit", reviews[1])  # noqa: E731
+    with psycopg.connect(north.board.listener_url, autocommit=True) as conn:
+        check(waits_for() == reviews[0], waits_for())
+        north.older(shared_allowance.STUCK_SECONDS + 1)  # the first is never handed over: that keeps nobody waiting
+        check(waits_for() == "", waits_for())
+    # The same on the way to a fallback that draws on the credits: for the ticket it goes on with.
+    tickets = [west.ticket(f"Goes on {n}", "medium") for n in range(3)]
+    west.board.sql(f"SELECT ticket_board.record_role_session_clear('{tickets[0]}', 'main');", west.board.listener_url)
+    west.refused_by_provider(FREE, "hermes")
+    for _ in range(3):
+        host.turn()
+        if west.turn():
+            break
+    check([bool(west.asks(ticket)) for ticket in tickets] == [True, False, False], (west.asks(), west.switches))
+
+
 def checked_schema(_host: Host) -> None:
     text = (ROOT / "scripts/ticket_board/migrations/pgu1113_syrd1104_shared_allowances.sql").read_text()
     schema_function_drift.assert_no_drift(*[line.split("(")[0].rsplit(".", 1)[1] for line in text.splitlines()
@@ -769,10 +819,11 @@ def checked_schema(_host: Host) -> None:
 PARTS = ((checked_schema, ()), (without_the_service, ("north",)), (who_may_answer, ("north",)), (the_last_part, ("north", "south", "east")),
          (while_it_runs, ("north", "south")), (the_provider_refuses, ("north", "south")), (nothing_answers, ("north", "south")),
          (nothing_else, ("north",)), (tries, ("north",)), (left_out, ("north",)), (a_try, ()), (free_requests, ("west",)),
-         (round2_fixes, ("north", "south", "west")))
+         (round2_fixes, ("north", "south", "west")), (a_queue, ("north", "west")))
 
 
 def main(wanted: list[str]) -> int:
+    os.environ["TICKET_BOARD_PROCESS_AUTHORITY"] = "0"  # no pane is behind these roles, so no helper is to start one
     parts = [part for part in PARTS if not wanted or part[0].__name__ in wanted]
     with tempfile.TemporaryDirectory(prefix="s1104-") as raw, temporary_cluster(prefix="s1104-", shutdown="immediate") as cluster:
         for part, names in parts:

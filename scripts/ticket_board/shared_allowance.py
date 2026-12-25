@@ -181,26 +181,23 @@ def _handed_over(conn: Any, ticket: str, role: str) -> bool:
 
     A notice sent while the ticket had an unresolved blocker (e.g. `set_blockers`'s owner update) hands nothing over.
     """
-    return bool(_value(conn.execute(
-        "SELECT EXISTS ("
-        "  SELECT 1 FROM ticket_board.ticket_notification_state ns "
-        "  JOIN ticket_board.notification_trace nt ON nt.ticket_id = ns.ticket_id "
-        "  WHERE ns.ticket_id = %s AND nt.target_role = %s "
-        "    AND nt.event IN ('send', 'send_unconfirmed') AND nt.ts >= ns.current_assignment_at "
-        "    AND NOT coalesce((nt.detail->>'ticket_blocked')::boolean, false) "
-        "    AND NOT EXISTS ("
-        "      SELECT 1 FROM ticket_board.notification_trace b "
-        "      WHERE b.notification_id = nt.notification_id "
-        "        AND coalesce((b.detail->>'ticket_blocked')::boolean, false)) "
-        "    AND (nt.kind = 'transition' OR NOT EXISTS ("
-        "      SELECT 1 FROM ticket_board.ticket_notification_queue q "
-        "      WHERE q.ticket_id = ns.ticket_id AND q.target_role = %s "
-        "        AND q.kind = 'transition' AND q.dead_lettered_at IS NULL))"
-        ")", (ticket, role, role)).fetchone()))
+    return bool(_value(conn.execute("SELECT ticket_board.ticket_was_handed_over(%s, %s)", (ticket, role)).fetchone()))
 
 
 def _not_started(conn: Any, ticket: str, role: str) -> bool:
     return bool(_value(conn.execute("SELECT ticket_board.role_session_clear_pending(%s::text, %s::text)", (ticket, role)).fetchone())) and not _handed_over(conn, ticket, role)
+
+
+def _starting(conn: Any, state: Mapping[str, Any], role: str, ticket: str) -> str:
+    """Another ticket of `role` that has its share, or is asking for it, and has not been handed over yet, or ''.
+
+    One ticket starts at a time, so only one asks: a review queue would otherwise reserve a share for all of it (SYRD-1167).
+    Not for longer than STUCK_SECONDS, so a hand-over that never comes keeps nobody waiting."""
+    asks = [one for one in state.get("asks") or [] if one["role"] == role and not one["ended"]]
+    asked = max((one["age"] for one in asks if one["ticket_id"] == ticket), default=-1.0)  # two never wait for each other
+    return next((one["ticket_id"] for one in asks
+                 if one["ticket_id"] != ticket and asked < one["age"] < STUCK_SECONDS and not one["over"] and not one["started"]
+                 and one["answer"] != "refused" and _not_started(conn, one["ticket_id"], role)), "")
 
 
 # -- before a ticket starts --------------------------------------------------------------------------------------
@@ -218,12 +215,12 @@ def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int,
     state = state_of(conn) if role_def is not None else {}
     if role_def is None or not answering(state) or not _not_started(conn, ticket, role):
         return False
-    from . import model_tries, open_ticket_hold, provider_fallback
+    from . import model_tries, open_ticket_hold, provider_fallback, role_tickets
     from .notification_session_clear import SESSION_CLEAR_KINDS
 
     hand_over = kind in SESSION_CLEAR_KINDS or (
         kind == "ticket_update"
-        and ticket in provider_fallback._in_flight_tickets_for_role(conn, role)
+        and ticket in role_tickets.queue(conn, role)
         and not _transition_queued(conn, ticket, role)
     )
     workflow = getattr(listener, "workflow", None)
@@ -239,6 +236,8 @@ def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int,
             return _later(listener, conn, notification_id, attempts, role, ticket, phase, "waits for open ticket",
                           delay=open_ticket_hold.REQUEUE_SECONDS)
         return False
+    if hand_over and (first := _starting(conn, state, role, ticket)):
+        return _later(listener, conn, notification_id, attempts, role, ticket, phase, f"waits for {first}, which starts first")
     registration = _registrations(conn).get(role)
     active_fb = provider_fallback._active_fallback_map(conn).get(role)
     own = _on(listener, role_def, role, registration, active_fb) if registration else ""
@@ -302,6 +301,12 @@ def refused_hold(listener: Any, conn: Any, role_def: Mapping[str, Any], role: st
         return None
     return {"id": active_fb["hold_id"] if active_fb else None, "limit": own, "outgrown": True, "reason": REASON, "ask": mine["id"],
             "deadline": active_fb["primary_hold_until"] if active_fb else None}
+
+
+def refused(conn: Any, role: str, tickets: Sequence[str]) -> bool:
+    """Whether one of these tickets was refused a share, and is not to be asked for again yet."""
+    return any(one["role"] == role and one["ticket_id"] in tickets and one["answer"] == "refused" and not one["ended"]
+               for one in state_of(conn).get("asks") or [])
 
 
 def candidate(listener: Any, conn: Any, role_def: Mapping[str, Any], role: str, runtime: str, model: str, billing: str = "") -> bool | None:

@@ -679,6 +679,8 @@ def test_end_to_end_exhausted_switch_probe_restore(cluster: Any, admin: str, tmp
                 )
 
             listener = make_listener()
+            # main is at work on its ticket, which therefore keeps its conversation (SYRD-1167).
+            conn.execute("SELECT ticket_board.record_role_session_clear(%s, 'main')", (tid,))
 
             # Before exhaustion: /api/provider-fallbacks shows credits_allowance primary, held=False.
             st0 = _get_json(f"{base_url}/api/provider-fallbacks")

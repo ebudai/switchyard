@@ -31812,7 +31812,89 @@ END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.record_role_fallback_switch(text, integer, text, text, text, text, text, text, text, bigint, timestamptz, text) FROM PUBLIC;
 
+-- What an upgrade took back of a ticket's records because its role was never given the ticket: the rows, whole (SYRD-1167).
+CREATE TABLE IF NOT EXISTS ticket_board.taken_back_marks (
+    id bigserial PRIMARY KEY,
+    ticket_id text NOT NULL REFERENCES ticket_board.tickets(id) ON DELETE CASCADE,
+    role text NOT NULL,
+    reason text NOT NULL,
+    records jsonb NOT NULL,
+    taken_back_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+REVOKE ALL ON ticket_board.taken_back_marks FROM PUBLIC;
+
 -- End an active fallback when the role returns to primary (SYRD-1025 Ask 4).
+-- SYRD-1167: whether p_role was already sent p_ticket to work on, in this assignment. Its hand-off (`transition`) being
+-- sent says so; so does any other notice once no hand-off is queued. A notice sent while the ticket had an unresolved
+-- blocker hands nothing over.
+CREATE OR REPLACE FUNCTION ticket_board.ticket_was_handed_over(p_ticket text, p_role text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT FROM ticket_board.ticket_notification_state ns
+          JOIN ticket_board.notification_trace nt ON nt.ticket_id = ns.ticket_id
+         WHERE ns.ticket_id = p_ticket AND nt.target_role = p_role
+           AND nt.event IN ('send', 'send_unconfirmed') AND nt.ts >= ns.current_assignment_at
+           AND NOT coalesce((nt.detail->>'ticket_blocked')::boolean, false)
+           AND NOT EXISTS (
+               SELECT FROM ticket_board.notification_trace b
+                WHERE b.notification_id = nt.notification_id
+                  AND coalesce((b.detail->>'ticket_blocked')::boolean, false))
+           AND (nt.kind = 'transition' OR NOT EXISTS (
+               SELECT FROM ticket_board.ticket_notification_queue q
+                WHERE q.ticket_id = ns.ticket_id AND q.target_role = p_role
+                  AND q.kind = 'transition' AND q.dead_lettered_at IS NULL)));
+$$;
+REVOKE ALL ON FUNCTION ticket_board.ticket_was_handed_over(text, text) FROM PUBLIC;
+
+-- SYRD-1167: the tickets p_role is on, or, when it is on none, the one it takes next. The rest of its queue only waits:
+-- nothing about it has started, whatever provider the role runs on meanwhile.
+--   * In an implementation stage an implementer is on the ticket that holds its slot (ticket_current_reserved_ticket).
+--   * In any other stage nothing holds a slot: the role is on what it was handed, and else takes next what it is told
+--     of first.
+-- `begun`: the role was handed the ticket before, so it is no first hand-off. `open_here`: and its conversation is the
+-- pane's now, since it was handed over in this assignment, or no other ticket's conversation has begun since.
+CREATE OR REPLACE FUNCTION ticket_board.role_current_tickets(p_role text)
+RETURNS TABLE(ticket_id text, begun boolean, open_here boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    WITH slot AS MATERIALIZED (
+        -- Router holds unrouted work in Implementation and is no implementer: it has no slot there.
+        SELECT i.has_one, CASE WHEN i.has_one THEN ticket_board.ticket_current_reserved_ticket(p_role) END AS holder
+          FROM (SELECT ticket_board.ticket_is_implementer_assignee(p_role) AS has_one) i
+    ), mine AS MATERIALIZED (
+        SELECT t.id, t.ticket_number, t.id IS NOT DISTINCT FROM slot.holder AS holds_slot, ns.current_assignment_at,
+               ticket_board.ticket_context_entered_at(t.id, p_role) AS entered_at,
+               ticket_board.ticket_was_handed_over(t.id, p_role) AS handed_over
+          FROM ticket_board.tickets t
+          JOIN ticket_board.workflow_stages s ON s.name = t.state
+          JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id
+         CROSS JOIN slot
+         WHERE NOT s.is_terminal
+           AND t.assignee = p_role
+           AND NOT t.manually_controlled
+           AND coalesce(t.queued_for_assignee, '') = ''
+           AND coalesce(t.queued_behind_ticket, '') = ''
+           AND NOT EXISTS (SELECT FROM ticket_board.ticket_blockers b WHERE b.ticket_id = t.id AND NOT b.resolved)
+           AND (t.id IS NOT DISTINCT FROM slot.holder
+                OR NOT (slot.has_one AND coalesce(ticket_board.declared_stage_kind(t.state), '') = 'implementation'))
+    ), judged AS MATERIALIZED (
+        SELECT m.id, m.ticket_number, m.holds_slot, m.entered_at IS NOT NULL OR m.handed_over AS begun,
+               m.handed_over OR coalesce(m.entered_at >= m.current_assignment_at, false)
+               OR (m.entered_at IS NOT NULL AND NOT ticket_board.ticket_context_superseded(m.id, p_role)) AS open_here
+          FROM mine m
+    )
+    SELECT j.id, j.begun, j.open_here
+      FROM judged j
+     WHERE j.holds_slot OR j.open_here
+        OR (NOT EXISTS (SELECT FROM judged o WHERE o.holds_slot OR o.open_here)
+            AND j.id = (SELECT w.id FROM judged w
+                         ORDER BY (SELECT min(q.id) FROM ticket_board.ticket_notification_queue q
+                                    WHERE q.ticket_id = w.id AND q.target_role = p_role AND q.kind = 'transition'
+                                      AND q.dead_lettered_at IS NULL) NULLS LAST, w.ticket_number
+                         LIMIT 1))
+     ORDER BY j.ticket_number;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.role_current_tickets(text) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION ticket_board.end_role_fallback(
     p_role text, p_reason text, p_notify boolean, p_handover boolean)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
@@ -31867,16 +31949,13 @@ BEGIN
     END IF;
     IF coalesce(p_handover, false) THEN
         SELECT * INTO v_reg FROM ticket_board.role_runtime_assignments a WHERE a.role = p_role;
+        -- SYRD-1167: only work under way moves with the role. A ticket it has not started stays not started, so its
+        -- first hand-off still gets a fresh session, on the provider the role is on by then.
         FOR v_in_flight IN
             SELECT t.id, t.title, t.state
-              FROM ticket_board.tickets t
-              JOIN ticket_board.workflow_stages s ON s.name = t.state
-             WHERE NOT s.is_terminal
-               AND t.assignee = p_role
-               AND NOT t.manually_controlled
-               AND coalesce(t.queued_for_assignee, '') = ''
-               AND coalesce(t.queued_behind_ticket, '') = ''
-               AND NOT EXISTS (SELECT 1 FROM ticket_board.ticket_blockers b WHERE b.ticket_id = t.id AND NOT b.resolved)
+              FROM ticket_board.role_current_tickets(p_role) k
+              JOIN ticket_board.tickets t ON t.id = k.ticket_id
+             WHERE k.begun
              ORDER BY t.ticket_number
         LOOP
             DELETE FROM ticket_board.ticket_context_restores WHERE ticket_id = v_in_flight.id AND role = p_role;
@@ -36780,16 +36859,13 @@ BEGIN
     END IF;
 
     SELECT * INTO v_reg FROM ticket_board.role_runtime_assignments a WHERE a.role = p_role;
+    -- SYRD-1167: only work under way moves with the role. A ticket it has not started stays not started, so its
+    -- first hand-off still gets a fresh session, on the provider the role is on by then.
     FOR v_in_flight IN
         SELECT t.id, t.title, t.state
-          FROM ticket_board.tickets t
-          JOIN ticket_board.workflow_stages s ON s.name = t.state
-         WHERE NOT s.is_terminal
-           AND t.assignee = p_role
-           AND NOT t.manually_controlled
-           AND coalesce(t.queued_for_assignee, '') = ''
-           AND coalesce(t.queued_behind_ticket, '') = ''
-           AND NOT EXISTS (SELECT 1 FROM ticket_board.ticket_blockers b WHERE b.ticket_id = t.id AND NOT b.resolved)
+          FROM ticket_board.role_current_tickets(p_role) k
+          JOIN ticket_board.tickets t ON t.id = k.ticket_id
+         WHERE k.begun
          ORDER BY t.ticket_number
     LOOP
         DELETE FROM ticket_board.ticket_context_restores WHERE ticket_id = v_in_flight.id AND role = p_role;
@@ -38712,6 +38788,8 @@ DO $$ BEGIN
             ticket_board.open_role_session_losses(),
             ticket_board.note_role_session_start(bigint, text),
             ticket_board.end_role_session_loss(bigint, text),
+            ticket_board.ticket_was_handed_over(text, text),
+            ticket_board.role_current_tickets(text),
             ticket_board.shared_allowance_state(),
             ticket_board.ask_shared_allowance(text, text, text, numeric, boolean),
             ticket_board.end_shared_allowance_ask(uuid, text),

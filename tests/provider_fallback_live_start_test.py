@@ -321,7 +321,8 @@ def switch_and_return(p: Project) -> None:
     check(pane is not None and pane.state == "idle" and pane.source.startswith("team_launcher"),
           f"the start itself left the idle state the listener needs: {pane}")
     got = p.deliver()
-    check(len(got) == 1 and ticket in got[0], f"the ticket's hand-over reaches the fallback pane, once: {got}")
+    # The role had not been given it yet, so this is its start, in a fresh conversation (SYRD-1167).
+    check(len(got) == 2 and got[0] == "/clear" and ticket in got[1], f"the ticket's hand-over reaches the fallback pane, once: {got}")
 
     # The primary's hold ends when its account answers; the role returns at its next fresh session.
     p.fixture.post_json(p.base, f"/api/tickets/{ticket}/actions/defer", {"reason": "between tickets"}, caller="director")

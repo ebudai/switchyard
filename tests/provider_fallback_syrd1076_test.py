@@ -229,7 +229,10 @@ def test_mid_ticket_return_to_primary_handover(older_notice: str = "") -> None:
                 )
                 # Clear any notifications from the initial setup switch
                 aconn.execute("DELETE FROM ticket_board.ticket_notification_queue WHERE target_role = 'main'")
-                aconn.execute("DELETE FROM ticket_board.ticket_role_session_clears WHERE ticket_id = %s AND role = 'main'", (tid,))
+                # main has been on the ticket there for an hour: the clear on record is that conversation's.
+                aconn.execute(
+                    "INSERT INTO ticket_board.ticket_role_session_clears (ticket_id, role, cleared_at) "
+                    "VALUES (%s, 'main', clock_timestamp() - interval '1 hour')", (tid,))
                 # An old conversation record for main. Added after the setup switch, which deletes any it finds.
                 aconn.execute(
                     "INSERT INTO ticket_board.ticket_role_contexts (ticket_id, role, runtime, session_id, state) "
@@ -316,7 +319,8 @@ def test_mid_ticket_return_to_primary_handover(older_notice: str = "") -> None:
 
                 # 3. ticket marked for a fresh session
                 clears = aconn.execute(
-                    "SELECT count(*) FROM ticket_board.ticket_role_session_clears WHERE ticket_id = %s AND role = 'main'", (tid,)
+                    "SELECT count(*) FROM ticket_board.ticket_role_session_clears WHERE ticket_id = %s AND role = 'main' "
+                    "AND cleared_at > clock_timestamp() - interval '30 minutes'", (tid,)
                 ).fetchone()[0]
                 check(clears == 1, f"ticket_role_session_clears must be marked for main, got {clears}")
 

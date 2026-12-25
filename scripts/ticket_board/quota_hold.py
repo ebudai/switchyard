@@ -40,7 +40,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from . import agy_menu_recovery, agy_usage, api_credits, openrouter_free, provider_prompt, provider_quota, provider_refusal, role_session_loss, shared_allowance, ticket_size, zai_plan
+from . import agy_menu_recovery, agy_usage, api_credits, openrouter_free, provider_prompt, provider_quota, provider_refusal, role_session_loss, role_tickets, shared_allowance, ticket_size, zai_plan
 from .tmux_target import exact_tmux_target
 
 GRACE_ENV = "TICKET_BOARD_QUOTA_HOLD_GRACE_SECONDS"
@@ -909,6 +909,8 @@ def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int,
                 listener.ledger.requeue(conn, notification_id, attempts, f"{HOLD_ERROR} until {until.isoformat()}",
                                         delay_seconds=max((until - now_ts).total_seconds(), 1.0))
                 return True
+            if role_tickets.hold_delivery(listener, conn, notification_id, attempts, target_role, ticket_id, phase):
+                return True  # SYRD-1167: before its share is asked, since that is the share of another provider
             if shared_allowance.hold_delivery(listener, conn, notification_id, attempts, kind, target_role, ticket_id, phase):
                 return True  # SYRD-1104: its share of an allowance other projects use too comes first
             # SYRD-1061: before typing anything into an agy pane, ensure a fresh (< 5 min) `agy usage` reading

@@ -1119,4 +1119,12 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.shared_allowance_state(),
     ticket_board.answer_shared_allowance(jsonb, jsonb) TO ticket_board_service;
 
+-- SYRD-1167 (pgu1115): what a role is on, for the listener's passes.
+REVOKE ALL ON FUNCTION
+    ticket_board.ticket_was_handed_over(text, text),
+    ticket_board.role_current_tickets(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.ticket_was_handed_over(text, text),
+    ticket_board.role_current_tickets(text) TO ticket_board_listener;
+
 COMMIT;

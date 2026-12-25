@@ -379,16 +379,12 @@ def another_ticket(p: Tenant) -> None:
     p.rate(ticket, 3)
     from scripts.ticket_board import provider_fallback
 
-    # The role is on the higher-numbered one, as when it comes back from review; the other has nothing against it.
-    real = p.aconn.execute
-    real("SELECT set_config('session_replication_role', 'replica', false)")
-    real("UPDATE ticket_board.serial_focus SET ticket_id = %s WHERE implementer = 'main'", (ticket,))
-    real("UPDATE ticket_board.tickets SET queued_for_assignee = '', queued_behind_ticket = '' WHERE id = ANY (%s)", ([other, ticket],))
-    real("DELETE FROM ticket_board.ticket_notification_queue WHERE target_role = 'main' AND ticket_id = %s", (other,))
-    real("SELECT set_config('session_replication_role', 'origin', false)")
+    # The role is on the higher-numbered one: the other was put off, and came back when that was already its active ticket.
+    p.fixture.post_json(p.base, f"/api/tickets/{other}/actions/defer", {}, caller="director")
+    p.fixture.post_json(p.base, f"/api/tickets/{other}/actions/route", {"assignee": "main"}, caller="director")
     active = [text(r[0]) for r in p.conn.execute("SELECT ticket_id FROM ticket_board.serial_queue() WHERE implementer = 'main' AND active")]
-    check(active == [ticket] and provider_fallback._in_flight_tickets_for_role(p.conn, "main")[0] == other,
-          f"main is on {ticket}, and {other} is listed before it: {active}")
+    check(active == [ticket] == provider_fallback._in_flight_tickets_for_role(p.conn, "main"),
+          f"main is on {ticket}, and {other} only waits (SYRD-1167): {active}")
     p.start_primary()
     p.quota("claude")
     p.until(lambda: any(ticket in message for message in p.told_main()), "the active ticket reaches the role")
@@ -477,7 +473,7 @@ def level_fails(p: Tenant) -> None:
     p.rate(ticket, 3)
     settled(p, ticket, LOW, [f"switch agy {LOW}", f"apply-model agy {MEDIUM}", f"start agy {LOW}"])
     said = p.told_director()
-    check(len(said) == 1 and "there is no conversation of it to resume" in said[0] and "starts main again by itself" in said[0], said)
+    check(len(said) == 1 and "so no conversation of it exists" in said[0] and "starts main again by itself" in said[0], said)
     check(p.loss() == (0, "started") and p.fallback_state()["active_model"] == LOW, f"{p.loss()} {p.fallback_state()}")
 
 

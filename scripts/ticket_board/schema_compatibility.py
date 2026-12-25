@@ -306,6 +306,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1114_syrd1109_user_decisions_first.sql": OlderCode(
         True, "replaces claim_notification with the same signature and rows: the order of due notices changes, and a listener "
         "that names when its pass began is not handed a busy hold of that pass again. Older code names none"),
+    "pgu1115_syrd1167_only_the_running_ticket_moves.sql": OlderCode(
+        True, "adds ticket_was_handed_over and role_current_tickets, which only the new listener and the board's own functions "
+        "call, and replaces record_role_fallback_switch and end_role_fallback with the same signatures: they mark only work "
+        "that has begun. An older listener finds the waiting tickets not started, as they are"),
 }
 
 

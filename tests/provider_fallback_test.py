@@ -603,6 +603,8 @@ def test_end_to_end_board_and_listener(cluster: Any, tmp: Path) -> None:
 
             with psycopg.connect(listener_url, autocommit=True) as conn, psycopg.connect(admin, autocommit=True) as aconn:
                 listener.refresh_workflow(conn)
+                # main is working on its ticket: only that moves with it (SYRD-1167).
+                conn.execute("SELECT ticket_board.record_role_session_clear(%s, 'main')", (tid,))
                 # Note an agy Gemini quota hold for main (44h reset)
                 now_utc = datetime.now(timezone.utc)
                 reset_utc = now_utc + timedelta(hours=44)

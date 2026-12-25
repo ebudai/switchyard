@@ -542,6 +542,7 @@ def test_a_spent_plan_falls_back_and_comes_back() -> None:
 
                 fixture.seed_postgres_ticket(admin, "PGU-1", title="t", state="in_progress", assignee="ops")
                 conn.execute("INSERT INTO ticket_board.ticket_complexity (ticket_id, complexity) VALUES ('PGU-1', 2)")
+                lconn.execute("SELECT ticket_board.record_role_session_clear('PGU-1', 'ops')")  # it is at work on it (SYRD-1167)
                 walk._create_hold(conn, "ops", "claude-glm", limit="five_hour")
                 first = step(1000.0)
                 check((first["role"], first["fallback_runtime"]) == ("ops", "agy") and first["fallback_model"].startswith("gemini-"),

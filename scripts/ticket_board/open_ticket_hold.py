@@ -32,9 +32,18 @@ from typing import Any
 
 #: The reason a held notice records, before the ticket it waits for. `notification_wait_reason` names it by this word.
 OPEN_TICKET = "open_ticket"
-#: How often a held notice is looked at again. The open ticket's end wakes nothing for it, so this is the most it waits
-#: after that; the ledger's doubling delay would reach five minutes in a long review (SYRD-542).
+#: How often a held notice is looked at again, at most. `release` makes it due in the round after the open ticket's end;
+#: the ledger's doubling delay would reach five minutes in a long review (SYRD-542).
 REQUEUE_SECONDS = 30.0
+#: What a notice held for the shared allowance records when it is this ticket it waits for (shared_allowance).
+SHARED_WAIT = "waits for open ticket"
+
+HELD_SQL = """
+SELECT id, ticket_id, target_role FROM ticket_board.ticket_notification_queue
+ WHERE dead_lettered_at IS NULL AND next_attempt_at > clock_timestamp()
+   AND (starts_with(last_error, %(open)s) OR last_error = %(shared)s)
+ ORDER BY next_attempt_at, id
+"""
 
 OPEN_TICKET_SQL = """
 WITH role_tickets AS (
@@ -110,3 +119,26 @@ def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int,
     listener.ledger.requeue(conn, notification_id, attempts, f"{OPEN_TICKET}: {waits_for} is still open with {target_role}",
                             delay_seconds=REQUEUE_SECONDS)
     return True
+
+
+def release(listener: Any, conn: Any) -> None:
+    """Make due each held notice whose role has nothing open for it any more, in the order they would have come due.
+
+    Nothing about a ticket leaving a role touches the notice that waits for it, so a freed role sat out the rest of
+    REQUEUE_SECONDS (SYRD-1173). Only the deadline moves: the claim and the pre-send check still ask. Run once a round,
+    ahead of the delivery pass and never inside it, so a notice held again waits its full delay (SYRD-1109).
+    """
+    from .shared_allowance import HOLD_ERROR
+
+    workflow = getattr(listener, "workflow", None)
+    if not isinstance(workflow, dict):
+        return
+    result = conn.execute(HELD_SQL, {"open": f"{OPEN_TICKET}:", "shared": f"{HOLD_ERROR}: {SHARED_WAIT}"})
+    for row in result.fetchall() if hasattr(result, "fetchall") else []:
+        values = [row[key] for key in ("id", "ticket_id", "target_role")] if isinstance(row, dict) else list(row)
+        notification_id, ticket_id, role = (v.decode("utf-8") if isinstance(v, bytes) else v for v in values)
+        if open_ticket(conn, workflow, ticket_id, role):
+            continue
+        listener.logger.info("Notification %s for %s is due: nothing is open in %s's conversation for it now",
+                             notification_id, ticket_id, role)
+        conn.execute("SELECT ticket_board.requeue_notification(%s::bigint, interval '0', '')", (notification_id,))

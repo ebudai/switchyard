@@ -1,0 +1,217 @@
+{
+ "source": "tests/fixtures/syrd1128_probe/interrupt_probe.py with the installed agy 1.6.1, offline, 2026-12-25; the shell's start line and the banner are cut",
+ "screens": {
+  "ready": {
+   "rows": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                                                                                                      Probe Flash"
+   ],
+   "cursor": [
+    2,
+    1
+   ],
+   "record": null,
+   "tree": [
+    {
+     "command": "/bin/sh",
+     "parent": "tmux",
+     "in_the_panes_session": true
+    },
+    {
+     "command": "agy",
+     "parent": "shell",
+     "in_the_panes_session": true
+    }
+   ]
+  },
+  "answering": {
+   "rows": [
+    "────────────────────────────────────────────────────────────",
+    "> PROBE-BUSY please start on the long task",
+    "",
+    "  Working on it: step one of many.",
+    "⣾  Generating...",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                                                                                                                        Probe Flash"
+   ],
+   "cursor": [
+    2,
+    6
+   ],
+   "record": {
+    "state": "busy",
+    "source": "gemini.PreInvocation",
+    "background_work": false
+   },
+   "tree": [
+    {
+     "command": "/bin/sh",
+     "parent": "tmux",
+     "in_the_panes_session": true
+    },
+    {
+     "command": "agy",
+     "parent": "shell",
+     "in_the_panes_session": true
+    }
+   ]
+  },
+  "interrupted_answer": {
+   "rows": [
+    "────────────────────────────────────────────────────────────",
+    "> PROBE-BUSY please start on the long task",
+    "",
+    "  Working on it: step one of many.",
+    "",
+    "  ⎿  Interrupted · What should Antigravity CLI do instead?",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                                                                                                      Probe Flash"
+   ],
+   "cursor": [
+    2,
+    7
+   ],
+   "record": {
+    "state": "busy",
+    "source": "gemini.PreInvocation",
+    "background_work": false
+   },
+   "tree": [
+    {
+     "command": "/bin/sh",
+     "parent": "tmux",
+     "in_the_panes_session": true
+    },
+    {
+     "command": "agy",
+     "parent": "shell",
+     "in_the_panes_session": true
+    }
+   ]
+  },
+  "command": {
+   "rows": [
+    "────────────────────────────────────────────────────────────",
+    "> PROBE-TOOL please start on the long task",
+    "",
+    "● Running (sleep 600) (ctrl+o to expand)",
+    "⣾  Running command... 2s",
+    "└ Tip: When reviewing a file edit, press f to see the full diff.",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                                                                                                                        Probe Flash"
+   ],
+   "cursor": [
+    2,
+    7
+   ],
+   "record": {
+    "state": "busy",
+    "source": "gemini.PreInvocation",
+    "background_work": false
+   },
+   "tree": [
+    {
+     "command": "/bin/sh",
+     "parent": "tmux",
+     "in_the_panes_session": true
+    },
+    {
+     "command": "agy",
+     "parent": "shell",
+     "in_the_panes_session": true
+    },
+    {
+     "command": "sleep 600",
+     "parent": "agy",
+     "in_the_panes_session": true
+    }
+   ]
+  },
+  "interrupted_command": {
+   "rows": [
+    "────────────────────────────────────────────────────────────",
+    "> PROBE-TOOL please start on the long task",
+    "",
+    "● Ran (sleep 600) (ctrl+o to expand)",
+    "",
+    "  ⎿  Interrupted · What should Antigravity CLI do instead?",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                                                                                                      Probe Flash"
+   ],
+   "cursor": [
+    2,
+    7
+   ],
+   "record": {
+    "state": "busy",
+    "source": "gemini.PreInvocation",
+    "background_work": false
+   },
+   "tree": [
+    {
+     "command": "/bin/sh",
+     "parent": "tmux",
+     "in_the_panes_session": true
+    },
+    {
+     "command": "agy",
+     "parent": "shell",
+     "in_the_panes_session": true
+    }
+   ]
+  },
+  "background": {
+   "rows": [
+    "────────────────────────────────────────────────────────────",
+    "> PROBE-TOOL please start on the long task",
+    "",
+    "● Running (sleep 600) (ctrl+o to expand)",
+    "",
+    "  PROBE-REPLY ok",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ● [07:51:05] sleep 600 running",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                                                                                 Probe Flash · 1 task(s) · /tasks"
+   ],
+   "cursor": [
+    2,
+    8
+   ],
+   "record": {
+    "state": "idle",
+    "source": "gemini.Stop",
+    "background_work": true
+   },
+   "tree": [
+    {
+     "command": "/bin/sh",
+     "parent": "tmux",
+     "in_the_panes_session": true
+    },
+    {
+     "command": "agy",
+     "parent": "shell",
+     "in_the_panes_session": true
+    },
+    {
+     "command": "sleep 600",
+     "parent": "agy",
+     "in_the_panes_session": true
+    }
+   ]
+  }
+ }
+}

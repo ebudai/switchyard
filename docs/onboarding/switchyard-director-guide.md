@@ -261,7 +261,9 @@ switchyard restart-role <project> <role> [--while-holding <ticket>] [--dry-run]
   the role, the command fails and prints the exact
   `switchyard present <project> show --slot <n> <role>` that reconnects it.
 - **When it refuses,** nothing is changed:
-  - the role is working: a live turn, or a command still running from its pane. Your own
+  - the role is working: a live turn, or a command still running from its pane, also one that
+    an earlier turn left in the background. The refusal names the command's process; let it
+    end, or stop it. Your own
     turn is no refusal when you restart your own pane, but any other process in it is,
     such as a background command the restart would end;
   - it runs a leased command;
@@ -275,6 +277,16 @@ switchyard restart-role <project> <role> [--while-holding <ticket>] [--dry-run]
   - its replacement could not start: its CLI is not on the PATH its pane gets, its working
     directory is gone, or its local model's service is stopped. These are checked before
     anything is ended.
+- **An idle pane whose record says otherwise is restarted.** An interrupted turn leaves the
+  record busy, and a pane that never ran a turn may have none. For Claude Code, Codex and agy
+  the command then reads the screen, and goes ahead when it is still and shows an empty prompt.
+  While the screen says "esc to interrupt" it refuses, also when the record says idle.
+  Codex 0.166 does not say so while an answer pauses: with a version older than 0.177, look at
+  the pane before you restart a role whose turn began more than two minutes ago.
+- **"rests on an old record, not on work seen now"** means nothing was seen working, but the
+  screen did not prove the pane idle either; the refusal gives the record's age. Look at the
+  pane. If it is idle, quit its CLI there and run the command again: a role whose pane is gone
+  is started.
 - **If the replacement fails after the old pane ended,** the command tries one more
   start. If that fails too, it does not say "nothing changed". It says the role is
   stopped, keeps its recorded conversation, and names the command that starts it again

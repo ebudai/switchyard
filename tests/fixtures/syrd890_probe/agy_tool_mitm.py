@@ -86,6 +86,10 @@ def serve_http(conn, host):
             n = len([p for p in BODIES.glob("stream-*.json")])
             (BODIES / f"stream-{n:02d}.json").write_bytes(body)
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+            if held:  # SYRD-1128: a turn whose last word is PROBE-BUSY says one line and is held open
+                conn.sendall(chunk("Working on it: step one of many. "))
+                time.sleep(900)
+                return
             if b"PROBE-TOOL" in body and b"functionResponse" not in body:
                 conn.sendall(call_chunk() + chunk("", "STOP"))
                 return

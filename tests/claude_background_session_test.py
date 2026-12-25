@@ -970,13 +970,13 @@ def test_recover_role_and_manual_restart() -> None:
              mock.patch.object(gate_mod.PaneActivityGate, "last_trace",
                                return_value=nl.ActivityTrace(True, cbs.REASON)):
             check(role_restart._role_is_busy(role, pane_state_dir=state_dir, runner=fake_runner,
-                                             proc_root=proc_root, fallback=role_runtime._is_busy) is False,
+                                             proc_root=proc_root, fallback=role_runtime._is_busy) == "",
                   "role_restart._role_is_busy must allow restarting a backgrounded Claude role")
         with mock.patch.object(gate_mod.PaneActivityGate, "is_busy", return_value=True), \
              mock.patch.object(gate_mod.PaneActivityGate, "last_trace",
                                return_value=nl.ActivityTrace(True, "hook_busy")):
             check(role_restart._role_is_busy(role, pane_state_dir=state_dir, runner=fake_runner,
-                                             proc_root=proc_root, fallback=role_runtime._is_busy) is True,
+                                             proc_root=proc_root, fallback=role_runtime._is_busy).startswith("may be working"),
                   "role_restart._role_is_busy must still refuse a genuinely working Claude role")
 
 

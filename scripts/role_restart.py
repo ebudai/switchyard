@@ -20,7 +20,8 @@ Refused, with nothing changed:
 - a role not in the project's configuration, or not an active role of the board's workflow;
 - a board that does not answer (the project is stopped: `switchyard start`);
 - a live pane whose process is not the one the board registered for the role, or that the board has not registered;
-- a live turn, or a command still running from the pane (the launcher's fail-closed activity gate). For the caller's
+- a live turn, or a command still running from the pane (restart_busy: an idle pane is not refused on a record that an
+  interrupted turn left busy, nor for having none, SYRD-1128). For the caller's
   own pane the turn running this command is that busy state, and the successor waits it out (Audit on 007a5f84), so
   there the gate is no refusal; any other live process in the pane is -- one that is neither an ancestor of this
   command nor its own child, such as a background command the pane's end would kill;
@@ -388,9 +389,9 @@ def reconnect_slots(config: Any, *, config_path: Path, role_name: str, runner: C
     return ""
 
 
-def refusals(role: Any, facts: dict[str, Any], *, pane: tuple[int, int] | None, busy: bool,
+def refusals(role: Any, facts: dict[str, Any], *, pane: tuple[int, int] | None, busy: bool | str,
              while_holding: Sequence[str], others: Sequence[object] = ()) -> list[str]:
-    """Every reason not to restart this role now; empty when it may be."""
+    """Every reason not to restart this role now; empty when it may be. `busy` may say why, to follow the role's name."""
     out: list[str] = []
     declared = facts["declared"]
     if not declared or not declared.get("active", True):
@@ -404,7 +405,9 @@ def refusals(role: Any, facts: dict[str, Any], *, pane: tuple[int, int] | None, 
         out.append(f"{role.role}'s pane runs pid {pane[0]} (start {pane[1]}), but the board registers pid "
                    f"{registration.get('process_pid')} (start {registration.get('process_start_time')}) as {role.role}: "
                    "a pane that is not the registered process is not restarted blind")
-    if busy:
+    if busy and isinstance(busy, str):
+        out.append(f"{role.role} {busy}")
+    elif busy:
         out.append(f"{role.role} is working -- a live turn, or a command still running from its pane; restart it when "
                    "it is idle")
     if others:
@@ -514,12 +517,12 @@ def _role_is_busy(
     runner: Callable[..., Any],
     proc_root: Path,
     fallback: Callable[..., bool],
-) -> bool:
-    """Whether `role`'s pane is busy with real work; a backgrounded Claude session is recoverable, not working (SYRD-1024)."""
+) -> str | bool:
+    """Why `role`'s pane may not be ended now, or '' (restart_busy); a check that was stood in answers for itself."""
     if getattr(fallback, "__name__", "") != "_is_busy" or getattr(fallback, "__module__", "") != "scripts.role_runtime":
         return bool(fallback(role, pane_state_dir=pane_state_dir, runner=runner))
+    from scripts import restart_busy
     from scripts import team_launcher as launcher
-    from scripts.ticket_board import claude_background_session as cbs
     from scripts.ticket_board.notify_listener import PaneActivityGate, PaneHookStateStore
 
     gate = PaneActivityGate(
@@ -528,10 +531,10 @@ def _role_is_busy(
     )
     gate.role_targets = {role.role: role.target}
     gate.proc_root = proc_root
-    if not gate.is_busy(role.target):
-        return False
-    trace = gate.last_trace(role.target)
-    return not (trace is not None and trace.reason == cbs.REASON)
+    # A listener that has just started holds the Director's notices for a while. This gate has always just started: with
+    # that hold an idle Director could never be restarted.
+    gate.director_target = ""
+    return restart_busy.why_busy(gate, role.target)
 
 
 def restart_role_command(

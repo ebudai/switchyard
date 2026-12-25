@@ -1,0 +1,591 @@
+{
+ "source": "tests/fixtures/syrd1128_probe/codex_probe.py, run offline on 2026-12-25, with the flags Switchyard starts Codex with; the logo is blanked and the paths are shortened. 'resumed' is the same pane after /quit and `codex resume <session>`, before its next turn: no hook had run in it, so it had no record.",
+ "footers": {
+  "0.144.1": {
+   "text: ready": {
+    "footer": "gpt-6-sol default · /probe/work",
+    "status row": ""
+   },
+   "text: busy": {
+    "footer": "gpt-6-sol default · /probe/work",
+    "status row": "• Working (3s • esc to interrupt)"
+   },
+   "text: interrupted": {
+    "footer": "gpt-6-sol default · /probe/work",
+    "status row": ""
+   },
+   "waiting: ready": {
+    "footer": "gpt-6-sol default · /probe/work",
+    "status row": ""
+   },
+   "waiting: busy": {
+    "footer": "gpt-6-sol default · /probe/work",
+    "status row": "• Working (3s • esc to interrupt)"
+   },
+   "waiting: interrupted": {
+    "footer": "gpt-6-sol default · /probe/work",
+    "status row": ""
+   },
+   "tool: ready": {
+    "footer": "gpt-6-sol default · /probe/work",
+    "status row": ""
+   },
+   "tool: busy": {
+    "footer": "gpt-6-sol default · /probe/work",
+    "status row": "• Working (3s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close"
+   },
+   "tool: interrupted": {
+    "footer": "esc again to edit previous message",
+    "status row": ""
+   }
+  },
+  "0.177.4": {
+   "text: ready": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "text: busy": {
+    "footer": "← for agents · esc to interrupt ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "text: interrupted": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "waiting: ready": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "waiting: busy": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": "• Working (3s • esc to interrupt)"
+   },
+   "waiting: interrupted": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "tool: ready": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "tool: busy": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": "• Working (3s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close"
+   },
+   "tool: interrupted": {
+    "footer": "esc again to edit previous message",
+    "status row": ""
+   }
+  },
+  "0.179.0": {
+   "text: ready": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "text: busy": {
+    "footer": "← for agents · esc to interrupt ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "text: interrupted": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "waiting: ready": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "waiting: busy": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": "• Working (3s • esc to interrupt)"
+   },
+   "waiting: interrupted": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "tool: ready": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "tool: busy": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": "• Working (3s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close"
+   },
+   "tool: interrupted": {
+    "footer": "esc again to edit previous message",
+    "status row": ""
+   }
+  },
+  "0.180.0": {
+   "text: ready": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "text: busy": {
+    "footer": "← for agents · esc to interrupt ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "text: interrupted": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "waiting: ready": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "waiting: busy": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": "• Working (3s • esc to interrupt)"
+   },
+   "waiting: interrupted": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "tool: ready": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": ""
+   },
+   "tool: busy": {
+    "footer": "← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view",
+    "status row": "• Working (3s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close"
+   },
+   "tool: interrupted": {
+    "footer": "esc again to edit previous message",
+    "status row": ""
+   }
+  }
+ },
+ "screens": {
+  "ready": {
+   "rows": [
+    "",
+    "  >_ OpenAI Codex (v0.180.0)",
+    "     /probe/work",
+    "  permissions: YOLO mode",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  GPT-6 Sol default · /probe/work",
+    "  ← for agents · ? for shortcuts                                                                                                      ⚠ 2 warnings · f2 to view"
+   ],
+   "cursor": [
+    2,
+    41
+   ],
+   "from": "0.180-text, ready"
+  },
+  "ready, 50 columns": {
+   "rows": [
+    "",
+    "  >_ OpenAI Codex (v0.180.0)",
+    "     /tmp/claude-1006/s/…/cx/0.180-text/work",
+    "  permissions: YOLO mode",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "──────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "──────────────────────────────────────────────────",
+    "  GPT-6 Sol default · /tmp/claude-1006/",
+    "  s/880550269805/scratchpad/cx/0.180-text/work",
+    "  ← for agents          ⚠ 2 warnings · f2 to view"
+   ],
+   "cursor": [
+    2,
+    40
+   ],
+   "from": "0.180-text, ready 50"
+  },
+  "answer paused": {
+   "rows": [
+    "",
+    "  >_ OpenAI Codex (v0.180.0)",
+    "     /probe/work",
+    "  permissions: YOLO mode",
+    "",
+    "",
+    "› PROBE-BUSY please start on the long task",
+    "",
+    "",
+    "• Working on it: step one of many.",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  GPT-6 Sol default fast · /probe/work · PROBE-BUSY please start on the long task",
+    "  ← for agents · esc to interrupt                                                                                                     ⚠ 2 warnings · f2 to view"
+   ],
+   "cursor": [
+    2,
+    41
+   ],
+   "from": "0.180-text, busy"
+  },
+  "answer paused, 40 columns": {
+   "rows": [
+    "",
+    "  >_ OpenAI Codex (v0.180.0)",
+    "     /tmp/claude-1006/…/0.180-text/work",
+    "  permissions: YOLO mode",
+    "",
+    "",
+    "› PROBE-BUSY please start on the long",
+    "  task",
+    "",
+    "",
+    "• Working on it: step one of many.",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "────────────────────────────────────────",
+    "  GPT-6 Sol default fast · /tmp/claude-",
+    "  1006/s/880550269805/scratchpad/",
+    "  cx/0.180-text/work · PROBE-BUSY pleas…",
+    "  ← for agents · esc to interrupt   ⚠ 2"
+   ],
+   "cursor": [
+    2,
+    39
+   ],
+   "from": "0.180-text, busy 40"
+  },
+  "answer paused, a draft typed": {
+   "rows": [
+    "",
+    "  >_ OpenAI Codex (v0.180.0)",
+    "     /probe/work",
+    "  permissions: YOLO mode",
+    "",
+    "",
+    "› PROBE-BUSY please start on the long task",
+    "",
+    "",
+    "• Working on it: step one of many.",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "› a draft",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  GPT-6 Sol default fast · /probe/work · PROBE-BUSY please start on the long task",
+    "  tab to queue message · esc to interrupt"
+   ],
+   "cursor": [
+    9,
+    41
+   ],
+   "from": "0.180-text, busy, a draft typed"
+  },
+  "nothing answered yet": {
+   "rows": [
+    "",
+    "  >_ OpenAI Codex (v0.180.0)",
+    "     /probe/work",
+    "  permissions: YOLO mode",
+    "",
+    "",
+    "› PROBE-BUSY please start on the long task",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "• Working (3s • esc to interrupt)",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  GPT-6 Sol default fast · /probe/work · PROBE-BUSY please start on the long task",
+    "  ← for agents · ? for shortcuts                                                                                                      ⚠ 2 warnings · f2 to view"
+   ],
+   "cursor": [
+    2,
+    41
+   ],
+   "from": "0.180-waiting, busy"
+  },
+  "interrupted": {
+   "rows": [
+    "",
+    "  >_ OpenAI Codex (v0.180.0)",
+    "     /probe/work",
+    "  permissions: YOLO mode",
+    "",
+    "",
+    "› PROBE-BUSY please start on the long task",
+    "",
+    "",
+    "• Working on it: step one of many.",
+    "",
+    "■ Conversation interrupted - use /feedback if something went wrong",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  GPT-6 Sol default fast · /probe/work · PROBE-BUSY please start on the long task",
+    "  ← for agents · ? for shortcuts                                                                                                      ⚠ 2 warnings · f2 to view"
+   ],
+   "cursor": [
+    2,
+    41
+   ],
+   "from": "0.180-text, interrupted"
+  },
+  "resumed": {
+   "rows": [
+    "",
+    "  >_ OpenAI Codex (v0.180.0)",
+    "     /probe/work",
+    "  permissions: YOLO mode",
+    "",
+    "",
+    "› PROBE-FIRST hello",
+    "",
+    "",
+    "• PROBE-REPLY ok",
+    "",
+    "  Worked for <1s • 10:31",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  GPT-6 Sol default fast · /probe/work · PROBE-FIRST hello",
+    "  ← for agents · ? for shortcuts                                                                                                      ⚠ 2 warnings · f2 to view"
+   ],
+   "cursor": [
+    2,
+    41
+   ],
+   "from": "0.180 resumed"
+  }
+ }
+}

@@ -104,7 +104,7 @@ def _read_document(
         if permitted_from_directory:
             permitted_uids = None if directory.st_uid == 0 else frozenset({0, directory.st_uid})
         try:
-            fd = os.open(absolute.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+            fd = os.open(absolute.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
         except OSError as exc:
             if exc.errno in (errno.ELOOP, errno.EMLINK):
                 return None, f"refusing to read {what}: {absolute} is a symlink"

@@ -83,7 +83,7 @@ def _open_agy_source_token(source_user: str, home_base: Path) -> int:
             "seeding copies a token only from an existing account that owns it"
         )
     try:
-        fd = os.open(source_token, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(source_token, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise SystemExit(
@@ -154,7 +154,7 @@ def _agy_credential_state(owner_user: str, home_base: Path) -> str:
 
     target = home_base / owner_user / AGY_CREDENTIAL_DIR_NAME / AGY_CREDENTIAL_TOKEN_NAME
     try:
-        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return AGY_CREDENTIAL_ABSENT
     except OSError:

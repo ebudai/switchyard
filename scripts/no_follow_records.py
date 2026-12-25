@@ -85,7 +85,9 @@ def read_plan_no_follow(
         return None, f"{path}: {problem}"
     try:
         try:
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            # O_NONBLOCK so a named pipe at the path returns at once for fstat
+            # to refuse, instead of waiting forever for a writer (SYRD-1162).
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
         except OSError as exc:
             if exc.errno in (errno.ELOOP, errno.EMLINK):
                 return None, f"{path} is a symlink, so it is not a plan this will read or write"

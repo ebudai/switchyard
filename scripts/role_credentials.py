@@ -636,7 +636,7 @@ def _try_open_credential_source(base: Path, relative: Path | str) -> tuple[int, 
         return -1, problem
     try:
         try:
-            return os.open(relative_path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd), ""
+            return os.open(relative_path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd), ""
         except FileNotFoundError:
             return -1, "missing"
         except OSError as exc:

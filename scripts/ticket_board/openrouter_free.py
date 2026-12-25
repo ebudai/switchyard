@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -189,10 +190,22 @@ def write_record(path: Path, record: Mapping[str, Any]) -> None:
 
 
 def read_record(state_dir: str | Path, target: str) -> dict[str, Any] | None:
+    path = record_path(state_dir, target)
     try:
-        parsed = json.loads(record_path(state_dir, target).read_text(encoding="utf-8"))
+        # O_NOFOLLOW | O_NONBLOCK so root's `switchyard status` never follows a
+        # link or waits on a named pipe a tenant put in place of its record.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            parsed = json.loads(stream.read().decode("utf-8"))
     except (OSError, ValueError):
         return None
+    finally:
+        os.close(fd)
     return parsed if isinstance(parsed, dict) else None
 
 

@@ -64,6 +64,18 @@ assistant turn of the transcript that the role's session record names.
   refusal says so and prints the command that goes on.
   `docs/syrd-1094-restart-checks-before-it-stops.md` names the two picks that
   cannot be seen (Alt+P with `s`, and Alt+P on the model already saved).
+
+  A model the board itself applied to an ephemeral role -- for a ticket's
+  complexity level (SYRD-1036), a model try (SYRD-1102), or a declared or
+  ranked provider fallback (SYRD-1025, SYRD-1039) -- is not drift when no hand
+  switch occurred in the pane (SYRD-1118). `reconcile-role-models` also leaves
+  live panes running on a board-applied model or fallback alone instead of
+  reloading them back to the saved default. A hand switch in the pane
+  (including to a model that also appears in the complexity table or fallback
+  list) still refuses with the remedy. When the board cannot be reached (for
+  example during `switchyard start` after a reboot) or cannot answer its
+  complexity mappings, an ephemeral role without a hand switch does not stop
+  the start: Switchyard prints what it found and goes on with the saved model.
 - **The `model_selected_at` stamp.** Each role's configuration can carry the
   time a choice was last recorded through Switchyard. Turns before that time
   do not count, so a choice is asked for once, and a later pick counts again.

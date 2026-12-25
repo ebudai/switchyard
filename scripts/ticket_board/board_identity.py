@@ -715,7 +715,13 @@ def board_connection_factory(config: Any, given: Callable[[str, float], Any] | N
 #: the tenant owner writes, so root must choose the question as well as the board. No route is a suffix of another.
 #: Each answers in a size that does not grow with the board's tickets, so the cap below holds on any board: the build
 #: id is `BUILD_PATH`, and the whole `/api/board` -- 26.7 MB on syrd -- is not root's to ask (SYRD-777).
-ROOT_READ_ROUTES = (BUILD_PATH, "/api/workflow", "/api/runtime-assignments")
+ROOT_READ_ROUTES = (
+    BUILD_PATH,
+    "/api/workflow",
+    "/api/runtime-assignments",
+    "/api/provider-fallbacks",
+    "/api/complexity-report",
+)
 
 
 def board_opener(config: Any, given: Callable[[str], Any] | None = None) -> Callable[[str], Any] | None:

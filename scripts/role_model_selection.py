@@ -225,11 +225,13 @@ def ran_since(transcript: Path, model: str, after: datetime) -> bool:
     return False
 
 
-def _said_since(transcript: Path, after: datetime):
-    """What each user record newer than `after` holds, newest first: a typed command and what a command printed are
-    written as these. A subagent's records are not the pane's."""
+def _said_since(transcript: Path, after: datetime | None):
+    """What each user or system local-command record newer than `after` (or all, when None) holds, newest first.
+
+    A subagent's records are not the pane's."""
     for raw in _lines_backwards(transcript):
-        if b"<command-name>/" not in raw and b"<local-command-stdout>" not in raw and b'"assistant"' not in raw:
+        if (b"<command-name>/" not in raw and b"<local-command-stdout>" not in raw
+                and b'"local_command"' not in raw and b'"assistant"' not in raw):
             continue
         try:
             record = json.loads(raw)
@@ -238,8 +240,14 @@ def _said_since(transcript: Path, after: datetime):
         if not isinstance(record, dict) or record.get("isSidechain"):
             continue
         when = _parse_time(record.get("timestamp"))
-        if when is not None and when <= after:
+        if after is not None and when is not None and when <= after:
             return
+        if record.get("type") == "system" and record.get("subtype") == "local_command":
+            sys_content = record.get("content")
+            if isinstance(sys_content, str):
+                yield (sys_content if sys_content.startswith("<local-command-stdout>")
+                       else f"<local-command-stdout>{sys_content}")
+            continue
         message = record.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         if record.get("type") == "user" and isinstance(content, str):
@@ -250,10 +258,67 @@ def _says_it_set(content: str) -> bool:
     return content.startswith("<local-command-stdout>") and any(said in content for said in _PICKED)
 
 
-def _picked_in_pane(transcript: Path, after: datetime) -> bool:
+def _picked_in_pane(transcript: Path, after: datetime | None) -> bool:
     """Whether a model or effort was picked by a command in the conversation after `after`: `/model` or `/effort`
     typed, or any command, `/config` among them, that says it set one."""
     return any(said.startswith(_PICKS) or _says_it_set(said) for said in _said_since(transcript, after))
+
+
+def _launch_assessment(
+    target: str,
+    session_dir: Path,
+    *,
+    turn: LastTurn,
+    transcript: Path,
+    after_selected: datetime | None,
+    running_model: str,
+    running_effort: str,
+    model_differs: bool,
+    effort_differs: bool,
+    others: Callable[[], Sequence[Path]],
+) -> tuple[bool, bool]:
+    """`(hand_switched, launched_on_running)` from the pane's resume history and transcript (SYRD-1118).
+
+    Checks the latest launcher start in `resume_history`: if Switchyard launched
+    the pane on one model/effort and a later turn ran another, or a pick command
+    ran in the pane since that launch, or the account's saved defaults changed
+    without another pane accounting for it, it is a hand switch. Otherwise
+    `launched_on_running` is True when that launch itself passed the exact
+    running model/effort. Without a launch record, falls back to checking the
+    transcript for pick commands.
+    """
+    from scripts.resume_history import resume_history_path, saved_picks
+
+    ran = _parse_time(turn.at)
+    for raw in _lines_backwards(resume_history_path(target, session_dir)):
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("by") != "launcher" or entry.get("event") not in STARTED_EVENTS:
+            continue
+        stamp = entry.get("time")
+        if entry.get("cli") != "claude" or not isinstance(stamp, (int, float)):
+            break
+        started = datetime.fromtimestamp(stamp, timezone.utc)
+        launch_model = str(entry.get("model") or "").strip()
+        launch_effort = str(entry.get("effort") or "").strip()
+        if ran is not None and started <= ran:
+            if launch_model and turn.model and not same_model(launch_model, turn.model):
+                return True, False
+            if launch_effort and turn.effort and launch_effort != turn.effort:
+                return True, False
+        if _picked_in_pane(transcript, started):
+            return True, False
+        saved, now = entry.get("saved"), saved_picks(session_dir)
+        if isinstance(saved, dict) and now is not None and saved != now and not _saved_by_others(
+            saved, now, others(), started
+        ):
+            return True, False
+        model_ok = (not model_differs) or (bool(launch_model) and same_model(launch_model, running_model))
+        effort_ok = (not effort_differs) or (bool(launch_effort) and launch_effort == running_effort)
+        return False, bool(launch_model or launch_effort) and model_ok and effort_ok
+    return _picked_in_pane(transcript, after_selected), False
 
 
 def _saved_by_others(before: Mapping[str, Any], now: Mapping[str, Any], transcripts: Sequence[Path],
@@ -365,18 +430,30 @@ def role_model_drift(
     config_path: Path,
     roles: Sequence[RoleConfig] | None = None,
     moving: Mapping[str, tuple[str, str]] | None = None,
+    board_opener: Callable[[str], Any] | None = None,
+    unverified: list[RoleDrift] | None = None,
+    exempt: set[str] | None = None,
 ) -> list[RoleDrift]:
     """Claude roles whose own session last ran a model or effort other than the configured one.
 
     `moving` names roles an upgrade is about to move off a retired default, (old, new), judged as moved now.
+    Models the board itself applied for a ticket's complexity (SYRD-1036) or a declared provider fallback
+    (SYRD-1025, SYRD-1039) are not drift (SYRD-1118). When the board cannot be reached, ephemeral roles
+    without a hand switch are appended to `unverified` (when given) instead of being treated as drift.
     """
-    from scripts import team_launcher as launcher
+    from scripts import board_applied_models, team_launcher as launcher
     from scripts.provider_resume import claude_session_store_exists
 
     stamps = _selected_at(config_path)
     now = datetime.now(timezone.utc)
     moved = {**_moved(config_path), **{name: (old, new, now) for name, (old, new) in (moving or {}).items()}}
     drifts: list[RoleDrift] = []
+    cached_board: list[board_applied_models.BoardModelState] = []
+
+    def get_board() -> board_applied_models.BoardModelState:
+        if not cached_board:
+            cached_board.append(board_applied_models.fetch_board_model_state(config, opener=board_opener))
+        return cached_board[0]
 
     def transcript_of(role: RoleConfig) -> Path | None:
         session_dir = launcher.role_session_dir(config, role)
@@ -421,6 +498,7 @@ def role_model_drift(
             )
         effort_differs = bool(configured_effort and turn.effort) and configured_effort != turn.effort
         default_changed = False
+        started: tuple[str, str, bool] | None = None
         if model_differs or effort_differs:
             def others() -> list[Path]:  # this role's own says nothing by then: a pick there has already held it
                 return [path for other in config.roles
@@ -435,10 +513,41 @@ def role_model_drift(
                 else:  # the launch would have settled it, but for the changed default
                     default_changed = not (left_model or left_effort)
         if model_differs or effort_differs:
-            drifts.append(
-                RoleDrift(role.role, configured_model, configured_effort, turn, model_differs, effort_differs,
-                          default_changed)
-            )
+            # SYRD-1118: a model the board itself applied for a ticket's complexity, model tries, or a declared
+            # provider fallback is not drift; a hand switch in the pane still is. When the board is down (or
+            # cannot answer its complexity mappings), an ephemeral role without a hand switch does not stop a start.
+            drift_item = RoleDrift(role.role, configured_model, configured_effort, turn, model_differs,
+                                   effort_differs, default_changed)
+            if not default_changed and (board_applied_models.role_is_ephemeral(role) or bool(getattr(config, "board_url", ""))):
+                running_model = (started[0] if started is not None and not started[2] and started[0] else turn.model)
+                running_effort = (started[1] if started is not None and not started[2] and started[1] else turn.effort)
+                hand_switched, launched_on_running = _launch_assessment(
+                    role.target, session_dir, turn=turn, transcript=transcript, after_selected=stamps.get(role.role),
+                    running_model=running_model, running_effort=running_effort, model_differs=model_differs,
+                    effort_differs=effort_differs, others=others,
+                )
+                if not hand_switched:
+                    board = get_board()
+                    if board.reachable and board_applied_models.matches_board_applied_model(
+                        role, configured_model=configured_model, configured_effort=configured_effort,
+                        running_model=running_model, running_effort=running_effort, model_differs=model_differs,
+                        effort_differs=effort_differs, session_dir=session_dir, board=board, same_model=same_model,
+                        launched_on_running=launched_on_running,
+                    ):
+                        if exempt is not None:
+                            exempt.add(role.role)
+                        continue
+                    if (
+                        (not board.reachable and board_applied_models.role_is_ephemeral(role))
+                        or (board.reachable and not board.complexity_reachable
+                            and board_applied_models.role_is_ephemeral_implementer(role, board))
+                    ):
+                        if unverified is not None:
+                            unverified.append(drift_item)
+                        if exempt is not None:
+                            exempt.add(role.role)
+                        continue
+            drifts.append(drift_item)
     return drifts
 
 
@@ -519,12 +628,34 @@ def _remedy(project: str, prefix: str, drifts: Sequence[RoleDrift] = ()) -> list
     return lines
 
 
-def check_start_command(config: ProjectConfig, *, config_path: Path, print_func: Callable[[str], None] = print) -> int:
+def _note_unverified(
+    project: str,
+    prefix: str,
+    unverified: Sequence[RoleDrift],
+    print_func: Callable[[str], None],
+) -> None:
+    """Report ephemeral roles whose model differed when the board could not say which models it applies (SYRD-1118)."""
+    for note in unverified:
+        print_func(
+            f"{prefix} {note.describe()}; {project}'s board could not say which models it applies, "
+            f"and {note.role} is ephemeral, so going on with the saved model"
+        )
+
+
+def check_start_command(
+    config: ProjectConfig,
+    *,
+    config_path: Path,
+    print_func: Callable[[str], None] = print,
+    board_opener: Callable[[str], Any] | None = None,
+) -> int:
     """`switchyard start <project> --check`: whether a start after a stop would be refused over a role's model. It
     changes nothing; what stops a tenant to start it again asks first (SYRD-1094).
 
     Every role counts, running or not: after the stop none runs."""
-    drifts = role_model_drift(config, config_path=config_path)
+    unverified: list[RoleDrift] = []
+    drifts = role_model_drift(config, config_path=config_path, board_opener=board_opener, unverified=unverified)
+    _note_unverified(config.project, "switchyard:", unverified, print_func)
     if not drifts:
         return 0
     for drift in drifts:
@@ -543,6 +674,7 @@ def refuse_restart_on_another_model(
     mode: str,
     runner: Callable[..., subprocess.CompletedProcess[Any]],
     print_func: Callable[[str], None] = print,
+    board_opener: Callable[[str], Any] | None = None,
 ) -> bool:
     """Whether a launch must stop because a role it would (re)start last ran on another model.
 
@@ -553,10 +685,13 @@ def refuse_restart_on_another_model(
 
     if mode == "attach":
         return False
-    drifts = role_model_drift(config, config_path=config_path)
-    if drifts and mode != "reload":
+    unverified: list[RoleDrift] = []
+    drifts = role_model_drift(config, config_path=config_path, board_opener=board_opener, unverified=unverified)
+    if (drifts or unverified) and mode != "reload":
         running = {role.role for role in launcher._running_project_roles(config, runner=runner)}
         drifts = [drift for drift in drifts if drift.role not in running]
+        unverified = [note for note in unverified if note.role not in running]
+    _note_unverified(config.project, "team-launcher:", unverified, print_func)
     if not drifts:
         return False
     for drift in drifts:
@@ -825,6 +960,7 @@ def hold_role_selections_for_upgrade(
     keep: str = "",
     dry_run: bool = False,
     print_func: Callable[[str], None] = print,
+    board_opener: Callable[[str], Any] | None = None,
 ) -> dict[str, tuple[str, str, str]] | None:
     """Before an upgrade changes anything: settle any drift, then each role's (cli, model, effort).
 
@@ -842,7 +978,10 @@ def hold_role_selections_for_upgrade(
     fallback_moves = retired_fallback_moves(config_path)
     judged = replace(config, roles=tuple(
         replace(role, model=moves[role.role][1]) if role.role in moves else role for role in config.roles))
-    drifts = role_model_drift(judged, config_path=config_path, moving=moves)
+    unverified: list[RoleDrift] = []
+    drifts = role_model_drift(judged, config_path=config_path, moving=moves, board_opener=board_opener,
+                              unverified=unverified)
+    _note_unverified(config.project, "switchyard:", unverified, print_func)
     refused = bool(drifts and not keep)
     if dry_run or refused:
         for role_name, (old, new) in moves.items():
@@ -934,6 +1073,7 @@ def reconcile_role_models_command(
     dry_run: bool = False,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
     print_func: Callable[[str], None] = print,
+    board_opener: Callable[[str], Any] | None = None,
 ) -> int:
     """Record which model each role keeps, and restart only the live roles not running it.
 
@@ -967,7 +1107,11 @@ def reconcile_role_models_command(
                 raise SystemExit(f"switchyard: --model {refusal}. Nothing was changed.")
         selections: dict[str, tuple[str | None, str | None]] = {role.role: (model, None) for role in targets}
     else:
-        drifts = role_model_drift(config, config_path=config_path, roles=targets)
+        unverified: list[RoleDrift] = []
+        exempt: set[str] = set()
+        drifts = role_model_drift(config, config_path=config_path, roles=targets, board_opener=board_opener,
+                                  unverified=unverified, exempt=exempt)
+        _note_unverified(config.project, "switchyard:", unverified, print_func)
         for drift in drifts:
             print_func(f"switchyard: {drift.describe()}")
         selections = {
@@ -993,8 +1137,20 @@ def reconcile_role_models_command(
     pane_state_dir = launcher.default_pane_state_dir_for_user(
         config.run_as_user or launcher.current_user_name(), project=config.project
     )
+    from scripts import board_applied_models
+
     named = {target.role for target in targets}
-    restarted = failed = 0
+    restarted = would_restart = failed = 0
+    left_alone: set[str] = set()
+    board_cache: list[board_applied_models.BoardModelState] = []
+    if model is not None:
+        exempt = set()
+
+    def get_board() -> board_applied_models.BoardModelState:
+        if not board_cache:
+            board_cache.append(board_applied_models.fetch_board_model_state(config, opener=board_opener))
+        return board_cache[0]
+
     for role in (role for role in config.roles if role.role in named):
         # What it runs from now on: a dry run has recorded nothing yet.
         wanted = selections.get(role.role, (None, None))[0] or role.model
@@ -1010,7 +1166,21 @@ def reconcile_role_models_command(
         back_to_configured = role.role in selections and keep == KEEP_CONFIGURED and model is None
         if (same_model(wanted, live) if live else role.role not in selections) and not back_to_configured:
             continue
+        # SYRD-1118: without --model, do not reload the live pane of an ephemeral role with no selection;
+        # the board starts it on its ticket's model or fallback, and the saved configuration is untouched.
+        if (
+            model is None
+            and role.role not in selections
+            and (
+                role.role in exempt
+                or board_applied_models.role_is_ephemeral(role)
+                or (bool(getattr(config, "board_url", "")) and board_applied_models.role_is_ephemeral(role, get_board()))
+            )
+        ):
+            left_alone.add(role.role)
+            continue
         if dry_run:
+            would_restart += 1
             print_func(
                 f"switchyard: would restart {role.role} on {wanted}; "
                 "its recorded conversation resumes where it still exists"
@@ -1041,8 +1211,17 @@ def reconcile_role_models_command(
             f"switchyard: restarted {role.role} on {now_running}; "
             "its recorded conversation resumes where it still exists"
         )
-    if not (selections or restarted or failed):
-        print_func(
-            f"switchyard: every named role of {config.project} ran its configured model last; nothing to reconcile"
-        )
+    if not (selections or restarted or would_restart or failed):
+        if left_alone:
+            names = ", ".join(sorted(left_alone))
+            print_func(
+                f"switchyard: nothing to reconcile for {config.project} "
+                f"(left {names} running on its board-applied model)"
+            )
+        elif exempt:
+            print_func(f"switchyard: nothing to reconcile for {config.project}")
+        else:
+            print_func(
+                f"switchyard: every named role of {config.project} ran its configured model last; nothing to reconcile"
+            )
     return 1 if failed else 0

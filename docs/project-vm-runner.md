@@ -117,6 +117,9 @@ The unit's supervisor (`scripts/project_vm_supervisor.py`) starts qemu with:
   forward only services that are read-only themselves, such as `git daemon` without `receive-pack`. The runner forwards
   TCP and cannot tell a read-only protocol from a writable one.
 
+It also asks the guest, as its admin, whether the tenant's Director is stopped, once a minute, and records the answer in the
+status record's `director`, which the host's phone bridge reads (SYRD-1114, `docs/user-notifications.md`).
+
 ## The guest's network
 
 A project's tenant is root in its VM by design (decision 6), and the VM is the boundary: nothing in it may reach the

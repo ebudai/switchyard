@@ -41,7 +41,7 @@ After a failed self-restart the Director's recovery is `switchyard recover-displ
 `sudo switchyard restart-role <slug> <role>`; it used to name `recover-display`, which recovers only the Director. In a
 project's own VM the pane says to run it on the host, and names the form that crosses into the VM.
 
-## Known gap
+## The phone notice
 
-The phone notice for a stopped Director does not reach a project in a VM: the bridge skips it since SYRD-1018. Its text
-would now name a command that works.
+The phone notice for a stopped Director did not reach a project in a VM: the bridge skipped it from SYRD-1018 until
+SYRD-1114 (`docs/syrd-1114-vm-director-stopped.md`). It names the command this note made work.

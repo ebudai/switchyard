@@ -159,7 +159,7 @@ def last(roles: Sequence[RoleConfig], own: RoleConfig | None) -> list[RoleConfig
 def outcome_path(config: ProjectConfig, role: RoleConfig) -> Path:
     from scripts import team_launcher as launcher
 
-    return launcher.role_pane_state_dir(config, role, launcher.DEFAULT_PANE_STATE_DIR) / f"{role.role}.successor.json"
+    return launcher.role_pane_state_dir(config, role, None) / f"{role.role}.successor.json"
 
 
 def lock_path(config: ProjectConfig, role: RoleConfig) -> Path:

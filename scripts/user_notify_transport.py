@@ -183,6 +183,22 @@ def board_post(
     )(path, payload, limit)
 
 
+def _vm_record(project: str, paths: setup.Paths) -> dict:
+    """A project VM's status record, read as `board_identity` trusts it, or {}."""
+    vm_dir = paths.effective_vm_status_dir()
+    if vm_dir is None:
+        return {}
+    try:
+        raw = board_identity._read_vm_record(vm_dir / f"{project}.json", owner_uid=paths.owner_uid, anchor=paths.anchor)
+        record = json.loads(raw)
+    except (board_identity.BoardIdentityError, OSError, ValueError):
+        return {}
+    if not isinstance(record, dict) or record.get("schema") != board_identity.VM_STATUS_SCHEMA \
+            or record.get("slug") != project:
+        return {}
+    return record
+
+
 def vm_board_state(
     project: str,
     paths: setup.Paths,
@@ -190,17 +206,12 @@ def vm_board_state(
     judge_fn: Callable[[dict], dict] = project_vm_status.judge,
 ) -> str:
     """Map a project VM's trusted status record to systemd-style `active` / `inactive` / `failed` / `unknown`."""
-    vm_dir = paths.effective_vm_status_dir()
-    if vm_dir is None:
+    record = _vm_record(project, paths)
+    if not record:
         return "unknown"
     try:
-        raw = board_identity._read_vm_record(vm_dir / f"{project}.json", owner_uid=paths.owner_uid, anchor=paths.anchor)
-        record = json.loads(raw)
-        if not isinstance(record, dict) or record.get("schema") != board_identity.VM_STATUS_SCHEMA \
-                or record.get("slug") != project:
-            return "unknown"
         verdict = judge_fn(record)
-    except (board_identity.BoardIdentityError, OSError, ValueError):
+    except (OSError, ValueError):
         return "unknown"
     state = str(verdict.get("state") or "")
     if state in ("failed", "down"):
@@ -210,6 +221,23 @@ def vm_board_state(
     if verdict.get("up") or state in ("running", "degraded", "starting"):
         return "active"
     return "unknown"
+
+
+def vm_stopped_director(
+    project: str,
+    paths: setup.Paths,
+    *,
+    judge_fn: Callable[[dict], dict] = project_vm_status.judge,
+) -> str:
+    """The restart that left a project VM's Director stopped, as the VM's own check answered it (`director.stopped`
+    in its trusted status record, SYRD-1114), or ''. Only a VM that is up is believed: one stopped or gone says
+    nothing about its Director."""
+    record = _vm_record(project, paths)
+    if not record or not judge_fn(record).get("up"):
+        return ""
+    held = record.get("director")
+    stopped = held.get("stopped") if isinstance(held, dict) else None
+    return stopped if isinstance(stopped, str) else ""
 
 
 def board_state(

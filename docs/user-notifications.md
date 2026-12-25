@@ -15,9 +15,19 @@ until you turn it on.
 | `operation_failed` | A privileged host operation recorded on a ticket fails, times out or is rolled back. |
 | `project_outage` | A board's service has failed, or has been running without answering for `outage_minutes` (15 by default). Sent at high priority. A board stopped on purpose is not an outage. |
 | `director_ad_hoc` | The Director sends you a short note of its own (see "The Director's notifications"). |
-| `director_stopped` | The Director restarted itself (`switchyard restart-role <project> director` from its own pane), its successor could not start it again, and the board registers no live Director process. The bridge reads the restart's record (`director.successor.json` in the tenant's pane-state directory) as root, following no link, and confirms the Director's process is gone from root's own view of `/proc`. Sent once per restart at high priority, it names the recovery: `switchyard recover-display <project>`. The text is the bridge's own; nothing from the tenant's file is sent. |
+| `director_stopped` | The Director restarted itself (`switchyard restart-role <project> director` from its own pane), its successor could not start it again, and the board registers no live Director process. The bridge reads the restart's record (`director.successor.json` in the tenant's pane-state directory) as root, following no link, and confirms the Director's process is gone from root's own view of `/proc`. Sent once per restart at high priority, it names the recovery: `switchyard recover-display <project>`. The text is the bridge's own; nothing from the tenant's file is sent. For a project in its own VM the host sees neither the record nor the process, so the VM is asked (below). |
 | `project_incomplete` | The project is not marked complete and no work is set up, and nothing changed in the 30 minutes after the Director was told. Sent once per such spell, it gives the time the board went empty and its backlog and closed counts, and links the board page; if the project is finished, mark it complete there. It is never sent back to the Director. |
 | `director_capacity` | The Director's Codex pane stopped on "Selected model is at capacity" and the board's automatic retries did not get through, so the Director is stopped until someone acts. It links the board page, which shows the same alert, and is sent at high priority. See "When the Director's model is at capacity" in the Director guide. |
+
+**A project in its own VM.** The same rule is asked inside the VM. Its supervisor on the host runs
+`vm_director_check.py <project>` there every minute, through the guest's admin over the ssh it already uses, and records
+the answer in the VM's status record (`director`). The bridge reads it from there, so the notice follows the stop by up to
+about 90 seconds. The message, the recovery it names (`switchyard recover-display <project>`, typed on the host) and the
+once-per-restart rule are the same. A tenant stopped with `switchyard stop` is never reported. A VM that is stopped, gone
+or not updating its record says nothing about its Director; one that is down without having been stopped is reported as
+`project_outage`. The guest's release must hold `vm_director_check.py`: until it does, the status record's `director` says
+the check failed and nothing is sent. A supervisor already running takes this up when its VM next restarts
+(`switchyard vm-restart <project>`).
 
 **Not sent:** worker assignments, pane nudges, reminder snoozes, routine comments, test progress, and every other
 transition.

@@ -19,7 +19,8 @@ Each pass, for every project root has registered (`/etc/switchyard/projects`), i
    `outage_minutes`, is one `project_outage` event per outage. **Notice a stopped Director** (SYRD-981): a Director
    whose self-restart ended `stopped` (`role_self_restart`'s record, read as root following nothing) while the board
    registers no live Director process, by root's own /proc, is one `director_stopped` event per restart. Nothing
-   else in the pane would have said so: the pane that would is the one gone.
+   else in the pane would have said so: the pane that would is the one gone. A project in its own VM is asked there
+   by the same rule (`vm_director_check`), and the VM's status record says the answer (SYRD-1114).
 4. **Send** what is due, fairly across tenants (`Outbox.due`), through the configured transport
    (`user_notify_pushover`), reading the credential at each send. A provider or Tailscale outage only delays the
    phone: nothing here writes to a board, so board work never waits on it.
@@ -116,10 +117,12 @@ def default_director_record(project: str, registry_dir: Path, *, runtime_root: P
     from scripts import team_launcher as launcher
     try:
         entry = json.loads((registry_dir / f"{project}.json").read_text(encoding="utf-8"))
-        account = str((entry.get("board_ui") or {}).get("tenant_user") or "")
         slug = str(entry.get("slug") or project)
+        account = str((entry.get("board_ui") or {}).get("tenant_user") or "")
+        if not account and entry.get("config_path"):
+            account = str(launcher.load_project_config(slug, Path(str(entry["config_path"]))).run_as_user or "")
         uid = pwd.getpwnam(account).pw_uid if account else 0
-    except (OSError, ValueError, AttributeError, KeyError):
+    except (OSError, ValueError, AttributeError, KeyError, SystemExit):
         return None
     if uid == 0 or not setup.PROJECT.fullmatch(slug):
         return None
@@ -133,6 +136,28 @@ def default_board_state(project: str, *, runner: Callable[..., subprocess.Comple
                         paths: setup.Paths | None = None) -> str:
     """`failed`, `active`, `inactive`, or `unknown` for a VM tenant, supervised board, or systemd board unit."""
     return transport_mod.board_state(project, paths or setup.Paths(), runner=runner, supervisor=supervisor)
+
+
+def stopped_director(project: str, record_for: Callable[[str], dict | None], reader: Callable[[str, str], Any],
+                     live: Callable[[int, int], bool]) -> str:
+    """The transaction of the self-restart that left `project`'s Director stopped, or '' (SYRD-981): its record says
+    so, and the board registers no Director whose process root sees live. Asked on the machine the Director runs on:
+    here by the bridge, and in a project's own VM by `vm_director_check` (SYRD-1114)."""
+    record = record_for(project)
+    if not isinstance(record, dict) or record.get("state") != "stopped" or record.get("role") != "director":
+        return ""
+    transaction = record.get("transaction")
+    if not isinstance(transaction, str) or not TRANSACTION.fullmatch(transaction):
+        return ""
+    answer = reader(project, "/api/runtime-assignments/director")
+    assignment = answer.get("assignment") if isinstance(answer, dict) else None
+    if isinstance(assignment, dict):
+        try:
+            if live(int(assignment.get("process_pid") or 0), int(assignment.get("process_start_time") or 0)):
+                return ""  # a Director runs: recovered, by hand or otherwise
+        except (TypeError, ValueError):
+            pass
+    return transaction
 
 
 def _event_id_from_key(key: str) -> int | None:
@@ -226,6 +251,7 @@ class Bridge:
                  transport: Any = None, serve_status: Callable[[], dict[str, Any]] = setup.serve_status,
                  clock: Callable[[], float] = time.time, log: Callable[..., None] = log_line,
                  director_record: Callable[[str], dict | None] | None = None,
+                 vm_director: Callable[[str], str] | None = None,
                  live: Callable[[int, int], bool] | None = None) -> None:
         self.paths = paths
         self.reader = reader or (lambda project, path: default_reader(project, path, paths))
@@ -235,6 +261,7 @@ class Bridge:
             (lambda project, body: default_reporter(project, body, paths)) if reader is None else None
         )
         self.director_record = director_record or (lambda project: default_director_record(project, paths.registry_dir))
+        self.vm_director = vm_director or (lambda project: transport_mod.vm_stopped_director(project, paths))
         self.live = live or _process_is_live
         self.outbox = outbox or store.Outbox(paths.outbox, clock=clock)
         self.transport = transport or pushover.Pushover()
@@ -330,23 +357,16 @@ class Bridge:
         return "ok"
 
     def notice_director_stopped(self, project: str, config: setup.Config) -> None:
-        """One `director_stopped` event per self-restart that left the Director stopped (SYRD-981): its record says
-        so, and the board registers no Director whose process root sees live. The record only keys the event; its
-        text is the bridge's own, so nothing the tenant wrote reaches the phone."""
-        record = self.director_record(project)
-        if not isinstance(record, dict) or record.get("state") != "stopped" or record.get("role") != "director":
+        """One `director_stopped` event per self-restart that left the Director stopped (`stopped_director`). For a
+        project in its own VM, whose Director and records this host cannot see, the answer is the VM's own, from its
+        status record (SYRD-1114). Either only keys the event; its text is the bridge's own, so nothing the tenant
+        wrote reaches the phone."""
+        if transport_mod.is_vm_project(project, self.paths):
+            transaction = self.vm_director(project)
+        else:
+            transaction = stopped_director(project, self.director_record, self.reader, self.live)
+        if not TRANSACTION.fullmatch(transaction):
             return
-        transaction = record.get("transaction")
-        if not isinstance(transaction, str) or not TRANSACTION.fullmatch(transaction):
-            return
-        answer = self.reader(project, "/api/runtime-assignments/director")
-        assignment = answer.get("assignment") if isinstance(answer, dict) else None
-        if isinstance(assignment, dict):
-            try:
-                if self.live(int(assignment.get("process_pid") or 0), int(assignment.get("process_start_time") or 0)):
-                    return  # a Director runs: recovered, by hand or otherwise
-            except (TypeError, ValueError):
-                pass
         why = allowed(config, project, "director_stopped")
         seq = self.outbox.add(project, f"director_stopped:{project}:{transaction}", "director_stopped",
                               detail=project, state="suppressed" if why else "pending", reason=why)

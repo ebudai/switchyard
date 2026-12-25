@@ -639,7 +639,7 @@ def test_end_to_end_board_router_audit_listener_ui_and_rbac() -> None:
                 _tl.DEFAULT_PANE_STATE_DIR = Path(lock_tmp)
                 try:
                     cfg_stub = SimpleNamespace(
-                        project="pgu", board_url=url, run_as_user=None, role_state_isolation=True,
+                        project="pgu", board_url=url, run_as_user="", role_state_isolation=True,
                         state_dir=Path(lock_tmp),
                         roles=[SimpleNamespace(role="audit", cli=["claude"], model="claude-opus-5-5", effort="high",
                                                extra_args=[], target="pgu-audit:0.0", run_as_user=None)],

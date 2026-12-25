@@ -30,6 +30,8 @@
   itself, whom the slug-bound credential would speak for too, nothing crosses (SYRD-922);
 - every minute, as the guest's admin, removes the images the User handed into the VM once past their 15 minutes
   (`project_vm_attach.sweep_script`, SYRD-923): the guest's listener, the tenant's, cannot;
+- every minute, as the guest's admin, asks whether the tenant's Director is stopped (`vm_director_check`) and says so
+  in the status record, which the host's phone bridge reads (SYRD-1114);
 - rewrites the host-side status record every few seconds (`project_vm_status`);
 - on SIGTERM (the unit stopping, at a host shutdown too) asks the guest to power off, waits, and only then stops
   qemu, and records which of the two ended it.
@@ -79,6 +81,12 @@ HOST_COPY_EVERY = 5.0
 #: How often the guest's handed-over images past their 15 minutes are removed (SYRD-923): the guest's listener runs as
 #: the tenant and cannot, and a host's access service does it every few seconds. Each sweep is one ssh as the admin.
 PASTE_SWEEP_EVERY = 60.0
+#: How often the guest is asked whether its Director is stopped (SYRD-1114), one ssh as the admin each; also the hang
+#: guard on one such check.
+DIRECTOR_CHECK_EVERY = 60.0
+#: The guest's half of that question, in its own release.
+DIRECTOR_CHECK_SCRIPT = "/opt/switchyard/current/scripts/vm_director_check.py"
+DIRECTOR_CHECK_SCHEMA = "switchyard.vm-director-check.v1"
 
 
 def ssh_options(directory: Path, slug: str) -> list[str]:
@@ -244,6 +252,26 @@ def report_link_argv(directory: Path, info: dict, parent: dict) -> list[str]:
             shlex.join(command)]
 
 
+def director_check_argv(directory: Path, info: dict) -> list[str]:
+    """The guest's answer about its own Director, as root through the admin account, in the guest's own release."""
+    command = ["sudo", "-n", "python3", "-I", "-B", DIRECTOR_CHECK_SCRIPT, info["slug"]]
+    return ["ssh", *ssh_options(directory, info["slug"]), "-p", str(info["ssh_port"]), f"{GUEST_USER}@127.0.0.1",
+            shlex.join(command)]
+
+
+def stopped_transaction(said: str) -> str | None:
+    """The restart a guest's answer says left its Director stopped, '' for none, or None for no such answer. The guest
+    is not trusted: only a restart's own transaction id is kept, and the bridge's text is its own."""
+    try:
+        answer = json.loads(said.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return None
+    if not isinstance(answer, dict) or answer.get("schema") != DIRECTOR_CHECK_SCHEMA:
+        return None
+    stopped = answer.get("stopped")
+    return stopped if isinstance(stopped, str) and re.fullmatch(r"[0-9a-f]{32}|", stopped) else None
+
+
 def qmp(directory: Path, command: str) -> bool:
     try:
         with socket.socket(socket.AF_UNIX) as conn:
@@ -377,12 +405,17 @@ class BoundedChild:
 
     TAIL_BYTES = 4096
 
-    def __init__(self, argv: list[str], *, stdin_data: bytes, deadline: float) -> None:
-        self.deadline, self.tail, self.timed_out = deadline, b"", False
-        self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                        preexec_fn=die_with_supervisor, process_group=0)
+    def __init__(self, argv: list[str], *, stdin_data: bytes, deadline: float, answers: bool = False) -> None:
+        self.deadline, self.tail, self.said, self.timed_out = deadline, b"", b"", False
+        self.process = subprocess.Popen(argv, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE if answers else subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE, preexec_fn=die_with_supervisor, process_group=0)
         self.drain = threading.Thread(target=self._drain, daemon=True)
         self.drain.start()
+        #: With `answers`, what it printed, the last TAIL_BYTES of it (`answer`).
+        self.listen = threading.Thread(target=self._listen, daemon=True) if answers else None
+        if self.listen is not None:
+            self.listen.start()
         try:
             self.process.stdin.write(stdin_data)
             self.process.stdin.close()
@@ -392,6 +425,15 @@ class BoundedChild:
     def _drain(self) -> None:
         while chunk := self.process.stderr.read1(65536):
             self.tail = (self.tail + chunk)[-self.TAIL_BYTES:]
+
+    def _listen(self) -> None:
+        while chunk := self.process.stdout.read1(65536):
+            self.said = (self.said + chunk)[-self.TAIL_BYTES:]
+
+    def answer(self) -> str:
+        if self.listen is not None:
+            self.listen.join(1)
+        return self.said.decode("utf-8", "replace")
 
     def poll(self, now: float) -> int | None:
         """Its exit status once it has ended; past the deadline, it is ended first (`timed_out`)."""
@@ -459,6 +501,8 @@ class Supervisor:
         self.host_copy, self.host_copy_next = False, 0.0
         self.paste_sweep: BoundedChild | None = None
         self.paste_sweep_next = 0.0
+        self.director_check: BoundedChild | None = None
+        self.director_check_next = 0.0
         self.last_cpu: tuple[float, float] | None = None
         self.next_probe = 0.0
 
@@ -682,6 +726,29 @@ class Supervisor:
             self.paste_sweep = BoundedChild(attach.ssh_argv(self.directory, self.info, attach.sweep_script(self.slug),
                                                             tty=False), stdin_data=b"", deadline=now + PASTE_SWEEP_EVERY)
 
+    def tend_director(self, now: float) -> None:
+        """Every minute once the guest is ready, as its admin: whether the tenant's Director is stopped, into the
+        status record for the host's phone bridge (SYRD-1114). A check that fails says nothing about the Director, so
+        it clears the last answer: a guest whose release predates the check is asked again and reports nothing."""
+        if not self.guest_ready:
+            return
+        if self.director_check is not None:
+            if self.director_check.poll(now) is None:
+                return
+            code, timed_out = self.director_check.process.returncode, self.director_check.timed_out
+            stopped = stopped_transaction(self.director_check.answer()) if code == 0 and not timed_out else None
+            self.record["director"] = (
+                {"ok": True, "at": now, "stopped": stopped} if stopped is not None else
+                {"ok": False, "at": now, "error": f"the check did not finish in {DIRECTOR_CHECK_EVERY:.0f} s; ended"}
+                if timed_out else
+                {"ok": False, "at": now, "exit": code,
+                 "error": status.printable(self.director_check.last_line()[:200])})
+            self.director_check = None
+        if now >= self.director_check_next:
+            self.director_check_next = now + DIRECTOR_CHECK_EVERY
+            self.director_check = BoundedChild(director_check_argv(self.directory, self.info), stdin_data=b"",
+                                               deadline=now + DIRECTOR_CHECK_EVERY, answers=True)
+
     def stop_reports(self) -> None:
         """The relay closed and the guest's link ended; the next run links again."""
         if self.relay is not None:
@@ -703,6 +770,10 @@ class Supervisor:
         if self.paste_sweep is not None and self.paste_sweep.process.poll() is None:
             self.paste_sweep.end()
         self.paste_sweep = None
+        if self.director_check is not None and self.director_check.process.poll() is None:
+            self.director_check.end()
+        self.director_check = None
+        self.record.pop("director", None)  # a VM on its way down says nothing about its Director
         if self.setup is not None and self.setup.process.poll() is None:
             self.setup.end()  # its whole group (SYRD-948)
         for process in [tunnel["process"] for tunnel in self.tunnels.values()]:
@@ -775,6 +846,7 @@ class Supervisor:
             self.tend_forward(now)
             self.tend_reports(now)
             self.tend_paste_sweep(now)
+            self.tend_director(now)
             if now >= next_write:
                 self.observe(now)
                 self.write()

@@ -22,7 +22,9 @@ Each listener pass, for every role with a registered provider process:
 * **Facts.** Each role's provider session and its latest normal turn end:
   `reconcile_provider_quota_holds` ends a hold the role's registration,
   process, session or a normal turn has overtaken, and releases a hold whose
-  deadline has come -- after which exactly one fresh attempt goes.
+  deadline has come -- after which exactly one fresh attempt goes. A role the
+  board itself is moving to or from a fallback is not overtaken: its hold
+  stands until the move is recorded (SYRD-1148).
 
 The suppression itself is the board's (`ticket_turn_is_resolved`, asking
 `role_provider_hold_is_current`) and the delivery check's (`hold_delivery`,
@@ -686,10 +688,14 @@ def run(listener: Any, conn: Any) -> dict[str, Any]:
                                    (role, json.dumps(evidence, sort_keys=True, ensure_ascii=False))).fetchone()
                 noted[role] = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
 
+        lost = role_session_loss.open_losses(listener, conn)
         for held in _held(conn, "h.state IN ('held', 'released')"):
             # A session the pane showed before the refusal did not replace the one refused (SYRD-1126).
             if facts.get(held["role"], {}).get("session_at", 0) < float(held["observed_epoch"]):
                 facts.get(held["role"], {}).pop("session", None)
+            # Its new pane registers before the move is recorded; seen from the pane alone it looks reassigned (SYRD-1148).
+            if held["role"] in lost or role_session_loss.switching(listener, held["role"]):
+                facts.setdefault(held["role"], {})["moving"] = True
         row = conn.execute("SELECT ticket_board.reconcile_provider_quota_holds(%s::jsonb, clock_timestamp())",
                            (json.dumps(facts, sort_keys=True, ensure_ascii=False),)).fetchone()
         reconciled = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None

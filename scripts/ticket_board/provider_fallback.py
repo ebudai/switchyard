@@ -498,16 +498,14 @@ def _maybe_probe_api_credits(
     *,
     environ: Mapping[str, str],
     clock: Callable[[], float],
-    force_lapsed: bool = False,
 ) -> bool:
-    """Bounded, non-blocking refill probe while an `anthropic_api_credits` hold is active or lapsed unchecked."""
+    """Bounded, non-blocking refill probe while an `anthropic_api_credits` hold stands."""
     return api_credits.maybe_probe_credits(
         listener,
         conn,
         environ=environ,
         clock=clock,
         ops_present=_api_credits_ops_present(listener, conn),
-        force_lapsed=force_lapsed,
     )
 
 
@@ -1098,9 +1096,6 @@ def run(
                                     allowance=str(active_fb.get("primary_allowance") or ""),
                                 ).get("held"):
                                     continue
-                                if api_credits.lapsed_unchecked_hold(conn, active_fb):
-                                    if not _maybe_probe_api_credits(listener, conn, environ=environ, clock=clock, force_lapsed=True):
-                                        continue
                                 restore_to_primary = True
                                 break
                             if limits.refuse(limits.by_provider.get(prov), prov) or _target_hold(
@@ -1220,9 +1215,6 @@ def run(
                 )
                 if primary_hold.get("held"):
                     continue
-                if api_credits.lapsed_unchecked_hold(conn, active_fb):
-                    if not _maybe_probe_api_credits(listener, conn, environ=environ, clock=clock, force_lapsed=True):
-                        continue
                 if not _pane_is_safe_to_switch(gate, role, target, reg, on_quota_hold=False):
                     continue
                 in_flight = _in_flight_tickets_for_role(conn, role)

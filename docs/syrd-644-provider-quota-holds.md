@@ -150,6 +150,10 @@ about its work. That is the one fresh attempt.
   [SYRD-1126](syrd-1126-fallback-start-check.md).
 - **Operator clear** (`cleared: <reason>`):
   `ticket-board-write clear-provider-hold <role> --reason`, the Director's.
+- **A fallback switch** (`fallback_switched`): the role goes on elsewhere, and
+  the provider still counts as held until the deadline. While the board is
+  making the switch, the new pane does not end the hold. See
+  [SYRD-1148](syrd-1148-hold-outlives-a-switch.md).
 
 When a hold ends, its waiting notices become due at once. Evidence no newer
 than the role's last ended hold begins nothing, so a clear sticks while the

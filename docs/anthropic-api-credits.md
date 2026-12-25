@@ -136,6 +136,8 @@ When Anthropic returns a credit-exhaustion error (`credit balance is too low` /
      hold) and retries after a bounded backoff.
    * If the listener was down when the hold deadline passed, it still runs the
      refill probe before restoring primary rather than restoring unchecked.
+     Until it answers, the credits are shown as held, also when the role has
+     moved on to a further fallback.
 5. Once the probe receives HTTP 200 (<$0.0001 once per refill), the hold is
    resolved (`credits_refilled`) and the implementer restores to `claude-sdk`
    at its next fresh-session boundary.

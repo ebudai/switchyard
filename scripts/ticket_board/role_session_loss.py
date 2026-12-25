@@ -42,7 +42,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import api_credits, demand_start, peer_identity, switch_outcome
+from . import demand_start, peer_identity, switch_outcome
 
 SWITCH_SCRIPT = Path(__file__).resolve().parents[1] / "provider_fallback_switch.py"
 #: Between two asks for one role when the first could not be made: a stopped project, or another restart in flight.
@@ -138,8 +138,7 @@ def _choose(conn: Any, row: Mapping[str, Any], role_def: Mapping[str, Any], acti
     switch = dict((row.get("loss") or {}).get("switch") or {})
     primary = _primary(role_def, environ)
     primary_allowance = str((active or {}).get("primary_allowance") or "")
-    free = not _held(conn, primary, allowance=primary_allowance) and not (
-        active is not None and api_credits.lapsed_unchecked_hold(conn, active))
+    free = not _held(conn, primary, allowance=primary_allowance)
     moving = switch if switch.get("action") == "switch" else None
     if not row["attempts"]:
         if moving:

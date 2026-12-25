@@ -21055,6 +21055,10 @@ BEGIN
         SELECT * INTO reg FROM ticket_board.role_runtime_assignments a WHERE a.role = hold.role;
         facts := coalesce(p_facts -> hold.role, '{}'::jsonb);
         normal_end := nullif(facts->>'normal_end_at', '')::timestamptz;
+        -- SYRD-1148: a role the board is moving to or from a fallback, or starting again after such a move, already has
+        -- another pane. Its hold stands until that is recorded, which ends it as `fallback_switched`. Nothing waits for its
+        -- release: past its deadline it holds nothing, and the next pass after the move settles it.
+        IF coalesce((facts->>'moving')::boolean, false) THEN CONTINUE; END IF;
         IF reg.role IS NULL OR reg.runtime IS DISTINCT FROM hold.runtime THEN
             PERFORM ticket_board.end_provider_hold(hold.id, 'reassigned'); ended := ended + 1; CONTINUE;
         END IF;
@@ -31276,6 +31280,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS ticket_cross_model_flags_open_idx
     ON ticket_board.ticket_cross_model_flags (ticket_id, role, review_role, model_family)
     WHERE resolved_at IS NULL;
 
+-- SYRD-1148: whether an ended hold still keeps its role off the provider that refused it: a fallback switch ended it, and
+-- its deadline is ahead. For the API credits a deadline is only the next check, so while the role is on a fallback from
+-- them such a hold counts until the refill probe has had an answer (resolve_api_credits_hold).
+CREATE OR REPLACE FUNCTION ticket_board.hold_outlives_switch(p_hold ticket_board.provider_quota_holds, p_now timestamptz)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT p_hold.state = 'ended' AND p_hold.end_reason = 'fallback_switched' AND (
+        p_hold.deadline > p_now
+        OR (lower(coalesce(p_hold.evidence->>'limit', '')) = 'anthropic_api_credits'
+            AND EXISTS (SELECT FROM ticket_board.role_provider_fallbacks fb
+                         WHERE fb.role = p_hold.role AND fb.ended_at IS NULL
+                           AND fb.primary_allowance = 'anthropic_api_credits')));
+$$;
+REVOKE ALL ON FUNCTION ticket_board.hold_outlives_switch(ticket_board.provider_quota_holds, timestamptz) FROM PUBLIC;
+
 -- Whether a candidate (runtime, allowance) is currently held by a safety account hold
 -- or an active / fallback-switched provider quota hold window.
 CREATE OR REPLACE FUNCTION ticket_board.provider_target_hold_until(
@@ -31299,11 +31317,7 @@ BEGIN
     IF v_al = 'anthropic_api_credits' THEN
         SELECT h.id, h.deadline, h.reset_at, coalesce(h.evidence->>'message', '') AS message INTO v_quota
           FROM ticket_board.provider_quota_holds h
-         WHERE h.deadline > p_now
-           AND (
-               h.state = 'held'
-               OR (h.state = 'ended' AND h.end_reason = 'fallback_switched')
-           )
+         WHERE ((h.state = 'held' AND h.deadline > p_now) OR ticket_board.hold_outlives_switch(h, p_now))
            AND lower(coalesce(h.evidence->>'limit', '')) = 'anthropic_api_credits'
          ORDER BY h.deadline DESC, h.id DESC
          LIMIT 1;
@@ -31907,14 +31921,12 @@ BEGIN
            SET end_reason = 'cleared: ' || btrim(p_reason),
                history = h.history || jsonb_build_array(jsonb_build_object(
                    'at', clock_timestamp(), 'event', 'cleared', 'reason', 'cleared: ' || btrim(p_reason), 'by', actor))
-         WHERE h.role = p_role AND h.state = 'ended' AND h.end_reason = 'fallback_switched'
-           AND h.deadline > clock_timestamp();
+         WHERE h.role = p_role AND ticket_board.hold_outlives_switch(h, clock_timestamp());
         SELECT * INTO cur FROM ticket_board.provider_quota_holds h WHERE h.id = cur.id;
         RETURN to_jsonb(cur);
     END IF;
     SELECT * INTO cur FROM ticket_board.provider_quota_holds h
-     WHERE h.role = p_role AND h.state = 'ended' AND h.end_reason = 'fallback_switched'
-       AND h.deadline > clock_timestamp()
+     WHERE h.role = p_role AND ticket_board.hold_outlives_switch(h, clock_timestamp())
      ORDER BY h.id DESC LIMIT 1 FOR UPDATE;
     IF cur.id IS NULL THEN
         RAISE EXCEPTION 'role % has no provider quota hold', p_role;
@@ -31923,8 +31935,7 @@ BEGIN
        SET end_reason = 'cleared: ' || btrim(p_reason),
            history = h.history || jsonb_build_array(jsonb_build_object(
                'at', clock_timestamp(), 'event', 'cleared', 'reason', 'cleared: ' || btrim(p_reason), 'by', actor))
-     WHERE h.role = p_role AND h.state = 'ended' AND h.end_reason = 'fallback_switched'
-       AND h.deadline > clock_timestamp();
+     WHERE h.role = p_role AND ticket_board.hold_outlives_switch(h, clock_timestamp());
     SELECT * INTO cur FROM ticket_board.provider_quota_holds h WHERE h.id = cur.id;
     RETURN to_jsonb(cur);
 END;
@@ -31945,15 +31956,7 @@ BEGIN
          WHERE lower(coalesce(h.evidence->>'limit', '')) = 'anthropic_api_credits'
            AND (
                h.state IN ('held', 'released')
-               OR (h.state = 'ended' AND h.end_reason = 'fallback_switched' AND (
-                   h.deadline > v_now
-                   OR EXISTS (
-                       SELECT 1 FROM ticket_board.role_provider_fallbacks fb
-                        WHERE fb.ended_at IS NULL
-                          AND fb.primary_allowance = 'anthropic_api_credits'
-                          AND fb.hold_id = h.id
-                   )
-               ))
+               OR ticket_board.hold_outlives_switch(h, v_now)
            )
          ORDER BY h.id
          FOR UPDATE
@@ -31990,15 +31993,7 @@ BEGIN
      WHERE lower(coalesce(h.evidence->>'limit', '')) = 'anthropic_api_credits'
        AND (
            h.state IN ('held', 'released')
-           OR (h.state = 'ended' AND h.end_reason = 'fallback_switched' AND (
-               h.deadline > v_now - interval '1 day'
-               OR EXISTS (
-                   SELECT 1 FROM ticket_board.role_provider_fallbacks fb
-                    WHERE fb.ended_at IS NULL
-                      AND fb.primary_allowance = 'anthropic_api_credits'
-                      AND fb.hold_id = h.id
-               )
-           ))
+           OR ticket_board.hold_outlives_switch(h, v_now - interval '1 day')
        );
     GET DIAGNOSTICS v_count = ROW_COUNT;
     UPDATE ticket_board.role_provider_fallbacks fb
@@ -36689,6 +36684,13 @@ BEGIN
             IF v_until IS NULL THEN v_until := v_hold.deadline; END IF;
             IF v_hold.state IN ('held', 'released') THEN
                 PERFORM ticket_board.end_provider_hold(v_hold.id, 'fallback_switched');
+            ELSIF v_hold.end_reason IN ('reassigned', 'replaced', 'new_session') THEN
+                -- SYRD-1148: ended on seeing the new pane, before this was recorded. It was this switch.
+                UPDATE ticket_board.provider_quota_holds h
+                   SET end_reason = 'fallback_switched',
+                       history = h.history || jsonb_build_array(jsonb_build_object(
+                           'at', clock_timestamp(), 'event', 'corrected', 'reason', 'fallback_switched', 'was', h.end_reason))
+                 WHERE h.id = v_hold.id;
             END IF;
         END IF;
     END IF;

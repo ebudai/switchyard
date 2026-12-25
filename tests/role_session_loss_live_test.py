@@ -449,8 +449,6 @@ def earlier_first(p: Tenant) -> None:
     """main that day: its primary and its first fallback both out, the second cannot start, and the first resets first."""
     ticket = p.ticket()
     p.rate(ticket, 3)
-    p.app_runs("codex")
-    p.quota("codex", "app")  # its report stands when main moves on
     p.start_primary()
     p.quota("codex")
     p.until(lambda: p.told_main(), "the first fallback has the ticket")
@@ -542,8 +540,6 @@ def fallback_dies(p: Tenant) -> None:
     """On a recorded fallback whose program stops starting: back on the primary when that is free, and recorded so."""
     ticket = p.ticket()
     p.rate(ticket, 2)
-    p.app_runs("claude")
-    p.quota("claude", "app")  # its report stands when main's pane is another
     p.start_primary()
     p.quota("claude")
     p.one_pass()
@@ -822,7 +818,7 @@ def run_case(name: str, cluster: Any) -> None:
     print(f"{name}: {rig.CHECKS} checks ok")
 
 
-def main() -> int:
+def main(script: str = __file__) -> int:
     if sys.argv[1:2] == ["--in"]:  # one case, in the cluster `main` built
         run_case(sys.argv[4], SimpleNamespace(socket_dir=Path(sys.argv[2]), port=int(sys.argv[3])))
         return 0
@@ -838,14 +834,14 @@ def main() -> int:
             only_the_listener(fixture, admin)
         failed = []
         for name, run in pool.map(lambda name: (name, subprocess.run(
-                [sys.executable, __file__, "--in", str(cluster.socket_dir), str(cluster.port), name],
+                [sys.executable, script, "--in", str(cluster.socket_dir), str(cluster.port), name],
                 capture_output=True, text=True, stdin=subprocess.DEVNULL)), names):
             if run.returncode == 0:
                 print(run.stdout.strip().splitlines()[-1], flush=True)
             else:
                 failed.append(name)
                 print(f"{name}: FAILED\n{run.stdout[-1500:]}{run.stderr[-3000:]}", flush=True)
-    print(f"role_session_loss_live_test: {'ok' if not failed else 'FAILED'}")
+    print(f"{Path(script).stem}: {'ok' if not failed else 'FAILED'}")
     return 1 if failed else 0
 
 

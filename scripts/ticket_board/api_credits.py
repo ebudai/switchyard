@@ -502,35 +502,6 @@ def apply_probe_result(
     return False
 
 
-def lapsed_unchecked_hold(conn: Any, active_fb: Mapping[str, Any]) -> bool:
-    """True when an `anthropic_api_credits` fallback's hold lapsed without refill confirmation.
-
-    If the listener was down during the lead window before the hold's stored deadline,
-    `provider_target_hold_until` reports `held=False` even though `resolve_api_credits_hold`
-    never confirmed a refill (the hold is still `state='ended', end_reason='fallback_switched'`).
-    Returns False when the hold was explicitly resolved (`credits_refilled`, manual clear, etc.).
-    """
-    if str(active_fb.get("primary_allowance") or "") != API_CREDITS_ALLOWANCE:
-        return False
-    hold_id = active_fb.get("hold_id")
-    if hold_id is not None:
-        row = conn.execute(
-            "SELECT state, end_reason FROM ticket_board.provider_quota_holds WHERE id = %s",
-            (int(hold_id),),
-        ).fetchone()
-    else:
-        row = conn.execute(
-            "SELECT state, end_reason FROM ticket_board.provider_quota_holds "
-            "WHERE lower(coalesce(evidence->>'limit', '')) = %s ORDER BY id DESC LIMIT 1",
-            (API_CREDITS_ALLOWANCE,),
-        ).fetchone()
-    if not row:
-        return False
-    state = _text(row["state"] if isinstance(row, dict) else row[0]).strip().lower()
-    end_reason = _text(row["end_reason"] if isinstance(row, dict) else row[1]).strip().lower()
-    return state == "ended" and end_reason == "fallback_switched"
-
-
 def maybe_probe_credits(
     listener: Any,
     conn: Any,
@@ -538,9 +509,12 @@ def maybe_probe_credits(
     environ: Mapping[str, str],
     clock: Callable[[], float],
     ops_present: bool,
-    force_lapsed: bool = False,
 ) -> bool:
-    """Non-blocking bounded refill probe while an `anthropic_api_credits` hold is active or lapsed unchecked."""
+    """Non-blocking bounded refill probe while an `anthropic_api_credits` hold stands.
+
+    One whose role is on a fallback stands past its deadline, until a probe answers (`hold_outlives_switch`): the
+    listener may have been down when the check was due.
+    """
     if not ops_present:
         return False
     prober = getattr(listener, "api_credits_prober", None)
@@ -566,14 +540,8 @@ def maybe_probe_credits(
     raw_h = row["h"] if isinstance(row, dict) else row[0]
     db_now = _parse_ts(row["now"] if isinstance(row, dict) else row[1]) or datetime.now(timezone.utc)
     hold = _json_val(raw_h) or {"held": False}
-    if hold.get("held"):
-        deadline_dt = _parse_ts(hold.get("until"))
-        if deadline_dt is None:
-            return False
-        remaining = (deadline_dt - db_now).total_seconds()
-        if remaining > lead:
-            return False
-    elif not force_lapsed:
+    deadline_dt = _parse_ts(hold.get("until")) if hold.get("held") else None
+    if deadline_dt is None or (deadline_dt - db_now).total_seconds() > lead:
         return False
 
     if callable(prober):

@@ -295,6 +295,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1111_syrd1155_role_session_losses.sql": OlderCode(
         True, "adds the role_session_losses table and four listener-only functions, none of which older code reads or "
         "calls; an older listener leaves a role without a session as it did before"),
+    "pgu1112_syrd1148_hold_outlives_switch.sql": OlderCode(
+        True, "adds hold_outlives_switch, which only the board's own functions call, and replaces the functions that end, "
+        "clear and look up holds with the same signatures. An older listener never says a role is moving, and the record of "
+        "its switch still puts the hold right"),
 }
 
 

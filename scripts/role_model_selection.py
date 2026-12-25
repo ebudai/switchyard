@@ -433,6 +433,7 @@ def role_model_drift(
     board_opener: Callable[[str], Any] | None = None,
     unverified: list[RoleDrift] | None = None,
     exempt: set[str] | None = None,
+    fresh_too: bool = False,
 ) -> list[RoleDrift]:
     """Claude roles whose own session last ran a model or effort other than the configured one.
 
@@ -440,6 +441,9 @@ def role_model_drift(
     Models the board itself applied for a ticket's complexity (SYRD-1036) or a declared provider fallback
     (SYRD-1025, SYRD-1039) are not drift (SYRD-1118). When the board cannot be reached, ephemeral roles
     without a hand switch are appended to `unverified` (when given) instead of being treated as drift.
+
+    A start passes over a role that begins each ticket afresh; `fresh_too` judges it too, for a restart of its pane
+    in the middle of one (SYRD-1136).
     """
     from scripts import board_applied_models, team_launcher as launcher
     from scripts.provider_resume import claude_session_store_exists
@@ -466,7 +470,8 @@ def role_model_drift(
         return Path(location) if found else None
 
     for role in config.roles if roles is None else roles:
-        if launcher._role_cli_name(role) != "claude" or launcher._uses_fresh_session_per_ticket(role):
+        if launcher._role_cli_name(role) != "claude" or (
+                launcher._uses_fresh_session_per_ticket(role) and not fresh_too):
             continue
         configured_model, configured_effort = (role.model or "").strip(), (role.effort or "").strip()
         # Nothing on the command line, so the provider's own choice already stands.
@@ -607,18 +612,24 @@ def record_role_selections(
         launcher._write_json_atomic(artifact_path, artifact, owner_user=owner)
 
 
-def _remedy(project: str, prefix: str, drifts: Sequence[RoleDrift] = ()) -> list[str]:
-    """What to type, where it works: a project in its own VM is reconciled from the host through `switchyard vm`, since
-    the plain command there does not act on it (SYRD-1085, SYRD-1094)."""
+def _typed(project: str, command: str) -> tuple[str, str]:
+    """`command` as it is typed where it works, and where that is: a project in its own VM is changed from the host
+    through `switchyard vm`, since the plain command there does not act on it (SYRD-1085, SYRD-1094)."""
     from scripts import vm_placement
 
-    command = f"switchyard reconcile-role-models {project}"
     where = vm_placement.on_the_host(project)
-    if where:
-        command = f"switchyard vm {project} -- sudo {command}"
+    return (f"switchyard vm {project} -- sudo {command}" if where else command), where
+
+
+def _remedy(project: str, prefix: str, drifts: Sequence[RoleDrift] = ()) -> list[str]:
+    """What to type, where it works (`_typed`)."""
+    command, where = _typed(project, f"switchyard reconcile-role-models {project}")
     lines = [
         f"{prefix}   keep what each one ran last{where}: {command} --keep running",
         f"{prefix}   or put each back on its configuration{where}: {command} --keep configured",
+        # A pick that has had no turn is in neither: `running` is what the last turn ran (SYRD-1136).
+        f"{prefix}   or keep a model picked since a role's last turn{where}: {command} --role "
+        f"{drifts[0].role if len(drifts) == 1 else '<role>'} --model <model>",
     ]
     changed = [drift.role for drift in drifts if drift.default_changed]
     if changed:

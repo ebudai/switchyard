@@ -553,7 +553,7 @@ def restart_role_command(
     print_func: Callable[[str], None] = print,
 ) -> int:
     """Restart one role's pane; 0 when it is back, registered and current, or handed to its successor."""
-    from scripts import role_runtime, role_self_restart, vm_placement
+    from scripts import restart_model_note, role_runtime, role_self_restart, vm_placement
     from scripts import team_launcher as launcher
     from scripts.ticket_board import peer_identity
 
@@ -612,6 +612,9 @@ def restart_role_command(
             return 1
         conversation = launcher.session_id_for_role(role, session_dir) or "none recorded"
         verb = "start" if not alive else "restart"
+        # SYRD-1136: asked while the old pane stands; the replacement's own launch record would hide the pick.
+        restart_model_note.say_replaced_pick(config, config_path=config_path, role=role, opener=opener,
+                                             print_func=print_func)
         if dry_run:
             print_func(f"switchyard: would {verb} {role.role}" + (" through a successor, as it is this command's own "
                        "pane" if own else "") + f"; its recorded conversation ({conversation}) resumes where its "

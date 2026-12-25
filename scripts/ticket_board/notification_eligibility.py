@@ -490,7 +490,7 @@ WHERE id = %s
                     "pull_pinned_rework", "tool_denials", "draft_splice", "fresh_start", "hermes_default",
                     "provider_fallback_failure", "cross_model_fallback", "cross_model_complexity",
                     "autonomous_mode_summary", "agy_menu_recovery",
-                    "complexity_streak", "model_choice", "provider_fallback_return"}:  # SYRD-539..1102
+                    "complexity_streak", "model_choice", "provider_fallback_return", "test_time"}:  # SYRD-539..1127
             return target_role == "director"
         # SYRD-799: a release ready notice is the Director's; SYRD-918: while its release is newer than what runs, and
         # no later one was announced since.

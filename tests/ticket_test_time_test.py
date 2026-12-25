@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""SYRD-1127: the clock time a ticket spends testing, and one notice to the Director past the limit.
+
+The User, 2026-12-24: testing in batches is the normal way of working, and they want to be warned when testing
+itself gets slow. A run is a command under an implementer's or Audit's pane that declared itself to the board
+(switchyard-bounded, tests/sweep.py); the listener's lease pass records it (`ticket_test_time`).
+
+On a board built as production builds one:
+- the real lease pass over a real `switchyard-bounded` process records its run for the ticket the role holds;
+- overlapping runs count once, runs one after the other add up, and the first time past the limit tells the
+  Director once; a later run, or a later round, adds to the total and tells nobody;
+- an implementer's and Audit's runs count, the Director's, the Librarian's and Router's do not, and a run for no
+  ticket counts for none;
+- the limit can be changed and turned off, and the runs are recorded either way;
+- the ticket's read shows the time, and its notice stays the Director's whatever the ticket does after.
+"""
+
+from __future__ import annotations
+
+import getpass
+import json
+import logging
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+for extra in (str(ROOT), str(ROOT / "tests")):
+    if extra not in sys.path:
+        sys.path.insert(0, extra)
+
+PANE_ENV_PREFIXES = ("TICKET_BOARD_", "PGU_TICKET_BOARD_", "DIRECTORCTL")
+CHECKS = 0
+
+
+def check(condition: object, detail: str) -> None:
+    global CHECKS
+    if not condition:
+        label = re.split(r": [\[{(]", detail, maxsplit=1)[0]
+        raise AssertionError(f"{detail}\nFAILED CHECK: {label}")
+    CHECKS += 1
+
+
+def module_checks() -> None:
+    from scripts.ticket_board import ticket_test_time as tt
+
+    env = lambda value: {tt.NOTICE_ENV: value}
+    check(tt.limit_seconds({}) == 1800.0, "the default limit is 30 minutes")
+    check(tt.limit_seconds(env("45m")) == 2700.0, "the project's limit is read")
+    check(tt.limit_seconds(env("off")) is None and tt.limit_seconds(env(" OFF ")) is None, "it can be turned off")
+    check(tt.limit_seconds(env("soon")) == 1800.0, "a value that is no duration is the default, not off")
+    text = tt.describe("PGU-1", {"seconds": 2460, "runs": 2, "longest": [
+        {"role": "main", "seconds": 1200, "command": "sweep.py --all", "label": "sweep of 9 suites"},
+        {"role": "audit", "seconds": 40, "command": "x", "label": ""}]}, 1800.0)
+    check("PGU-1 has spent 41 min testing" in text and "30 min limit" in text, f"the notice names the ticket, total, limit: {text}")
+    check("main 20 min `sweep.py --all` (sweep of 9 suites)" in text and "audit 40 s `x`" in text,
+          f"and the longest runs: {text}")
+
+
+def main() -> int:
+    for name in [name for name in os.environ if name.startswith(PANE_ENV_PREFIXES)]:
+        del os.environ[name]
+    from tmux_bus_isolation import isolate_tmux_bus
+
+    isolate_tmux_bus()
+    module_checks()
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    import ticket_board_write_api_test as fixture
+    from assigned_implementation_queue_test import build_board, workflow
+    from temporary_cluster import temporary_cluster
+    from scripts.ticket_board import execution_lease_pass as lp, notify_listener as nl, ticket_test_time as tt
+    from scripts.ticket_board.notification_eligibility import NotificationEligibility
+    from scripts.ticket_board.pane_activity_gate import read_process_table
+    from scripts.ticket_board.read_client import format_ticket
+
+    jobs: list[subprocess.Popen] = []
+    with temporary_cluster(prefix="s1127", shutdown="immediate") as cluster, \
+            tempfile.TemporaryDirectory(prefix="syrd1127.") as tmp:
+        tmp_path = Path(tmp)
+        state_dir = tmp_path / "state"
+        state_dir.mkdir()
+        os.environ["TICKET_BOARD_PANE_STATE_DIR"] = str(state_dir)  # what a pane is given, so the wrapper finds it
+        admin = build_board(fixture, cluster, ROOT, "board")
+        app = fixture.TicketBoardApp(cluster.root / "frames", cluster.root / "assets", project="pgu", ticket_prefix="PGU",
+                                     database_url=fixture.conninfo(cluster.socket_dir, cluster.port, "board",
+                                                                   fixture.SERVICE_ROLE))
+        app.apply_workflow(workflow(ROOT), expected_revision=0, dry_run=False, caller_role="director")
+
+        def sql(statement: str) -> str:
+            return fixture.psql(admin, statement).strip()
+
+        for ticket, assignee in (("PGU-1", "main"), ("PGU-2", "main"), ("PGU-3", "app"), ("PGU-4", "ops")):
+            fixture.seed_postgres_ticket(admin, ticket, title=ticket, state="in_progress", assignee=assignee,
+                                         commit_exempt=True)
+        listener_url = fixture.conninfo(cluster.socket_dir, cluster.port, "board", "ticket_board_listener")
+        conn = psycopg.connect(listener_url, autocommit=True, row_factory=dict_row)
+        warnings: list[str] = []
+        listener = SimpleNamespace(logger=SimpleNamespace(warning=lambda *a: warnings.append(a[0] % a[1:])))
+
+        def notices(ticket: str = "PGU-1") -> list[dict]:
+            return json.loads(sql("SELECT coalesce(json_agg(json_build_object('role', target_role, 'payload', payload) "
+                                  "ORDER BY id), '[]')::text FROM ticket_board.ticket_notification_queue "
+                                  f"WHERE payload->>'kind' = 'test_time' AND ticket_id = '{ticket}';"))
+
+        def lease(role: str, ticket: str, child: str, minutes: float) -> int:
+            """A lease the listener holds for a run that began `minutes` ago."""
+            row = conn.execute("SELECT ticket_board.observe_execution_lease(%s, %s, 1, 1, 1, "
+                               "clock_timestamp() - make_interval(secs => %s), 'sweep.py --all', %s, NULL, "
+                               "clock_timestamp() + interval '1 hour', 'declared', false, '{}'::jsonb) AS l",
+                               (role, child, minutes * 60, ticket or None)).fetchone()
+            return int(row["l"]["id"])
+
+        def look(lease_id: int, minutes: float, label: str = "sweep of 3 suites") -> bool:
+            return tt.record(listener, conn, lease_id, {"declared_at": time.time() - minutes * 60, "label": label})
+
+        def total(ticket: str) -> int:
+            value = sql(f"SELECT ticket_board.ticket_test_time('{ticket}')->>'seconds';")
+            return int(value or 0)
+
+        def move_back(lease_id: int, minutes: float) -> None:
+            sql(f"UPDATE ticket_board.ticket_test_runs SET started_at = started_at - interval '{minutes} min', "
+                f"seen_at = seen_at - interval '{minutes} min' WHERE lease_id = {lease_id};")
+
+        # ---- who counts -------------------------------------------------------------------------------------------
+        counted = json.loads(sql("SELECT json_object_agg(r, ticket_board.test_run_counts(r))::text FROM unnest(ARRAY["
+                                 "'main','app','ops','audit','director','librarian','router','inspector','research',"
+                                 "'user','']) r;"))
+        check({role for role, yes in counted.items() if yes} == {"main", "app", "ops", "audit"},
+              f"implementers' and Audit's runs count: {counted}")
+
+        # ---- overlapping runs count once ----------------------------------------------------------------------------
+        first, second = lease("main", "PGU-1", "a@1", 20), lease("audit", "PGU-1", "b@1", 20)
+        check(look(first, 20) is False and look(second, 20) is False, "20 minutes and a run over it: under the limit")
+        check(1195 <= total("PGU-1") <= 1210, f"two overlapping 20-minute runs count as 20 minutes: {total('PGU-1')}")
+        check(notices() == [], f"and nobody is told: {notices()}")
+
+        # ---- one after the other: past the limit, told once ----------------------------------------------------------
+        move_back(first, 30)  # the first ran from 50 to 30 minutes ago
+        check(2395 <= total("PGU-1") <= 2410, f"one after the other they add up: {total('PGU-1')}")
+        check(look(second, 20) is True, "the next look, past the limit, tells the Director")
+        found = notices()
+        check([n["role"] for n in found] == ["director"], f"one notice, to the Director only: {found}")
+        message = found[0]["payload"]["message"]
+        check("PGU-1 has spent 40 min testing" in message and "30 min limit" in message and "`sweep.py --all`" in message
+              and "(sweep of 3 suites)" in message, f"it names the ticket, the total and the runs: {message}")
+        check(look(second, 20) is False and len(notices()) == 1, "and not again")
+        check(sql("SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE target_role IN ('main','audit') "
+                  "AND payload->>'kind' = 'test_time';") == "0", "the implementer is not told")
+
+        # ---- a later round adds to the total and tells nobody --------------------------------------------------------
+        sql("DELETE FROM ticket_board.ticket_notification_queue WHERE payload->>'kind' = 'test_time';")  # delivered
+        move_back(second, 100)
+        later = lease("main", "PGU-1", "c@1", 10)
+        before = total("PGU-1")
+        check(look(later, 10) is False and total("PGU-1") - before >= 595, f"a later run adds: {before} {total('PGU-1')}")
+        check(notices() == [], f"and no second notice: {notices()}")
+        again = conn.execute("SELECT ticket_board.note_ticket_test_time('PGU-1', 9999, 'again') AS noted").fetchone()
+        check(again["noted"] is False and notices() == [], "the board itself refuses a second notice for a ticket")
+
+        # ---- what counts for nothing -------------------------------------------------------------------------------
+        for role, ticket, child in (("director", "PGU-2", "d@1"), ("librarian", "PGU-2", "e@1"), ("main", "", "f@1")):
+            run = lease(role, ticket, child, 120)
+            check(look(run, 120) is False, f"a {role} run for {ticket or 'no ticket'} tells nobody")
+        check(total("PGU-2") == 0 and notices("PGU-2") == [], "a batch run or a run for no ticket is counted nowhere")
+
+        # ---- the project's limit -----------------------------------------------------------------------------------
+        os.environ[tt.NOTICE_ENV] = "off"
+        run = lease("app", "PGU-3", "g@1", 90)
+        check(look(run, 90) is False and total("PGU-3") >= 5300 and notices("PGU-3") == [],
+              f"off: recorded, nobody told: {total('PGU-3')}")
+        os.environ[tt.NOTICE_ENV] = "2h"
+        check(look(run, 90) is False and notices("PGU-3") == [], "a longer limit is not passed")
+        os.environ[tt.NOTICE_ENV] = "1h"
+        check(look(run, 90) is True and len(notices("PGU-3")) == 1, "the project's own limit is")
+        del os.environ[tt.NOTICE_ENV]
+
+        # ---- a claimed start before the command began is held to the command's own start ----------------------------
+        run = lease("ops", "PGU-4", "h@1", 1)
+        look(run, 600)
+        check(total("PGU-4") <= 70, f"a run cannot claim to have started before its process: {total('PGU-4')}")
+
+        # ---- the notice is the Director's, whatever the ticket does after ------------------------------------------
+        payload = json.dumps(notices("PGU-3")[0]["payload"])
+        eligibility = NotificationEligibility(logger=logging.getLogger("syrd1127"), ledger=None,
+                                              workflow=lambda: workflow(ROOT), decode_text=str)
+        eligibility._current_ticket_state = lambda _conn, _ticket: ("done", "app", False, False, False)
+        check(eligibility._notification_is_current(conn, "PGU-3", "director", payload) is True
+              and eligibility._notification_is_current(conn, "PGU-3", "app", payload) is False,
+              "it is delivered to the Director, also once the ticket is done")
+
+        # ---- the read shows it ---------------------------------------------------------------------------------------
+        ticket = app.get_ticket("PGU-3")
+        check((ticket.get("test_time") or {}).get("seconds", 0) >= 5300 and ticket["test_time"]["runs"] == 1,
+              f"the ticket's read carries its test time: {ticket.get('test_time')}")
+        check("  test_time: 90 min in 1 run(s)" in format_ticket(ticket), f"and ticket-board-read shows it: {format_ticket(ticket)[:900]}")
+        check(app.get_ticket("PGU-4")["test_time"]["runs"] == 1 and "test_time" not in format_ticket(app.get_ticket("PGU-2") | {"test_time": None}),
+              "a ticket with no run shows no line")
+        # ---- the real lease pass over a real switchyard-bounded command ----------------------------------------------
+        # The session starts three seconds before the run declares itself: they are not test time.
+        proc = subprocess.Popen(["bash", "-c", 'sleep 3; exec "$0" --expect 5m --label "real run" -- sleep 60',
+                                 str(ROOT / "scripts/switchyard-bounded")], start_new_session=True, cwd=str(tmp_path),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        jobs.append(proc)
+        deadline = time.time() + 30
+        while not list((state_dir / "leases").glob(f"{proc.pid}-*.json")) and time.time() < deadline:
+            time.sleep(0.1)
+        time.sleep(1.5)
+        gate = SimpleNamespace(_child_work_sample=None, role_targets={"app": "pgu-app:0.0"},
+                               _pane_pid=lambda _target: os.getpid(), process_table_reader=read_process_table,
+                               proc_root="/proc", LAUNCHER_SEED_SETTLE_SECONDS=0,
+                               state_store=SimpleNamespace(state_dir=str(state_dir), read=lambda _target: None))
+        real = SimpleNamespace(activity_gate=SimpleNamespace(__self__=gate), logger=listener.logger,
+                               activity_hold=SimpleNamespace(_terminal_states=lambda: {"done", "cancelled"}))
+        def recorded() -> list[dict]:
+            return json.loads(sql("SELECT coalesce(json_agg(json_build_object('ticket', ticket_id, 'role', role, "
+                                  "'label', label, 'span', extract(epoch FROM seen_at - started_at))), '[]')::text "
+                                  "FROM ticket_board.ticket_test_runs WHERE label = 'real run';"))
+
+        lp.run(real, conn)
+        rows = recorded()
+        check(len(rows) == 1 and rows[0]["ticket"] == "PGU-3" and rows[0]["role"] == "app",
+              f"the pass records the declared run for the role's ticket: {rows} {warnings}")
+        first_span = rows[0]["span"]
+        check(1.0 <= first_span < 3.0, f"from the run's declaration, not the command's start: {first_span}")
+        time.sleep(1.5)
+        lp.run(real, conn)
+        rows = recorded()
+        check(len(rows) == 1 and rows[0]["span"] >= first_span + 1.4, f"a later look moves its end: {first_span} {rows}")
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=30)
+
+        check(warnings == [], f"nothing was logged as failed: {warnings}")
+        conn.close()
+    for job in jobs:
+        if job.poll() is None:
+            job.kill()
+    print(f"ticket_test_time_test: {CHECKS} checks OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

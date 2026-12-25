@@ -24,13 +24,14 @@ and the functions of its own that they call, in the order they run.
 
 ## A cold sweep
 
-A ticket runs the suites its change touches:
+A ticket runs the suites its change touches (the whole suite only when its test tier is `full`):
 
 ```
 python3 tests/sweep.py --affected --against HEAD^
 ```
 
-The full sweep on main, which covers several tickets at once:
+The full sweep on main, which covers several tickets at once, is the Director's, once per batch of tickets and
+before a release (the Director guide's "Testing in batches"):
 
 ```
 python3 tests/sweep.py --since <the last commit a full sweep passed>

@@ -404,12 +404,17 @@ just because main moved.
 
 ### Test evidence: reuse what is exact, rerun for a reason
 
-The implementer runs the complete validation and records it on the ticket: the
-candidate commit and tree, the base, the commands or suite manifest, the
-environment and tool versions the result depends on, the outcomes, and where
-each red suite fails on the base and on the candidate. Run the project's whole
-suite rather than a chosen list, and report each red suite with its result on
-the base.
+The implementer runs the suites the ticket touches and records them on the
+ticket: the candidate commit and tree, the base, the commands or suite manifest,
+the environment and tool versions the result depends on, the outcomes, and where
+each red suite fails on the base and on the candidate. Choose widely: the suites
+you changed, those that name or import a changed file, the direct callers' suites
+and the guards that scan the whole tree. No ticket runs the whole suite, unless
+the Director asked for `full` on it (below): the Director runs it on main once
+per batch of tickets.
+Run tests through `switchyard-bounded` or the project's sweep tool, so the board
+can count the ticket's test time; past 30 minutes (the project's limit) it tells
+the Director once.
 
 If the Director set the ticket's test tier (`partial` or `full`, under Flags;
 `test_tier` in `--json`; also said in your hand-off), the implementer runs at

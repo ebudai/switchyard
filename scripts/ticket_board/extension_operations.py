@@ -151,14 +151,15 @@ def ticket_fields(row: Any) -> dict[str, Any]:
     why it would be refused and the repair -- null outside the stage that
     kick-back leaves (SYRD-673); plan_scope is the deliverable it serves, or why it
     is unplanned, on a board running the plan gate, null otherwise (SYRD-850); size is how many
-    model calls it was judged to need and what it took, null when nothing is known (SYRD-1090).
+    model calls it was judged to need and what it took, null when nothing is known (SYRD-1090); test_time is the clock
+    time it spent testing and its longest runs, null when no run is recorded (SYRD-1127).
     """
     return {"reminder_snooze": row.get("reminder_snooze"), "size_review": row.get("size_review"),
             "serial_queue": row.get("serial_queue"), "privileged_jobs": row.get("privileged_jobs") or [],
             "routing": row.get("routing"), "context_continuation": row.get("context_continuation"),
             "uat": row.get("uat"), "user_wait": row.get("user_wait"), "audit_return": row.get("audit_return"),
             "plan_scope": row.get("plan_scope"), "provider_record": row.get("provider_record"),
-            "complexity": row.get("complexity"), "size": row.get("size")}
+            "complexity": row.get("complexity"), "size": row.get("size"), "test_time": row.get("test_time")}
 
 
 def reservation_fields(app: Any) -> dict[str, Any]:

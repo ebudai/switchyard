@@ -189,6 +189,7 @@ def declaration(directory: Path, session: int, leader_ticks: int, *, now: float,
     cap = configured_seconds(MAX_DECLARED_ENV, DEFAULT_MAX_DECLARED_SECONDS, environ)
     hard = record.get("hard") is True
     return {"deadline": min(deadline, declared_at + cap), "source": "hard" if hard else "declared", "hard": hard,
+            "declared_at": declared_at,
             "label": str(record.get("label") or "")[:120], "run": str(record.get("run") or "")[:120]}
 
 

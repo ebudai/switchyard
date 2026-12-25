@@ -186,7 +186,8 @@ def test_the_implementer_records_the_evidence_a_reviewer_needs() -> None:
     for label, path in (("board guide", BOARD_GUIDE), ("board skill", BOARD_SKILL),
                         ("Director guide", DIRECTOR_GUIDE), ("Director skill", DIRECTOR_SKILL)):
         flat = _flat(path)
-        check("implementer runs the complete validation" in flat, f"{label} does not give the implementer the run")
+        # SYRD-1127: testing is in batches, so the implementer's run is the ticket's suites, not the whole project's.
+        check("implementer runs the suites the ticket touches" in flat, f"{label} does not give the implementer the run")
         check(_missing(flat, IMPLEMENTER_RECORD) == [],
               f"{label}: the implementer's record lacks {_missing(flat, IMPLEMENTER_RECORD)}")
 

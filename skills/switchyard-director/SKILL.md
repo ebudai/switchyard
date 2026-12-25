@@ -645,7 +645,13 @@ git diff --stat origin/main...<commit>
 
 ### Reusing recorded evidence
 
-The implementer runs the complete validation and records it exactly: commit
+Testing is in batches: a ticket runs the suites it touches and gets a quick
+Final Sign-Off; you test main whole after about five tickets and before every
+release. The rules are the onboarding Director guide's "Testing in batches";
+follow them there. The board tells you once when a ticket's testing passes the
+project's limit.
+
+The implementer runs the suites the ticket touches and records them exactly: commit
 and tree, base, commands, environment, outcomes and a baseline comparison of
 any failures. Audit verifies that record applies and adds targeted checks. An
 independently recorded Audit result is evidence for the exact commit and tree
@@ -697,12 +703,13 @@ the candidate before you sign, and read Audit's run of it:
 `python3 -I -B scripts/release_smoke.py --release <dir> --project <any
 name>`. NOT READY is a kick-back, whatever the suites said.
 
-The same candidates, and any that change install or deploy tooling, are also
-installed in a disposable VM before you sign: read Audit's VM evidence, and run
-`tests/vm_kit/vm_kit.py check --commit <candidate>` yourself when it is missing
-or the candidate changed since. Use a VM of your own (`boot`, `install`,
-`tenant`, `run --role <slug>/director -- <command>`, `deliveries`, `down`) for
-any affected `--dry-run` Audit did not run. Every VM ends powered off.
+A ticket that changes installation, upgrades, project provisioning or a
+database migration is also installed in a disposable VM before you sign: reuse
+Audit's run when it covers this commit, and otherwise run `tests/vm_kit/vm_kit.py
+check --commit <candidate>` yourself, with a VM of your own (`boot`, `install`,
+`tenant`, `run --role <slug>/director -- <command>`, `deliveries`, `down`) for any
+affected `--dry-run` nobody ran. No other ticket needs a VM install here; the
+batch does it. Every VM ends powered off.
 
 **Your own mutants go on the change.** Put them on the lines and behaviours
 the candidate adds or changes and run them against the tests covering that

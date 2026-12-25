@@ -433,9 +433,11 @@ Running the same large suite again at every review stage multiplies latency and
 adds no confidence when nothing it depends on has changed. Independent review means
 independent judgment, not a duplicate computation. Each role's default:
 
-**The implementer runs the complete validation the change needs and records it
+**The implementer runs the suites the ticket touches and records them
 exactly**, on the ticket, so that a later role can tell whether the result still
-applies:
+applies. No ticket runs the whole suite, unless the Director asked for `full` on it
+(below): the Director runs it on main once per batch of tickets (`switchyard-director-guide.md`, "Testing
+in batches"). Record:
 - the candidate commit and its tree (`git rev-parse <commit>^{tree}`), and the base it
   was built on and tested against;
 - the commands that ran, or the suite manifest, precise enough to repeat;
@@ -479,9 +481,10 @@ mutation rule below); `full` lets the reviewer run the wider plan.
 
 **The Director's Final Sign-Off** verifies the exact audited or published candidate,
 the review decisions, any unresolved findings, the size, provenance and publication
-gates, and the acceptance evidence. It does not rerun the implementer's or Audit's
-complete suite merely because the ticket entered Final Sign-Off
-(`switchyard-director-guide.md`, "Reviewing: verify, do not trust").
+gates, and the acceptance evidence, and runs the release smoke when served code
+changed. It runs no full sweep, and a VM install only for a change to installation,
+upgrades, project provisioning or a database migration (`switchyard-director-guide.md`,
+"Reviewing: verify, do not trust" and "Testing in batches").
 
 **A complete rerun at Audit or Final Sign-Off needs a concrete reason, recorded
 first.** Before you start one on an unchanged candidate, post a short comment on the

@@ -246,6 +246,7 @@ def format_ticket(ticket: dict[str, Any]) -> str:
         f"  regression: {bool(ticket.get('regression', False))}",
         *format_test_tier(ticket),
         *format_complexity(ticket),
+        *format_test_time(ticket),
         f"  commit_hash: {ticket.get('commit_hash', '') or '(none)'}",
         "",
         "Blockers:",
@@ -278,6 +279,16 @@ def format_test_tier(ticket: dict[str, Any]) -> list[str]:
     tier = ticket.get("test_tier", flags.get("test_tier")) or ""
     reason = ticket.get("test_tier_reason", flags.get("test_tier_reason")) or "" if tier else ""
     return [f"  test_tier: {tier or '(not set)'}", f"  test_tier_reason: {reason or '(none)'}"]
+
+
+def format_test_time(ticket: dict[str, Any]) -> list[str]:
+    """Clock time spent testing (SYRD-1127), when the board recorded a run."""
+    found = ticket.get("test_time")
+    if not isinstance(found, dict):
+        return []
+    from .ticket_test_time import minutes
+
+    return [f"  test_time: {minutes(found.get('seconds') or 0)} in {found.get('runs')} run(s)"]
 
 
 def format_complexity(ticket: dict[str, Any]) -> list[str]:

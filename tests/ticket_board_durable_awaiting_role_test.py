@@ -71,9 +71,10 @@ def checks(svc: str, admin: str) -> None:
 
     def clear() -> None:
         role('director', "SELECT ticket_board.clear_awaiting_role('PGU-1');")
-        # The owner is told its wait was cleared (SYRD-697); what follows is about the wait's own queued steps.
+        # The owner, never handed the ticket here, is handed it, and told its wait was cleared (SYRD-697, SYRD-1150);
+        # what follows is about the wait's own queued steps.
         assert sql("SELECT string_agg(target_role || ':' || (message LIKE '%the wait on director was cleared%')::text, ',') "
-                   "FROM ticket_board.ticket_notification_queue WHERE kind = 'ticket_update'") == 'research:true'
+                   "FROM ticket_board.ticket_notification_queue WHERE kind = 'transition'") == 'research:true'
         sql("DELETE FROM ticket_board.ticket_notification_queue WHERE kind <> 'awaiting_role'")
 
     def listener(sender):
@@ -321,22 +322,23 @@ def checks(svc: str, admin: str) -> None:
     role('research', "BEGIN; SELECT ticket_board.set_awaiting_role('PGU-1', 'director'); ROLLBACK;")
     assert count() == 0 and fixture.awaiting(admin, 'PGU-1') == ''
 
-    # SYRD-797 (pgu1045; notification_eligibility): the owner's "wait cleared" wake is held a moment, so the awaited
+    # SYRD-797 (pgu1045; notification_eligibility): the owner's "wait cleared" wake (its hand-off since SYRD-1150) is
+    # held a moment, so the awaited
     # role's comment can follow it; and when it falls due while the owner has asked again, it says nothing false: it
     # is dropped, not delivered.
     request()
     role('director', "SELECT ticket_board.clear_awaiting_role('PGU-1');")
     held = float(sql("SELECT coalesce(extract(epoch FROM max(next_attempt_at) - clock_timestamp()), -1) FROM "
-                     "ticket_board.ticket_notification_queue WHERE kind = 'ticket_update' AND target_role = 'research' "
+                     "ticket_board.ticket_notification_queue WHERE kind = 'transition' AND target_role = 'research' "
                      "AND message LIKE '%the wait on director was cleared%'"))
     check(25 < held <= 30, f"the owner's 'wait cleared' wake is held a moment, not sent at once: due in {held:.1f}s")
     request()  # the owner asks again before that wake is due
     sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() + interval '1 hour' "
         "WHERE kind = 'awaiting_role'")
-    sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() WHERE kind = 'ticket_update'")
+    sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() WHERE kind = 'transition'")
     told: list[str] = []
     process(listener(lambda t, m: told.append(m)))
-    left = sql("SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE kind = 'ticket_update'")
+    left = sql("SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE kind = 'transition'")
     check([m for m in told if 'was cleared' in m] == [] and left == '0',
           f"a 'wait cleared' wake due while a wait stands again is dropped, not delivered: told {told}, {left} left")
     role('director', "SELECT ticket_board.clear_awaiting_role('PGU-1');")

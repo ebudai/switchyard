@@ -213,6 +213,7 @@ def main() -> int:
             assert guard(admin, turn=f"quiet-{label}") == 0, label
             assert queued(admin, "PGU-1") == [], label
             t.psql(admin, teardown)
+            drain(admin)  # the end of either hands the ticket over, as nothing was ever sent about it (SYRD-1150)
             checks += 2
 
         # Terminal and unassigned work, owned by nobody this guard can report to.

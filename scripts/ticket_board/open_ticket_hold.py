@@ -10,8 +10,9 @@ that role's conversation. A ticket is open there while all of these hold:
 
 * it is assigned to the role, in a stage that is not terminal;
 * the role was told it is its to do, since it entered this stage and this assignment. Its hand-off (`transition`) being
-  sent says so. So does any other notice about it once no hand-off is queued: a blocker drops the queued one, and
-  lifting the blocker sends an update instead. While the hand-off is queued, an update hands nothing over (SYRD-513);
+  sent says so. So does any other notice about it once no hand-off is queued: its hand-off may have been given up on.
+  While the hand-off is queued, an update hands nothing over (SYRD-513). A hold drops the queued one, and its end
+  queues another (SYRD-1150);
 * the role can act on it: it is not manually controlled, has no unresolved blocker, and no wait on another role is
   recorded on it, however old (SYRD-619's reading of a wait);
 * an implementer's ticket in Implementation is the one holding its slot. The board alone decides whose turn that is

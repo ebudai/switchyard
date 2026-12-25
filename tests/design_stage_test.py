@@ -318,9 +318,9 @@ def exercise_board(board: Board, label: str) -> None:
     board.block("PGU-2", False)
     told_implementation = board.queued("PGU-2")
     check(board.ticket("PGU-2")["state"] == "in_progress", f"{label}: the implementation kick-back went through blocked")
-    check((held_design, told_design) == ([], [("designer", "ticket_update")])
-          and (held_implementation, told_implementation) == ([], [("main", "ticket_update")]),
-          f"{label}: blocked returned work is held and announced on release, for the designer exactly as for an "
+    check((held_design, told_design) == ([], [("designer", "transition")])
+          and (held_implementation, told_implementation) == ([], [("main", "transition")]),
+          f"{label}: blocked returned work is held and handed over on release (SYRD-1150), for the designer exactly as for an "
           f"implementer: design {held_design} {told_design}, implementation {held_implementation} {told_implementation}")
 
     board.act("PGU-1", "submit_design", "designer")

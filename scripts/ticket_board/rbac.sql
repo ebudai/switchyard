@@ -1152,4 +1152,12 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.ticket_was_handed_over(text, text),
     ticket_board.role_current_tickets(text) TO ticket_board_listener;
 
+-- SYRD-1150 (pgu1120): whether a notice the listener sends is only news of a ticket that is still to be handed over.
+REVOKE ALL ON FUNCTION
+    ticket_board.ticket_is_held(text),
+    ticket_board.ticket_notice_is_news(text, text),
+    ticket_board.hand_over_after_hold(text, text, interval),
+    ticket_board.note_hold_ended() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.ticket_notice_is_news(text, text) TO ticket_board_listener;
+
 COMMIT;

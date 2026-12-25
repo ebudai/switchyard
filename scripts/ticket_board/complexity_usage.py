@@ -725,8 +725,8 @@ def _starts_work(listener: Any, conn: Any, ticket_id: str, role: str, runtime: s
 
     That is so when the role's newest row for the ticket was written ahead for it, or is of another CLI's pane: a move to
     another provider sends no hand-off when a notice is queued already, and a hand-off that is queued waits for the pane to
-    be done with this one. Else the ticket must have come to an ephemeral role since that row, with no hand-off on its way: a
-    blocker drops the hand-off, and its end sends an update instead (open_ticket_hold).
+    be done with this one. Else the ticket must have come to an ephemeral role since that row, with no hand-off on its way: one
+    that was given up on, or a ticket freed before SYRD-1150, whose owner was only told of the change.
     """
     try:
         row = conn.execute(

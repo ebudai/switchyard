@@ -323,6 +323,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1119_syrd1127_test_time.sql": OlderCode(
         True, "adds the ticket_test_runs and ticket_test_notices tables and functions only the new listener and board "
         "service call; an older listener records no test run and tells nobody"),
+    "pgu1120_syrd1150_hand_over_after_hold.sql": OlderCode(
+        True, "adds four functions and four triggers, and replaces notify_ticket_owner_in_place_change and "
+        "ticket_was_handed_over with the same signatures: the end of a hold queues an ordinary hand-off where it queued a "
+        "change notice. An older listener delivers it as any other, and marks no notice as only news"),
 }
 
 

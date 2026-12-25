@@ -209,6 +209,19 @@ def inner(root: Path, work: Path) -> dict:
             record[f"launch{n}_owner"] = {"said": as_account(uid, lambda n=n: launch_writes(n)),
                                           **observed(f"launch {n} as {owner}")}
         record["board_after"] = board_resolves()
+        if root == ROOT:
+            from scripts import break_glass_role, stopped_project_model_repair
+
+            stopped_project_model_repair.make_owner_dirs(journal_path.parent, config_path, owner_user=owner)
+            record["model_repair_root"] = {**observed(f"model repair as root for {owner}"),
+                                           "board": board_resolves()}
+            bg_dir = directory / "break-glass-1"
+            break_glass_role._dirs(owner, [bg_dir])
+            bg_stat = os.stat(bg_dir)
+            bg_info = [bg_stat.st_uid, f"{stat.S_IMODE(bg_stat.st_mode):04o}"]
+            bg_dir.rmdir()
+            record["break_glass_root"] = {**observed(f"break-glass scratch as root for {owner}"),
+                                          "board": board_resolves(), "scratch": bg_info}
         record["written"] = {name: [os.stat(path).st_uid, f"{stat.S_IMODE(os.stat(path).st_mode):04o}",
                                     json.loads(path.read_text()).get("launch",
                                                                      json.loads(path.read_text()).get("steps_applied"))]
@@ -247,6 +260,15 @@ def inner(root: Path, work: Path) -> dict:
                        "file": [os.stat(path).st_uid, f"{stat.S_IMODE(os.stat(path).st_mode):04o}"]
                        if path.exists() else None}
     out["fresh"] = fresh
+    if root == ROOT:
+        from scripts import stopped_project_model_repair
+
+        fresh_repair_dir = state("fresh-model-repair", owner)
+        stopped_project_model_repair.make_owner_dirs(fresh_repair_dir, config_path, owner_user=owner)
+        out["fresh_model_repair"] = (
+            [os.stat(fresh_repair_dir).st_uid, f"{stat.S_IMODE(os.stat(fresh_repair_dir).st_mode):04o}",
+             acl(fresh_repair_dir)] if fresh_repair_dir.exists() else None
+        )
 
     # A link where root would write: the owner's project state directory replaced by a link to a root-owned
     # directory carrying its own ACL. Root's layout and presentation-state writes are refused, and what the link
@@ -336,6 +358,16 @@ def candidate(out: dict) -> None:
         check(record["written"] == {"state": [uid, "0600", 2], "journal": [uid, "0600", ["launch 2"]],
                                     "layout": [uid, "0600", 2]},
               f"{slug}: the state, the journal and the layout are written, the owner's, 0600: {record['written']}")
+        mr = record["model_repair_root"]
+        check(mr["problems"] == start["problems"] and mr["mode"] == start["mode"] and mr["acl"] == start["acl"]
+              and (not boundary or mr["board"] == record["commit"]),
+              f"{slug}: root's stopped-role model repair leaves the state directory's mode and ACL as they were "
+              f"and the board service still resolves the commit: {mr}")
+        bg = record["break_glass_root"]
+        check(bg["problems"] == start["problems"] and bg["mode"] == start["mode"] and bg["acl"] == start["acl"]
+              and bg["scratch"] == [uid, "0700"] and (not boundary or bg["board"] == record["commit"]),
+              f"{slug}: break_glass_role._dirs makes its scratch 0700 and leaves the parent state directory's "
+              f"mode and ACL as they were: {bg}")
         if not boundary:
             continue
         check(record["board_after"] == record["commit"],
@@ -372,6 +404,10 @@ def candidate(out: dict) -> None:
               and made["file"] == [owner_uid, "0600"],
               f"a state directory not made yet is made by the layout write, as {name}, the owner's alone, 0700, with "
               f"the layout 0600: {made}")
+    fresh_mr = out["fresh_model_repair"]
+    check(fresh_mr is not None and fresh_mr[:2] == [owner_uid, "0700"]
+          and not any(line.startswith(("user:1", "mask::")) for line in fresh_mr[2]),
+          f"root's stopped-role model repair still makes a missing state directory 0700, the owner's alone: {fresh_mr}")
     link = out["link"]
     check("symlink" in link["layout"] and link["state"].startswith("RAISED ") and "refusing" in link["state"],
           f"a link where root would write: root's layout and state writes are refused: {link}")

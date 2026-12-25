@@ -172,7 +172,10 @@ def make_owner_dirs(directory: Path, config_path: Path, *, owner_user: str = "")
     from scripts import owner_writes
 
     if owner_writes.root_writes_for(owner_user):
-        owner_writes.ensure_owner_dirs(owner_user, [directory], mode=0o700)
+        # Leave an existing directory's mode and ACL alone: the project state directory holds the
+        # control repository too, and `repair-boundary` gives the board service a named ACL traverse
+        # there. A chmod to 0700 empties the ACL mask so the board can no longer read it (SYRD-1113).
+        owner_writes.ensure_owner_dirs(owner_user, [directory], mode=0o700, keep_existing_mode=True)
         return
     owner = os.stat(config_path)
     missing = [path for path in (directory, *directory.parents) if not path.exists()]

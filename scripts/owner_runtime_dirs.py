@@ -93,7 +93,8 @@ def verify_runtime_root(home: str, uid: int) -> None:
 
 
 def ensure_runtime_dirs(home: str, paths: Sequence[str], mode: int, owner: str, *, preview: bool = False,
-                        report: Callable[[str], None] = lambda _line: None) -> None:
+                        report: Callable[[str], None] = lambda _line: None,
+                        keep_existing_mode: bool = False) -> None:
     """`install -d -m MODE PATH...` in `owner`'s own runtime directory `home`, made by `owner`; Refused otherwise."""
     uid, gid = tenant_paths.uid_of(owner), tenant_paths.login_gid(owner)
     verify_runtime_root(home, uid)
@@ -101,7 +102,7 @@ def ensure_runtime_dirs(home: str, paths: Sequence[str], mode: int, owner: str, 
     def make() -> None:
         root = tenant_paths.Root(home, preview=preview, report=report, stage_in_home=True)
         try:
-            tenant_paths.ensure_dirs(root, paths, mode, uid, gid)
+            tenant_paths.ensure_dirs(root, paths, mode, uid, gid, keep_existing_mode=keep_existing_mode)
         finally:
             root.close()
 

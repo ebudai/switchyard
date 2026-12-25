@@ -459,8 +459,13 @@ def holds_as_owner(owner_user: str, predicate: Callable[[], bool]) -> bool:
     return _run_as_account(account.pw_uid, account.pw_gid, ask)
 
 
-def ensure_owner_dirs(owner_user: str, paths: list[Path], *, mode: int) -> None:
-    """Make or correct each directory as the owner's with `mode`, by descriptor from the owner's root (SYRD-611)."""
+def ensure_owner_dirs(owner_user: str, paths: list[Path], *, mode: int,
+                      keep_existing_mode: bool = False) -> None:
+    """Make or correct each directory as the owner's with `mode`, by descriptor from the owner's root (SYRD-611).
+
+    With `keep_existing_mode=True`, a missing directory is still made with `mode`, but an existing directory's mode
+    and ACL are left as they were (SYRD-1113).
+    """
     from scripts import tenant_paths
 
     try:
@@ -474,14 +479,16 @@ def ensure_owner_dirs(owner_user: str, paths: list[Path], *, mode: int) -> None:
             from scripts import owner_runtime_dirs
 
             try:
-                owner_runtime_dirs.ensure_runtime_dirs(home, [str(path)], mode, owner_user)
+                owner_runtime_dirs.ensure_runtime_dirs(home, [str(path)], mode, owner_user,
+                                                       keep_existing_mode=keep_existing_mode)
             except tenant_paths.Refused as refusal:
                 raise SystemExit(f"switchyard: refusing to make {path} for {owner_user}: {refusal}. "
                                  "Nothing was made.") from None
             continue
         root = tenant_paths._quiet(home)
         try:
-            tenant_paths.ensure_dirs(root, [str(path)], mode, account.pw_uid, account.pw_gid)
+            tenant_paths.ensure_dirs(root, [str(path)], mode, account.pw_uid, account.pw_gid,
+                                     keep_existing_mode=keep_existing_mode)
         except tenant_paths.Refused as refusal:
             raise SystemExit(f"switchyard: refusing to make {path} for {owner_user}: {refusal}. Nothing was made.") from None
         finally:

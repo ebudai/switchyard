@@ -608,13 +608,13 @@ class Root:
 # -- operations -------------------------------------------------------------
 
 
-def ensure_dirs(root: Root, paths: Sequence[str], mode: int, uid: int, gid: int) -> None:
-    """`install -d -m MODE -o U -g G PATH...`: each directory made or corrected, intermediates included."""
+def ensure_dirs(root: Root, paths: Sequence[str], mode: int, uid: int, gid: int, *, keep_existing_mode: bool = False) -> None:
+    """`install -d -m MODE -o U -g G PATH...`: made or corrected; `keep_existing_mode` keeps an existing dir's mode/ACL."""
     for path in paths:
         fd = root.walk(root.relative(path), create=(mode, uid, gid))
         if fd is not None:
             try:
-                root._own(fd, path, mode, uid, gid)
+                root._own(fd, path, None if keep_existing_mode else mode, uid, gid)
             finally:
                 os.close(fd)
 

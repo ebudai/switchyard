@@ -553,6 +553,8 @@ def test_the_user_changes_it(records: Records, tmp: Path) -> None:
         original = record.read_text()
         journal = tmp / "journal"
 
+        running: Any = []  # what the board records its roles as running
+
         def run(value: bool = False, *, operator: Operator = Operator(name="eric", uid=1, source="pkexec"),
                 euid: int = 0, reason: str = "public code") -> tuple[int, str]:
             said: list[str] = []
@@ -561,7 +563,7 @@ def test_the_user_changes_it(records: Records, tmp: Path) -> None:
                 euid_getter=lambda: euid, operator_resolver=lambda: operator, journal_root=journal,
                 get=lambda _config, path: ({"document": {"roles": [
                     {"name": "main", "fallbacks": [{"runtime": "hermes", "model": "qwen-max"}]}]}}
-                    if path == "/api/workflow" else
+                    if path == "/api/workflow" else {"roles": running} if path == "/api/provider-fallbacks" else
                     {"config": {"mappings": {"claude": {"2": {"model": "glm-5.4"}}}}}),
                 print_func=said.append)
             return code, "\n".join(said)
@@ -598,6 +600,59 @@ def test_the_user_changes_it(records: Records, tmp: Path) -> None:
         for part in ("no longer fits: role research: deepseek/deepseek-chat", "no longer fits: main's fallback: qwen-max",
                      "no longer fits: complexity level 2 for claude: glm-5.4", "nothing was stopped"):
             check(part in said, f"lists what no longer fits ({part!r}): {said}")
+        # A Hermes pane that runs gets the OpenRouter exclusion only when it restarts (SYRD-1142).
+        restart = "sudo switchyard restart-role porter research"
+        check("goes on without that until it is replaced" in said and f"{restart}   (refused until the role fits, see above)" in said
+              and said.count("restart-role") == 1, f"its restart is named, and that it is refused as it is: {said}")
+        for model, named in (("anthropic/claude-sonnet-5-6", True), ("nvidia/nemotron-4-super:free", False)):
+            config["roles"][2]["model"] = model
+            config_path.write_text(json.dumps(config))
+            with mock.patch.object(training_policy, "accounts", lambda *_a, **_k: ()):
+                said = run(True, reason="it may sell")[1].splitlines()
+            check((f"switchyard:   {restart}" in said) is named and ("restart-role" in "".join(said)) is named, f"{model}: {said}")
+        config["roles"][2].update({"cli": ["claude"], "model": "claude-opus-5-6", "live_commands": ["claude"]})
+        config_path.write_text(json.dumps(config))
+        check("Hermes" not in run(True, reason="it may sell")[1], "nothing about Hermes where no role runs it")
+        local = _role(tmp, model="Qwen/Qwen3.8-27B", hermes_local=SimpleNamespace(model="Qwen/Qwen3.8-27B"))
+        here = SimpleNamespace(project="porter", run_as_user="", role_state_isolation=False, roles=[local], session_dir=tmp / "s")
+        check(project_commercial.hermes_restarts("porter", here, model_policy.read_policy("porter"), get=lambda *_a: {"roles": []}) == [],
+              "nor where it runs a model served on this host, which sends OpenRouter nothing")
+
+        # What a role runs now is the board's to say: a fallback changes no configuration.
+        paid, free = "anthropic/claude-sonnet-5-6", "nvidia/nemotron-4-super:free"
+
+        def told(*rows: tuple[str, str, str], research: tuple[str, str] = ("claude", "claude-opus-5-6")) -> str:
+            nonlocal running
+            config["roles"][2].update({"cli": [research[0]], "model": research[1], "live_commands": [research[0]]})
+            config_path.write_text(json.dumps(config))
+            running = [{"role": role, "active_runtime": runtime, "active_model": model} for role, runtime, model in rows]
+            with mock.patch.object(training_policy, "accounts", lambda *_a, **_k: ()):
+                return run(True, reason="it may sell")[1]
+
+        replaced = "audit runs on Hermes in place of its own CLI, and `restart-role` refuses it there"
+        said = told(("audit", "hermes", paid), ("research", "claude", "claude-opus-5-6"))
+        check(replaced in said and "by: switchyard restart porter" in said and "goes on without that until it is replaced" in said
+              and "sudo switchyard restart-role" not in said, f"a role on a Hermes fallback is named, with what replaces its pane: {said}")
+        check("Hermes" not in told(("audit", "hermes", free)), "not on a free model, whose pane is another")
+        check("Hermes" not in told(("audit", "claude", "claude-opus-5-6")), "nor back on its own")
+        check("Hermes" not in told(("research", "codex", "gpt-5.5"), research=("hermes", paid)),
+              "a Hermes role that runs on another CLI now has no such pane")
+        said = told(("research", "hermes", CHINESE), research=("hermes", paid))
+        check(f"  {restart}" in said.splitlines()[-1] and "refused until" not in said,
+              f"restart-role starts the configured model, whatever fallback runs, so that one is asked: {said}")
+        check(f"{restart}   (refused until" in told(("research", "hermes", paid), research=("hermes", CHINESE)), "either way")
+        said = told(("research", "hermes", paid), research=("hermes", free))
+        check(f"{restart}   (refused until" in said, f"a paid model on a role configured for a free one: {said}")
+        config["roles"][2].update({"cli": ["claude"], "model": "claude-opus-5-6", "live_commands": ["claude"]})
+        config_path.write_text(json.dumps(config))
+        for running in (None, [{"role": "main"}, 7]):
+            said = run(True, reason="it may sell")[1]
+            check("which roles run on a Hermes fallback now was not checked: its board did not answer" in said, f"{running}: {said}")
+        running = []
+        config["roles"][2].update({"cli": ["hermes"], "model": CHINESE, "live_commands": ["hermes"]})
+        config_path.write_text(json.dumps(config))
+        check("Hermes leaves out" not in run(False)[1], "nor for a project that is not commercial")
+        run(True, reason="it may sell")
 
         role_account = SimpleNamespace(project="porter", run_as_user="tenant", roles=[
             SimpleNamespace(run_as_user="porter-main")])

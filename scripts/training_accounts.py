@@ -73,6 +73,19 @@ def looked_at(choices: Iterable[model_policy.Choice]) -> list[training_policy.Ac
     return list(found)
 
 
+def unseen(choices: Iterable[model_policy.Choice]) -> tuple[list[model_policy.Choice], dict[str, list[str]]]:
+    """(the choices without the accounts this process may not look at, each such service and where it is used)."""
+    kept, missed = [], {}
+    for choice in choices:
+        found = choice.accounts() if choice.accounts is not None and not choice.local else ()
+        for account in found:
+            if account.unseen:
+                missed.setdefault(account.service.name, []).append(choice.where)
+        seen = tuple(account for account in found if not account.unseen)
+        kept.append(with_accounts(choice, lambda seen=seen: seen) if len(seen) < len(found) else choice)
+    return kept, missed
+
+
 def described(accounts: Iterable[training_policy.Account], confirmed: set[tuple[str, str]]) -> list[str]:
     """What is known of each account, for `switchyard status`: never which account it is."""
     lines = []
@@ -82,6 +95,8 @@ def described(accounts: Iterable[training_policy.Account], confirmed: set[tuple[
             known = "used for training" if account.training else "not used for training, by its terms"
         elif (name, account.fingerprint) in confirmed:
             known = "not used for training, as the User confirmed"
+        elif account.unseen:
+            known = "could not be looked at from this account"
         elif account.problem:
             known = f"not known ({account.problem})"
         else:

@@ -34,10 +34,10 @@ if __name__ == "__main__":  # the pane runs it as `python3 -I`, which leaves thi
 
 try:
     from scripts import hermes_local_profile
-    from scripts.ticket_board import openrouter_free, openrouter_proxy, pane_proxy
+    from scripts.ticket_board import openrouter_free, openrouter_proxy, pane_proxy, training_policy
 except ImportError:
     import hermes_local_profile
-    from ticket_board import openrouter_free, openrouter_proxy, pane_proxy
+    from ticket_board import openrouter_free, openrouter_proxy, pane_proxy, training_policy
 
 if TYPE_CHECKING:
     from scripts.team_launcher import RoleConfig
@@ -68,10 +68,12 @@ class LaunchError(RuntimeError):
 
 
 def _shared_config(shared_home: Path) -> dict[str, Any]:
+    """The owner's config.yaml. Root asks too (`switchyard status`), so it is never waited for: only a regular file is
+    read (SYRD-1142)."""
     try:
         import yaml
 
-        document = yaml.safe_load((shared_home / hermes_local_profile.CONFIG_NAME).read_text(encoding="utf-8"))
+        document = yaml.safe_load(training_policy._text(shared_home / hermes_local_profile.CONFIG_NAME))
     except Exception:  # noqa: BLE001 - absent or unreadable: nothing in it chooses another provider
         return {}
     return document if isinstance(document, dict) else {}

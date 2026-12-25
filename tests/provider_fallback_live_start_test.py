@@ -18,6 +18,9 @@ and its check, the display slot, the board, the listener's fallback pass and its
 * A replacement that is alive but fails its start check, or never registers: ended, and the Director is told so.
 * A replacement that is gone: the Director is told none is running.
 * One that cannot be ended: the Director is told it is still running.
+* On a Hermes fallback, the project is set to commercial (SYRD-1142): `set-commercial` names the role, whose pane goes on
+  without the exclusion of providers that collect data. `restart-role` does refuse it, as said there, and a stop and a
+  start do replace the pane.
 * A CLI never told to trust the role's worktree would stop at a question nobody sees: refused, the old pane untouched.
 """
 
@@ -47,7 +50,7 @@ from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 isolate_tmux_bus()
 
 CHECKS = 0
-MODELS = {"claude": "claude-opus-5-6", "agy": "gemini-4-neon-high", "codex": "gpt-5.6-sol"}
+MODELS = {"claude": "claude-opus-5-6", "agy": "gemini-4-neon-high", "codex": "gpt-5.6-sol", "hermes": "anthropic/claude-sonnet-5-6"}
 ACCOUNT = "a" * 32
 
 
@@ -401,7 +404,55 @@ def untrusted(p: Project) -> None:
     check("left untouched" in said and "trust" in said, f"and the Director is told what to answer: {said}")
 
 
-CASES = (("agy", switch_and_return), ("codex", switch_and_return), ("agy", ended_unrecognised), ("agy", ended_unregistered),
+def set_to_commercial(p: Project) -> None:
+    import contextlib
+    import io
+
+    from scripts import project_commercial, provider_fallback_switch, role_command, role_restart
+    from scripts.ticket_board import model_policy, training_policy
+
+    registry = p.tmp / "registry"
+    registry.mkdir()
+
+    def commercial(value: bool) -> None:
+        (registry / "pgu.json").write_text(json.dumps({"commercial": {"value": value, "accounts": []}}))
+
+    def pane() -> tuple[int, str]:
+        pid = p.launcher.pane_pid_for_role(p.role)
+        return pid, " ".join(" ".join(argv) for argv in p.launcher.process_tree_argvs(pid or 0))
+
+    with mock.patch.object(model_policy, "REGISTRY_DIR", registry), mock.patch.object(training_policy, "accounts", lambda *_a, **_k: ()), \
+            mock.patch.object(model_policy, "TRUSTED_OWNER_UIDS", frozenset({os.getuid()})):
+        commercial(False)
+        p.role.env["TICKET_BOARD_PROJECT"] = "pgu"
+        ticket = p.ticket()
+        p.start_primary()
+        p.out_of_quota()
+        check(p.fallback_pass() == 1 and p.running() == "hermes", f"on its fallback: {p.answers[-1]}")
+        before = pane()
+        check("hermes_data_policy" not in before[1], f"without the exclusion: {before}")
+        commercial(True)
+        said = "\n".join(project_commercial.hermes_restarts("pgu", p.config, model_policy.read_policy("pgu"), get=lambda _c, path: p.get(path)))
+        check("main runs on Hermes in place of its own CLI, and `restart-role` refuses it there" in said
+              and "by: switchyard restart pgu" in said and "sudo switchyard restart-role" not in said, f"named: {said}")
+
+        heard, lines = io.StringIO(), []
+        with mock.patch.object(role_restart, "caller_authority", lambda *_a, **_k: ""), contextlib.redirect_stderr(heard), \
+                mock.patch.object(role_restart, "_role_is_busy", lambda *_a, **_k: ""):
+            code = role_restart.restart_role_command(p.config, config_path=p.config_path, role_name="main",
+                                                     while_holding=(ticket,), opener=p.opener, print_func=lines.append)
+        check(code == 1 and "does not match configured CLI" in heard.getvalue() and pane() == before,
+              f"restart-role refuses it and ends nothing; if it no longer does, `hermes_restarts` should name it: {lines} {heard.getvalue()}")
+
+        check(p.launcher.stop_role_sessions(p.config, print_func=lines.append) == 0 and not p.alive(), f"a stop ends that pane: {lines}")
+        p.start_primary()
+        check(pane()[0] != before[0] and p.running() == "claude", f"and a start runs what is configured: {pane()}")
+        again = provider_fallback_switch.override_role_config(p.role, runtime="hermes", model=MODELS["hermes"])
+        command = " ".join(map(str, role_command.cli_command_for_role(again, session_dir=p.tmp / "sessions")))
+        check("hermes_data_policy.py check --role main -- hermes" in command, f"a Hermes pane started from now on has it: {command}")
+
+
+CASES = (("agy", switch_and_return), ("hermes", set_to_commercial), ("codex", switch_and_return), ("agy", ended_unrecognised), ("agy", ended_unregistered),
          ("agy", left_running), ("codex", gone), ("agy", untrusted), ("codex", untrusted))
 
 

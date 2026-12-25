@@ -78,6 +78,7 @@ class Account:
     training: bool | None = None
     fingerprint: str = ""  # which account, without naming it
     problem: str = ""  # why the account could not be told
+    unseen: bool = False  # this process may not look at it, which says nothing about the account (SYRD-1142)
 
 
 def _account(service: Service, identity: str, problem: str) -> Account:
@@ -107,7 +108,7 @@ def _text(path: Path) -> str:
 def _mapping(text: str) -> Mapping[str, Any]:
     try:
         found = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # not JSON, or nested too deep to read
         return {}
     return found if isinstance(found, Mapping) else {}
 
@@ -304,10 +305,10 @@ def accounts(runtime: str, *, home: Path, env: Mapping[str, str] | None = None, 
     return _here(look) if uid == os.geteuid() else _as_owner(owner, look)
 
 
-def _untold(runtime: str, why: str) -> Account:
+def _untold(runtime: str, why: str, *, unseen: bool = False) -> Account:
     service = {"claude": CLAUDE, "codex": CODEX, "agy": AGY, "copilot": COPILOT}.get(
         runtime, Service(runtime.capitalize(), "its provider's own data settings"))
-    return Account(service, problem=why)
+    return Account(service, problem=why, unseen=unseen)
 
 
 def _here(look: Mapping[str, Any]) -> tuple[Account, ...]:
@@ -316,7 +317,17 @@ def _here(look: Mapping[str, Any]) -> tuple[Account, ...]:
         return _accounts(look["runtime"], home, look["env"], look["args"], Path(look["hermes_home"] or home / ".hermes"),
                          look["path"], look["free"])
     except Unreadable:
-        return (_untold(look["runtime"], "its files belong to another account and cannot be read from this one"),)
+        return (_untold(look["runtime"], "its files belong to another account and cannot be read from this one",
+                        unseen=_anothers(home)),)
+
+
+def _anothers(home: Path) -> bool:
+    try:
+        return home.stat().st_uid != os.geteuid()
+    except PermissionError:  # behind a directory that is closed to this account
+        return True
+    except OSError:
+        return False
 
 
 #: What was answered for another account and when: `switchyard status` asks for each role, and again for the rule.
@@ -365,13 +376,14 @@ def _as_owner(owner: str, look: Mapping[str, Any]) -> tuple[Account, ...]:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     process.wait(1)
     found = _answered(answer) or (_untold(
-        str(look["runtime"]), "its files belong to another account, and could not be looked at as that account"),)
+        str(look["runtime"]), "its files belong to another account, and could not be looked at as that account",
+        unseen=os.geteuid() != 0),)  # root may look as anyone, so what root is not told is the owner's doing
     _OWNER_ANSWERS[(owner, question)] = (time.monotonic(), found)
     return found
 
 
 def _answered(answer: bytes) -> tuple[Account, ...]:
-    """The accounts in another process's answer, or () for anything that is not one."""
+    """The accounts in another process's answer, or () for anything that is not one. `unseen` is not taken from it."""
     def text(value: Any) -> bool:
         return isinstance(value, str) and len(value) <= 400 and (value.isprintable() or not value)
 
@@ -385,7 +397,7 @@ def _answered(answer: bytes) -> tuple[Account, ...]:
                 return ()
             found.append(Account(known.get(service["name"]) or Service(service["name"], service["page"]), training,
                                  row["fingerprint"], row["problem"]))
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return ()
     return tuple(found)
 

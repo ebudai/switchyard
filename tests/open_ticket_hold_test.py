@@ -12,6 +12,7 @@ was typed. A pass asks every waiting notice again; how long one would have waite
 
 * the incident, with Audit's own command still running, and with none;
 * each way the open ticket can leave the reviewer lets the next go out, after one clear, once;
+* it goes out in the next round, not when its delay is over, the earlier deadline first;
 * a review held back before its hand-off, and let go in each way it can be, holds the next one;
 * a reviewer that went quiet is prompted, and the Director told, about the open ticket only;
 * two auditors work side by side;
@@ -254,6 +255,54 @@ def incident(rig: Rig, first: str, second: str, *, child: bool) -> None:
           "it waited its turn, so it is not marked as an old notice")
     rig.turn_ends("audit")
     rig.do(second, "audit_sign_off", "audit", text="Audited.")
+
+
+def due_at(rig: Rig, ticket: str, role: str) -> str:
+    return rig.sql("SELECT coalesce(string_agg(next_attempt_at::text, ' '), '') FROM ticket_board.ticket_notification_queue "
+                   f"WHERE ticket_id = '{ticket}' AND target_role = '{role}';")
+
+
+def freed_at_once(rig: Rig) -> None:
+    """A freed reviewer does not sit out the rest of the delay (SYRD-1173). No pass here lets a delay run out."""
+    first, second, third = "PGU-700", "PGU-701", "PGU-702"
+    rig.in_a_turn("audit-2")
+    rig.seed(first, "audit", "audit")
+    rig.handed(first, "audit")
+    rig.seed(second, "audit", "audit")
+    rig.seed(third, "audit", "audit")
+    rig.passes(2)
+    # A notice held for something else, of a role with nothing open.
+    rig.sql("INSERT INTO ticket_board.ticket_notification_queue (ticket_id, target_role, kind, message, payload, "
+            f"dedupe_key, next_attempt_at, last_error) VALUES ('{first}', 'app', 'ticket_update', 'other', '{{}}', "
+            "'other', clock_timestamp() + interval '1 hour', 'owner background work');")
+    # The third has the earlier deadline of the two that wait.
+    for ticket, seconds in ((second, 25), (third, 20)):
+        rig.sql(f"UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() + interval "
+                f"'{seconds} seconds' WHERE ticket_id = '{ticket}' AND target_role = 'audit';")
+    before = [due_at(rig, second, "audit"), due_at(rig, third, "audit"), due_at(rig, first, "app")]
+    mark = len(rig.typed)
+    rig.passes(2, elapsed=False)
+    check([due_at(rig, second, "audit"), due_at(rig, third, "audit"), due_at(rig, first, "app")] == before
+          and rig.since(mark, "audit") == [], f"while {first} is open nothing is moved or typed: {rig.typed[mark:]}")
+    rig.do(first, "audit_sign_off", "audit", text="Audited.")
+    rig.turn_ends("audit")
+    rig.passes(elapsed=False)
+    check(rig.about(mark, "audit", third) == ["/clear", third],
+          f"the next round hands the freed reviewer {third}, whose deadline came first: {rig.typed[mark:]}")
+    check(rig.waiting(second, "audit") == [f"open_ticket: {third} is still open with audit"]
+          and rig.about(mark, "audit", second) == ["/clear"],
+          f"{second} waits again, for {third}: {rig.waiting(second, 'audit')} {rig.typed[mark:]}")
+    check(due_at(rig, first, "app") == before[2], "a notice held for something else keeps its deadline")
+    # The same wait, as the shared allowance records it for a ticket update that hands the ticket over.
+    rig.sql(f"UPDATE ticket_board.ticket_notification_queue SET last_error = 'shared_allowance: waits for open ticket', "
+            f"next_attempt_at = clock_timestamp() + interval '1 hour' WHERE ticket_id = '{second}' AND target_role = 'audit';")
+    rig.turn_ends("audit")
+    mark = len(rig.typed)
+    rig.do(third, "audit_sign_off", "audit", text="Audited.")
+    rig.turn_ends("audit")
+    rig.passes(elapsed=False)
+    check(rig.about(mark, "audit", second) == ["/clear", second],
+          f"and a shared-allowance wait for the open ticket ends the same way: {rig.typed[mark:]}")
 
 
 def ways_out(rig: Rig, third: int) -> None:
@@ -718,7 +767,7 @@ CASES = {case.__name__: (case, workflow) for case, workflow in (
     (incident_with_child, lambda: document(auditors=2)), (incident_idle, lambda: document(auditors=2)),
     (ways_out_1, lambda: document(auditors=2)), (ways_out_2, lambda: document(auditors=2)),
     (ways_out_3, lambda: document(auditors=2)), (quiet_reviewer, lambda: document(auditors=2)),
-    (released_1, lambda: document(auditors=2)), (released_2, lambda: document(auditors=2)),
+    (freed_at_once, lambda: document(auditors=2)), (released_1, lambda: document(auditors=2)), (released_2, lambda: document(auditors=2)),
     (blocked_while_it_waits, lambda: document(auditors=2)), (news_of_the_other, lambda: document(auditors=2)),
     (two_auditors, lambda: document(auditors=2)), (wait_ends_meanwhile, lambda: document(auditors=2)),
     (wait_ends_before_the_send, lambda: document(auditors=2)), (ended_notice, lambda: document(auditors=2)),

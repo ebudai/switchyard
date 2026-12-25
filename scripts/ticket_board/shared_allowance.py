@@ -233,7 +233,7 @@ def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int,
         if kind in SESSION_CLEAR_KINDS:
             return False  # open_ticket_hold.hold_delivery holds it right after this
         if hand_over:
-            return _later(listener, conn, notification_id, attempts, role, ticket, phase, "waits for open ticket",
+            return _later(listener, conn, notification_id, attempts, role, ticket, phase, open_ticket_hold.SHARED_WAIT,
                           delay=open_ticket_hold.REQUEUE_SECONDS)
         return False
     if hand_over and (first := _starting(conn, state, role, ticket)):

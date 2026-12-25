@@ -137,7 +137,8 @@ def panes(listener: Any, conn: Any) -> dict[str, dict[str, Any]]:
             up = listener.target_exists(target) if target else None
         except Exception:  # a check that cannot be made says "unknown", never "down"
             up = None
-        seen[name] = {"pane_up": up, "process_live": live, "model": model_of(int(pid)) if live else None}
+        seen[name] = {"pane_up": up, "process_live": live, "model": model_of(int(pid)) if live else None,
+                      "effort": effort_of(int(pid)) if live else None}
     return seen
 
 

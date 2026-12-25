@@ -311,15 +311,16 @@ def test_board(cluster) -> None:
           f"the release: the board's build as /api/build says it, its start, the newest migration: {answer['release']}")
     no_secret(answer, board, "with every case")
 
-    # What the listener sends is kept only as booleans and a plain model, for declared roles.
+    # What the listener sends is kept only as booleans, a plain model and a plain effort, for declared roles.
     with psycopg.connect(board.listener_url, autocommit=True) as conn:
         conn.execute("SELECT ticket_board.note_listener_health(%s, NULL, clock_timestamp(), %s, %s::jsonb)",
                      (os.getpid(), f"bad build {SECRET}", json.dumps({
-                         "app": {"pane_up": "yes", "process_live": 1, "model": f"x; cat {SECRET}", "token": SECRET},
-                         "nosuchrole": {"pane_up": True}, "main": {"pane_up": True, "model": MODEL}})))
+                         "app": {"pane_up": "yes", "process_live": 1, "model": f"x; cat {SECRET}", "effort": f"high {SECRET}",
+                                 "token": SECRET},
+                         "nosuchrole": {"pane_up": True}, "main": {"pane_up": True, "model": MODEL, "effort": "high"}})))
     stored = json.loads(board.sql("SELECT panes::text FROM ticket_board.listener_health;"))
-    check(stored == {"app": {"pane_up": None, "process_live": None, "model": None},
-                     "main": {"pane_up": True, "process_live": None, "model": MODEL}}
+    check(stored == {"app": {"pane_up": None, "process_live": None, "model": None, "effort": None},
+                     "main": {"pane_up": True, "process_live": None, "model": MODEL, "effort": "high"}}
           and board.sql("SELECT build_id FROM ticket_board.listener_health;") == "",
           f"only booleans, a plain model and a plain build, for declared roles: {stored}")
     no_secret(get(board, board_diagnostics.PATH), board, "after a junk report")

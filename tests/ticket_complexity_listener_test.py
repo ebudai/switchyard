@@ -793,6 +793,8 @@ def test_real_listener_non_pull_f3b_f4_f7() -> None:
         with psycopg.connect(w.listener_url, autocommit=True) as lconn:
             provider_fallback.note_session(lconn, ticket_id=t_agy, role="ops", runtime="agy",
                                            model="gemini-4-neon-high", session_id="")
+            lconn.execute("SELECT ticket_board.record_role_session_handed(max(id), clock_timestamp(), '') "
+                          "FROM ticket_board.ticket_role_sessions WHERE ticket_id = %s", (t_agy,))
             for i in range(3):
                 fresh_l = w.make_listener()
                 complexity_session.run_usage(fresh_l, lconn, now=100.0 + i * 30.0, home=home)

@@ -39,6 +39,7 @@ isolate_tmux_bus()
 import psycopg  # noqa: E402
 import publisher_board_test as pb  # noqa: E402
 import router_role_board_test as rrt  # noqa: E402
+import schema_function_drift  # noqa: E402
 from publisher_board_test import Bench, Crash, Runner, attempts, comments, example, failed, git, row, short, temporary_cluster  # noqa: E402
 from publisher_documentation_pair_test import Pair, author  # noqa: E402
 from scripts.ticket_board import publisher, publisher_move, review_comparison  # noqa: E402
@@ -585,7 +586,8 @@ def upgraded(cluster, root: Path) -> None:
     check(psql(counts) == "0 1 1 1 1 1", f"only the kick-backs for the parent alone come off: {psql(counts)}")
     check(psql("SELECT string_agg(ticket_id, ' ' ORDER BY ticket_id) FROM ticket_board.ticket_parent_returns;") == "PGU-1 PGU-2 PGU-6",
           "and each is recorded")
-    psql(MIGRATION.read_text())
+    for again in schema_function_drift.migrations_from(MIGRATION):  # a later one replaced a function of it
+        psql(again.read_text())
     check(psql(counts) == "0 1 1 1 1 1", "running it again changes nothing")
     names = re.findall(r"CREATE OR REPLACE FUNCTION ticket_board\.(\w+)\(", MIGRATION.read_text())
     fresh = rrt.build_board(cluster, "moved_new")

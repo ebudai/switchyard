@@ -34,13 +34,20 @@ TRANSCRIPT_RUNTIMES = CLAUDE_RUNTIMES | {"codex"}
 #: A session that began this long before its ticket was handed over did other work first: only what follows is counted.
 EARLIER_WORK_SECONDS = 600.0
 #: A row the commit record added by itself: it says who committed and when, not what was handed over, and names no session.
-COMMIT_ONLY = ("({0}.session_id = '' AND {0}.commit_hash IS NOT NULL AND {0}.effort = '' AND {0}.complexity IS NULL "
+COMMIT_ONLY = ("({0}.session_id = '' AND {0}.commit_hash IS NOT NULL "
                "AND {0}.updated_at < {0}.recorded_at + interval '1 second')")
-#: One after an earlier row of the same ticket and role is part of that round, and ends nothing.
+#: One after an earlier row of the same ticket and role is part of that round, and ends nothing. {1}: that row was given.
 SAME_ROUND = ("(" + COMMIT_ONLY + " AND EXISTS (SELECT FROM ticket_board.ticket_role_sessions e WHERE e.ticket_id = {0}.ticket_id "
-              "AND e.role = {0}.role AND e.id < {0}.id))")
+              "AND e.role = {0}.role AND e.id < {0}.id AND {1}))")
+_GIVEN = "ticket_board.role_session_given({0}.handed_at)"
 #: How many past rounds a pass may look for a transcript for; it reads one at most.
 BACKFILL_LOOKUPS = 20
+#: How long before its row was written a ticket's notice may have reached the pane: the row follows the confirmed send.
+SEND_SECONDS = 15.0
+#: How far back the work of a commit no hand-over was recorded for is looked for.
+COMMIT_LOOKBACK_SECONDS = 86400.0
+#: How long a pass may read transcripts to date older rows (SYRD-1161); it does one at least.
+DATING_SECONDS = 0.5
 SYNTHETIC_MODEL = "<synthetic>"  # Claude Code's own note in a transcript (an interrupt, an API error): no model call
 
 
@@ -455,6 +462,9 @@ def _conversation_of(
     if not held or (sid and find_session_transcript(rt, sid, home=home) is not None) or not _has_fn(conn, _REBIND_FN):
         return sid, False
     for found in sorted(held, key=lambda one: _session_attached_elsewhere(conn, role, rec["ticket_id"], one)):
+        told = _tickets_named(rt, found, home=home)
+        if told and all(ticket != rec["ticket_id"] for _at, ticket, _gives in told):
+            continue  # it was given other tickets, and never this one (SYRD-1161)
         used = usage_for_session(rt, rec["model"], found, home=home, since=handed - skew, until=end, allow_untimed=False,
                                  cache=searched)  # an unchanged transcript is not read again
         if used and used["model_calls"]:
@@ -465,6 +475,146 @@ def _conversation_of(
                 break
             return found, True
     return sid, False
+
+
+_NAMED: dict[str, tuple[int, int, list[tuple[float, str, bool]]]] = {}
+
+
+def _tickets_named(runtime: str, session_id: str, *, home: Path | None) -> list[tuple[float, str, bool]] | None:
+    """`evidence.tickets_named` of a Claude conversation, read again only when it has grown; None without a transcript."""
+    path = find_session_transcript(runtime, session_id, home=home) if runtime in CLAUDE_RUNTIMES else None
+    if path is None:
+        return None
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    known = _NAMED.get(str(path))
+    if known is None or known[:2] != (stat.st_mtime_ns, stat.st_size):
+        known = _NAMED[str(path)] = (stat.st_mtime_ns, stat.st_size, evidence.tickets_named(path, _parse_iso_ts))
+    return known[2]
+
+
+def _undated(listener: Any, conn: Any, tried: set[int]) -> list[dict[str, Any]]:
+    """The rows of ephemeral roles from before the board recorded when a ticket was given to its pane, newest first.
+
+    A row a commit added after another one belongs to that round, unless another CLI had that one: it can then be a round of
+    its own whose hand-over was not recorded. It is read either way when it does not say its effort, for what ran is not known.
+    """
+    roles, claude = sorted(getattr(listener, "ephemeral_roles", set())), sorted(CLAUDE_RUNTIMES)
+    names = ("id", "ticket_id", "role", "runtime", "session_id", "recorded_at", "committed", "commit_only", "no_effort",
+             "previous_at", "previous_runtime", "next_at", "left_at")
+    try:
+        rows = conn.execute(
+            "SELECT * FROM (SELECT s.id, s.ticket_id, s.role, s.runtime, s.session_id, s.recorded_at, "
+            f"s.commit_hash IS NOT NULL AS committed, {COMMIT_ONLY.format('s')} AS commit_only, s.effort = '' AS no_effort, "
+            "e.recorded_at AS previous_at, e.runtime AS previous_runtime, "
+            "(SELECT min(n.recorded_at) FROM ticket_board.ticket_role_sessions n WHERE n.ticket_id = s.ticket_id AND n.id > s.id "
+            f"AND n.role = ANY(%s) AND NOT {SAME_ROUND.format('n', _GIVEN.format('e'))}) AS next_at, "
+            "(SELECT min(n.recorded_at) FROM ticket_board.ticket_role_sessions n WHERE n.role = s.role AND n.id > s.id "
+            f"AND n.runtime <> s.runtime AND NOT {COMMIT_ONLY.format('n')}) AS left_at "
+            "FROM ticket_board.ticket_role_sessions s LEFT JOIN LATERAL (SELECT p.recorded_at, p.runtime "
+            "FROM ticket_board.ticket_role_sessions p WHERE p.ticket_id = s.ticket_id AND p.role = s.role AND p.id < s.id "
+            "ORDER BY p.id DESC LIMIT 1) e ON true WHERE s.handed_at IS NULL AND s.role = ANY(%s) AND s.runtime = ANY(%s) "
+            "AND NOT s.id = ANY(%s)) r WHERE NOT r.commit_only OR r.no_effort OR r.previous_at IS NULL ORDER BY r.id DESC",
+            (roles, roles, claude, sorted(tried)),
+        ).fetchall()
+    except Exception as exc:
+        listener.logger.warning("could not read the older session rows: %s", exc)
+        return []
+    found = []
+    for row in rows:
+        val = dict(zip(names, row.values() if isinstance(row, dict) else row))
+        found.append({**{key: _text(val[key] or "") for key in ("ticket_id", "role", "runtime", "session_id", "previous_runtime")},
+                      **{key: bool(val[key]) for key in ("committed", "commit_only", "no_effort")}, "id": int(val["id"]),
+                      **{key: None if val[key] is None else _epoch(val[key]) for key in ("recorded_at", "previous_at", "next_at", "left_at")}})
+    return found
+
+
+def _given_in(told: list[tuple[float, str, bool]], ticket: str, start: float, end: float) -> float | None:
+    """When a conversation was given `ticket` in that time. One resumed for its ticket may first be told of a change to it:
+    it is at work on it from there, if it was given no other ticket before or next."""
+    gave = [other for _at, other, gives in told if gives] or [other for _at, other, _gives in told]
+    for at, other, gives in told:
+        if other == ticket and start <= at < end and (gives or gave[0] == ticket):
+            return at
+    return None
+
+
+def _at_work_before(row: dict[str, Any], first: tuple[float, str], *, home: Path | None) -> bool:
+    """Whether the round's conversation answered after the row was written and before any notice that can be read: then its
+    hand-over cannot be, and the first one that can is a later one. Dated from that, the round would lose what it used."""
+    for session in dict.fromkeys((first[1], row["session_id"])):
+        told = _tickets_named(row["runtime"], session, home=home) if session else None
+        until = min([first[0]] + [at for at, _ticket, _gives in told or []][:1])
+        if told is None or until <= row["recorded_at"]:
+            continue
+        used = usage_for_session(row["runtime"], "", session, home=home, since=row["recorded_at"], until=until, allow_untimed=False)
+        if used and used["model_calls"]:
+            return True
+    return False
+
+
+def _when_given(conn: Any, row: dict[str, Any], *, home: Path | None) -> tuple[float | None, str] | None:
+    """When a row's ticket was given to its pane, and in which conversation; (None, "") when the transcripts show that it
+    never was; None when they do not say."""
+    own = evidence.session_dir(conn, row["role"])
+    if own is None or (row["commit_only"] and row["previous_runtime"] in CLAUDE_RUNTIMES):
+        return None
+    if row["next_at"] is not None and row["next_at"] - row["recorded_at"] < 1.0 and not row["committed"]:
+        return None, ""  # a switch wrote the row again: one hand-over, and the last row has it
+    start = row["recorded_at"] - SEND_SECONDS
+    end = min((at for at in (row["next_at"], row["left_at"]) if at is not None), default=time.time())
+    if row["commit_only"]:  # the work ended there
+        start, end = max(row["recorded_at"] - COMMIT_LOOKBACK_SECONDS, row["previous_at"] or 0.0), row["recorded_at"]
+    held_then, taken_up = evidence.held_sessions(own, handed=start, until=end)
+    whole, first = bool(held_then), None
+    for session in dict.fromkeys(held_then + taken_up + ([row["session_id"]] if row["session_id"] else [])):
+        told = _tickets_named(row["runtime"], session, home=home)
+        if not told:
+            whole = False  # another CLI's, gone, or without a notice that can be read: what it was told is not known
+            continue
+        whole = whole and not any(ticket == row["ticket_id"] and start <= at < end for at, ticket, _gives in told)
+        at = _given_in(told, row["ticket_id"], start, end)
+        if at is not None and (first is None or at < first[0]):
+            first = (at, session)
+    if first is not None:
+        return None if _at_work_before(row, first, home=home) else first
+    return (None, "") if whole and not row["committed"] else None
+
+
+def _ran_at_commit(conn: Any, row: dict[str, Any], *, home: Path | None) -> tuple[str, str] | None:
+    """The model and effort that ran when a commit was recorded: the last that answered before it, in the conversation the
+    pane held, if that was at work on the ticket."""
+    own, at = evidence.session_dir(conn, row["role"]), row["recorded_at"]
+    held = evidence.held_sessions(own, handed=at, until=at)[0] if own is not None else []
+    if not held:
+        return None
+    told = [one for one in _tickets_named(row["runtime"], held[0], home=home) or [] if one[0] <= at]
+    if [ticket for _at, ticket, gives in told if gives or not any(one[2] for one in told)][-1:] != [row["ticket_id"]]:
+        return None
+    used = usage_for_session(row["runtime"], "", held[0], home=home, until=at, allow_untimed=False)
+    return (used["model"], used["effort"]) if used and used["model"] else None
+
+
+def _date_older_rows(listener: Any, conn: Any, tried: set[int], *, home: Path | None) -> None:
+    """Say of rows from before SYRD-1161 when their ticket was given to the pane, and with what a commit was made, from the
+    transcripts."""
+    began = time.monotonic()
+    for row in _undated(listener, conn, tried):
+        tried.add(row["id"])
+        given = _when_given(conn, row, home=home)
+        ran = _ran_at_commit(conn, row, home=home) if row["commit_only"] and row["no_effort"] else None
+        try:
+            if given is not None:
+                conn.execute("SELECT ticket_board.record_role_session_handed(%s::bigint, to_timestamp(%s::double precision), %s::text)",
+                             (row["id"], *given))
+            if ran is not None:
+                conn.execute("SELECT ticket_board.record_role_session_model(%s::bigint, %s::text, %s::text)", (row["id"], *ran))
+        except Exception as exc:
+            listener.logger.warning("could not date %s/%s: %s", row["ticket_id"], row["role"], exc)
+        if time.monotonic() - began > DATING_SECONDS:
+            return
 
 
 def _second_conversation(
@@ -478,6 +628,9 @@ def _second_conversation(
     skew = session_context.CLEAR_SKEW_SECONDS
     end = rec["following_epoch"] - skew if rec["following_epoch"] is not None else None
     for one in _others_held(conn, rec, sid):
+        told = _tickets_named(rec["runtime"], one, home=home)
+        if told and all(ticket != rec["ticket_id"] for _at, ticket, _gives in told):
+            continue  # it was given other tickets, and never this one (SYRD-1161)
         used = usage_for_session(rec["runtime"], rec["model"], one, home=home, since=rec["recorded_epoch"] - skew, until=end,
                                  allow_untimed=False, cache=searched)
         if used and used["model_calls"]:
@@ -566,6 +719,45 @@ def _new_round(conn: Any, ticket_id: str, role: str) -> bool:
     return bool(row and (row["came_back"] if isinstance(row, dict) else row[0]))
 
 
+def _starts_work(listener: Any, conn: Any, ticket_id: str, role: str, runtime: str, *, ephemeral: bool) -> bool:
+    """Whether a notice that is no hand-off starts the work all the same: the ticket is the one the role is to work on, and
+    this pane was not given it yet.
+
+    That is so when the role's newest row for the ticket was written ahead for it, or is of another CLI's pane: a move to
+    another provider sends no hand-off when a notice is queued already, and a hand-off that is queued waits for the pane to
+    be done with this one. Else the ticket must have come to an ephemeral role since that row, with no hand-off on its way: a
+    blocker drops the hand-off, and its end sends an update instead (open_ticket_hold).
+    """
+    try:
+        row = conn.execute(
+            "SELECT EXISTS (SELECT FROM ticket_board.tickets t "
+            "JOIN LATERAL (SELECT greatest(n.entered_current_state_at, n.current_assignment_at) AS since "
+            "FROM ticket_board.ticket_notification_state n WHERE n.ticket_id = t.id) came ON true "
+            "LEFT JOIN LATERAL (SELECT s.runtime, ticket_board.role_session_given(s.handed_at) AS given, "
+            "ticket_board.role_session_began(s.handed_at, s.recorded_at) AS began FROM ticket_board.ticket_role_sessions s "
+            "WHERE s.ticket_id = t.id AND s.role = t.assignee ORDER BY s.id DESC LIMIT 1) l ON true "
+            "WHERE t.id = %s AND t.assignee = %s "
+            "AND (EXISTS (SELECT FROM ticket_board.serial_focus f WHERE f.ticket_id = t.id AND f.implementer = t.assignee) "
+            "OR (SELECT x->>'kind' FROM jsonb_array_elements(ticket_board.declared_workflow()->'stages') x "
+            "WHERE x->>'name' = t.state) <> 'implementation') "  # only an implementer has one ticket at a time
+            "AND NOT EXISTS (SELECT FROM ticket_board.ticket_blockers b WHERE b.ticket_id = t.id AND NOT b.resolved) "
+            "AND (NOT l.given OR (l.began >= came.since AND l.runtime <> %s) "
+            "OR (%s AND coalesce(l.began < came.since, true) "
+            "AND NOT EXISTS (SELECT FROM ticket_board.ticket_notification_queue q WHERE q.ticket_id = t.id "
+            "AND q.target_role = t.assignee AND q.kind = 'transition' AND q.dead_lettered_at IS NULL)))) AS starts",
+            (ticket_id, role, runtime, ephemeral)).fetchone()
+    except Exception as exc:
+        listener.logger.warning("could not tell whether %s starts on %s: %s", role, ticket_id, exc)
+        return False
+    return bool(row and (row["starts"] if isinstance(row, dict) else row[0]))
+
+
+def _announces_a_queue(listener: Any, payload: str) -> bool:
+    """Being told that a ticket is reserved for later is not being given it."""
+    read = getattr(getattr(listener, "eligibility", None), "_announced_queue_identity", None)
+    return bool(payload and callable(read) and read(payload) is not None)
+
+
 def on_delivered(
     listener: Any,
     conn: Any,
@@ -574,15 +766,20 @@ def on_delivered(
     target_role: str,
     kind: str,
     running_lookup: Any,
+    payload: str = "",
 ) -> None:
-    """Record a role's session on delivery so Router, implementers, and persistent Audit are all tracked (F4)."""
-    if kind not in {"transition", "awaiting_role"}:
-        return
-    gate = getattr(getattr(listener, "activity_gate", None), "__self__", None)
+    """Record a role's session on delivery so Router, implementers, and persistent Audit are all tracked (F4), and that the
+    pane has the ticket from here on (SYRD-1161)."""
     runtime = getattr(listener, "role_runtimes", {}).get(target_role, "")
+    ephemeral = target_role in getattr(listener, "ephemeral_roles", set())
     if not runtime:
         return
-    ephemeral = target_role in getattr(listener, "ephemeral_roles", set())
+    if kind not in {"transition", "awaiting_role"}:
+        if not _starts_work(listener, conn, ticket_id, target_role, runtime, ephemeral=ephemeral):
+            return
+    elif _announces_a_queue(listener, payload):
+        return
+    gate = getattr(getattr(listener, "activity_gate", None), "__self__", None)
     live_model, live_effort = running_lookup(gate, target_role, conn=conn, runtime=runtime)
     level = _ticket_complexity_level(conn, ticket_id)
     sid = ""
@@ -594,11 +791,18 @@ def on_delivered(
         elif candidate and float(start.get("at", 0)) >= evidence.fresh_since(conn, ticket_id, target_role, time.time()):
             if start.get("source") == "resume" or not _session_attached_elsewhere(conn, target_role, ticket_id, candidate):
                 sid = candidate
-    provider_fallback.note_session(
+    noted = provider_fallback.note_session(
         conn, ticket_id=ticket_id, role=target_role, runtime=runtime,
         model=live_model or "", effort=live_effort or "", complexity=level,
-        session_id=sid, new_round=kind == "transition" and (not ephemeral or _new_round(conn, ticket_id, target_role)),
+        session_id=sid, new_round=kind != "awaiting_role" and (not ephemeral or _new_round(conn, ticket_id, target_role)),
     )
+    if noted and noted.get("id") is not None and _has_fn(conn, _HANDED_FN):
+        try:
+            # Only one written ahead. A row from before this was recorded has been a round since it was written (NULL).
+            conn.execute("SELECT ticket_board.record_role_session_handed(id, clock_timestamp(), '') FROM ticket_board.ticket_role_sessions "
+                         "WHERE id = %s AND NOT ticket_board.role_session_given(handed_at)", (noted["id"],))
+        except Exception as exc:
+            listener.logger.warning("could not record that %s has %s: %s", target_role, ticket_id, exc)
 
 
 def run_usage(
@@ -626,6 +830,10 @@ def run_usage(
     if not counts_calls and not _has_fn(conn, f"{_RECORD}({_RECORD_TYPES})"):
         return 0
     sought: set[int] = state.setdefault("sought", set())
+    dated: set[int] = state.setdefault("dated", set())
+    if _has_fn(conn, _HANDED_FN):
+        _date_older_rows(listener, conn, dated, home=home)
+        state["undated"] = {row["id"] for row in _undated(listener, conn, dated)}
     records = _rounds(conn)
     if callable(running_lookup):
         before = [rec["session_id"] for rec in records]
@@ -635,9 +843,11 @@ def run_usage(
 
     recorded = 0
     cache: dict[tuple[str, float | None, float | None], tuple[int, int, dict[str, Any]]] = state["cache"]
+    waiting: set[int] = state.get("undated") or set()  # not to be counted from a time that may be wrong
     for rec in records:
-        recorded += _record_round(listener, conn, rec, home=home, cache=cache, counts_calls=counts_calls)
-    if counts_calls and not state.get("past_done"):
+        if rec["id"] not in waiting:
+            recorded += _record_round(listener, conn, rec, home=home, cache=cache, counts_calls=counts_calls)
+    if counts_calls and not waiting and not state.get("past_done"):
         past = _rounds(conn, past_but=sought)
         state["past_done"] = not past
         for rec in past:  # each is looked for once, and one a pass is read
@@ -650,6 +860,7 @@ def run_usage(
 
 _RECORD = "ticket_board.record_ticket_token_usage"
 _PARTIAL_FN = "ticket_board.record_ticket_usage_partial(text,text,integer,text,text,text)"
+_HANDED_FN = "ticket_board.record_role_session_handed(bigint,timestamp with time zone,text)"
 _REBIND_FN = "ticket_board.rebind_ticket_role_session(bigint,text)"
 _COST_FN = "ticket_board.record_ticket_token_cost(text,text,integer,numeric)"
 _MODELS_FN = "ticket_board.record_ticket_round_models(text,text,integer,jsonb)"
@@ -663,11 +874,17 @@ def _rounds(conn: Any, *, past_but: set[int] | None = None) -> list[dict[str, An
     newest of the other past ones whose model calls, or models, are not recorded.
 
     A round is numbered among all of its ticket's, not only those read here. It ends where the role's next one begins in
-    the same session, or in one the board has no name for yet.
+    the same session, or in one the board has no name for yet. A row whose ticket the pane was not given is no round, and
+    ends none (SYRD-1161).
     """
+    dated = _has_fn(conn, _HANDED_FN)
+    began = "ticket_board.role_session_began({0}.handed_at, {0}.recorded_at)" if dated else "{0}.recorded_at"
+    given = _GIVEN if dated else "true"
+    later = (f"n.role = s.role AND n.id <> s.id AND {given.format('n')} AND NOT {SAME_ROUND.format('n', given.format('e'))} "
+             f"AND ({began.format('n')}, n.id) > ({began.format('s')}, s.id)")
     is_open = "(t.state NOT IN ('done', 'cancelled') OR s.updated_at >= clock_timestamp() - interval '24 hours')"
     if past_but is None:
-        chosen, parameters = f"{is_open} ORDER BY s.id", ()
+        chosen, parameters = is_open, ()
     else:
         counted = ("(u.model_calls IS NOT NULL OR u.usage_source = 'partial') AND u.models IS NOT NULL"
                    if _has_fn(conn, _MODELS_FN) else "u.model_calls IS NOT NULL")
@@ -677,12 +894,11 @@ def _rounds(conn: Any, *, past_but: set[int] | None = None) -> list[dict[str, An
         parameters = (sorted(TRANSCRIPT_RUNTIMES), sorted(past_but))
     try:
         rows = conn.execute(
-            "SELECT s.id, s.ticket_id, s.role, s.runtime, s.model, s.effort, s.session_id, s.recorded_at, s.state, "
+            f"SELECT s.id, s.ticket_id, s.role, s.runtime, s.model, s.effort, s.session_id, {began.format('s')} AS began_at, s.state, "
             "s.complexity_level, s.round_no, "
-            "(SELECT min(n.recorded_at) FROM ticket_board.ticket_role_sessions n WHERE n.role = s.role AND n.id > s.id "
-            f"AND n.session_id IN (s.session_id, '') AND NOT {SAME_ROUND.format('n')}) AS next_at, "
-            "(SELECT min(n.recorded_at) FROM ticket_board.ticket_role_sessions n WHERE n.role = s.role AND n.id > s.id "
-            f"AND NOT {SAME_ROUND.format('n')}) AS following_at, "
+            f"(SELECT min({began.format('n')}) FROM ticket_board.ticket_role_sessions n WHERE {later} "
+            "AND n.session_id IN (s.session_id, '')) AS next_at, "
+            f"(SELECT min({began.format('n')}) FROM ticket_board.ticket_role_sessions n WHERE {later}) AS following_at, "
             "EXISTS (SELECT FROM ticket_board.ticket_role_sessions n WHERE n.role = s.role AND n.id <> s.id "
             "AND n.session_id = s.session_id) AS shared, "
             "EXISTS (SELECT FROM ticket_board.ticket_token_usage p WHERE p.ticket_id = s.ticket_id AND p.role = s.role "
@@ -692,7 +908,8 @@ def _rounds(conn: Any, *, past_but: set[int] | None = None) -> list[dict[str, An
             "FROM ticket_board.ticket_role_sessions x) s "
             "JOIN ticket_board.tickets t ON t.id = s.ticket_id "
             "LEFT JOIN ticket_board.ticket_complexity c ON c.ticket_id = s.ticket_id "
-            f"WHERE NOT {COMMIT_ONLY.format('s')} AND {chosen}) s ORDER BY s.id" + ("" if past_but is None else " DESC"),
+            f"WHERE NOT {COMMIT_ONLY.format('s')} AND {given.format('s')} AND {chosen}) s ORDER BY "
+            + (f"{began.format('s')}, s.id" if past_but is None else "s.id DESC"),
             parameters,
         ).fetchall()
     except Exception:

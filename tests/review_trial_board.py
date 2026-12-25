@@ -127,6 +127,8 @@ class Board(rrt.Board):
         """The listener's own record of handing `ticket` to `role`, and later of the tokens it used."""
         self.sql(f"SELECT ticket_board.note_ticket_role_session('{ticket}', '{role}', '{runtime}', '{model}', '{session}', "
                  "NULL, NULL, '', NULL, true);", self.listener_url)
+        self.sql("SELECT ticket_board.record_role_session_handed((SELECT max(id) FROM ticket_board.ticket_role_sessions "
+                 f"WHERE ticket_id = '{ticket}' AND role = '{role}'), clock_timestamp(), '');", self.listener_url)
         if tokens is not None:
             number = self.sql(f"SELECT count(*) FROM ticket_board.ticket_role_sessions WHERE ticket_id = '{ticket}' AND role = '{role}';")
             self.sql(f"SELECT ticket_board.record_ticket_token_usage('{ticket}', '{role}', {number}, '', '{runtime}', '{model}', "

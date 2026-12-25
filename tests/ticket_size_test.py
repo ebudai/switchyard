@@ -84,6 +84,8 @@ def used(board, ticket: str, role: str, round_no: int, calls: int | None, sessio
     """A round of `ticket` and the calls it took, as the listener records them."""
     board.sql(f"SELECT ticket_board.note_ticket_role_session('{ticket}', '{role}', 'claude', 'claude-opus-5-6', "
               f"'{session}{round_no}', NULL, NULL, '', NULL, true);", board.listener_url)
+    board.sql("SELECT ticket_board.record_role_session_handed((SELECT max(id) FROM ticket_board.ticket_role_sessions "
+              f"WHERE ticket_id = '{ticket}' AND role = '{role}'), clock_timestamp(), '');", board.listener_url)
     if calls is not None:
         board.sql(f"SELECT ticket_board.record_ticket_token_usage('{ticket}', '{role}', {round_no}, 'in_progress', 'claude', "
                   f"'claude-opus-5-6', 'high', NULL, '{session}{round_no}', 1, 1, 1, 1, 1, 4, '', 'claude_jsonl', {calls});",
@@ -448,7 +450,8 @@ print(json.dumps(said))"""], cwd=before, input=json.dumps(documents_by_name), ca
     listener("SELECT ticket_board.record_ticket_token_usage('PGU-1', 'main', 1, '', 'claude', '', '', NULL, 'past', 1, 1, 1, 1, 1, 77, '', 'claude_jsonl', 63);")
     size = json.loads(psql("SELECT ticket_board.ticket_size_status('PGU-1')::text;"))
     check((size["measured_calls"], size["measured_size"], size.get("outcome")) == (63, "medium", None), size)
-    psql(MIGRATION.read_text())  # again, by hand
+    for again in schema_function_drift.migrations_from(MIGRATION):  # by hand, with what replaced its functions since
+        psql(again.read_text())
     check(json.loads(psql("SELECT ticket_board.ticket_size_status('PGU-1')::text;")) == size, "a second run changes nothing")
 
     # The rollback check says of each document what the release before says of it.

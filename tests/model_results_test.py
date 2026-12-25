@@ -59,6 +59,8 @@ def on_a_board(cluster, root: Path) -> None:
             board.sql(f"UPDATE ticket_board.role_runtime_assignments SET runtime = '{runtime}' WHERE role = '{role}';")
             board.sql(f"SELECT ticket_board.note_ticket_role_session('{ticket}', '{role}', '{runtime}', '{model}', '{session}', NULL, NULL, "
                       f"'{effort}', 2, {str(new).lower()});", board.listener_url)
+            board.sql("SELECT ticket_board.record_role_session_handed((SELECT max(id) FROM ticket_board.ticket_role_sessions "
+                      f"WHERE ticket_id = '{ticket}' AND role = '{role}'), clock_timestamp(), '');", board.listener_url)
             number = board.sql(f"SELECT count(*) FROM ticket_board.ticket_role_sessions WHERE ticket_id = '{ticket}' AND role = '{role}';")
             if tokens is not None:
                 board.sql(f"SELECT ticket_board.record_ticket_token_usage('{ticket}', '{role}', {number}, '', '{runtime}', '{model}', "
@@ -297,6 +299,8 @@ def with_the_publisher(cluster, root: Path) -> None:
     def handed(ticket: str, role: str, model: str) -> None:
         board.sql(f"SELECT ticket_board.note_ticket_role_session('{ticket}', '{role}', 'claude', '{model}', '', NULL, NULL, 'high', 2, true);",
                   board.listener_url)
+        board.sql("SELECT ticket_board.record_role_session_handed((SELECT max(id) FROM ticket_board.ticket_role_sessions "
+                  f"WHERE ticket_id = '{ticket}' AND role = '{role}'), clock_timestamp(), '');", board.listener_url)
 
     def start(ticket: str) -> None:
         do(ticket, "route", "director", state="in_progress", assignee="app")

@@ -516,7 +516,8 @@ def upgraded(cluster, root: Path) -> None:
     tickets = "SELECT json_agg(t ORDER BY t.id)::text FROM ticket_board.tickets t;"
     was = psql(tickets)
     rrt.migrate(old)
-    psql(MIGRATION.read_text())  # again, by hand
+    for again in schema_function_drift.migrations_from(MIGRATION):  # by hand, with what replaced its functions since
+        psql(again.read_text())
     check(psql(tickets) == was, "every ticket is as it was")
     check(psql("SELECT total_tokens || ' ' || num_nulls(rated_usd, allowance_points, waited_seconds) FROM ticket_board.ticket_token_usage;") == "77 3", "not known")
     check(psql("SELECT count(*) FROM ticket_board.model_try_settings WHERE enabled;") == "0", "off")

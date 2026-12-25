@@ -29488,7 +29488,7 @@ CREATE TABLE IF NOT EXISTS ticket_board.listener_health (
     process_started_at timestamptz,
     connected_at timestamptz NOT NULL,
     build_id text NOT NULL DEFAULT '',
-    -- role -> {pane_up, process_live, model}, as note_listener_health kept it: nothing else gets in.
+    -- role -> {pane_up, process_live, model, effort}, as note_listener_health kept it: nothing else gets in.
     panes jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(panes) = 'object'),
     published_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
@@ -29512,7 +29512,8 @@ BEGIN
                 'process_live', CASE WHEN jsonb_typeof(item.seen -> 'process_live') = 'boolean'
                                      THEN item.seen -> 'process_live' END,
                 'model', CASE WHEN item.seen ->> 'model' ~ '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,79}$'
-                              THEN item.seen ->> 'model' END));
+                              THEN item.seen ->> 'model' END,
+                'effort', CASE WHEN item.seen ->> 'effort' ~ '^[A-Za-z][A-Za-z0-9_-]{0,19}$' THEN item.seen ->> 'effort' END));
         END LOOP;
     END IF;
     INSERT INTO ticket_board.listener_health AS h (singleton, pid, process_started_at, connected_at, build_id, panes,
@@ -31270,6 +31271,76 @@ CREATE TABLE IF NOT EXISTS ticket_board.ticket_role_sessions (
 CREATE INDEX IF NOT EXISTS ticket_role_sessions_ticket_idx
     ON ticket_board.ticket_role_sessions (ticket_id, id);
 
+-- SYRD-1161: when the role's pane was given the ticket. A row can be written before that: the pane is cleared, relaunched or
+-- moved to a fallback for a ticket that then waits, or goes to another role. Such a row says 'infinity' until the hand-over
+-- is delivered. NULL is a row from before this was recorded, or one the commit record added.
+ALTER TABLE ticket_board.ticket_role_sessions
+    ADD COLUMN IF NOT EXISTS handed_at timestamptz;
+
+-- Whether the row is a round: not when its ticket was never given to the pane.
+CREATE OR REPLACE FUNCTION ticket_board.role_session_given(p_handed_at timestamptz)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+    SELECT p_handed_at IS DISTINCT FROM 'infinity'::timestamptz;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.role_session_given(timestamptz) FROM PUBLIC;
+
+-- When its work began.
+CREATE OR REPLACE FUNCTION ticket_board.role_session_began(p_handed_at timestamptz, p_recorded_at timestamptz)
+RETURNS timestamptz LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN p_handed_at < 'infinity'::timestamptz THEN p_handed_at ELSE p_recorded_at END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.role_session_began(timestamptz, timestamptz) FROM PUBLIC;
+
+-- The listener says when it delivered a row's ticket, or what it found of an older row in the pane's transcripts: when the
+-- ticket was given, and in which conversation; or, with no time, that it never was. A delivery already recorded stands.
+-- What was counted for the row before was another round's too: it is read again, and is not the ticket's at all where the
+-- ticket was never given.
+CREATE OR REPLACE FUNCTION ticket_board.record_role_session_handed(p_id bigint, p_at timestamptz, p_session_id text)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    v_row ticket_board.ticket_role_sessions%ROWTYPE;
+    v_round integer;
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('record_role_session_handed');
+    UPDATE ticket_board.ticket_role_sessions
+       SET handed_at = coalesce(p_at, 'infinity'::timestamptz),
+           session_id = coalesce(nullif(btrim(coalesce(p_session_id, '')), ''), session_id)
+     WHERE id = p_id AND (handed_at IS NULL OR handed_at = 'infinity'::timestamptz)
+     RETURNING * INTO v_row;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    SELECT count(*) INTO v_round FROM ticket_board.ticket_role_sessions s
+     WHERE s.ticket_id = v_row.ticket_id AND s.role = v_row.role AND s.id <= v_row.id;
+    IF p_at IS NULL THEN
+        DELETE FROM ticket_board.ticket_token_usage u
+         WHERE u.ticket_id = v_row.ticket_id AND u.role = v_row.role AND u.round = v_round;
+    ELSE
+        UPDATE ticket_board.ticket_token_usage u
+           SET input_tokens = NULL, cached_input_tokens = NULL, cache_write_tokens = NULL, output_tokens = NULL,
+               reasoning_tokens = NULL, total_tokens = NULL, model_calls = NULL, models = NULL, usage_source = 'unknown',
+               updated_at = clock_timestamp()
+         WHERE u.ticket_id = v_row.ticket_id AND u.role = v_row.role AND u.round = v_round AND u.usage_source <> 'allowance';
+    END IF;
+    RETURN true;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.record_role_session_handed(bigint, timestamptz, text) FROM PUBLIC;
+
+-- The model and effort a commit was made with, where its row named another or no effort: the transcript says.
+CREATE OR REPLACE FUNCTION ticket_board.record_role_session_model(p_id bigint, p_model text, p_effort text)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('record_role_session_model');
+    UPDATE ticket_board.ticket_role_sessions
+       SET model = btrim(p_model), effort = btrim(coalesce(p_effort, '')),
+           model_family = ticket_board.model_family(runtime, btrim(p_model))
+     WHERE id = p_id AND commit_hash IS NOT NULL AND effort = '' AND btrim(coalesce(p_model, '')) <> '';
+    RETURN FOUND;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.record_role_session_model(bigint, text, text) FROM PUBLIC;
+
 -- Visible cross-model review independence flag (SYRD-1025 Decision 1).
 CREATE TABLE IF NOT EXISTS ticket_board.ticket_cross_model_flags (
     id bigserial PRIMARY KEY,
@@ -31571,9 +31642,11 @@ DECLARE
     v_role text;
     v_fb ticket_board.role_provider_fallbacks%ROWTYPE;
     v_reg ticket_board.role_runtime_assignments%ROWTYPE;
-    v_health jsonb;
     v_rt text := '';
     v_model text := '';
+    v_effort text := '';
+    v_live jsonb;
+    v_same boolean;
     v_mode text := 'primary';
     v_fb_idx integer := NULL;
     v_fb_reason text := '';
@@ -31599,36 +31672,49 @@ BEGIN
     END IF;
     SELECT * INTO v_reg FROM ticket_board.role_runtime_assignments a WHERE a.role = v_role;
     SELECT * INTO v_fb FROM ticket_board.role_provider_fallbacks f WHERE f.role = v_role AND f.ended_at IS NULL;
-    SELECT h.panes INTO v_health FROM ticket_board.listener_health h WHERE h.singleton;
     IF v_fb.id IS NOT NULL AND (v_reg.runtime IS NULL OR v_reg.runtime = v_fb.fallback_runtime) THEN
         v_mode := 'fallback';
         v_fb_idx := v_fb.fallback_index;
         v_fb_reason := v_fb.reason;
         v_rt := v_fb.fallback_runtime;
-        v_model := v_fb.fallback_model;
     ELSE
         SELECT coalesce(v_reg.runtime, r.definition->>'runtime', '') INTO v_rt
           FROM ticket_board.workflow_roles r WHERE r.name = v_role;
-        v_model := coalesce(v_health -> v_role ->> 'model', '');
     END IF;
-    v_family := ticket_board.model_family(v_rt, v_model);
     SELECT * INTO v_last FROM ticket_board.ticket_role_sessions s
      WHERE s.ticket_id = NEW.id AND s.role = v_role
      ORDER BY s.id DESC LIMIT 1;
-    IF FOUND
-       AND v_last.runtime = v_rt
-       AND v_last.model_family = v_family  -- the reported model can lag the one the hand-off switched to (SYRD-1100)
-       AND v_last.provider_mode = v_mode
-       AND v_last.fallback_index IS NOT DISTINCT FROM v_fb_idx THEN
+    v_same := FOUND;
+    -- What the listener saw in the pane, unless the role was moved or handed the ticket after that. Recorded by somebody else,
+    -- the commit may be older than what the pane does now.
+    SELECT CASE WHEN h.panes -> v_role ->> 'process_live' = 'true' THEN h.panes -> v_role END INTO v_live
+      FROM ticket_board.listener_health h
+     WHERE h.singleton AND v_role = v_actor AND h.published_at > greatest(clock_timestamp() - interval '2 minutes', v_last.recorded_at, v_fb.switched_at);
+    v_same := v_same AND v_last.runtime = v_rt AND v_last.provider_mode = v_mode
+              AND v_last.fallback_index IS NOT DISTINCT FROM v_fb_idx;
+    -- What made the commit (SYRD-1161): what the listener sees running in the pane, else what the role was handed the ticket
+    -- with. The fallback's own entry comes last: a ticket's level can start the fallback on another model.
+    v_model := coalesce(nullif(v_live ->> 'model', ''), CASE WHEN v_same THEN nullif(v_last.model, '') END,
+                        v_fb.fallback_model, '');
+    IF v_mode = 'primary' AND NOT v_same THEN v_model := coalesce(v_live ->> 'model', ''); END IF;
+    v_effort := coalesce(nullif(v_live ->> 'effort', ''),
+                         CASE WHEN v_same AND v_last.model IN ('', v_model) THEN nullif(v_last.effort, '') END,
+                         CASE WHEN v_mode = 'fallback' AND v_model = v_fb.fallback_model THEN v_fb.fallback_effort END, '');
+    v_family := ticket_board.model_family(v_rt, v_model);
+    -- A row whose ticket the pane was never seen to be given is not what the commit was made in.
+    IF v_same AND ticket_board.role_session_given(v_last.handed_at)
+       AND (v_model = '' OR v_last.model IN ('', v_model)) AND (v_effort = '' OR v_last.effort IN ('', v_effort)) THEN
         UPDATE ticket_board.ticket_role_sessions
-           SET commit_hash = NEW.commit_hash, updated_at = clock_timestamp()
+           SET commit_hash = NEW.commit_hash, updated_at = clock_timestamp(),
+               model = coalesce(nullif(model, ''), v_model), effort = coalesce(nullif(effort, ''), v_effort),
+               model_family = coalesce(nullif(model_family, ''), v_family)
          WHERE id = v_last.id;
     ELSE
         INSERT INTO ticket_board.ticket_role_sessions (
-            ticket_id, role, runtime, model, model_family, provider_mode, fallback_index,
+            ticket_id, role, runtime, model, effort, model_family, provider_mode, fallback_index,
             fallback_reason, generation, commit_hash
         ) VALUES (
-            NEW.id, v_role, v_rt, v_model, v_family, v_mode, v_fb_idx,
+            NEW.id, v_role, v_rt, v_model, v_effort, v_family, v_mode, v_fb_idx,
             v_fb_reason, v_reg.generation, NEW.commit_hash
         );
     END IF;
@@ -33414,7 +33500,15 @@ BEGIN
     SELECT * INTO v_last FROM ticket_board.ticket_role_sessions s
      WHERE s.ticket_id = p_ticket AND s.role = p_role
      ORDER BY s.id DESC LIMIT 1;
-    IF FOUND AND NOT coalesce(p_new_round, false)
+    -- A fallback pane can be given its ticket before the switch to it is recorded. The row then says it ran on the primary,
+    -- though that is another CLI: it is the same hand-over, not one more round (SYRD-1161).
+    IF FOUND AND v_mode = 'fallback' AND v_last.provider_mode = 'primary' AND v_last.runtime = v_rt
+       AND v_fb.primary_runtime <> v_rt AND v_last.recorded_at > v_fb.switched_at - interval '1 minute' THEN
+        UPDATE ticket_board.ticket_role_sessions
+           SET provider_mode = v_mode, fallback_index = v_fb_idx, fallback_reason = v_fb_reason
+         WHERE id = v_last.id RETURNING * INTO v_last;
+    END IF;
+    IF v_last.id IS NOT NULL AND NOT coalesce(p_new_round, false)
        AND v_last.runtime = v_rt
        AND v_last.model = v_model
        AND v_last.provider_mode = v_mode
@@ -33432,10 +33526,11 @@ BEGIN
     ELSE
         INSERT INTO ticket_board.ticket_role_sessions (
             ticket_id, role, runtime, model, effort, complexity, model_family, provider_mode,
-            fallback_index, fallback_reason, session_id, generation, commit_hash
+            fallback_index, fallback_reason, session_id, generation, commit_hash, handed_at
         ) VALUES (
             p_ticket, p_role, v_rt, v_model, v_effort, p_complexity, v_family, v_mode,
-            v_fb_idx, v_fb_reason, v_session, p_generation, v_commit
+            v_fb_idx, v_fb_reason, v_session, p_generation, v_commit,
+            'infinity'  -- not given to the pane yet: record_role_session_handed says when it is
         ) RETURNING id INTO v_id;
     END IF;
     IF v_mode = 'fallback' THEN
@@ -35149,9 +35244,10 @@ RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_boa
      WHERE u.ticket_id = p_ticket AND ticket_board.ticket_usage_is_implementer(u.role, 'in_progress')
     HAVING count(*) > 0 AND count(*) = count(u.model_calls)
        AND NOT EXISTS (
-           SELECT FROM (SELECT s.role, row_number() OVER (PARTITION BY s.role ORDER BY s.id) AS round
+           SELECT FROM (SELECT s.role, s.handed_at, row_number() OVER (PARTITION BY s.role ORDER BY s.id) AS round
                           FROM ticket_board.ticket_role_sessions s WHERE s.ticket_id = p_ticket) s
             WHERE ticket_board.ticket_usage_is_implementer(s.role, 'in_progress')
+              AND ticket_board.role_session_given(s.handed_at)  -- else no round (SYRD-1161)
               AND NOT EXISTS (SELECT FROM ticket_board.ticket_token_usage k
                                WHERE k.ticket_id = p_ticket AND k.role = s.role AND k.round = s.round));
 $$;
@@ -37389,11 +37485,13 @@ RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board
 DECLARE
     v_kind text;
 BEGIN
-    IF ticket_board.current_actor_role() IS DISTINCT FROM 'ticket_board_listener' THEN
+    IF ticket_board.current_actor_role() IS DISTINCT FROM 'ticket_board_listener'
+       OR NOT coalesce(NEW.handed_at < 'infinity'::timestamptz, false) THEN  -- written before the ticket is given (SYRD-1161)
         RETURN NULL;
     END IF;
-    UPDATE ticket_board.ticket_stage_periods SET handed_at = clock_timestamp()
+    UPDATE ticket_board.ticket_stage_periods SET handed_at = NEW.handed_at
      WHERE ticket_id = NEW.ticket_id AND role = NEW.role AND left_at IS NULL AND handed_at IS NULL
+       AND entered_at <= NEW.handed_at
     RETURNING kind INTO v_kind;
     IF v_kind = 'implementation' THEN
         PERFORM ticket_board.mark_given_ticket(NEW.ticket_id, NEW.role);  -- one that was already in its queue
@@ -37564,9 +37662,11 @@ BEGIN
         SELECT m.ticket_id, jsonb_object_agg(m.trial_id::text, m.by_hand) AS trials
           FROM ticket_board.review_trial_tickets m WHERE m.removed_at IS NULL GROUP BY m.ticket_id
     ), sessions AS (
-        SELECT s.*, row_number() OVER (PARTITION BY s.ticket_id, s.role ORDER BY s.id) AS round_no,
-               ticket_board.ticket_usage_is_implementer(s.role, 'in_progress') AS implements
-          FROM ticket_board.ticket_role_sessions s
+        SELECT s.* FROM (
+            SELECT x.*, row_number() OVER (PARTITION BY x.ticket_id, x.role ORDER BY x.id) AS round_no,
+                   ticket_board.ticket_usage_is_implementer(x.role, 'in_progress') AS implements
+              FROM ticket_board.ticket_role_sessions x) s
+         WHERE ticket_board.role_session_given(s.handed_at)
     ), tokens AS (
         -- Known only when every session of that side has a number: a part of a ticket's tokens is not its tokens.
         SELECT s.ticket_id, s.implements,
@@ -37577,7 +37677,7 @@ BEGIN
          WHERE s.implements OR s.role = ANY (v_auditors)
          GROUP BY s.ticket_id, s.implements
     ), work AS (
-        SELECT s.ticket_id, min(s.recorded_at) AS first_at,
+        SELECT s.ticket_id, min(ticket_board.role_session_began(s.handed_at, s.recorded_at)) AS first_at,
                jsonb_agg(jsonb_build_object('role', s.role, 'runtime', s.runtime, 'model', s.model,
                                             'family', s.model_family, 'fallback', s.provider_mode = 'fallback')
                          ORDER BY s.id) AS sessions
@@ -37825,7 +37925,8 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_bo
         OR EXISTS (SELECT FROM ticket_board.ticket_token_usage u
                     WHERE u.ticket_id = p_ticket AND ticket_board.ticket_usage_is_implementer(u.role, u.stage))
         OR EXISTS (SELECT FROM ticket_board.ticket_role_sessions s
-                    WHERE s.ticket_id = p_ticket AND ticket_board.ticket_usage_is_implementer(s.role, 'in_progress'));
+                    WHERE s.ticket_id = p_ticket AND ticket_board.ticket_usage_is_implementer(s.role, 'in_progress')
+                      AND ticket_board.role_session_given(s.handed_at));
 $$;
 REVOKE ALL ON FUNCTION ticket_board.ticket_had_implementation(text) FROM PUBLIC;
 
@@ -37847,14 +37948,30 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_bo
                       AND coalesce(u.total_tokens, u.input_tokens, u.output_tokens) IS NOT NULL)
        AND NOT EXISTS (SELECT FROM ticket_board.ticket_token_usage u
                         WHERE u.ticket_id = p_ticket AND ticket_board.ticket_usage_is_implementer(u.role, u.stage)
-                          AND coalesce(u.total_tokens, u.input_tokens, u.output_tokens) IS NULL)
+                          AND coalesce(u.total_tokens, u.input_tokens, u.output_tokens) IS NULL
+                          AND NOT EXISTS (  -- a row whose ticket the pane was never given is no round (SYRD-1161)
+                              SELECT FROM (SELECT x.*, row_number() OVER (PARTITION BY x.role ORDER BY x.id) AS round_no
+                                             FROM ticket_board.ticket_role_sessions x WHERE x.ticket_id = p_ticket) g
+                               WHERE g.role = u.role AND g.round_no = u.round
+                                 AND NOT ticket_board.role_session_given(g.handed_at)))
        AND NOT EXISTS (
                SELECT FROM (SELECT x.*, row_number() OVER (PARTITION BY x.role ORDER BY x.id) AS round_no
                               FROM ticket_board.ticket_role_sessions x WHERE x.ticket_id = p_ticket) s
                 WHERE ticket_board.ticket_usage_is_implementer(s.role, 'in_progress')
+                  AND ticket_board.role_session_given(s.handed_at)
                   -- a row the commit record added after an earlier one is part of that round
-                  AND NOT (s.round_no > 1 AND s.session_id = '' AND s.commit_hash IS NOT NULL AND s.effort = ''
-                           AND s.complexity IS NULL AND s.updated_at < s.recorded_at + interval '1 second')
+                  AND NOT (s.session_id = '' AND s.commit_hash IS NOT NULL
+                           AND s.updated_at < s.recorded_at + interval '1 second'
+                           AND EXISTS (SELECT FROM ticket_board.ticket_role_sessions e
+                                        WHERE e.ticket_id = p_ticket AND e.role = s.role AND e.id < s.id
+                                          AND ticket_board.role_session_given(e.handed_at)
+                                          -- unless one was written ahead since for what the commit was made on (SYRD-1161)
+                                          AND NOT EXISTS (
+                                              SELECT FROM ticket_board.ticket_role_sessions w
+                                               WHERE w.ticket_id = p_ticket AND w.role = s.role AND w.id > e.id AND w.id < s.id
+                                                 AND w.runtime = s.runtime AND w.provider_mode = s.provider_mode
+                                                 AND w.fallback_index IS NOT DISTINCT FROM s.fallback_index
+                                                 AND NOT ticket_board.role_session_given(w.handed_at))))
                   AND NOT EXISTS (SELECT FROM ticket_board.ticket_token_usage u
                                    WHERE u.ticket_id = p_ticket AND u.role = s.role AND u.round = s.round_no));
 $$;
@@ -38004,18 +38121,20 @@ BEGIN
            jsonb_array_elements_text(coalesce(s->'owners', '[]'::jsonb)) o(name)
      WHERE ticket_board.review_measure_stage(s->>'name') = 'review';
     WITH numbered AS (
-        SELECT s.*, row_number() OVER (PARTITION BY s.ticket_id, s.role ORDER BY s.id) AS round_no
-          FROM ticket_board.ticket_role_sessions s
-          JOIN ticket_board.tickets t ON t.id = s.ticket_id AND t.state = 'done'
-         WHERE p_tickets IS NULL OR s.ticket_id = ANY (p_tickets)
+        SELECT n.* FROM (
+            SELECT s.*, row_number() OVER (PARTITION BY s.ticket_id, s.role ORDER BY s.id) AS round_no
+              FROM ticket_board.ticket_role_sessions s
+              JOIN ticket_board.tickets t ON t.id = s.ticket_id AND t.state = 'done'
+             WHERE p_tickets IS NULL OR s.ticket_id = ANY (p_tickets)) n
+         WHERE ticket_board.role_session_given(n.handed_at)  -- else no round of its own (SYRD-1161)
     ), rounds AS (
         SELECT s.ticket_id, bool_or(ticket_board.ticket_usage_is_implementer(s.role, 'in_progress')) AS built,
                jsonb_agg(jsonb_build_object(
                    'role', s.role, 'audits', s.role = ANY (v_auditors), 'runtime', s.runtime, 'model', s.model,
                    'effort', s.effort, 'family', s.model_family, 'fallback', s.provider_mode = 'fallback',
-                   'at', extract(epoch FROM s.recorded_at),
+                   'at', extract(epoch FROM ticket_board.role_session_began(s.handed_at, s.recorded_at)),
                    -- A row the commit record added by itself (complexity_usage.COMMIT_ONLY).
-                   'commit_only', s.session_id = '' AND s.commit_hash IS NOT NULL AND s.effort = '' AND s.complexity IS NULL
+                   'commit_only', s.session_id = '' AND s.commit_hash IS NOT NULL
                                   AND s.updated_at < s.recorded_at + interval '1 second',
                    'partial', u.usage_source IS NOT DISTINCT FROM 'partial',  -- in a second conversation too: no count
                    'models', u.models, 'calls', u.model_calls, 'counted_model', u.model, 'counted_effort', u.effort,
@@ -38396,8 +38515,12 @@ CREATE OR REPLACE FUNCTION ticket_board.role_round_end(p_session bigint)
 RETURNS timestamptz LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
     SELECT least(
         (SELECT min(p.left_at) FROM ticket_board.ticket_stage_periods p
-          WHERE p.ticket_id = s.ticket_id AND p.role = s.role AND p.left_at > s.recorded_at),
-        (SELECT min(n.recorded_at) FROM ticket_board.ticket_role_sessions n WHERE n.role = s.role AND n.id > s.id))
+          WHERE p.ticket_id = s.ticket_id AND p.role = s.role
+            AND p.left_at > ticket_board.role_session_began(s.handed_at, s.recorded_at)),
+        (SELECT min(ticket_board.role_session_began(n.handed_at, n.recorded_at)) FROM ticket_board.ticket_role_sessions n
+          WHERE n.role = s.role AND n.id <> s.id AND ticket_board.role_session_given(n.handed_at)
+            AND (ticket_board.role_session_began(n.handed_at, n.recorded_at), n.id)
+                > (ticket_board.role_session_began(s.handed_at, s.recorded_at), s.id)))
       FROM ticket_board.ticket_role_sessions s WHERE s.id = p_session;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.role_round_end(bigint) FROM PUBLIC;
@@ -38411,7 +38534,8 @@ DECLARE
 BEGIN
     PERFORM ticket_board.require_ticket_board_listener('settle_allowance_points');
     WITH numbered AS (
-        SELECT s.id, s.ticket_id, s.role, s.recorded_at AS began,
+        SELECT s.id, s.ticket_id, s.role, s.handed_at, s.commit_hash,
+               ticket_board.role_session_began(s.handed_at, s.recorded_at) AS began,
                row_number() OVER (PARTITION BY s.ticket_id, s.role ORDER BY s.id) AS round_no
           FROM ticket_board.ticket_role_sessions s
          WHERE s.ticket_id IN (SELECT y.ticket_id FROM ticket_board.model_try_tickets y JOIN ticket_board.tickets t ON t.id = y.ticket_id
@@ -38421,6 +38545,7 @@ BEGIN
           FROM numbered n JOIN ticket_board.ticket_token_usage u
             ON u.ticket_id = n.ticket_id AND u.role = n.role AND u.round = n.round_no
          WHERE u.allowance_bucket LIKE 'agy:%' AND u.allowance_points IS NULL AND u.usage_source <> 'partial'
+           AND ticket_board.role_session_given(n.handed_at)
     ), measured AS (
         SELECT r.usage_id, (b.remaining - a.remaining) * 100 AS points
           FROM rounds r
@@ -38432,8 +38557,9 @@ BEGIN
            AND a.reset_at BETWEEN b.reset_at - interval '1 hour' AND b.reset_at + interval '1 hour'
            AND NOT EXISTS (
                SELECT FROM ticket_board.ticket_role_sessions o
-                WHERE o.runtime = 'agy' AND o.id <> r.id AND o.recorded_at < a.read_at
-                  AND o.recorded_at > b.read_at - interval '2 days'
+                WHERE o.runtime = 'agy' AND o.id <> r.id AND ticket_board.role_session_given(o.handed_at)
+                  AND ticket_board.role_session_began(o.handed_at, o.recorded_at) < a.read_at
+                  AND ticket_board.role_session_began(o.handed_at, o.recorded_at) > b.read_at - interval '2 days'
                   AND 'agy:' || CASE ticket_board.model_family('agy', o.model) WHEN 'claude' THEN 'claude' ELSE 'gemini' END = r.allowance_bucket
                   AND coalesce(ticket_board.role_round_end(o.id), a.read_at) > b.read_at)
     )
@@ -38799,5 +38925,15 @@ DO $$ BEGIN
         GRANT EXECUTE ON FUNCTION
             ticket_board.shared_allowance_state(),
             ticket_board.answer_shared_allowance(jsonb, jsonb) TO ticket_board_service;
+    END IF;
+END $$;
+
+-- SYRD-1161 (pgu1116).
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_listener') THEN
+        GRANT EXECUTE ON FUNCTION ticket_board.role_session_given(timestamptz),
+            ticket_board.role_session_began(timestamptz, timestamptz),
+            ticket_board.record_role_session_handed(bigint, timestamptz, text),
+            ticket_board.record_role_session_model(bigint, text, text) TO ticket_board_listener;
     END IF;
 END $$;

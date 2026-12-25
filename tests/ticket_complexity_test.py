@@ -455,6 +455,8 @@ def test_end_to_end_board_router_audit_listener_ui_and_rbac() -> None:
                     cproj.mkdir(parents=True)
                     provider_fallback.note_session(lconn, ticket_id=t1_id, role="main", runtime="claude",
                                                    model="claude-sonnet-5-5", session_id="sess-t1")
+                    lconn.execute("SELECT ticket_board.record_role_session_handed(max(id), clock_timestamp(), '') "
+                                  "FROM ticket_board.ticket_role_sessions WHERE ticket_id = %s", (t1_id,))
                     # SYRD-1100: an undated answer is unknown. This test hands main its next ticket milliseconds later, and a
                     # round ends two seconds before the next begins, so the answer is dated a few seconds before the row.
                     handed = lconn.execute("SELECT max(recorded_at) AS at FROM ticket_board.ticket_role_sessions "
@@ -469,6 +471,8 @@ def test_end_to_end_board_router_audit_listener_ui_and_rbac() -> None:
                     }) + "\n", encoding="utf-8")
                     provider_fallback.note_session(lconn, ticket_id=tne_id, role="app", runtime="agy",
                                                    model="gemini-4-neon-high", session_id="sess-agy-1")
+                    lconn.execute("SELECT ticket_board.record_role_session_handed(max(id), clock_timestamp(), '') "
+                                  "FROM ticket_board.ticket_role_sessions WHERE ticket_id = %s", (tne_id,))
                     stub_gate = SimpleNamespace(state_store=SimpleNamespace(read=lambda _t: None),
                                                 role_targets={}, role_identities={})
                     fake_listener = SimpleNamespace(

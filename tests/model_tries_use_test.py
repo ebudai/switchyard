@@ -167,7 +167,9 @@ def agy(cluster, root: Path) -> None:
             board.audited(ticket)  # it goes back, so that the next one can take its place
             board.do(ticket, "audit_kick_back", "audit", reason="again", problems=1, review_effort="normal", needed_complexity=2)
             board.sql("DELETE FROM ticket_board.allowance_readings; "
-                      f"UPDATE ticket_board.ticket_role_sessions SET recorded_at = clock_timestamp() - interval '60 minutes' WHERE ticket_id = '{ticket}'; "
+                      f"UPDATE ticket_board.ticket_role_sessions SET recorded_at = clock_timestamp() - interval '60 minutes', "
+                      "handed_at = clock_timestamp() - interval '60 minutes' "
+                      f"WHERE ticket_id = '{ticket}'; "
                       f"UPDATE ticket_board.ticket_stage_periods SET left_at = clock_timestamp() - interval '30 minutes', entered_at = clock_timestamp() - interval '61 minutes' "
                       f"WHERE ticket_id = '{ticket}' AND kind = 'implementation' AND left_at IS NOT NULL;"
                       "INSERT INTO ticket_board.ticket_token_usage (ticket_id, role, round, runtime, model, allowance_bucket, usage_source) "

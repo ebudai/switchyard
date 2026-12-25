@@ -259,14 +259,14 @@ class Tenant(rig.Project):
             role="app", runtime=runtime, target="pgu-app:0.0", worktree=str(self.tmp / "app"), session_dir=str(self.tmp),
             process_pid=pane.pid, process_start_time=pane.start_time, process_uid=os.getuid(), expected_generation=0)
 
-    def quota(self, runtime: str, role: str = "main", limit: str = "five_hour") -> int:
+    def quota(self, runtime: str, role: str = "main", limit: str = "five_hour", session: str = "s-1") -> int:
         """`runtime` refuses the role's turn, as `out_of_quota` has Claude do."""
         self.store.write(f"pgu-{role}:0.0", "idle", source=f"{runtime}.StopFailure")
         row = self.aconn.execute("SELECT generation, process_pid, process_start_time FROM "
                                  "ticket_board.role_runtime_assignments WHERE role = %s", (role,)).fetchone()
         now = rig.datetime.now(rig.timezone.utc)
         noted = self.conn.execute("SELECT ticket_board.note_provider_quota(%s, %s::jsonb)", (role, json.dumps({
-            "runtime": runtime, "generation": row[0], "pid": row[1], "start_time": row[2], "session": "s-1",
+            "runtime": runtime, "generation": row[0], "pid": row[1], "start_time": row[2], "session": session,
             "target": f"pgu-{role}:0.0", "source": f"{runtime}.StopFailure", "observed_at": now.isoformat(),
             "turn": f"stopfailure:{now.timestamp()}", "message": "You've hit your limit", "limit": limit,
             "account": rig.ACCOUNT if runtime == "claude" else "b" * 32,

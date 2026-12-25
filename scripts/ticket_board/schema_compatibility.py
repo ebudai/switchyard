@@ -310,6 +310,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds ticket_was_handed_over and role_current_tickets, which only the new listener and the board's own functions "
         "call, and replaces record_role_fallback_switch and end_role_fallback with the same signatures: they mark only work "
         "that has begun. An older listener finds the waiting tickets not started, as they are"),
+    "pgu1116_syrd1161_session_handed.sql": OlderCode(
+        True, "adds a nullable column to ticket_role_sessions and four functions older code does not call, and replaces the "
+        "functions that write and read session rows with the same signatures. An older listener never says that a ticket was "
+        "given to its pane, so the use of the rounds it records stays unknown, and so does when a stage was handed over"),
 }
 
 

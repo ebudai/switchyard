@@ -1095,7 +1095,7 @@ WHERE (r.definition->>'active')::boolean
                     pane_busy=pane_busy, activity_trace=activity_trace,
                     composer_before=composer_before,
                 ):
-                    self.delivered_count += 1; complexity_session.on_delivered(self, conn, ticket_id=ticket_id, target_role=target_role, kind=kind)
+                    self.delivered_count += 1; complexity_session.on_delivered(self, conn, ticket_id=ticket_id, target_role=target_role, kind=kind, payload=payload)
                     delivered += 1
             finally:
                 hold.release()

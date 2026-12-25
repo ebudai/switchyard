@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -133,13 +134,76 @@ def held_sessions(own: Path, *, handed: float, until: float) -> tuple[list[str],
             try:
                 record = json.loads(line)
                 at = float(record["time"])
-                if record["event"] == "recorded" and at <= until:
+                if record["event"] in ("recorded", "resumed") and at <= until:  # resumed by the launcher (SYRD-1161)
                     found.append((at, str(record["session_id"])))
             except (ValueError, TypeError, KeyError):
                 continue
     found.sort()
     held_then = [session for at, session in found if at <= handed][-1:]
     return held_then, [session for at, session in found if at > handed]
+
+
+#: How a notice opens that gives a role its ticket, and one that only tells of a change to it.
+_NAMES = re.compile(r"^(?:please read \S+ \()?(?:NUDGE )?([A-Z][A-Z0-9]*-\d+) (?:--|is) (.*)", re.M | re.S)
+_GIVES = re.compile(r"\bentered \S|\bis active again in \S|\bcontinues here on \S|\bis still in progress\b|\bready for \S"
+                    r"|\byour active ticket\b|\bwaiting in your\b|\bstill yours\b|\bit is yours in\b|\bnow assigned to you\b")
+_TELLS = re.compile(r"\bthat you own\)|\bwas changed by\b|\bis queued for\b")
+#: Prompts Claude Code writes itself, which may quote an earlier notice.
+_NOT_A_NOTICE = ("<", "This session is being continued", "Base directory for this skill", "(Re")
+#: A long notice arrives as a file to read. Its own text is in one of the next few tool results.
+_FILE_LINES = 12
+
+
+def _prompt_text(record: dict[str, Any], kind: str) -> str:
+    content = (record.get("message") or {}).get("content") if isinstance(record.get("message"), dict) else None
+    if isinstance(content, str):
+        return content if kind == "text" else ""
+    parts = [p for p in content if isinstance(p, dict) and p.get("type") == kind] if isinstance(content, list) else []
+    texts: list[str] = []
+    for part in parts:
+        inner = part.get("text") if kind == "text" else part.get("content")
+        if isinstance(inner, list):
+            inner = " ".join(str(p.get("text") or "") for p in inner if isinstance(p, dict))
+        texts.append(str(inner or ""))
+    return "\n".join(texts)
+
+
+def tickets_named(path: Path, parse_time: Any) -> list[tuple[float, str, bool]]:
+    """The tickets a Claude conversation was told of, in order: when, which, and whether that gave the role the ticket."""
+    found: list[tuple[float, str, bool]] = []
+    waiting: tuple[int, int, str] | None = None  # a notice cut short: where it is in `found`, lines left to look in, ticket
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"user"' not in line:
+                    continue
+                result = '"tool_result"' in line
+                if result and waiting is None:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict) or record.get("type") != "user" or record.get("isCompactSummary") or record.get("isMeta"):
+                    continue
+                if result:
+                    index, left, ticket = waiting
+                    whole = re.search(rf"{re.escape(ticket)} (?:--|is) (.*)", _prompt_text(record, "tool_result"))
+                    if whole:
+                        found[index] = (*found[index][:2], bool(_GIVES.search(whole[1])) and not _TELLS.search(whole[1]))
+                    waiting = None if whole or left <= 1 else (index, left - 1, ticket)
+                    continue
+                text = _prompt_text(record, "text")
+                at = parse_time(record.get("timestamp"))
+                named = None if at is None or text.startswith(_NOT_A_NOTICE) else _NAMES.search(text)
+                if named is None:
+                    continue
+                gives, tells = _GIVES.search(named[0]), _TELLS.search(named[0])
+                found.append((at, named[1], bool(gives) and not tells))
+                waiting = (len(found) - 1, _FILE_LINES, named[1]) if text.startswith("please read ") and not gives and not tells else None
+    except OSError:
+        return []
+    return found
 
 
 def cost_of(store: Path | None, session_id: str, *, since: float | None = None, until: float | None = None) -> float | None:

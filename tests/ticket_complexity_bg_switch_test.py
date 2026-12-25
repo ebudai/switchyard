@@ -641,9 +641,9 @@ def test_audit_r2_mutation_pins_resume_and_shared_audit_windows() -> None:
             check([_s(r[1]) for r in audit_rows] == [t1, t1, t2],
                   f"Pin C persistent Audit row order: {audit_rows}")
             with psycopg.connect(env.admin, autocommit=True) as aconn:
-                aconn.execute("UPDATE ticket_board.ticket_role_sessions SET recorded_at = %s WHERE id = %s", (ts_r1, audit_rows[0][0]))
-                aconn.execute("UPDATE ticket_board.ticket_role_sessions SET recorded_at = %s WHERE id = %s", (ts_r2, audit_rows[1][0]))
-                aconn.execute("UPDATE ticket_board.ticket_role_sessions SET recorded_at = %s WHERE id = %s", (ts_t2, audit_rows[2][0]))
+                aconn.execute("UPDATE ticket_board.ticket_role_sessions SET recorded_at = %s, handed_at = %s WHERE id = %s", (ts_r1, ts_r1, audit_rows[0][0]))
+                aconn.execute("UPDATE ticket_board.ticket_role_sessions SET recorded_at = %s, handed_at = %s WHERE id = %s", (ts_r2, ts_r2, audit_rows[1][0]))
+                aconn.execute("UPDATE ticket_board.ticket_role_sessions SET recorded_at = %s, handed_at = %s WHERE id = %s", (ts_t2, ts_t2, audit_rows[2][0]))
 
             home = env.tmp / "home"
             proj = home / ".claude" / "projects" / "pgu-proj"

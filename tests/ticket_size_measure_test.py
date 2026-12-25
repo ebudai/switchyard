@@ -134,7 +134,7 @@ def resumed_in_the_same_conversation(desk: Desk) -> str:
     check([s for _i, s, _at in rounds] == ["conv", "conv"], f"back in the same conversation it is another round: {rounds}")
     # The two hand-overs are moments apart here; in the transcript they are an hour apart.
     first, second = rounds[0][2] - timedelta(hours=1), rounds[1][2]
-    board.sql(f"UPDATE ticket_board.ticket_role_sessions SET recorded_at = '{first.isoformat()}' WHERE id = {rounds[0][0]};")
+    board.sql(f"UPDATE ticket_board.ticket_role_sessions SET recorded_at = '{first.isoformat()}', handed_at = '{first.isoformat()}' WHERE id = {rounds[0][0]};")
     minute = lambda at, n: at + timedelta(minutes=n)  # noqa: E731
     desk.transcript(
         "conv",
@@ -212,8 +212,8 @@ def other_work_in_the_session(desk: Desk) -> None:
     desk.past(quick, "app", "app-quick", minute(5))
     desk.transcript("app-quick", told(minute(1)), said(minute(6), "t1"))
     unread = new_ticket(board, "Not answered yet", assignee="app")
-    desk.past(unread, "app", "app-unread", now)
-    desk.transcript("app-unread", told(minute(1)))
+    desk.past(unread, "app", "app-unread", minute(12))
+    desk.transcript("app-unread", told(minute(13)))
     desk.look()
     check(desk.calls(long) == {("main", 1): 2}, f"not the five of its earlier work: {desk.calls(long)}")
     check(desk.calls(short) == {("main", 1): 2}, desk.calls(short))
@@ -271,7 +271,8 @@ def finished_before_calls_were_counted(desk: Desk) -> None:
             filled.append((sum(v is not None for v in desk.calls(tickets["newest"]).values()), desk.calls(tickets["oldest"])[("main", 1)]))
         # The newest first, one round a pass, and then the oldest.
         check(filled == [(1, None), (2, None), (2, 5), (2, 5), (2, 5)], filled)
-        check(lookups.count("old-gone") <= 2 and "old-gone" in lookups, f"a transcript that is gone is looked for once: {lookups.count('old-gone')}")
+        # Once to say when its ticket was given (SYRD-1161), and then no more often than before: not at every pass.
+        check(lookups.count("old-gone") <= 3 and "old-gone" in lookups, f"a transcript that is gone is not looked for again and again: {lookups.count('old-gone')}")
     check(desk.calls(tickets["newest"]) == {("main", 1): 3, ("main", 2): 2}, desk.calls(tickets["newest"]))
     check(desk.calls(tickets["gone"]) == {("main", 1): None}, "left empty")
     check(board.ticket(tickets["newest"])["size"]["measured_calls"] == 5, "and the ticket is measured")

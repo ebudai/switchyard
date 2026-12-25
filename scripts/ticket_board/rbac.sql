@@ -928,6 +928,16 @@ GRANT EXECUTE ON FUNCTION ticket_board.record_ticket_token_cost(text, text, inte
     ticket_board.rebind_ticket_role_session(bigint, text),
     ticket_board.record_ticket_usage_partial(text, text, integer, text, text, text) TO ticket_board_listener;
 
+-- SYRD-1161: the listener says when a ticket was given to its role's pane.
+REVOKE ALL ON FUNCTION ticket_board.role_session_given(timestamptz),
+    ticket_board.role_session_began(timestamptz, timestamptz),
+    ticket_board.record_role_session_handed(bigint, timestamptz, text),
+    ticket_board.record_role_session_model(bigint, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.role_session_given(timestamptz),
+    ticket_board.role_session_began(timestamptz, timestamptz),
+    ticket_board.record_role_session_handed(bigint, timestamptz, text),
+    ticket_board.record_role_session_model(bigint, text, text) TO ticket_board_listener;
+
 -- SYRD-1038: autonomous mode switch, sticky per-ticket releases, audit, and Director return summary.
 REVOKE ALL ON ticket_board.autonomous_mode_sessions, ticket_board.autonomous_mode_audit,
     ticket_board.autonomous_mode_releases FROM PUBLIC;

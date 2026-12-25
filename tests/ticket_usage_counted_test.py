@@ -567,7 +567,8 @@ def upgraded(cluster, root: Path) -> None:
         before = rrt.before_tree(root / "before")
     old = rrt.build_board(cluster, "older", before=before)
     rrt.migrate(old)
-    fixture.psql(old, MIGRATION.read_text())  # again, by hand
+    for again in schema_function_drift.migrations_from(MIGRATION):  # by hand, with what replaced its functions since
+        fixture.psql(old, again.read_text())
     fresh = rrt.build_board(cluster, "fresh")
     for what, query in {
         "functions": "SELECT p.oid::regprocedure::text || ' ' || md5(pg_get_functiondef(p.oid)) || ' ' || coalesce(array_to_string(ARRAY("

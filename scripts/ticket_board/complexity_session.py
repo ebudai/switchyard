@@ -1147,9 +1147,9 @@ find_session_transcript = _usage.find_session_transcript
 usage_for_session = _usage.usage_for_session
 
 
-def on_delivered(listener: Any, conn: Any, *, ticket_id: str, target_role: str, kind: str) -> None:
+def on_delivered(listener: Any, conn: Any, *, ticket_id: str, target_role: str, kind: str, payload: str = "") -> None:
     return _usage.on_delivered(
-        listener, conn, ticket_id=ticket_id, target_role=target_role, kind=kind, running_lookup=_running_model_effort,
+        listener, conn, ticket_id=ticket_id, target_role=target_role, kind=kind, payload=payload, running_lookup=_running_model_effort,
     )
 
 

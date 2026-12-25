@@ -12,6 +12,8 @@
     its session and start a fresh session on the first unheld fallback, records
     the switch (`record_role_fallback_switch`), tells the Director once, flags
     any same-family review conflict, and continues the in-flight ticket there.
+    Not for a hold that ends within minutes, and not when the account has
+    answered by the time the old pane would be ended (`hold_recheck`).
   - Once primary's hold has cleared, restores primary at the next fresh-session
     boundary (never mid-turn), recording `end_role_fallback`.
 * **Read-only status** (`status`, `GET /api/provider-fallbacks`): every active
@@ -32,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import (agy_usage, api_credits, demand_start, model_policy, openrouter_free, provider_fallback_ranked as ranked, provider_quota, quota_hold,
+from . import (agy_usage, api_credits, demand_start, hold_recheck, model_policy, openrouter_free, provider_fallback_ranked as ranked, provider_quota, quota_hold,
                role_session_loss, role_tickets, shared_allowance, switch_outcome, ticket_size, training_policy, zai_plan)
 from .provider_fallback_ranked import (
     DEFAULT_PROVIDER_RANKING,
@@ -536,7 +538,9 @@ def _active_fallback_map(conn: Any) -> dict[str, dict[str, Any]]:
 
 def _active_quota_holds(conn: Any) -> dict[str, dict[str, Any]]:
     rows = conn.execute(
-        "SELECT h.id, h.role, h.runtime, h.evidence->>'limit' AS lim, h.deadline "
+        "SELECT h.id, h.role, h.runtime, h.evidence->>'limit' AS lim, h.deadline, coalesce(h.evidence->>'account', '') AS account, "
+        "extract(epoch FROM greatest(h.evidence_at, (SELECT max(o.evidence_at) FROM ticket_board.provider_quota_holds o "
+        "WHERE o.evidence->>'account' = nullif(h.evidence->>'account', '')))) AS refused_at "
         "FROM ticket_board.provider_quota_holds h "
         "JOIN ticket_board.role_runtime_assignments a ON a.role = h.role AND a.generation = h.generation "
         "WHERE h.state = 'held' AND h.deadline > clock_timestamp() "
@@ -553,6 +557,8 @@ def _active_quota_holds(conn: Any) -> dict[str, dict[str, Any]]:
             "runtime": _text(row["runtime"] if isinstance(row, dict) else row[2]),
             "limit": _text((row["lim"] if isinstance(row, dict) else row[3]) or ""),
             "deadline": row["deadline"] if isinstance(row, dict) else row[4],
+            "account": _text(row["account"] if isinstance(row, dict) else row[5]),
+            "refused_at": row["refused_at"] if isinstance(row, dict) else row[6],
         }
     return out
 
@@ -839,6 +845,7 @@ def _apply_switch_result(listener: Any, conn: Any, meta: dict[str, Any], answer:
         action, role, status_val or "unknown", detail,
     )
     if _is_transient_refusal(answer):
+        hold_recheck.end_answered(listener, conn, answer.get("answered"))
         return False
     pane_killed = answer.get("pane_killed") if isinstance(answer.get("pane_killed"), bool) else None
     held_ticket = "" if (status_val == "refused" and pane_killed is not True) else _reserved_ticket(conn, role)
@@ -904,6 +911,8 @@ def _start_switch(
         if meta.get("fallback_effort"):
             cmd.extend(["--effort", meta["fallback_effort"]])
         cmd.extend(["--billing", meta.get("fallback_billing") or api_credits.PLAN_BILLING])
+    if meta.get("held_since") is not None:  # SYRD-1170: it looks at the hold again before it ends the pane
+        cmd.extend(["--held-since", repr(meta["held_since"]), "--held-account", meta["held_account"]])
     out, err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
     try:
         proc = spawn(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, text=True, start_new_session=True)
@@ -971,6 +980,8 @@ def run(
         }
         active_fbs = _active_fallback_map(conn)
         holds = _active_quota_holds(conn)
+        for waiting in hold_recheck.ending_soon(listener, conn):  # SYRD-1170: a switch would cost more than the wait
+            holds.pop(waiting, None)
         leased_roles = _open_lease_roles(conn) | role_session_loss.open_losses(listener, conn).keys()  # nothing to switch
         health_models = _health_models(conn)
         backoff = _backoff_seconds(environ)
@@ -1124,6 +1135,7 @@ def run(
                         "primary_model": primary_model,
                         "reason": "primary_hold_cleared",
                         "handover": True,
+                        **hold_recheck.arguments(hold),
                     }
                     last_attempt[role] = clock()
                     if _start_switch(listener, conn, meta, environ=environ, spawn=spawn, clock=clock):
@@ -1187,6 +1199,7 @@ def run(
                     "hold_id": hold["id"],
                     "until": hold["deadline"],
                     "reason": hold["reason"] if "reason" in hold else ticket_size.HOLD_ERROR if "outgrown" in hold else "api_credits_exhausted" if hold.get("limit") == api_credits.API_CREDITS_ALLOWANCE else "provider_quota_hold",
+                    **hold_recheck.arguments(hold),
                 }
                 last_attempt[role] = clock()
                 if _start_switch(listener, conn, meta, environ=environ, spawn=spawn, clock=clock):

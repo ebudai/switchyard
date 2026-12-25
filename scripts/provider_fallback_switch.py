@@ -20,6 +20,8 @@ What would stop the replacement from starting is looked for before the old pane
 is ended, the launcher's own refusal included (SYRD-1155): a pane that has had
 no turn, or that moves to another provider, has no conversation to go on with,
 so its replacement starts fresh, and any other refusal leaves the old pane alone.
+Last of all the provider hold behind the switch is looked at again: when it has ended,
+or its account has answered a turn, the role stays (SYRD-1170).
 
 `start` (SYRD-1155) starts a role a failed switch left without a session, on the
 named setting or on its primary; a role or project somebody stopped stays stopped.
@@ -184,6 +186,8 @@ def switch_role(
     effort: str = "",
     billing: str = "",
     resume_session_id: str = "",
+    held_since: float | None = None,
+    held_account: str = "",
     runner: Callable[..., Any] = subprocess.run,
     opener: Callable[..., Any] = urllib_request.urlopen,
     ensure: Callable[..., int] | None = None,
@@ -197,6 +201,7 @@ def switch_role(
     from scripts import launch_environment, role_restart, team_launcher as launcher, worker_admission
     from scripts.ticket_board import (
         claude_background_session as cbs,
+        hold_recheck,
         notify_listener as nl,
         pane_activity_gate as gate_mod,
         peer_identity,
@@ -368,6 +373,17 @@ def switch_role(
                 return {"status": "refused", "role": role.role, "transient": False, "pane_killed": False,
                         "detail": refusal}
 
+        if held_since is not None:
+            try:
+                holds = role_restart._get(f"{str(config.board_url).rstrip('/')}/api/provider-holds", opener).get("holds") or []
+            except (OSError, ValueError) as exc:
+                return {"status": "refused", "role": role.role, "transient": True, "pane_killed": False,
+                        "detail": f"the board did not say whether the provider hold still stands ({exc})"}
+            over = hold_recheck.over(role.role, holds, facts["assignments"], {r.role: r.target for r in config.roles},
+                                     nl.PaneHookStateStore(state_dir), since=held_since, account=held_account)
+            if over is not None:
+                return {"status": "refused", "role": role.role, "transient": True, "pane_killed": False, **over}
+
         if old_pane is not None:
             role_runner(launcher.tmux_kill_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             deadline = clock() + role_restart.OLD_GONE_SECONDS
@@ -465,6 +481,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--effort", default="")
     parser.add_argument("--billing", default="")
     parser.add_argument("--resume-session", default="")
+    parser.add_argument("--held-since", type=float, help="when the provider account behind this switch last refused (epoch)")
+    parser.add_argument("--held-account", default="", help="that account, as the board's hold names it")
     args = parser.parse_args(argv)
     from scripts import team_launcher as launcher
 
@@ -479,6 +497,8 @@ def main(argv: list[str] | None = None) -> int:
         effort=args.effort,
         billing=args.billing,
         resume_session_id=args.resume_session,
+        held_since=args.held_since,
+        held_account=args.held_account,
     )
     print(json.dumps(answer, sort_keys=True))
     return 0 if answer.get("status") in {"switched", "restored", "applied", "started"} else 1

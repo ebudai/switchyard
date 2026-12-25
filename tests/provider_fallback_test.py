@@ -851,15 +851,15 @@ def test_end_to_end_board_and_listener(cluster: Any, tmp: Path) -> None:
                         "runtime": "agy", "generation": current_gen[0], "pid": next_pid[0], "start_time": 300,
                         "session": "s-gemini-exp", "target": "pgu-main:0.0", "source": "agy.screen",
                         "observed_at": (now_utc + timedelta(seconds=30)).isoformat(), "turn": "turn:3",
-                        "message": "Individual quota reached. Resets in 1m.", "limit": "gemini",
-                        "reset_at": (now_utc + timedelta(seconds=90)).isoformat(), "grace_seconds": 10, "recheck_seconds": 60,
+                        "message": "Individual quota reached. Resets in 1h.", "limit": "gemini",
+                        "reset_at": (now_utc + timedelta(hours=1)).isoformat(), "grace_seconds": 10, "recheck_seconds": 60,
                     })),
                 ).fetchone()[0])
-                check(hold_exp.get("began") is True, f"short hold began: {hold_exp}")
+                check(hold_exp.get("began") is True, f"the hold began: {hold_exp}")
                 # Switch to fallback 1
                 write_hook("pgu-main:0.0", "idle", "gemini.Stop")
                 acts_exp_fb = provider_fallback.run(listener, conn, environ={"TICKET_BOARD_FALLBACK_SWITCH_BACKOFF_SECONDS": "0"})
-                check(acts_exp_fb == 1, "switched to fallback 1 on short hold")
+                check(acts_exp_fb == 1, "switched to fallback 1")
                 # Now simulate deadline expiry + a brand-new ticket t3 whose clear is still pending!
                 t3_created = fixture.post_json(
                     base_url, "/api/tickets/actions/create_ticket",

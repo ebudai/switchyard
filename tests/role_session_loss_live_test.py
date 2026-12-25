@@ -259,8 +259,9 @@ class Tenant(rig.Project):
             role="app", runtime=runtime, target="pgu-app:0.0", worktree=str(self.tmp / "app"), session_dir=str(self.tmp),
             process_pid=pane.pid, process_start_time=pane.start_time, process_uid=os.getuid(), expected_generation=0)
 
-    def quota(self, runtime: str, role: str = "main", limit: str = "five_hour", session: str = "s-1") -> int:
-        """`runtime` refuses the role's turn, as `out_of_quota` has Claude do."""
+    def quota(self, runtime: str, role: str = "main", limit: str = "five_hour", session: str = "s-1",
+              resets: float | None = 3 * 86400) -> int:
+        """`runtime` refuses the role's turn, as `out_of_quota` has Claude do, and says when it resets (in seconds), or not."""
         self.store.write(f"pgu-{role}:0.0", "idle", source=f"{runtime}.StopFailure")
         row = self.aconn.execute("SELECT generation, process_pid, process_start_time FROM "
                                  "ticket_board.role_runtime_assignments WHERE role = %s", (role,)).fetchone()
@@ -270,9 +271,9 @@ class Tenant(rig.Project):
             "target": f"pgu-{role}:0.0", "source": f"{runtime}.StopFailure", "observed_at": now.isoformat(),
             "turn": f"stopfailure:{now.timestamp()}", "message": "You've hit your limit", "limit": limit,
             "account": rig.ACCOUNT if runtime == "claude" else "b" * 32,
-            "reset_at": (now + rig.timedelta(days=3)).isoformat()}),)).fetchone()[0]
+            "reset_at": resets and (now + rig.timedelta(seconds=resets)).isoformat()}),)).fetchone()[0]
         noted = json.loads(text(noted)) if not isinstance(noted, dict) else noted
-        check(noted.get("began"), f"the hold began: {noted}")
+        check(noted.get("began") or noted.get("renewed"), f"the hold began: {noted}")
         return noted["hold"]
 
     def hold_ends(self, runtime: str = "") -> None:
@@ -814,7 +815,7 @@ def run_case(name: str, cluster: Any) -> None:
     print(f"{name}: {rig.CHECKS} checks ok")
 
 
-def main(script: str = __file__) -> int:
+def main(script: str = __file__, at_once: int = 6) -> int:
     if sys.argv[1:2] == ["--in"]:  # one case, in the cluster `main` built
         run_case(sys.argv[4], SimpleNamespace(socket_dir=Path(sys.argv[2]), port=int(sys.argv[3])))
         return 0
@@ -824,7 +825,7 @@ def main(script: str = __file__) -> int:
 
     names = sys.argv[1:] or [case.__name__ for case in CASES]
     # The cases share the database server alone: each has its own process, board, tmux server and home.
-    with temporary_cluster(prefix="s1155", shutdown="immediate") as cluster, ThreadPoolExecutor(max_workers=6) as pool:
+    with temporary_cluster(prefix="s1155", shutdown="immediate") as cluster, ThreadPoolExecutor(max_workers=at_once) as pool:
         admin = build_board(fixture, cluster, ROOT, "built")
         if (ROOT / "scripts/ticket_board/role_session_loss.py").exists():
             only_the_listener(fixture, admin)

@@ -746,6 +746,26 @@ def _held(conn: Any, where: str) -> list[dict[str, Any]]:
              for key, value in zip(keys, row.values() if isinstance(row, dict) else row)} for row in rows]
 
 
+def ends_on_account(listener: Any, conn: Any) -> bool:
+    """Whether the board ends the holds of an account that answers (pgu1102)."""
+    row = conn.execute("SELECT to_regprocedure('ticket_board.end_provider_holds_on_account(text, timestamptz, text, text, "
+                       "text[])') IS NOT NULL").fetchone() if not getattr(listener, "_pgu1102_present", False) else None
+    if row is not None:
+        listener._pgu1102_present = bool(next(iter(row.values())) if isinstance(row, dict) else row[0])
+    return listener._pgu1102_present
+
+
+def end_on_account(listener: Any, conn: Any, role: str, account: str, started: str | None, *, model: str, idle: list[str]) -> None:
+    """Have the board end the holds that `role`'s answered turn on `account`, begun at `started`, answers for."""
+    row = conn.execute("SELECT ticket_board.end_provider_holds_on_account(%s, %s::timestamptz, %s, %s, %s::text[])",
+                       (account, started, role, model, idle)).fetchone()
+    ended = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
+    ended = json.loads(_text(ended)) if isinstance(ended, (str, bytes)) else ended
+    if ended:
+        listener.logger.info("Provider quota holds: %s's account answered a turn; ended the holds of %s", role,
+                             ", ".join(sorted({str(item["role"]) for item in ended})))
+
+
 def _end_answered_accounts(listener: Any, conn: Any, gate: Any, registrations: dict[str, Any], states: dict[str, Any]) -> None:
     """End every role's hold on an account that has answered a turn since: the User used a limit reset, or added credit
     (SYRD-1126). Until now a role's hold ended early only on its own turn, which a held or switched role never takes.
@@ -753,11 +773,7 @@ def _end_answered_accounts(listener: Any, conn: Any, gate: Any, registrations: d
     The Director's turns count, though its pane is never held with the others. The board decides which holds a turn
     answers for (`end_provider_holds_on_account`), once each: an ended hold is not found again.
     """
-    row = conn.execute("SELECT to_regprocedure('ticket_board.end_provider_holds_on_account(text, timestamptz, text, text, "
-                       "text[])') IS NOT NULL").fetchone() if not getattr(listener, "_pgu1102_present", False) else None
-    if row is not None:
-        listener._pgu1102_present = bool(next(iter(row.values())) if isinstance(row, dict) else row[0])
-    if not listener._pgu1102_present:
+    if not ends_on_account(listener, conn):
         return
     held = {_text(next(iter(r.values())) if isinstance(r, dict) else r[0]) for r in conn.execute(
         "SELECT DISTINCT h.evidence->>'account' FROM ticket_board.provider_quota_holds h "
@@ -774,14 +790,8 @@ def _end_answered_accounts(listener: Any, conn: Any, gate: Any, registrations: d
             state, registrations[role]) if role in registrations else None
         if answered is None or answered[0] not in held:
             continue
-        row = conn.execute("SELECT ticket_board.end_provider_holds_on_account(%s, %s::timestamptz, %s, %s, %s::text[])", (
-            answered[0], provider_quota.iso(answered[1]), role,
-            listener_health.model_of(registrations[role]["pid"]) or "", idle)).fetchone()
-        ended = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
-        ended = json.loads(_text(ended)) if isinstance(ended, (str, bytes)) else ended
-        if ended:
-            listener.logger.info("Provider quota holds: %s's account answered a turn; ended the holds of %s", role,
-                                 ", ".join(sorted({str(item["role"]) for item in ended})))
+        end_on_account(listener, conn, role, answered[0], provider_quota.iso(answered[1]),
+                       model=listener_health.model_of(registrations[role]["pid"]) or "", idle=idle)
 
 
 def _share(conn: Any, gate: Any, registrations: dict[str, Any], states: dict[str, Any]) -> dict[str, Any]:

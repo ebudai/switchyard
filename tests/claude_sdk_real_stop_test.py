@@ -10,7 +10,10 @@ Claude Code starts a turn by itself for each background command that finished, t
   call; the next prompt is answered, and its request carries both commands' news;
 * a stop pause does the same. A command that finishes during the pause starts a turn, which is stopped too, and the board
   says idle again; a turn typed during the pause is left alone. The news of a command that finished during an answered
-  turn starts nothing once the pause has stopped that turn;
+  turn starts nothing once the pause has stopped that turn. A prompt that waited behind the stopped turn is
+  stopped too, and is in the conversation;
+* a prompt sent at once after Ctrl-C is answered once, time after time, whenever Ctrl-C came in the turn before it; so
+  are one that already waited in the pane, and one Claude Code already had behind its own turn (SYRD-1139);
 * a Claude Code that does not answer the interrupt is replaced, and a prompt sent as soon as the record says idle is
   answered by the new one.
 
@@ -27,6 +30,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -104,9 +108,12 @@ def hung() -> None:
         woken(rig, "one")
         pane_pid = rig.pane.tmux("display-message", "-p", "-t", rig.pane.pane, "#{pane_pid}").stdout.strip()
         claude = [int(pid) for pid in subprocess.run(["pgrep", "-P", pane_pid], capture_output=True, text=True).stdout.split()]
-        check(claude, "Claude Code runs under the pane")
+        stopped = 0
         for pid in claude:
-            os.kill(pid, signal.SIGSTOP)
+            with suppress(ProcessLookupError):  # the pane's hook for the turn's start may still be there, and then ends
+                os.kill(pid, signal.SIGSTOP)
+                stopped += 1
+        check(stopped, "Claude Code runs under the pane")
         started = time.monotonic()
         rig.pane.tmux("send-keys", "-t", rig.pane.pane, "C-c")
         until(lambda: rig.record().get("state") == "idle", lambda: f"idle: {rig.record()}", wait=45)
@@ -117,6 +124,55 @@ def hung() -> None:
               lambda: f"a prompt sent as soon as it says idle is answered: {rig.record()} {rig.pane.screen()!r}")
         check(len(rig.api.asked) == 1, f"once: {rig.api.asked}")
         check(took < 45, f"the SDK's own minute is not waited for: {took:.0f} s")
+
+
+def prompts() -> None:
+    """Every prompt here is a word of its own, which the API answers by name and notes."""
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWX"
+    with real.real_pane() as rig:
+        api, keys = rig.api, lambda *given: rig.pane.tmux("send-keys", "-t", rig.pane.pane, *given)
+        rig.ask("HELLO", "REPLY")
+
+        def answered(*names: str) -> None:
+            until(lambda: f"REPLY-TO-{names[-1]}" in rig.pane.screen() and rig.record().get("state") == "idle",
+                  lambda: f"{names} answered: {rig.record()} {rig.pane.screen()!r}", wait=30)
+            seen = [name for said in api.asked for name in names if f'"{name}"' in said]
+            check(seen == list(names), f"each once, in order: {names} {seen}")
+            api.asked.clear()
+
+        def hang(wait: float | None = None) -> None:
+            """A turn that does not end by itself; `wait` seconds into it, or once it has called the API twice."""
+            api.hanging.clear()
+            api.release.clear()
+            rig.send("PAID-THEN-HANG")
+            if wait is None:
+                until(api.hanging.is_set, lambda: f"the turn runs: {rig.pane.screen()!r}")
+            else:
+                time.sleep(wait)
+
+        for number, letter in enumerate(letters):
+            hang(None if number % 2 else number * 0.01)
+            keys("C-c", f"AFTER-{letter}", "Enter")
+            answered(f"AFTER-{letter}")
+        for letter in letters[:6]:
+            hang()
+            for half in ("Y", "Z"):
+                rig.send(f"AFTER-{letter}{half}")
+            until(lambda: f"queued: AFTER-{letter}Z" in rig.pane.screen(), lambda: f"both wait: {rig.pane.screen()!r}")
+            keys("C-c")
+            answered(f"AFTER-{letter}Y", f"AFTER-{letter}Z")
+        api.release.set()
+        for letter in letters[:3]:
+            commands(rig, letter)
+            api.hold.clear()
+            woken(rig, letter)
+            api.pause = 1.5  # the reply takes longer than any wait that does not look at the turn
+            rig.send(f"AFTER-{letter}{letter}")
+            time.sleep(0.3)
+            keys("C-c")
+            answered(f"AFTER-{letter}{letter}")
+            api.pause = 0.0
+            api.hold.set()
 
 
 def pause() -> None:
@@ -199,6 +255,21 @@ def pause() -> None:
         director.execute("SELECT ticket_board.pause_work('stop', 'an answered turn runs')")
         stopped("a command had finished during an answered turn")
         director.execute("SELECT ticket_board.resume_work('done')")
+
+        api.hanging.clear()
+        rig.send("PAID-THEN-HANG")
+        until(api.hanging.is_set, lambda: f"an answered turn runs: {rig.pane.screen()!r}")
+        api.asked.clear()
+        api.pause = 8.0
+        rig.send("AFTER-WAITING")
+        until(lambda: "queued: AFTER-WAITING" in rig.pane.screen(), lambda: f"it waits: {rig.pane.screen()!r}")
+        director.execute("SELECT ticket_board.pause_work('stop', 'a prompt waits')")
+        stopped("a prompt waited behind the turn", passes=2)
+        director.execute("SELECT ticket_board.resume_work('done')")
+        api.pause = 0.0
+        check(any("AFTER-WAITING" in said for said in api.asked), f"it had reached the API: {api.asked}")
+        rig.ask("AFTER-WAITED", "REPLY-TO-AFTER-WAITED")
+        check("AFTER-WAITING" in api.asked[-1], f"and it is in the conversation: {api.asked[-1]}")
         api.release.set()
         api.hold.set()
         rig.ask("AFTER-ALL", "REPLY-TO-AFTER-ALL")
@@ -210,7 +281,7 @@ def main() -> int:
     if not real.installed():
         return 1
     with ThreadPoolExecutor() as pool:  # a pane each
-        for scenario, done in [(s, pool.submit(s)) for s in (ctrl_c, hung, pause)]:
+        for scenario, done in [(s, pool.submit(s)) for s in (ctrl_c, hung, prompts, pause)]:
             done.result()
             print("ok", scenario.__name__)
     print(f"OK: {real.CHECKS} checks")

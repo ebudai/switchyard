@@ -192,7 +192,12 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   for commands that finished meanwhile. Their news stays in the conversation, and
   the role reads it with its next prompt. A command that finishes later wakes the
   role as before, except during a stop pause: the board interrupts that turn too.
-  A line sent while a stop is under way waits for it; Ctrl-C again drops the line.
+  A prompt that waits is not lost: one sent before Ctrl-C and still waiting for the
+  turn, or sent while the stop is under way, runs once the turn has ended. Ctrl-C
+  again, before the turn has ended, drops all that waits. During a stop pause the
+  board interrupts the turn of a prompt sent before Ctrl-C too; it stays in the
+  conversation. A Claude Code that does not end its turn within about six seconds is
+  replaced, and the next prompt goes to the new one.
 
 ### Known parity gaps
 

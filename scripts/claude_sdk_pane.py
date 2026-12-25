@@ -600,6 +600,8 @@ class ClaudeAgentSdkBackend:
                         self._end_background(self._turn_result(ended.texts, message))
                     else:  # nobody is told of this turn, and it was paid for all the same
                         self._bill(message)
+                    if self._prompt is not None:
+                        self._prompt.turn_ended.set()
                     continue
                 begins = _turns.starts_turn(message)
                 if turn is None:
@@ -815,6 +817,7 @@ class ClaudeAgentSdkBackend:
             sent = self._prompt = _turns.Prompt(prompt, asyncio.get_running_loop().create_future())
             try:
                 await client.query(sent.messages())
+                sent.written.set()
                 outcome = await sent.outcome
             finally:
                 self._prompt = None
@@ -965,7 +968,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
         self.emit_session_start(source="clear")
         self._println(f"Session cleared. New session: {self.session_id}")
 
-    async def handle_prompt(self, prompt: str) -> TurnResult:
+    async def handle_prompt(self, prompt: str, *, kept: bool = False) -> TurnResult:
         self._turn_interrupted, self._prompt_open = False, True
         tpath = self.transcript_path
         busy_payload: dict[str, Any] = {"session_id": self.session_id, "cwd": self.cwd}
@@ -973,7 +976,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
             busy_payload["transcript_path"] = str(tpath)
         self.hooks.emit(
             "busy",
-            "claude-sdk.UserPromptSubmit",
+            _turns.KEPT_SOURCE if kept else "claude-sdk.UserPromptSubmit",
             busy_payload,
             session_id=self.session_id,
         )
@@ -1087,7 +1090,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
         )
 
     def _on_sigint(self) -> None:
-        dropped = self._lines.discard()
+        dropped = self._lines.discard(waiting=self._stop.running)
         task = self._active_turn_task
         if self._stop.running:
             self._stop.again()
@@ -1095,7 +1098,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
         elif task is not None and not task.done():
             self._turn_interrupted = True
             self._lines.redraw()
-            asyncio.create_task(self._interrupt_active_turn(task))
+            self._stop.end_prompt(task)
         elif self._background_open:
             self._lines.redraw()
             self._stop.begin()
@@ -1112,12 +1115,6 @@ class ClaudeSdkPane(_display.PaneDisplay):
             await self.backend.interrupt()
         except Exception:
             pass
-
-    async def _interrupt_active_turn(self, task: asyncio.Task[Any]) -> None:
-        await self._send_interrupt()
-        await asyncio.sleep(0.2)
-        if not task.done() and not self._stop.running:  # running: the prompt's own turn is over
-            task.cancel()
 
     async def run_repl(self, inp: Any = None) -> int:
         self._lines = lines = _prompt_input.PromptInput(inp or sys.stdin, self.out)
@@ -1163,7 +1160,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
                         f"effort={self.effort or 'default'} auth=api_key cwd={self.cwd}"
                     )
                     continue
-                self._active_turn_task = asyncio.create_task(self.handle_prompt(text))
+                self._active_turn_task = asyncio.create_task(self.handle_prompt(text, kept=lines.kept))
                 try:
                     await self._active_turn_task
                 finally:

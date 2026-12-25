@@ -20,6 +20,9 @@ from typing import Any, AsyncIterator
 #: The pane hook's source for the start of a turn Claude Code began itself. The board tells it by this from a turn a
 #: person or the board typed: a stop pause ends the first whenever it began (work_pause, SYRD-1116).
 SELF_STARTED_SOURCE = "claude-sdk.background.UserPromptSubmit"
+#: The same for the turn of a prompt that waited behind an interrupted one: it was sent before the interrupt, so a stop
+#: pause ends its turn too (SYRD-1139).
+KEPT_SOURCE = "claude-sdk.kept.UserPromptSubmit"
 
 
 def starts_turn(message: Any) -> bool:
@@ -47,6 +50,8 @@ class Prompt:
     text: str
     outcome: asyncio.Future[Any]
     uuid: str = field(default_factory=lambda: str(uuid.uuid4()))
+    written: asyncio.Event = field(default_factory=asyncio.Event)  # Claude Code has it: an interrupt cannot overtake it
+    turn_ended: asyncio.Event = field(default_factory=asyncio.Event)  # any turn's end, while this prompt is not answered
 
     async def messages(self) -> AsyncIterator[dict[str, Any]]:
         """What `ClaudeSDKClient.query` sends: only a prompt sent this way can carry a uuid."""
@@ -70,6 +75,7 @@ class Prompt:
         """Hand over the turn's result, or the exception that ended it."""
         if not self.outcome.done():  # else interrupted while the reader worked
             self.outcome.set_result(outcome)
+        self.turn_ended.set()
 
 
 @dataclass

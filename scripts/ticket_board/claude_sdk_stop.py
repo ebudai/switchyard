@@ -8,8 +8,12 @@ interrupted turn's result. So one interrupt does not stop the role while such ne
 an interrupted turn stays in the conversation: the next prompt's request carries it. A command that finishes later wakes
 the role as before.
 
-A prompt typed meanwhile waits for the stop to end (`over`): Claude Code drops a prompt that is queued behind a turn when
-that turn is interrupted, and one sent to a client that is being closed is lost.
+A prompt typed meanwhile waits for the stop to end (`over`): one sent to a client that is being closed is lost.
+
+An answered turn is over when Claude Code gives its result (`end_prompt`), however long after the interrupt: until then
+the pane is not idle (SYRD-1139). The interrupt ends the turn that runs. A prompt that waits behind that turn is still
+answered, once: Claude Code itself goes on to one it already has, and the pane runs the lines it holds. Ctrl-C again
+drops them.
 """
 
 from __future__ import annotations
@@ -17,6 +21,11 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import Any, Callable
+
+try:
+    from .claude_sdk_turns import KEPT_SOURCE
+except ImportError:  # imported without its package
+    from claude_sdk_turns import KEPT_SOURCE  # type: ignore[no-redef]
 
 INTERRUPTED_BANNER = "Interrupted · ready for next prompt"  # work_pause reads it on the screen
 
@@ -27,16 +36,18 @@ class TurnStop:
     def __init__(self, pane: Any) -> None:
         self.pane = pane
         self.grace = 5.0  # for an interrupted turn to end, before its client is closed
+        self.once_more = 1.0  # after which an answered turn that has not ended is interrupted a second time
         self.quiet = 1.0  # with no new turn, before the pane is idle
         self.limit = 10.0  # after which no further turn is interrupted: news without end must not hold the prompt
         self._draining = False
         self._task: asyncio.Task[Any] | None = None
+        self._ending: asyncio.Task[Any] | None = None  # an answered turn's interrupt, until that turn is over
         self._line_dropped = False
         self._changed = asyncio.Event()
 
     @property
     def running(self) -> bool:
-        return self._draining or (self._task is not None and not self._task.done())
+        return self._draining or any(task is not None and not task.done() for task in (self._task, self._ending))
 
     def changed(self) -> None:
         self._changed.set()
@@ -45,14 +56,20 @@ class TurnStop:
         """Stop the background turn that runs."""
         self._task = asyncio.create_task(self._stop())
 
+    def end_prompt(self, turn: asyncio.Task[Any]) -> None:
+        """Stop what runs while `turn`, the pane's `handle_prompt`, waits for its answer."""
+        self._line_dropped = False
+        self._ending = asyncio.create_task(self._end_prompt(turn))
+
     def again(self) -> None:
-        """Ctrl-C during a stop: it goes on, and a line that waits for it is not sent."""
+        """Ctrl-C during a stop: it goes on, and what waits for it is not sent."""
         self._line_dropped = True
 
     def cancel(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            self._task = None
+        for task in (self._task, self._ending):
+            if task is not None:
+                task.cancel()
+        self._task = self._ending = None
 
     async def over(self) -> bool:
         """Wait for a stop under way; False when the line that waited is to be dropped."""
@@ -85,6 +102,48 @@ class TurnStop:
             return
         pane.hooks.emit("idle", "claude-sdk.Stop", {"session_id": pane.session_id, "cwd": pane.cwd, "interrupted": True},
                         session_id=pane.session_id)
+
+    async def _end_prompt(self, turn: asyncio.Task[Any]) -> None:
+        pane, backend = self.pane, self.pane.backend
+        while not turn.done():
+            prompt = getattr(backend, "_prompt", None)
+            if prompt is None:  # not sent yet, or a backend that does not say
+                await pane._send_interrupt()
+                await asyncio.sleep(0.2)
+                if getattr(backend, "_prompt", None) is None:
+                    break
+                continue
+            await self._comes(prompt.written, self.grace)
+            if prompt.outcome.done():
+                return
+            prompt.turn_ended.clear()
+            behind = pane._background_open  # the turn that runs is not the prompt's
+            await pane._send_interrupt()
+            if self._connected() and not await self._comes(prompt.turn_ended, self.once_more) and not behind:
+                await pane._send_interrupt()  # Claude Code misses one that comes within 2 ms of the prompt
+            if self._connected():
+                await self._comes(prompt.turn_ended, self.grace)
+            if prompt.outcome.done():
+                return
+            if not prompt.turn_ended.is_set():
+                await backend._disconnect_client()
+                if behind and not self._line_dropped:  # a new Claude Code is given it
+                    pane._lines.put_back(prompt.text)
+                break
+            if not self._line_dropped:  # another turn ended, and Claude Code goes on to the prompt
+                pane._turn_interrupted = False
+                pane._println("Interrupted the turn before it; the prompt runs now")
+                pane.hooks.emit("busy", KEPT_SOURCE, {"session_id": pane.session_id, "cwd": pane.cwd},
+                                session_id=pane.session_id)
+                return
+        if not turn.done() and not self._draining:  # draining: the prompt's own turn is over
+            turn.cancel()
+
+    async def _comes(self, event: asyncio.Event, seconds: float) -> bool:
+        try:
+            return await asyncio.wait_for(event.wait(), seconds)
+        except asyncio.TimeoutError:
+            return False
 
     async def _end_turn(self) -> None:
         pane, turn = self.pane, self.pane._background_generation

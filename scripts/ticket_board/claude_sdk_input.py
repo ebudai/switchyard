@@ -69,6 +69,8 @@ class PromptInput:
         self.on_interrupt: Callable[[], None] | None = None  # Ctrl-C, read here so ISIG never signals child processes
         self._drawn: list[str] = []  # the foot's rows as they are on the screen
         self._lines: deque[str] = deque()
+        self._waited = 0  # how many of them, from the first, a Ctrl-C has left waiting
+        self.kept = False  # whether the line last read was one of those
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._ended = False
         self._ready = asyncio.Event()
@@ -153,11 +155,20 @@ class PromptInput:
         self.out.write(text)
         self.out.flush()
 
-    def discard(self) -> str:
-        """Ctrl-C: drop what is typed and what waits, and say what was dropped."""
+    def discard(self, *, waiting: bool) -> str:
+        """Ctrl-C: drop what is typed, and say what was dropped. The lines that wait go too when `waiting`; else they
+        run after the turn that is interrupted."""
         dropped, self.draft = self.draft, ""
-        self._lines.clear()
+        if waiting:
+            self._lines.clear()
+        self._waited = len(self._lines)
         return dropped
+
+    def put_back(self, line: str) -> None:
+        """A line that was read and has not run: it is the next one again."""
+        self._lines.appendleft(line + "\n")
+        self._waited += 1
+        self._ready.set()
 
     def open(self) -> None:
         """Start reading the terminal and editing its line, until `close`."""
@@ -168,12 +179,14 @@ class PromptInput:
 
     async def readline(self) -> str:
         """The next line with its newline, or "" at the end of input."""
-        if not self.live:
+        self.kept = False
+        if not self.live and not self._lines:
             return await asyncio.get_running_loop().run_in_executor(None, self.stream.readline)
         self.open()
         while not self._lines and not self._ended:
             self._ready.clear()
             await self._ready.wait()
+        self.kept, self._waited = self._waited > 0, max(0, self._waited - 1)
         return self._lines.popleft() if self._lines else ""
 
     def close(self) -> None:

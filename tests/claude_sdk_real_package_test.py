@@ -95,6 +95,7 @@ class Api(http.server.ThreadingHTTPServer):
         self.tasks, self.files, self.asked, self.calls = tasks, files, [], 0
         self.hold = threading.Event()  # set: a woken turn may answer
         self.hold.set()
+        self.pause = 0.0  # seconds before a prompt is answered
         self.woken = 0  # calls made for a turn Claude Code began itself
         self.hanging, self.release = threading.Event(), threading.Event()  # a call held for the test to interrupt
         super().__init__(("127.0.0.1", 0), Handler)
@@ -119,6 +120,7 @@ class Api(http.server.ThreadingHTTPServer):
         asked = asked or "".join(re.findall(r"AFTER-[A-Z]+", said)[-1:])
         if asked:  # with it can come the news of a stopped command, which waited for a turn
             self.asked.append(said)
+            time.sleep(self.pause)
             if "NOTICE" in asked:  # as a real reply does, it outlasts directorctl's look at the screen (250 ms),
                 time.sleep(1.0)  # which then presses Enter again
             return text(f"REPLY-TO-{asked.replace(' ', '-')}")

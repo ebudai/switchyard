@@ -420,21 +420,25 @@ SCRIPT_APP = """    function ticketBoardWriteToken() {
 
     // SYRD-669: every write the page sends, its board UI requests included, as the User with the board's write
     // token. A board restarted since the page loaded has a new token: refused for the old one, the page asks
-    // /api/client-config once and, if the token changed, sends the request once more. `delegation`, given, is
+    // /api/client-config once and, if the page's token is then another than the refused request carried -- its own
+    // refresh or another request's brought it (SYRD-1144) -- sends the request once more. `delegation`, given, is
     // a function that mints the confirmation the request carries -- again for the second try, since one minted
     // by the old process is bound to a session the new one never issued.
     async function sendBoardWrite(path, payload, options = {}) {
-      const send = async () => fetch(path, {
-        method: 'POST',
-        headers: ticketWriteHeaders('user', options.delegation ? await options.delegation() : ''),
-        credentials: 'same-origin',
-        body: JSON.stringify(payload || {}),
-      });
+      let sentWith = '';
+      const send = async () => {
+        const headers = ticketWriteHeaders('user', options.delegation ? await options.delegation() : '');
+        sentWith = headers['X-Ticket-Board-Write-Token'] || '';
+        return fetch(path, { method: 'POST', headers, credentials: 'same-origin', body: JSON.stringify(payload || {}) });
+      };
       let response = await send();
       let text = await response.text();
-      if (!response.ok && isStaleWriteTokenError(response.status, text) && (await refreshClientConfig()).tokenChanged) {
-        response = await send();
-        text = await response.text();
+      if (!response.ok && isStaleWriteTokenError(response.status, text)) {
+        await refreshClientConfig();
+        if (ticketBoardWriteToken() !== sentWith) {
+          response = await send();
+          text = await response.text();
+        }
       }
       if (!response.ok) {
         const refused = new Error(text || `The board refused this (${response.status}).`);

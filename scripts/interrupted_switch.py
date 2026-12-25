@@ -23,7 +23,7 @@ The journal is the tenant's own file, and it names files to write, so root never
 for the project has this module run as the project's account (`_as_owner`).
 
 A journal names the process writing it, by pid and start time. While that process lives the switch is in flight, and
-nothing here touches it. `rebind-director` keeps its journal under the same name without one: an undo that must never
+nothing here touches it. A successor that gives a switch up writes start time 0 before it says so, and may then exit. `rebind-director` keeps its journal under the same name without one: an undo that must never
 start the held runtime again (SYRD-738), and nothing here touches that either.
 """
 

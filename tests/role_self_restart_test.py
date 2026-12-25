@@ -356,6 +356,25 @@ def main() -> int:
     check(rc == 1 and record.get("state") == "stopped" and not any(c == start for c in calls),
           f"a predecessor that does not end is not restarted over: {record}")
 
+    # SYRD-1144: "stopped" names the command that starts the role, so a switch's journal is given up before it is said.
+    from scripts import role_runtime_own_pane
+    said_at_left: list[str] = []
+
+    class Switched:
+        def __init__(self, _journal): pass
+        def put_back(self, _print): return False
+        def left(self, *_args):
+            said_at_left.append(json.loads((tmp / "state" / "director.successor.json").read_text())["state"])
+        def __getattr__(self, _name): return lambda *a, **k: ""
+
+    for path, assignments, gone in (("no start registers", [{"process_pid": 200, "process_start_time": 5000}], True),
+                                    ("the predecessor stays", [successor], False)):
+        said_at_left.clear()
+        with mock.patch.object(role_runtime_own_pane, "Switch", Switched):
+            rc, out, record = run(handoff(switch_journal=str(tmp / "journal.json")), assignments, gone_after_kill=gone)
+        check(said_at_left == ["armed"] and record.get("state") == "stopped",
+              f"{path}: the journal is given up before the record says stopped: {said_at_left} {record}")
+
     for label, h in (("another project's", handoff(project="other")), ("another role's", handoff(role="main")),
                      ("another role's, naming that role's own conversation",
                       handoff(role="main", provider_session="conversation-of-main")),

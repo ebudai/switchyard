@@ -1,19 +1,19 @@
 #!/bin/bash
 # probe.sh <outdir> <cmdfile>: Claude Code offline, as a pane's root, runs one Bash tool call: the command in
-# <cmdfile> (SYRD-801). The private tmux server and its socket directory go on every exit.
+# <cmdfile> (SYRD-801). Everything it started has ended, and its socket directory is gone, on every exit.
 set -u
 O=$1; CF=$2; D=$(cd "$(dirname "$0")" && pwd)
 rm -rf "$O"; mkdir -p "$O/home/.claude" "$O/work"
 K=$(mktemp -d /tmp/s801.XXXX)
-# The stand-in API runs in its own namespaces and outlives inner.sh: the end of inner.sh stops it, and so does this
-# trap when inner.sh fails before its end (Audit of e282897f); the tmux server is in a session of its own.
+H=$O/home; W=$O/work
+. "$D/../end_probe_processes.sh"
+# The API and the tmux server outlive inner.sh, even one that fails before its end (Audit of e282897f), and all of this
+# run -- they, Claude Code and what it starts -- has the HOME only it has.
 cleanup() {
-    tmux -S "$K/t" kill-server 2>/dev/null
-    [ -s "$O/api.pid" ] && kill "$(cat "$O/api.pid")" 2>/dev/null
+    end_processes_with "HOME=$H"
     rm -rf "$K"
 }
 trap cleanup EXIT
-H=$O/home; W=$O/work
 cat > "$H/.claude/.credentials.json" <<JSON
 {"claudeAiOauth": {"accessToken": "sk-ant-oat01-fake", "refreshToken": "sk-ant-ort01-fake", "expiresAt": $(( ($(date +%s) + 30*86400) * 1000 )), "scopes": ["user:inference", "user:profile", "user:sessions:claude_code"], "subscriptionType": "max", "rateLimitTier": "default_claude_max_20x"}}
 JSON
@@ -26,11 +26,12 @@ echo '{"skipDangerousModePermissionPrompt": true}' > "$H/.claude/settings.json"
 cat > "$O/inner.sh" <<INNER
 #!/bin/bash
 ip link set lo up
+export HOME=$H
 PROBE_CMD_FILE=$CF python3 $D/fake_api.py 18801 $O/api.jsonl 0 > $O/api.err 2>&1 < /dev/null &
 API=\$!
 echo \$API > $O/api.pid
 sleep 0.5
-export HOME=$H TERM=xterm-256color LANG=C.UTF-8 PATH=/usr/bin:/bin
+export TERM=xterm-256color LANG=C.UTF-8 PATH=/usr/bin:/bin
 T="tmux -S $K/t"
 \$T new-session -d -s p -x 160 -y 45 -c $W "exec env IS_SANDBOX=1 ANTHROPIC_BASE_URL=http://127.0.0.1:18801 DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 /opt/claude-code/bin/claude --model claude-opus-5-5 --dangerously-skip-permissions"
 for i in \$(seq 1 30); do sleep 1; \$T capture-pane -p -t p > $O/screen_boot.txt; grep -q '❯' $O/screen_boot.txt && break; done
@@ -39,6 +40,5 @@ sleep 2
 for i in \$(seq 1 30); do sleep 1; [ -s $O/look.json ] && break; done
 sleep 1
 \$T capture-pane -p -t p > $O/screen_end.txt
-kill \$API
 INNER
 timeout 90 unshare -rn bash "$O/inner.sh"

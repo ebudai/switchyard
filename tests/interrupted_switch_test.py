@@ -698,6 +698,28 @@ def test_a_successor_puts_back_only_what_the_files_alone_say() -> None:
         check("does not say it was recorded" in half.begin(), "a journal the command never finished ends no pane")
 
 
+def test_a_successor_that_gave_up_no_longer_holds_the_journal() -> None:
+    """SYRD-1144: it said "stopped, run this" while still in flight, and a start run then skipped the journal."""
+    other = subprocess.Popen(["sleep", "600"])
+    try:
+        with project() as p:
+            p.cut_off("projection", "workflow", runtime="codex", model="gpt-6-luna",
+                      writer=interrupted_switch.writer_identity(other.pid))
+            successor = role_runtime_own_pane.Switch(str(p.journal_path))
+            check(successor.begin() == "", "the premise: the journal the successor was handed")
+            successor.ended(p.said.append)
+            p.launch()
+            check(p.journal_path.exists() and p.said == [], f"while it is still trying, a start leaves it: {p.said}")
+            successor.left("start 3 exited 1", "switchyard recover-display porter", p.said.append)
+            p.launch()
+            check(other.poll() is None and not p.journal_path.exists()
+                  and any("finished the interrupted switch of audit to codex" in s for s in p.said),
+                  f"once it has given up, a start finishes the switch, though its process has not exited: {p.said}")
+    finally:
+        other.kill()
+        other.wait()
+
+
 def main() -> int:
     for name, case in sorted(globals().items()):
         if name.startswith("test_") and callable(case):

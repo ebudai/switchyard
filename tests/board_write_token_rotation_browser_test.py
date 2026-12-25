@@ -19,7 +19,10 @@ under a production-built board, while Chromium keeps the real page open:
 * a new build behind the restart still leaves the page to refresh; a write that
   meets a new build behind the same token, or is refused on a new build, still
   reloads the page and is sent once after it;
-* a token still refused after the refresh is not tried again;
+* a request refused after another has already brought the page the new token is
+  still sent again with it;
+* a token still refused after the refresh is not tried again, and a request the
+  refresh names the same token for is not sent again;
 * no token is kept in the page's storage or written to its console, and every
   write goes to the board's own origin.
 
@@ -140,9 +143,35 @@ def scenario(root: Path) -> dict:
                                    "grant": bool(headers.get("x-ticket-board-ui-delegation")),
                                    "status": response.status})
                 page.on("response", recorded)
+                #: The write path's requests still out: each POST, and the token it asks for when one is refused.
+                out: set = set()
+                page.on("request", lambda r: out.add(r) if r.method == "POST" or "/api/client-config" in r.url else None)
+                page.on("requestfinished", out.discard)
+                page.on("requestfailed", out.discard)
+
+                def quiet() -> None:
+                    """Nothing of the write path out, and the events for what was answered in (SYRD-1144). A refused
+                    request is sent again only once the board has answered with its new token, however long that takes."""
+                    for _ in range(20):
+                        wait_for(lambda: not out, seconds=30)
+                        page.wait_for_timeout(500)  # the last response's event, after the database shows its work
+                        if not out:
+                            break
+
+                def marked() -> int:
+                    """Where a step's writes begin: after those of the step before have been answered."""
+                    quiet()
+                    return len(writes)
+
+                def hold_descriptions(route) -> None:
+                    """No redraw learns the new token, or takes a button away, before the step's own write."""
+                    if '"describe":true' in (route.request.post_data or ""):
+                        route.abort()
+                    else:
+                        route.continue_()
 
                 def since(mark: int, path: str) -> list[str]:
-                    page.wait_for_timeout(500)  # the last response's event, after the database already shows its work
+                    quiet()
                     named = {v: k for k, v in TOKENS.items()}
                     return [f"{named.get(w['token'], '?')}{w['status']}" for w in writes[mark:] if w["path"] == path]
 
@@ -181,7 +210,7 @@ def scenario(root: Path) -> dict:
                 page.locator(f"{panel} [data-uat-message]").fill(DRAFT)
                 page.locator("textarea[placeholder='Add a comment or bounce-back note']").fill(COMMENT)
                 page.locator(f"{panel} [data-uat-message]").evaluate("el => { el.dataset.drawn = 'before'; }")
-                mark = len(writes)
+                mark = marked()
                 start(TOKENS["B"])
                 sql("SELECT ticket_board.append_ticket_comment('PGU-2', 'director', $c$Another ticket changed.$c$);")
                 seen["redrawn"] = wait_for(lambda: page.locator(f"{panel} [data-uat-message]").count() == 1
@@ -203,25 +232,33 @@ def scenario(root: Path) -> dict:
                     page.reload(wait_until="domcontentloaded")
                     page.locator(".card-id", has_text="PGU-1").first.wait_for(timeout=10000)
                     open_ticket("PGU-1", f"{panel} [data-uat-decision='accept']")
-                mark = len(writes)
-                start(TOKENS["C"])
+                mark = marked()
+                # Opened before the restart: after it, a page that cannot recover redraws the button away.
                 page.locator(f"{panel} [data-uat-decision='accept']").click()
-                page.locator("[data-board-ui-dialog='user_sign_off'] [data-board-ui-confirm]").click()
+                confirm = page.locator("[data-board-ui-dialog='user_sign_off'] [data-board-ui-confirm]")
+                confirm.wait_for(timeout=10000)
+                page.route("**/api/ui/delegations", hold_descriptions)
+                start(TOKENS["C"])
+                confirm.click()
                 seen["accepted"] = wait_for(
                     lambda: sql("SELECT user_signoff FROM ticket_board.tickets WHERE id='PGU-1';") == "t")
                 seen["accept_writes"] = since(mark, "/api/tickets/PGU-1/actions/user_sign_off")
+                page.unroute("**/api/ui/delegations")
 
                 # -- a lent operation, restarted after its button was drawn ---------------------------------------
                 lent = "[data-board-ui-actions='PGU-2'] [data-board-ui-op='route']"
                 open_ticket("PGU-2", "[data-board-ui-actions='PGU-2']")
                 seen["lent_offered"] = wait_for(lambda: page.locator(lent).count() == 1, seconds=10)
                 seen["lent_offered_note"] = note_text("[data-board-ui-actions='PGU-2'] .soft-note")
-                mark = len(writes)
-                start(TOKENS["D"])
+                mark = marked()
                 seen["lent_error"] = "route was not offered"
+                dialog = page.locator("[data-board-ui-dialog='route']")
                 if seen["lent_offered"]:
-                    page.locator(lent).click()
-                    dialog = page.locator("[data-board-ui-dialog='route']")
+                    page.locator(lent).click()  # opens the dialog and asks the board nothing
+                    dialog.wait_for(timeout=10000)
+                page.route("**/api/ui/delegations", hold_descriptions)
+                start(TOKENS["D"])
+                if seen["lent_offered"]:
                     dialog.locator("[data-board-ui-field='assignee']").select_option("main")
                     dialog.locator("[data-board-ui-review]").click()
                     wait_for(lambda: dialog.locator("[data-board-ui-summary]").count() == 1
@@ -237,6 +274,7 @@ def scenario(root: Path) -> dict:
                 seen["lent_prepare"] = since(mark, "/api/ui/delegations prepare")
                 seen["lent_mint"] = since(mark, "/api/ui/delegations mint")
                 seen["lent_action"] = since(mark, "/api/tickets/PGU-2/actions/route")
+                page.unroute("**/api/ui/delegations")
 
                 # -- a lent operation, restarted between its grant and its request --------------------------------
                 page.reload(wait_until="domcontentloaded")  # the page and its session as fresh as they come
@@ -251,7 +289,7 @@ def scenario(root: Path) -> dict:
                     route.continue_()
 
                 page.route("**/api/tickets/PGU-3/actions/route", restart_first)
-                mark = len(writes)
+                mark = marked()
                 page.locator("[data-board-ui-actions='PGU-3'] [data-board-ui-op='route']").click()
                 dialog = page.locator("[data-board-ui-dialog='route']")
                 dialog.locator("[data-board-ui-field='assignee']").select_option("app")
@@ -275,7 +313,7 @@ def scenario(root: Path) -> dict:
                 open_ticket("PGU-4", panel)
                 seen["build_buttons_before"] = wait_for(
                     lambda: page.locator(f"{panel} [data-uat-decision='accept']").count() == 1, seconds=5)
-                mark = len(writes)
+                mark = marked()
                 start(TOKENS["F"], build="syrd669-next-build")
                 sql("SELECT ticket_board.append_ticket_comment('PGU-2', 'director', $c$And again.$c$);")
                 wait_for(lambda: page.evaluate("state.refreshRequired === true"), seconds=30)
@@ -296,7 +334,7 @@ def scenario(root: Path) -> dict:
                         "typeof window.__syrd669 === 'undefined'") and page.locator(".card-id").count() > 0)
 
                 page.evaluate("window.__syrd669 = 'the same page'")
-                mark = len(writes)
+                mark = marked()
                 start(TOKENS["F"], build="syrd669-build-3")
                 comment("Sent across a new build.")
                 seen["build_replayed"] = reloaded("Sent across a new build.")
@@ -321,7 +359,7 @@ def scenario(root: Path) -> dict:
                     route.fulfill(status=500, content_type="text/plain", body="temporarily refused")
 
                 page.route("**/api/tickets/PGU-4/actions/add_comment", refuse_first)
-                mark = len(writes)
+                mark = marked()
                 comment("Replayed after a refusal.")
                 seen["refusal_replayed"] = reloaded("Replayed after a refusal.")
                 seen["refusal_comment"] = comments("Replayed after a refusal.")
@@ -330,18 +368,34 @@ def scenario(root: Path) -> dict:
                 page.unroute("**/api/ui/delegations")
                 page.locator(".card-id", has_text="PGU-4").first.wait_for(timeout=10000)
 
+                # -- refused after another request's refresh had already brought the new token --------------------------
+                mark = marked()
+                seen["overtaken"] = page.evaluate("""async ([stale, current]) => {
+                    setTicketBoardWriteToken(stale);
+                    const asked = boardUiRequest({ describe: true, ticket_id: 'PGU-4' });  // sent with the stale one
+                    setTicketBoardWriteToken(current);  // as another request's refresh leaves it meanwhile
+                    try { await asked; return 'described'; } catch (failure) { return failure.message; }
+                }""", [TOKENS["E"], TOKENS["H"]])
+                seen["overtaken_describe"] = since(mark, "/api/ui/delegations describe")
+
                 # -- once, at most: a token that is still refused after the refresh is not tried again -------------
-                page.route("**/api/client-config", lambda route: route.fulfill(
-                    status=200, content_type="application/json",
-                    body=json.dumps({"build_id": "syrd669-next-build", "write_token": TOKENS["G"]})))
-                mark = len(writes)
-                seen["once_refused"] = page.evaluate("""async (stale) => {
-                    setTicketBoardWriteToken(stale);  // the last process's token, as a page that missed a restart holds
-                    try { await boardUiRequest({ describe: true, ticket_id: 'PGU-4' }); return 'described'; }
-                    catch (failure) { return failure.message; }
-                }""", TOKENS["E"])
-                seen["once_describe"] = since(mark, "/api/ui/delegations describe")
-                page.unroute("**/api/client-config")
+                def refused_when_config_says(answered: str) -> tuple[str, list[str]]:
+                    page.route("**/api/client-config", lambda route: route.fulfill(
+                        status=200, content_type="application/json",
+                        # The running server's build: another one, and the page reloads itself once idle, mid-step.
+                        body=json.dumps({"build_id": "syrd669-build-4", "write_token": answered})))
+                    mark = marked()
+                    said = page.evaluate("""async (stale) => {
+                        setTicketBoardWriteToken(stale);  // the last process's, as a page that missed a restart holds
+                        try { await boardUiRequest({ describe: true, ticket_id: 'PGU-4' }); return 'described'; }
+                        catch (failure) { return failure.message; }
+                    }""", TOKENS["E"])
+                    asked = since(mark, "/api/ui/delegations describe")
+                    page.unroute("**/api/client-config")
+                    return said, asked
+
+                seen["once_refused"], seen["once_describe"] = refused_when_config_says(TOKENS["G"])
+                seen["same_refused"], seen["same_describe"] = refused_when_config_says(TOKENS["E"])
 
                 # -- what the page kept -----------------------------------------------------------------------
                 seen["storage"] = page.evaluate("JSON.stringify([{...localStorage}, {...sessionStorage}])")
@@ -469,8 +523,14 @@ def candidate(s: dict) -> None:
     check(s["refusal_replayed"] and s["refusal_comment"] == "1 by user" and s["refusal_writes"] == ["H500", "H200"],
           f"a write refused on a new build is sent again after the reload, once: {s['refusal_comment']} "
           f"{s['refusal_writes']}")
+    check(s["overtaken"] == "described" and s["overtaken_describe"] == ["E403", "H200"],
+          f"a request refused for the token it was sent with is sent again with the newer one, though the page "
+          f"already held that when the refusal came: {s['overtaken']!r} {s['overtaken_describe']}")
     check(STALE in s["once_refused"] and s["once_describe"] == ["E403", "G403"],
           f"a token still refused after the refresh is not tried again: {s['once_describe']} {s['once_refused']!r}")
+    check(STALE in s["same_refused"] and s["same_describe"] == ["E403"],
+          f"a refused request is not sent again when the board names the token it carried: {s['same_describe']} "
+          f"{s['same_refused']!r}")
     tokens = TOKENS.values()
     check(not any(token in s["storage"] for token in tokens),
           f"no token is kept in the page's storage: {s['storage'][:300]}")

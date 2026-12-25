@@ -521,9 +521,9 @@ def run_successor(
     while peer_identity.session_is_live(predecessor, proc_root=root) and monotonic() < deadline:
         sleep(0.2)
     if peer_identity.session_is_live(predecessor, proc_root=root):
-        write("stopped", reason="the predecessor's process did not end", recover=recover)
-        if switch is not None:
+        if switch is not None:  # given up before "stopped" is said: its reader runs `recover` at once (SYRD-1144)
             switch.left("its old pane's process did not end", recover, print_func)
+        write("stopped", reason="the predecessor's process did not end", recover=recover)
         print_func(f"switchyard: {handoff.role} is stopped: its predecessor did not end. "
                    f"Recover it with `{recover}`{where}")
         return 1
@@ -620,10 +620,10 @@ def run_successor(
         print_func(f"switchyard: {handoff.role} did not come back on its own conversation: {why}. "
                    f"Recover it with `{recover}`{where}")
         return 1
+    if switch is not None:  # as above: the journal is free before the record says to run `recover`
+        switch.left("; ".join(reasons), recover, print_func)
     write("stopped", reason="; ".join(reasons), recover=recover,
           **({"starts": starts} if starts else {}))
-    if switch is not None:
-        switch.left("; ".join(reasons), recover, print_func)
     print_func(f"switchyard: {handoff.role} is stopped ({'; '.join(reasons)}). "
                f"Recover it with `{recover}`{where}")
     return 1

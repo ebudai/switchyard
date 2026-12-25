@@ -259,7 +259,9 @@ class Switch:
                    lambda: remove_journal(self.path, self.journal.owner_user, print_func), print_func)
 
     def left(self, why: str, recover: str, print_func: Callable[[str], None]) -> None:
-        """The role is down: what an operator reading the journal needs."""
+        """The role is down: what an operator reading the journal needs. The successor is done with the switch here."""
         self.journal.rollback_problems = [why]
         self.journal.recovery = f"{self.journal.role} is stopped. `{recover}` starts it on what is configured now."
+        # Start time 0 is no process's: the switch is not in flight while this one is still on its way out (SYRD-1144).
+        self.journal.writer = (self.journal.writer[0], 0)
         self._write(print_func)

@@ -53,6 +53,18 @@ def check(condition: object, detail: object) -> None:
     CHECKS += 1
 
 
+def living_in(home: Path) -> set[str]:
+    """The processes whose HOME this is: a probe's real CLI names its run nowhere on its command line."""
+    found, entry = set(), f"HOME={home}".encode()
+    for environ in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if entry in environ.read_bytes().split(b"\0"):
+                found.add(f"process {environ.parent.name} in {home}")
+        except OSError:
+            pass
+    return found
+
+
 class Kernel:
     """A /proc of processes, each with a start time and an environment."""
 
@@ -573,13 +585,14 @@ def test_a_real_codex_code_mode_turn_is_no_work_besides_it() -> None:
     kit = ROOT / "tests" / "fixtures" / "syrd833_codex_code_mode"
 
     def leftovers(raw: str) -> set[str]:
-        """What a run could leave: its socket directory, a Codex daemon's socket directory, and any process naming
-        this run's own directory (its tmux server, its stand-in API, a Codex app-server it daemonised)."""
+        """What a run could leave: its socket directory, a Codex daemon's socket directory, and any process of its
+        own -- living in its home, or naming this run's directory (a Codex app-server it daemonised)."""
         found = {f"dir {path}" for path in glob.glob("/tmp/s833.*") + glob.glob("/tmp/codex-daemon-*")}
         ps = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True).stdout
         mine = os.getpid()
-        return found | {f"process {line.strip()[:160]}" for line in ps.splitlines()
-                        if raw in line and int(line.split(None, 1)[0]) != mine}
+        return found | living_in(Path(raw) / "out" / "home") | {
+            f"process {line.strip()[:160]}" for line in ps.splitlines()
+            if raw in line and int(line.split(None, 1)[0]) != mine}
 
     before = set(glob.glob("/tmp/s833.*") + glob.glob("/tmp/codex-daemon-*"))
     with tempfile.TemporaryDirectory(prefix="syrd833.") as raw:
@@ -898,13 +911,14 @@ def test_a_real_claude_code_pipeline_is_no_work_besides_it() -> None:
     kit = ROOT / "tests" / "fixtures" / "syrd801_claude_tool_session"
 
     def leftovers(raw: str) -> set[str]:
-        """What a run could leave: its socket directory, and any process naming this run's own directory (its tmux
-        server's socket, its stand-in API's log) -- this run's paths, which no other command line carries."""
+        """What a run could leave: its socket directory, and any process of its own -- naming this run's directory
+        on its command line, or living in the home under it (Claude Code's command line names neither)."""
         found = {f"dir {path}" for path in glob.glob("/tmp/s801.*")}
         ps = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True).stdout
         mine = os.getpid()
-        return found | {f"process {line.strip()[:160]}" for line in ps.splitlines()
-                        if raw in line and int(line.split(None, 1)[0]) != mine}
+        return found | living_in(Path(raw) / "out" / "home") | {
+            f"process {line.strip()[:160]}" for line in ps.splitlines()
+            if raw in line and int(line.split(None, 1)[0]) != mine}
 
     before = set(glob.glob("/tmp/s801.*"))
     with tempfile.TemporaryDirectory(prefix="syrd801.") as raw:

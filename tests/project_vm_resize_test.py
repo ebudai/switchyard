@@ -469,7 +469,7 @@ def test_host_command_and_restart_wiring() -> None:
             run=lambda argv, **_kw: (seen_non_restart.append(list(argv)), subprocess.CompletedProcess(argv, 0))[1],
             print_func=printed.append,
         )
-        check(code == 0 and any("resize" in c and "--cpus" in c and "6" in c and "-l" not in c
+        check(code == 0 and any("resize" in c and "--cpus" in c and "6" in c and c[-1] != "probe"
                                 for c in seen_non_restart),
               f"non-restart forwards --cpus 6: {seen_non_restart}")
 
@@ -477,7 +477,7 @@ def test_host_command_and_restart_wiring() -> None:
         events: list[tuple] = []
 
         def fake_run_ok(argv, **_kw):
-            if "-l" not in argv:
+            if argv[-1] != "probe":
                 events.append(("run", list(argv[argv.index("pane"):])))
             return subprocess.CompletedProcess(argv, 0)
 
@@ -555,23 +555,23 @@ def test_host_command_and_restart_wiring() -> None:
               and not any("nothing was changed" in line.lower() for line in printed),
               f"failed stop-panes message does not claim nothing changed: {printed}")
 
-        # --restart when sudoers probe fails on the `start` rule: refuses before running anything
+        # --restart when sudo would ask for a password: refuses before running anything
         events.clear()
         printed.clear()
 
-        def fake_run_no_start_rule(argv, **_kw):
-            if "-l" in argv:
-                return subprocess.CompletedProcess(argv, 1 if argv[-1] == "start" else 0)
+        def fake_run_no_rule(argv, **_kw):
+            if argv[-1] == "probe":
+                return subprocess.CompletedProcess(argv, 1, stderr="sudo: a password is required\n")
             events.append(("run", list(argv)))
             return subprocess.CompletedProcess(argv, 0)
 
         with mock.patch.object(project_vm_panes, "lifecycle", side_effect=fake_lifecycle_ok):
             code = project_vm_panes.resize_command(
                 ["sapi", "--mem-gib", "64", "--restart"],
-                run=fake_run_no_start_rule, print_func=printed.append,
+                run=fake_run_no_rule, print_func=printed.append,
             )
         check(code == 1 and events == [] and any("password" in line for line in printed),
-              f"missing sudo start rule refused before running anything: code={code}, events={events}")
+              f"a missing sudo rule is refused before running anything: code={code}, events={events}")
 
         # --restart when stop (power-off) fails: resize and start NEVER called, says tenant was stopped
         events.clear()
@@ -605,7 +605,7 @@ def test_host_command_and_restart_wiring() -> None:
             state = {"running": True, "avail_mib": 20 * 1024}
 
             def fake_e2e_run(argv, **_kw):
-                if "-l" in argv:
+                if argv[-1] == "probe":
                     return subprocess.CompletedProcess(argv, 0)
                 if "resize" in argv:
                     words = argv[argv.index("resize") + 1:]
@@ -649,7 +649,7 @@ def test_host_command_and_restart_wiring() -> None:
         printed.clear()
 
         def fake_run_second_resize_fails(argv, **_kw):
-            if "-l" not in argv:
+            if argv[-1] != "probe":
                 events.append(("run", list(argv[argv.index("pane"):])))
                 if "resize" in argv and "--check-only" not in argv:
                     return subprocess.CompletedProcess(argv, 1)

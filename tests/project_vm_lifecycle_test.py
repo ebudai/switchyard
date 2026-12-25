@@ -84,6 +84,8 @@ args = sys.argv[1:]
 if args[:3] != ["-n", "-u", os.environ["LIFE_ACCOUNT"]] or args[3] != os.environ["LIFE_RUNNER"] or args[4] != "pane":
     print("stand-in sudo: not the panes rule: " + repr(args), file=sys.stderr)
     sys.exit(1)
+if args[6:] == ["probe"]:
+    sys.exit(0)  # the rule is installed; the runner's `probe` does nothing
 sys.path[:0] = [os.environ["LIFE_SCRIPTS"]]
 import project_vm_attach
 directory = tmp / "vmstate" / "vms" / args[5]
@@ -264,7 +266,7 @@ def test_a_start_with_no_window_opens_it_as_a_host_tenants_start_does() -> None:
               and r.helper == [f"{SLUG} start-check", f"{SLUG} stop", f"{SLUG} start"] and "WINDOW" in r.out,
               f"a restart with no window: stop-panes, then the start that opens it: {r.sudo} {r.helper} {r.err[-800:]}")
         r = switchyard(tmp, env, "restart", SLUG, LIFE_HELPER_EXIT="4")
-        check(r.exit == ["EXIT 4 []"] and r.sudo == [pane("stop-panes"), ["-n", "-l", *pane("stop-panes")[1:]]]  # then: is it the rule?
+        check(r.exit == ["EXIT 4 []"] and r.sudo == [pane("stop-panes"), [*pane("stop-panes")[:-1], "probe"]]  # then: is it the rule?
               and r.helper == [f"{SLUG} start-check", f"{SLUG} stop"]  # a check it cannot answer holds nothing
               and "could not check first" in r.err and "WINDOW" not in r.out, f"a stop that failed starts nothing: {r.sudo} {r.helper} {r.exit}")
         r = switchyard(tmp, env, "start", SLUG, LIFE_SHOWING="1")

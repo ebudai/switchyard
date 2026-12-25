@@ -30,15 +30,20 @@ tab already attached to its display shows it.
 the slug's VM as its admin, or the one command after `--`, through the same rule
 (`sudo -n -u <VM account> switchyard-project-vm pane <slug> shell [-- COMMAND...]`), whose runner checks the caller
 against the VM's own record of its User and then runs its own `ssh` verb. Nothing runs for a slug with no VM record
-believed here, or when sudo would ask this caller for a password; otherwise this process becomes that sudo, so the
-terminal, Ctrl-C and the exit status are the VM's.
+believed here, or when sudo would ask this caller for a password (`sudo_would_ask`); otherwise this process becomes that
+sudo, so the terminal, Ctrl-C and the exit status are the VM's.
 
 **A VM's system upgrade, or its restart** (`switchyard vm-upgrade|vm-restart <slug>`, SYRD-1009,
 `maintenance_command`): the tenant stopped as `switchyard stop` stops it (`lifecycle`), the guest's full system upgrade
 (`pane <slug> upgrade`; a failure starts the tenant again with no restart), the VM restarted and its guest waited for,
 bounded (`pane <slug> reboot`), the tenant started and its window opened, and a summary: packages upgraded, the kernel
-before and after, and for a VM holding the GPU lease what nvidia-smi says of the card. Each pane command is probed
-first, so nothing is stopped for a caller sudo would ask for a password; `vm-restart` is the same without the upgrade.
+before and after, and for a VM holding the GPU lease what nvidia-smi says of the card. The rule is asked about first,
+so nothing is stopped for a caller sudo would ask for a password; `vm-restart` is the same without the upgrade.
+
+**Whether sudo would ask for a password** (SYRD-1135, `sudo_would_ask`) is found by having it run `pane <slug> probe`,
+which does nothing, with `-n`. `sudo -n -l <command>` does not say: it answers yes for a command the caller may run
+with a password, once any rule of theirs has NOPASSWD. Only sudo's own "a password is required" counts; anything else
+that stops the probe is left to the command itself to say.
 
 Every tab names the project to its pane window, so Ctrl-V hands the clipboard's image across into the VM and types
 its guest path there (`switchyard_pane_relay`, `paste_image.to_vm`, SYRD-910); text paste is keystrokes.
@@ -60,6 +65,8 @@ from scripts.ticket_board.project_provision import SHARED_RELEASE_CURRENT
 
 RUNNER = Path(SHARED_RELEASE_CURRENT) / "scripts" / "switchyard-project-vm"
 PANE_PROGRAM = Path(SHARED_RELEASE_CURRENT) / "scripts" / "switchyard-pane-window"
+#: What sudo says, in the C locale, when `-n` stops it at a password.
+SUDO_ASKS = "sudo: a password is required"
 #: The runner's status when booting the VM failed (port clash, GPU on loan, supervisor failure); it said why.
 VM_START_FAILED = 74
 #: The runner's status when the guest does not answer and nothing was run (project_vm_attach.VM_DOWN); it said why.
@@ -210,17 +217,36 @@ def _in_vm(slug: str, account: str, verb: str, *, run: Callable, print_func: Cal
     if done.returncode == START_REFUSED:
         print_func(f"switchyard: {slug} was not stopped: its start would be refused, for the reasons above")
     elif done.returncode not in (0, VM_DOWN) and os.geteuid() != 0:
-        why = _why(slug, account, verb, run=run, code=done.returncode)
+        why = _why(slug, account, run=run, code=done.returncode)
         if why:
             print_func(f"switchyard: {slug}'s {verb} in its VM ended with status {done.returncode}. {why}")
     return done.returncode
 
 
-def _why(slug: str, account: str, word: str, *, run: Callable, code: int = 1) -> str:
+def sudo_would_ask(slug: str, account: str, *, run: Callable) -> bool:
+    """Whether sudo would ask this caller for a password before running this VM's runner (SYRD-1135): it is asked to,
+    with `-n`, for the pane word `probe`, which does nothing. Only its refusal for want of a password counts. A runner
+    that fails by itself, an older one with no `probe` (sudo started it, so the rule is there) and any other refusal of
+    sudo's are not that, and the command itself says them."""
+    done = run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-u", account, str(RUNNER), "pane", slug, "probe"],
+               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+               errors="replace", cwd="/", env={**os.environ, "LC_ALL": "C"})  # sudo's words are translated
+    return SUDO_ASKS in (done.stderr or "").splitlines()
+
+
+def _may_cross(slug: str, account: str, *, run: Callable, print_func: Callable[[str], None]) -> bool:
+    """Before anything is run or stopped: root needs no rule; anyone sudo would ask is told what to set up."""
+    if os.geteuid() == 0 or not sudo_would_ask(slug, account, run=run):
+        return True
+    print_func(f"switchyard: sudo would ask for a password to reach {slug}'s VM; nothing was run. "
+               f"{_no_rule(slug, account)}")
+    return False
+
+
+def _why(slug: str, account: str, *, run: Callable, code: int = 1) -> str:
     """What to say after a pane word failed: the missing panes rule only when sudo would in fact ask for a password
     (SYRD-1094); nothing when the VM already said why (status 1 or Ctrl-C 130, SYRD-1122); otherwise a neutral note."""
-    if run([os.environ.get("SWITCHYARD_SUDO_BIN", "sudo"), "-n", "-l", "-u", account, str(RUNNER), "pane", slug, word],
-           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/").returncode == 0:
+    if not sudo_would_ask(slug, account, run=run):
         return "" if code in (1, 130) else "The reason is above, as its VM gave it"
     return _no_rule(slug, account)
 
@@ -253,10 +279,7 @@ def shell_command(argv: list[str], *, run: Callable = subprocess.run, execute: C
         return 1
     sudo = os.environ.get("SWITCHYARD_SUDO_BIN", "sudo")
     tail = [account, str(RUNNER), "pane", slug, "shell", *(["--", *command] if command else [])]
-    if os.geteuid() != 0 and run([sudo, "-n", "-l", "-u", *tail], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, cwd="/").returncode != 0:
-        print_func(f"switchyard: sudo would ask for a password to reach {slug}'s VM; nothing was run. "
-                   f"{_no_rule(slug, account)}")
+    if not _may_cross(slug, account, run=run, print_func=print_func):
         return 1
     sys.stdout.flush()
     sys.stderr.flush()
@@ -317,13 +340,8 @@ def maintenance_command(argv: list[str], *, upgrade: bool, run: Callable = subpr
                    f"{board_identity.VM_STATUS_DIR}); `switchyard status` lists this host's projects. Nothing was run")
         return 1
     sudo = os.environ.get("SWITCHYARD_SUDO_BIN", "sudo")
-    words = ("stop-panes", "upgrade", "reboot", "start") if upgrade else ("stop-panes", "reboot", "start")
-    for word in words if os.geteuid() != 0 else ():
-        if run([sudo, "-n", "-l", "-u", account, str(RUNNER), "pane", slug, word], stdin=subprocess.DEVNULL,
-               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/").returncode != 0:
-            print_func(f"switchyard: sudo would ask for a password to reach {slug}'s VM; nothing was run. "
-                       f"{_no_rule(slug, account)}")
-            return 1
+    if not _may_cross(slug, account, run=run, print_func=print_func):
+        return 1
     os.chdir("/")  # the VM account may not enter the User's directory
     print_func(f"switchyard: {name} {slug}: stop the tenant, "
                + ("upgrade the VM's system (pacman -Syu), " if upgrade else "")
@@ -427,10 +445,7 @@ def install_release_command(
         return 1
     sudo = os.environ.get("SWITCHYARD_SUDO_BIN", "sudo")
     tail = [account, str(RUNNER), "pane", slug, "install-release", commit]
-    if os.geteuid() != 0 and run([sudo, "-n", "-l", "-u", *tail], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, cwd="/").returncode != 0:
-        print_func(f"switchyard: sudo would ask for a password to reach {slug}'s VM; nothing was run. "
-                   f"{_no_rule(slug, account)}")
+    if not _may_cross(slug, account, run=run, print_func=print_func):
         return 1
     os.chdir("/")  # the VM account may not enter the User's directory
     done = run([sudo, "-n", "-u", *tail], stdin=subprocess.DEVNULL)
@@ -489,17 +504,8 @@ def resize_command(
         *(["--mem-gib", str(mem_gib)] if mem_gib is not None else []),
         *(["--cpus", str(cpus)] if cpus is not None else []),
     ]
-    probe_tails: list[list[str]] = [[account, str(RUNNER), "pane", slug, "resize", *resize_args]]
-    if restart:
-        probe_tails.append([account, str(RUNNER), "pane", slug, "stop-panes"])
-        probe_tails.append([account, str(RUNNER), "pane", slug, "stop"])
-        probe_tails.append([account, str(RUNNER), "pane", slug, "start"])
-    for tail in (probe_tails if os.geteuid() != 0 else []):
-        if run([sudo, "-n", "-l", "-u", *tail], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-               stderr=subprocess.DEVNULL, cwd="/").returncode != 0:
-            print_func(f"switchyard: sudo would ask for a password to reach {slug}'s VM; nothing was run. "
-                       f"{_no_rule(slug, account)}")
-            return 1
+    if not _may_cross(slug, account, run=run, print_func=print_func):
+        return 1
     os.chdir("/")  # the VM account may not enter the User's directory
     if not restart:
         return run([sudo, "-n", "-u", account, str(RUNNER), "pane", slug, "resize", *resize_args],
@@ -573,7 +579,7 @@ def open_windows(slug: str, *, run: Callable = subprocess.run, process_launcher:
     if done.returncode == VM_DOWN:  # SYRD-999: the VM said why, and named its start
         return done.returncode
     if done.returncode != 0:
-        why = _why(slug, account, "present", run=run, code=done.returncode)
+        why = _why(slug, account, run=run, code=done.returncode)
         if why:
             print_func(f"switchyard: {slug}'s VM did not open its window (status {done.returncode}). {why}")
         return 1

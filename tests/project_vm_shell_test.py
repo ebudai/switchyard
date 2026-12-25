@@ -60,8 +60,8 @@ def write(path: Path, text: str, mode: int = 0o644) -> Path:
     return path
 
 
-# Root's panes rule, stood in. `-l` is the host's probe: allowed when SHELL_RULE says so. Otherwise
-# `sudo -n -u ACCOUNT RUNNER WORDS...` lands in the runner's own main as the VM account would, its state under this
+# Root's panes rule, stood in. The host's `probe` is refused unless SHELL_RULE says yes. Every other call, and an
+# allowed probe, `sudo -n -u ACCOUNT RUNNER WORDS...` lands in the runner's own main as the VM account would, its state under this
 # test's directory, with the SUDO_UID sudo sets.
 STANDIN_SUDO = '''import json, os, sys
 from pathlib import Path
@@ -69,8 +69,9 @@ tmp = Path(os.environ["SHELL_TMP"])
 args = sys.argv[1:]
 with open(tmp / "sudo.log", "a") as log:
     log.write(json.dumps({"argv": args, "cwd": os.getcwd()}) + "\\n")
-if args[:2] == ["-n", "-l"]:
-    sys.exit(0 if os.environ.get("SHELL_RULE") == "yes" else 1)
+if args[-1] == "probe" and os.environ.get("SHELL_RULE") != "yes":
+    print("sudo: a password is required", file=sys.stderr)
+    sys.exit(1)
 if args[:3] != ["-n", "-u", os.environ["SHELL_ACCOUNT"]] or args[3] != os.environ["SHELL_RUNNER"]:
     print("stand-in sudo: not the panes rule: " + repr(args), file=sys.stderr)
     sys.exit(1)
@@ -163,7 +164,7 @@ def switchyard(tmp: Path, env: dict, *argv: str, tty: bool = False, **changes: s
 
 
 def door(*tail: str, probe: bool = False) -> list[str]:
-    return ["-n", *(["-l"] if probe else []), "-u", ME, str(panes.RUNNER), "pane", SLUG, "shell", *tail]
+    return ["-n", "-u", ME, str(panes.RUNNER), "pane", SLUG, *(["probe"] if probe else ["shell", *tail])]
 
 
 def guest(tmp: Path, *remote: str, tty: bool = False) -> list[str]:

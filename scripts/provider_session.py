@@ -810,6 +810,20 @@ class _SetupWindowNarrator:
         set_terminal_title(SETUP_WINDOW_TITLE_DONE, write=self._write)
 
 
+#: The most reads taken from a provider after its step is over. What it left is far less than this; the bound is for
+#: something it started that still holds the terminal and keeps printing.
+ENDED_PROVIDER_READ_LIMIT = 64
+
+
+def _show_what_is_left(session: Any, show: Callable[[str], None]) -> None:
+    """Show what a provider printed after the last read: often the line that says how its step went (SYRD-1159)."""
+    for _ in range(ENDED_PROVIDER_READ_LIMIT):
+        chunk = session.read()
+        if not chunk:
+            return
+        show(chunk)
+
+
 def run_provider_first_run_session(
     *,
     cli: str,
@@ -1064,6 +1078,11 @@ def run_provider_first_run_session(
                             session.wait(timeout=10)
                         except Exception:
                             pass
+                # The one read every way out of the loop comes through: the provider ended on its own, ended in one
+                # of the pauses before anybody looked again, or was just ended here (SYRD-1159). Before the handback,
+                # so a mode switched on in these last bytes is switched off with the rest.
+                if session is not None and not interrupted:
+                    _show_what_is_left(session, show_provider)
                 # Whatever it left switched on, switched off, through the same
                 # channel it was switched on through. A provider that exited
                 # cleanly has left nothing and this writes nothing. The sign-in

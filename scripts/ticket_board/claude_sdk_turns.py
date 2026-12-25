@@ -17,6 +17,10 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
+#: The pane hook's source for the start of a turn Claude Code began itself. The board tells it by this from a turn a
+#: person or the board typed: a stop pause ends the first whenever it began (work_pause, SYRD-1116).
+SELF_STARTED_SOURCE = "claude-sdk.background.UserPromptSubmit"
+
 
 def starts_turn(message: Any) -> bool:
     """The SDK's own rule (`_internal/query.py`, `starts_main_turn`): `init` opens a turn, and output of the main

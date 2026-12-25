@@ -17,6 +17,8 @@ without the package.
 * what every turn cost is written beside the session records, an interrupted one's and a failed one's too: together they
   are the SDK's own running total (SYRD-1100).
 
+`claude_sdk_real_stop_test` uses the same pane for Ctrl-C and the board's stop pause.
+
 Needs the package where a host has it (docs/anthropic-api-credits.md), or `SWITCHYARD_CLAUDE_SDK_PYTHON`.
 """
 
@@ -26,14 +28,17 @@ import asyncio
 import http.server
 import json
 import os
+import re
 import shlex
 import signal
 import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from types import SimpleNamespace
+from typing import Any, Callable, Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
 for extra in (str(ROOT / "scripts"), str(ROOT), str(ROOT / "tests")):
@@ -90,6 +95,7 @@ class Api(http.server.ThreadingHTTPServer):
         self.tasks, self.files, self.asked, self.calls = tasks, files, [], 0
         self.hold = threading.Event()  # set: a woken turn may answer
         self.hold.set()
+        self.woken = 0  # calls made for a turn Claude Code began itself
         self.hanging, self.release = threading.Event(), threading.Event()  # a call held for the test to interrupt
         super().__init__(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -110,12 +116,14 @@ class Api(http.server.ThreadingHTTPServer):
             wait = f"until [ -e {self.files / f'step-{step}'} ]; do sleep 0.05; done"
             return text("SUBTEXT") + use("Bash", command=wait, description="x") if step < 4 else text("SUBAGENT-DONE")
         asked = next((w for w in ("NOTICE-1", "NOTICE-2", "NOTICE-3", "QUESTION", "half a message") if w in said), "")
+        asked = asked or "".join(re.findall(r"AFTER-[A-Z]+", said)[-1:])
         if asked:  # with it can come the news of a stopped command, which waited for a turn
             self.asked.append(said)
             if "NOTICE" in asked:  # as a real reply does, it outlasts directorctl's look at the screen (250 ms),
                 time.sleep(1.0)  # which then presses Enter again
             return text(f"REPLY-TO-{asked.replace(' ', '-')}")
-        if "<task-notification>" in said:
+        if "<task-notification>" in said and "PAID-THEN" not in said:  # with a prompt, the prompt is answered
+            self.woken += 1
             self.hold.wait(60)
             return text("WOKEN")
         called = json.dumps(messages[last]) if last >= 0 else ""
@@ -135,6 +143,9 @@ class Api(http.server.ThreadingHTTPServer):
         for word, wait in (("RUN-FOREVER", "sleep 600"), ("RUN-UNTIL", f"until [ -e {self.files / 'go'} ]; do sleep 0.05; done")):
             if word in said:
                 return use("Bash", command=wait, description="x", run_in_background=True)
+        if until_file := re.search(r"RUN-TILL-(\w+)", said):
+            wait = f"until [ -e {self.files / until_file[1]} ]; do sleep 0.05; done"
+            return use("Bash", command=wait, description="x", run_in_background=True)
         if "RUN-AGENT" in said:
             return use("Task", description="d", prompt="SUBAGENT-WORK", subagent_type="general-purpose", run_in_background=True)
         return text("REPLY")
@@ -194,10 +205,16 @@ def until(condition: Callable[[], object], what: Callable[[], str], wait: float 
     check(met, what())
 
 
-def main() -> int:
+def installed() -> bool:
     if not os.access(PYTHON, os.X_OK):
         print(f"cannot run: the claude-sdk package is not installed ({PYTHON})", file=sys.stderr)
-        return 1
+        return False
+    return True
+
+
+@contextmanager
+def real_pane() -> Iterator[SimpleNamespace]:
+    """A pane at its first prompt, with the API it talks to and what its tests read and type."""
     from draft_splice_test import Pane
 
     with tempfile.TemporaryDirectory(prefix="s1110r.", dir="/tmp") as raw:
@@ -234,116 +251,126 @@ def main() -> int:
                       and last_row().rstrip() == row and "\nworking " not in pane.screen(),
                       lambda: f"{shown!r}, idle, last row {row!r}: {record()} {pane.screen()!r}")
 
-            def ask(text: str, shown: str) -> None:
+            def send(text: str) -> None:
                 pane.tmux("send-keys", "-t", pane.pane, "-l", text)
                 pane.tmux("send-keys", "-t", pane.pane, "Enter")
-                settled(shown)
 
-            def notice(number: int) -> None:
-                sent = pane.send(target=TARGET, notice=f"NOTICE-{number} is waiting")
-                check(sent.returncode == 0, f"the notice is typed: {sent.returncode} {sent.stderr[-300:]}")
-                settled(f"REPLY-TO-NOTICE-{number}")
-
-            def stays_idle(before: dict[str, Any], what: str) -> None:
-                time.sleep(1.5)  # long enough for the hook of a wrong turn
-                check(record() == before, f"{what} leaves the idle record alone: {record()}, was {before}")
+            def ask(text: str, shown: str, times: int = 1) -> None:
+                send(text)
+                settled(shown, times=times)
 
             settled("claude-sdk")
-            ask("HELLO", "REPLY")
-            before = record()
-            skill.write_text("---\nname: one\ndescription: after\n---\nx\n", encoding="utf-8")
-            until(lambda: "commands_changed" in heard.read_text(encoding="utf-8").split(),
-                  lambda: f"Claude Code says the skill changed: {heard.read_text(encoding='utf-8')}")
-            stays_idle(before, "a changed skill file")
-            ask("RUN-FOREVER", "STARTED")
-            before, calls = record(), api.calls
-            pid = int(pane.tmux("display-message", "-p", "-t", pane.pane, "#{pane_pid}").stdout)
-            os.kill(pid, signal.SIGUSR1)
-            output = tasks.read_text(encoding="utf-8")
-            until(lambda: heard.read_text(encoding="utf-8").split()[-3:] == [
-                "task_updated", "task_notification", "background_tasks_changed"],
-                  lambda: f"Claude Code says it stopped: {heard.read_text(encoding='utf-8')} {pane.screen()!r}")
-            stays_idle(before, f"a stopped background command ({output})")
-            check(api.calls == calls, "and no turn followed it")
-            notice(1)
-
-            started = pane.screen().count("STARTED")
-            pane.tmux("send-keys", "-t", pane.pane, "-l", "RUN-AGENT")
-            pane.tmux("send-keys", "-t", pane.pane, "Enter")
-            settled("STARTED", times=started + 1)
-            before = record()
-            calls = api.calls
-            (files / "step-1").touch()
-            until(lambda: api.calls > calls, lambda: "the sub-agent goes on")
-            stays_idle(before, "a background sub-agent's work")
-            notice(2)
-            (files / "step-2").touch()
-            (files / "step-3").touch()
-            settled("[background] WOKEN")
-
-            pane.tmux("clear-history", "-t", pane.pane)
-            ask("RUN-UNTIL", "STARTED")
-            api.hold.clear()
-            (files / "go").touch()
-            until(lambda: record().get("state") == "busy", lambda: f"a finished background command wakes the role: {record()}")
-            # A prompt sent while that turn runs.
-            pane.tmux("send-keys", "-t", pane.pane, "-l", "QUESTION")
-            pane.tmux("send-keys", "-t", pane.pane, "Enter")
-            time.sleep(0.5)
-            api.hold.set()
-            settled("REPLY-TO-QUESTION")
-            screen = pane.screen()
-            check("[background] WOKEN" in screen and "[background] REPLY-TO-QUESTION" not in screen
-                  and screen.rindex("[background] WOKEN") < screen.rindex("REPLY-TO-QUESTION"),
-                  f"the woken turn is shown as such, and the prompt has its own reply: {screen!r}")
-
-            # Half a message, typed when the next one prints.
-            (files / "go").unlink()
-            pane.tmux("send-keys", "-t", pane.pane, "-R")
-            ask("RUN-UNTIL", "STARTED")
-            pane.tmux("send-keys", "-t", pane.pane, "-l", "half a mes")
-            until(lambda: last_row() == "> half a mes", lambda: f"typed: {pane.screen()!r}")
-            (files / "go").touch()
-            settled("[background] WOKEN", "> half a mes")
-            refused = pane.send(target=TARGET, notice="NOTICE-3 is waiting")
-            check(refused.returncode == 75 and last_row() == "> half a mes",
-                  f"the board sees somebody typing and types nothing: {refused.returncode} {pane.screen()!r}")
-            pane.tmux("send-keys", "-t", pane.pane, "-l", "sage")
-            pane.tmux("send-keys", "-t", pane.pane, "Enter")
-            settled("REPLY-TO-half-a-message")
-            check(sum("half a mes" in asked for asked in api.asked) == 1, f"it was sent once: {api.asked[-2:]}")
-            notice(3)
-
-            # An interrupted turn and a failed one, each after a call that was paid for.
-            def results() -> list[list[Any]]:
-                return [json.loads(line) for line in heard.with_suffix(".totals").read_text(encoding="utf-8").splitlines()]
-
-            def written() -> float:
-                return sum(json.loads(line)["cost_usd"] for path in (scratch / "sessions" / "costs").glob("*.jsonl")
-                           for line in path.read_text(encoding="utf-8").splitlines())
-
-            def send(words: str) -> None:
-                pane.tmux("send-keys", "-t", pane.pane, "-l", words)
-                pane.tmux("send-keys", "-t", pane.pane, "Enter")
-
-            send("PAID-THEN-HANG")
-            until(api.hanging.is_set, lambda: f"the second call is held: {pane.screen()!r}")
-            pane.tmux("send-keys", "-t", pane.pane, "C-c")
-            until(lambda: results()[-1][1] and record().get("state") == "idle",
-                  lambda: f"interrupted: {results()[-3:]} {record()}")
-            api.release.set()
-            ended = len(results())
-            send("AND-AFTER-THAT")
-            until(lambda: len(results()) > ended and record().get("state") == "idle",
-                  lambda: f"answered: {results()[-3:]} {record()}")
-            send("PAID-THEN-FAIL")
-            until(lambda: results()[-1][1] and results()[-1][2] == "api_error", lambda: f"failed: {results()[-3:]}")
-            time.sleep(1.0)
-            total = results()[-1][0]
-            check(abs(written() - total) < 1e-9, f"every turn's cost is written: {written()} of {total}: {results()[-5:]}")
-            pane.tmux("send-keys", "-t", pane.pane, "-l", "/quit")
-            pane.tmux("send-keys", "-t", pane.pane, "Enter")
+            yield SimpleNamespace(pane=pane, api=api, scratch=scratch, files=files, heard=heard, tasks=tasks, skill=skill,
+                                  record=record, last_row=last_row, settled=settled, send=send, ask=ask)
+            send("/quit")
             time.sleep(1)
+
+
+def main() -> int:
+    if not installed():
+        return 1
+    with real_pane() as rig:
+        pane, api, scratch, files, heard, tasks, skill = (
+            rig.pane, rig.api, rig.scratch, rig.files, rig.heard, rig.tasks, rig.skill)
+        record, last_row, settled, send, ask = rig.record, rig.last_row, rig.settled, rig.send, rig.ask
+
+        def notice(number: int) -> None:
+            sent = pane.send(target=TARGET, notice=f"NOTICE-{number} is waiting")
+            check(sent.returncode == 0, f"the notice is typed: {sent.returncode} {sent.stderr[-300:]}")
+            settled(f"REPLY-TO-NOTICE-{number}")
+
+        def stays_idle(before: dict[str, Any], what: str) -> None:
+            time.sleep(1.5)  # long enough for the hook of a wrong turn
+            check(record() == before, f"{what} leaves the idle record alone: {record()}, was {before}")
+
+        ask("HELLO", "REPLY")
+        before = record()
+        skill.write_text("---\nname: one\ndescription: after\n---\nx\n", encoding="utf-8")
+        until(lambda: "commands_changed" in heard.read_text(encoding="utf-8").split(),
+              lambda: f"Claude Code says the skill changed: {heard.read_text(encoding='utf-8')}")
+        stays_idle(before, "a changed skill file")
+        ask("RUN-FOREVER", "STARTED")
+        before, calls = record(), api.calls
+        pid = int(pane.tmux("display-message", "-p", "-t", pane.pane, "#{pane_pid}").stdout)
+        os.kill(pid, signal.SIGUSR1)
+        output = tasks.read_text(encoding="utf-8")
+        until(lambda: heard.read_text(encoding="utf-8").split()[-3:] == [
+            "task_updated", "task_notification", "background_tasks_changed"],
+              lambda: f"Claude Code says it stopped: {heard.read_text(encoding='utf-8')} {pane.screen()!r}")
+        stays_idle(before, f"a stopped background command ({output})")
+        check(api.calls == calls, "and no turn followed it")
+        notice(1)
+
+        started = pane.screen().count("STARTED")
+        pane.tmux("send-keys", "-t", pane.pane, "-l", "RUN-AGENT")
+        pane.tmux("send-keys", "-t", pane.pane, "Enter")
+        settled("STARTED", times=started + 1)
+        before = record()
+        calls = api.calls
+        (files / "step-1").touch()
+        until(lambda: api.calls > calls, lambda: "the sub-agent goes on")
+        stays_idle(before, "a background sub-agent's work")
+        notice(2)
+        (files / "step-2").touch()
+        (files / "step-3").touch()
+        settled("[background] WOKEN")
+
+        pane.tmux("clear-history", "-t", pane.pane)
+        ask("RUN-UNTIL", "STARTED")
+        api.hold.clear()
+        (files / "go").touch()
+        until(lambda: record().get("state") == "busy", lambda: f"a finished background command wakes the role: {record()}")
+        # A prompt sent while that turn runs.
+        pane.tmux("send-keys", "-t", pane.pane, "-l", "QUESTION")
+        pane.tmux("send-keys", "-t", pane.pane, "Enter")
+        time.sleep(0.5)
+        api.hold.set()
+        settled("REPLY-TO-QUESTION")
+        screen = pane.screen()
+        check("[background] WOKEN" in screen and "[background] REPLY-TO-QUESTION" not in screen
+              and screen.rindex("[background] WOKEN") < screen.rindex("REPLY-TO-QUESTION"),
+              f"the woken turn is shown as such, and the prompt has its own reply: {screen!r}")
+
+        # Half a message, typed when the next one prints.
+        (files / "go").unlink()
+        pane.tmux("send-keys", "-t", pane.pane, "-R")
+        ask("RUN-UNTIL", "STARTED")
+        pane.tmux("send-keys", "-t", pane.pane, "-l", "half a mes")
+        until(lambda: last_row() == "> half a mes", lambda: f"typed: {pane.screen()!r}")
+        (files / "go").touch()
+        settled("[background] WOKEN", "> half a mes")
+        refused = pane.send(target=TARGET, notice="NOTICE-3 is waiting")
+        check(refused.returncode == 75 and last_row() == "> half a mes",
+              f"the board sees somebody typing and types nothing: {refused.returncode} {pane.screen()!r}")
+        pane.tmux("send-keys", "-t", pane.pane, "-l", "sage")
+        pane.tmux("send-keys", "-t", pane.pane, "Enter")
+        settled("REPLY-TO-half-a-message")
+        check(sum("half a mes" in asked for asked in api.asked) == 1, f"it was sent once: {api.asked[-2:]}")
+        notice(3)
+
+        # An interrupted turn and a failed one, each after a call that was paid for.
+        def results() -> list[list[Any]]:
+            return [json.loads(line) for line in heard.with_suffix(".totals").read_text(encoding="utf-8").splitlines()]
+
+        def written() -> float:
+            return sum(json.loads(line)["cost_usd"] for path in (scratch / "sessions" / "costs").glob("*.jsonl")
+                       for line in path.read_text(encoding="utf-8").splitlines())
+
+        send("PAID-THEN-HANG")
+        until(api.hanging.is_set, lambda: f"the second call is held: {pane.screen()!r}")
+        pane.tmux("send-keys", "-t", pane.pane, "C-c")
+        until(lambda: results()[-1][1] and record().get("state") == "idle",
+              lambda: f"interrupted: {results()[-3:]} {record()}")
+        api.release.set()
+        ended = len(results())
+        send("AND-AFTER-THAT")
+        until(lambda: len(results()) > ended and record().get("state") == "idle",
+              lambda: f"answered: {results()[-3:]} {record()}")
+        send("PAID-THEN-FAIL")
+        until(lambda: results()[-1][1] and results()[-1][2] == "api_error", lambda: f"failed: {results()[-3:]}")
+        time.sleep(1.0)
+        total = results()[-1][0]
+        check(abs(written() - total) < 1e-9, f"every turn's cost is written: {written()} of {total}: {results()[-5:]}")
     print(f"OK: {CHECKS} checks")
     return 0
 

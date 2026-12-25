@@ -15,9 +15,12 @@ since when. This module does what only the listener can, while one stands:
     its runtime's own interrupt, measured offline on each CLI this host runs (tests/fixtures/syrd756_probe): Claude
     Code, Codex and agy Esc, Copilot Esc Esc (one Esc does nothing there). Hermes's own interrupt is a message: typed
     while it works (`msg=interrupt`, its default busy input), the message stops the turn and becomes the next
-    prompt, so for Hermes the pause notice is that message. Never Ctrl-C, which a second press or an idle pane turns
-    into an exit. A pane waiting on its provider's own question is left alone: an Esc there answers it. A turn begun
-    after stop was set was begun by a person typing, which still works, and is left alone too.
+    prompt, so for Hermes the pause notice is that message. Ctrl-C only for claude-sdk, whose pane reads it itself and
+    never exits on it; a second press or an idle pane turns it into an exit in the others. A pane waiting on its
+    provider's own question is left alone: an Esc there answers it. A turn begun after stop was set was begun by a
+    person typing, which still works, and is left alone too -- unless the runtime says it began the turn itself, as
+    claude-sdk does for a background command that finished (SYRD-1116): that one is interrupted whenever it began,
+    each time, while the stop stands.
   - Claude Code, Codex and Copilot run no turn-end hook for an interrupted turn, and agy ran none offline: the pane
     hook still says busy. Once the screen shows the runtime's own words for an interrupted turn and is still, with
     no provider question open, the turn is over and the hook state is written idle (`listener.work_pause_interrupt`),
@@ -41,6 +44,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Any
+from .claude_sdk_turns import SELF_STARTED_SOURCE
 from .tmux_target import exact_tmux_target
 
 HOLD_ERROR = "work_paused"
@@ -223,7 +227,8 @@ def _role(listener: Any, conn: Any, gate: Any, pause: dict[str, Any], stop_since
     turn = getattr(state, "turn_started_at", None) if state is not None else None
     interrupted = 0
     if (state is not None and state.state in ("busy", "blocked") and turn is not None and stop_since is not None
-            and turn <= stop_since):  # once per turn: the board records it first, and refuses it twice
+            and (turn <= stop_since or state.source == SELF_STARTED_SOURCE)):
+        # once per turn: the board records it first, and refuses it twice
         interrupted = _interrupt(listener, conn, gate, pause_id, role, target, runtime, turn)
         record = _row(conn, pause_id, role)
     if record.get("interrupted_at") and not record.get("settled") and record.get("turn_started_at") == turn:

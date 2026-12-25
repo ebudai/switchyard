@@ -401,8 +401,8 @@ you want). Both are recorded with who and when, a pause also with why, and
 only you and the User may do them (the User from the board page).
 
 - **Drain**: nothing is typed into any role pane but yours. A turn already running finishes; board writes still work.
-- **Stop now**: drain, and each busy role's running turn is interrupted with its runtime's own interrupt (never
-  Ctrl-C, nothing killed, conversations kept). Each interrupted role is told once to record where it is; background
+- **Stop now**: drain, and each busy role's running turn is interrupted with its runtime's own interrupt
+  (nothing killed, conversations kept). Each interrupted role is told once to record where it is; background
   commands are reported to you with pid and ticket. The resume tells each such role once that work resumed.
 
 Your pane is exempt, a person typing into any pane still works, and the Publisher keeps publishing. Held notices go

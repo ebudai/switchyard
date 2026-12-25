@@ -28,7 +28,7 @@ try:
 except ImportError:  # imported without its package
     from claude_sdk_view import columns, prompted  # type: ignore[no-redef]
 
-_ERASE, _KILL, _WORD_ERASE, _EOF = "\x7f\b", "\x15", "\x17", "\x04"
+_ERASE, _KILL, _WORD_ERASE, _EOF, _INTR = "\x7f\b", "\x15", "\x17", "\x04", "\x03"
 _INDENT = "  "
 
 
@@ -66,6 +66,7 @@ class PromptInput:
         self.prompt = ""  # none until the first `show`: nothing is drawn below what prints
         self.above: list[str] = []  # the rows between what was printed and the prompt
         self.on_line: Callable[[str], None] | None = None  # told each line as it is sent
+        self.on_interrupt: Callable[[], None] | None = None  # Ctrl-C, read here so ISIG never signals child processes
         self._drawn: list[str] = []  # the foot's rows as they are on the screen
         self._lines: deque[str] = deque()
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
@@ -219,6 +220,9 @@ class PromptInput:
                 self.draft = ""
             elif ch == _WORD_ERASE:
                 self.draft = before.rstrip()[: len(before.rstrip()) - len((before.split() or [""])[-1])]
+            elif ch == _INTR:
+                if self.on_interrupt is not None:
+                    self.on_interrupt()
             elif ch != _EOF:
                 self.draft = before + ch
             elif not before:  # Ctrl-D on an empty line ends the input; on a line with text it is nothing to add
@@ -231,7 +235,7 @@ class PromptInput:
         try:
             saved = termios.tcgetattr(self._fd)
             mine = termios.tcgetattr(self._fd)
-            mine[3] &= ~(termios.ICANON | termios.ECHO)
+            mine[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
             mine[6][termios.VMIN], mine[6][termios.VTIME] = 1, 0
             termios.tcsetattr(self._fd, termios.TCSANOW, mine)
         except termios.error:

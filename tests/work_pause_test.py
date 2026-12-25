@@ -14,7 +14,7 @@ Cases:
                 pause set between a notice's claim and its send holds it; a resume racing a transition delivers once.
   stop       -- each busy role's turn is interrupted once with its runtime's own interrupt (Claude, Codex and agy
                 Esc, Copilot Esc Esc, Hermes its pause notice typed into the running turn); the Director's pane and a
-                turn a person began after the stop are left alone; the interrupted turn is seen to end from its
+                turn a person began after the stop are left alone, one a runtime says it began itself is not; the interrupted turn is seen to end from its
                 screen, then the role is told once; background commands are reported to the Director with pid and
                 ticket and nothing is killed; the resume tells each such role once.
   clocks     -- paused time does not count: unpaused_since, the idle nudge, the board stall digest and a lease's
@@ -131,6 +131,7 @@ def scenario(root: Path) -> dict:
     from assigned_implementation_queue_test import build_board, workflow
     from scripts.ticket_board import notify_listener as nl
     from scripts.ticket_board import work_pause
+    from scripts.ticket_board.claude_sdk_turns import SELF_STARTED_SOURCE
     from temporary_cluster import temporary_cluster
 
     assert Path(nl.__file__).resolve().is_relative_to(root.resolve()), nl.__file__
@@ -617,6 +618,20 @@ def scenario(root: Path) -> dict:
         run_pass()
         check(again["changed"] and panes["app"].keys == ["Escape"],
               f"drain -> stop again: the turn running when stop was set again is interrupted: {panes['app'].keys}")
+        # SYRD-1116: turns the runtime says it began itself are nobody's typing: each is interrupted, whenever it began.
+        for number in (2, 3):
+            panes["app"].busy()
+            store.write(TARGETS["app"], "busy", source=SELF_STARTED_SOURCE)
+            run_pass()
+            run_pass()
+            check(panes["app"].keys == ["Escape"] * number,
+                  f"a turn begun by itself after the stop is interrupted, once: {panes['app'].keys}")
+            store.write(TARGETS["app"], "idle", source="codex.Stop")
+            run_pass()
+        panes["app"].busy()
+        store.write(TARGETS["app"], "busy", source="codex.UserPromptSubmit")
+        run_pass()
+        check(panes["app"].keys == ["Escape"] * 3, f"one a person begins after those is still left alone: {panes['app'].keys}")
         resume("second stop over")
         # A resume notice that waited out a later pause would say work resumed after the wrong one: it is dropped.
         sends.clear()

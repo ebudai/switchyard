@@ -187,6 +187,13 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   transcripts under `~/.claude/projects/<encoded-cwd>/<session_id>.jsonl`,
   including usage and cost totals, and supports `--resume <session_id>`.
 
+* **Ctrl-C**: stops the running turn, also one Claude Code began itself for a
+  background command that finished, and the turns that would follow it at once
+  for commands that finished meanwhile. Their news stays in the conversation, and
+  the role reads it with its next prompt. A command that finishes later wakes the
+  role as before, except during a stop pause: the board interrupts that turn too.
+  A line sent while a stop is under way waits for it; Ctrl-C again drops the line.
+
 ### Known parity gaps
 
 * **Terminal UI**: `claude-sdk` is a line-oriented interactive REPL rather than

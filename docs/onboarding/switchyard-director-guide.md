@@ -1709,12 +1709,14 @@ while paused the board, the listener, every pane and every conversation stay up,
   Panes are not interrupted, and a role mid-turn may still comment, submit or transition.
 - **Stop now** (`--mode stop`). Everything drain does, and each role pane busy with a turn that was running when you
   set it has that turn interrupted with its runtime's own interrupt: Esc for Claude Code, Codex and agy, Esc Esc for
-  Copilot, and for Hermes the pause notice itself, typed into the running turn (Hermes's own interrupt is a message).
-  Never Ctrl-C, and no session or CLI is killed, so every conversation stays resumable. Once a pane's interrupted turn
-  is over it is told once that work is paused, to record where it is on its ticket, and to start nothing new until
-  told work has resumed. A pane waiting on its provider's own question is left alone, since an Esc would answer it.
-  Background commands under a pane are reported to you with pid and ticket, and nothing is killed: interrupt one
-  deliberately with `interrupt-lease` if you must.
+  Copilot, Ctrl-C for `claude-sdk`, and for Hermes the pause notice itself, typed into the running turn (Hermes's own
+  interrupt is a message). No session or CLI is killed, so every conversation stays resumable. A turn that begins
+  after you set it was begun by a person typing, and is left alone. A `claude-sdk` pane also says which turns it began
+  itself, for a background command that finished: those are interrupted as well, whenever they begin. Once a pane's
+  interrupted turn is over it is told once that work is paused, to record where it is on its ticket, and to start
+  nothing new until told work has resumed. A pane waiting on its provider's own question is left alone, since an Esc
+  would answer it. Background commands under a pane are reported to you with pid and ticket, and nothing is killed:
+  interrupt one deliberately with `interrupt-lease` if you must.
 - **One resume ends either mode**: `ticket-board-write resume-work`, with `--reason-file PATH` only if you want a
   reason recorded; a resume needs none. What waited is then checked
   again and goes once if it is still current; a notice the pause made moot is dropped, and nothing goes twice. After

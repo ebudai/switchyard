@@ -14,6 +14,8 @@ line. `claude_sdk_real_package_test` runs the same pane with the real SDK.
 * the prompt is back before the board is told the pane is idle;
 * text being typed when a background turn prints is on the prompt's row again, can be edited, and is sent once, whole.
   Text typed during a turn is there too (SYRD-1111), and the turn's line is gone before the board hears of idle;
+* Ctrl-C ends the running turn and the ones Claude Code starts right after it, and nothing later (SYRD-1116): the pane
+  says idle once, when the next prompt can be taken, and a line typed meanwhile waits for that;
 * the usage line counts every model's tokens, goes on when Claude Code dies or a session is resumed, and starts again
   at `/clear`.
 """
@@ -31,6 +33,7 @@ import sys
 import tempfile
 import termios
 import time
+import traceback
 import types
 import urllib.error
 import urllib.request
@@ -108,15 +111,24 @@ class Client:
         self.stream: asyncio.Queue[Any] = asyncio.Queue()
         self.sent: list[dict[str, Any]] = []
         self.interrupts = 0
+        self.answers_interrupts, self.close_seconds, self.closing, self.closed = True, 0.0, False, False
         Client.latest = self
 
     async def connect(self) -> None: ...
-    async def disconnect(self) -> None: ...
+
+    async def disconnect(self) -> None:
+        self.closing = True
+        await asyncio.sleep(self.close_seconds)
+        self.closed = True
 
     async def interrupt(self) -> None:
         self.interrupts += 1
+        if not self.answers_interrupts:
+            await asyncio.sleep(60)  # the SDK's own patience
 
     async def query(self, prompt: Any) -> None:
+        if self.closing:
+            raise RuntimeError("ProcessTransport is not ready for writing")
         self.sent += [m async for m in prompt]
 
     async def say(self, *messages: Any) -> None:
@@ -197,7 +209,15 @@ def with_rig(scenario: Callable[[Rig], Any], resume: str = "", before: Callable[
                 await scenario(rig)
             finally:
                 await rig.pane.backend.close()
-    asyncio.run(run())
+
+    async def ends() -> None:
+        try:
+            await run()
+        except Exception:  # a prompt left open takes the cancel asyncio.run ends with for a Ctrl-C, and the pane goes on
+            traceback.print_exc()
+            sys.stderr.flush()
+            os._exit(1)
+    asyncio.run(ends())
 
 
 async def strays_change_nothing(rig: Rig) -> None:
@@ -597,6 +617,215 @@ async def a_line_that_ends_as_the_prompt_is_redrawn(rig: Rig) -> None:
     check(termios.tcgetattr(terminal.fileno()) == terminal.settings, "closing gives the terminal its settings back")
 
 
+ABORTED = {"is_error": True, "terminal_reason": "aborted_streaming"}
+
+
+async def a_repl(rig: Rig) -> "tuple[Terminal, asyncio.Task[int], Client]":
+    """The pane at its prompt after one answered turn. A stop's waits are short here."""
+    terminal = Terminal(rig)
+    repl = asyncio.create_task(rig.pane.run_repl(terminal))
+    rig.pane._stop.quiet, rig.pane._stop.grace = 0.3, 1.0
+    await terminal.shows("> ", "a prompt at the start")
+    terminal.type("first\n")
+    await until(lambda: rig.pane.backend._prompt and Client.latest.sent, "first prompt sent")
+    await Client.latest.say(init(), said("FIRST"), result())
+    await until(lambda: rig.state() == "idle", "idle after the first prompt")
+    await terminal.shows("> ", "and its prompt")
+    rig.told.clear()
+    return terminal, repl, Client.latest
+
+
+async def leaves(terminal: Terminal, repl: "asyncio.Task[int]") -> None:
+    terminal.type("/quit\n")
+    check(await asyncio.wait_for(repl, 20) == 0, "the pane exits")
+
+
+def banners(terminal: Terminal) -> int:
+    return terminal.rows().count(claude_sdk_pane.INTERRUPTED_BANNER)
+
+
+async def ctrl_c_stops_a_background_turn(rig: Rig) -> None:
+    terminal, repl, client = await a_repl(rig)
+    check(not (termios.tcgetattr(terminal.fileno())[3] & termios.ISIG), "ISIG cleared while pane edits the line")
+    await client.say(init())
+    check(rig.state() == "busy" and json.loads(rig.record())["source"] == claude_sdk_turns.SELF_STARTED_SOURCE,
+          f"the record says Claude Code began the turn itself: {rig.record()!r}")
+    terminal.type("half draft")
+    await terminal.shows("> half draft", "draft shown during background turn")
+    terminal.type("\x03")
+    await until(lambda: client.interrupts == 1, "Ctrl-C interrupts a background turn")
+    await terminal.shows("> ", "the draft is discarded")
+    check("^C" not in terminal.seen(), f"no ^C is printed: {terminal.seen()!r}")
+    terminal.type("\x03")
+    await settle()
+    check(client.interrupts == 1, f"a second Ctrl-C does not interrupt twice: {client.interrupts}")
+    await client.say(result(**ABORTED, origin=WOKEN))
+    await until(lambda: rig.state() == "idle", "the aborted turn ends idle")
+    check(rig.told == ["UserPromptSubmit", "Stop"] and banners(terminal) == 1
+          and not any(r.startswith("working ") for r in terminal.rows()),
+          f"one banner, no working line, idle told once: {rig.told} {terminal.rows()}")
+    await terminal.shows("> ", "the prompt is back")
+    terminal.type("after\n")
+    await until(lambda: len(client.sent) == 2, "the next prompt is sent")
+    await client.say(init())
+    check(json.loads(rig.record())["source"] == "claude-sdk.UserPromptSubmit", f"a typed turn is not said to be Claude Code's own: {rig.record()!r}")
+    await client.say(said("AFTER"), result(user_message_uuid=client.sent[-1]["uuid"]))
+    await until(lambda: rig.state() == "idle" and "AFTER" in terminal.seen(), "the next prompt gets its own answer")
+
+    # A result that does not say it was aborted, after a signal from outside.
+    await client.say(init())
+    os.kill(os.getpid(), signal.SIGINT)
+    await until(lambda: client.interrupts == 2, "SIGINT also interrupts a background turn")
+    await client.say(result(is_error=True, terminal_reason=None, result="cancelled", origin=WOKEN))
+    await until(lambda: rig.state() == "idle", "idle without an aborted* terminal_reason")
+    check(rig.told[-1] == "Stop", f"Stop, not StopFailure: {rig.told}")
+
+    # A turn that was done just before the interrupt reached it.
+    await client.say(init(), said("JUST-DONE"))
+    terminal.type("\x03")
+    await until(lambda: client.interrupts == 3, "interrupted")
+    told = len(rig.told)
+    await client.say(result(origin=WOKEN))
+    await until(lambda: rig.state() == "idle", "idle")
+    check("[background] JUST-DONE" in terminal.seen() and rig.told[told:] == ["Stop"], f"its reply is shown: {rig.told[told:]}")
+
+    # At an idle prompt, Ctrl-C prints ^C and interrupts nothing.
+    terminal.type("idle draft\x03")
+    await until(lambda: terminal.rows()[-3:] == ["> idle draft^C", "", "> "], "idle Ctrl-C behaves as before")
+    check(client.interrupts == 3, "idle Ctrl-C does not interrupt")
+    await leaves(terminal, repl)
+    check(termios.tcgetattr(terminal.fileno()) == terminal.settings, "terminal settings restored")
+
+
+async def ctrl_c_takes_in_waiting_news(rig: Rig) -> None:
+    terminal, repl, client = await a_repl(rig)
+    await client.say(init())
+    terminal.type("\x03")
+    await until(lambda: client.interrupts == 1, "the running turn is interrupted")
+    # The next turn begins at once, before anything else runs here.
+    await client.say(result(**ABORTED, origin=WOKEN), init())
+    await until(lambda: client.interrupts == 2, "and the one that follows it")
+    check(rig.told == ["UserPromptSubmit"], f"the board has not heard of idle, nor of another turn: {rig.told}")
+    await client.say(result(**ABORTED, origin=WOKEN))
+    await asyncio.sleep(0.1)
+    await client.say(init())
+    await until(lambda: client.interrupts == 3, "and one that begins a moment later")
+    await client.say(result(**ABORTED, origin=WOKEN))
+    await until(lambda: rig.state() == "idle", "then idle")
+    check(rig.told == ["UserPromptSubmit", "Stop"] and banners(terminal) == 1, f"once: {rig.told} {terminal.rows()}")
+    check(Client.latest is client and not client.closing, "with the same Claude Code")
+
+    # The same after an answered turn, for longer than its own cancel waits.
+    terminal.type("question\n")
+    await until(lambda: len(client.sent) == 2, "a prompt is sent")
+    await client.say(init())
+    terminal.type("\x03")
+    await until(lambda: client.interrupts == 4, "an answered turn is interrupted")
+    rig.told.clear()
+    await client.say(result(**ABORTED, user_message_uuid=client.sent[-1]["uuid"]), init())
+    await until(lambda: client.interrupts == 5, "and the turn that follows it")
+    await asyncio.sleep(0.5)
+    check(rig.told == [] and rig.state() == "busy", f"not idle before that one ends: {rig.told}")
+    await client.say(result(**ABORTED, origin=WOKEN))
+    await until(lambda: rig.state() == "idle", "then idle")
+    await asyncio.sleep(0.1)
+    check(rig.told == ["Stop"] and banners(terminal) == 2 and not client.closing, f"once: {rig.told} {terminal.rows()}")
+    await leaves(terminal, repl)
+
+
+async def an_old_ctrl_c_leaves_later_turns_alone(rig: Rig) -> None:
+    terminal, repl, client = await a_repl(rig)
+    stop = rig.pane._stop
+    stop.quiet, stop.grace = 0.05, 0.4
+    await client.say(init())
+    terminal.type("\x03")
+    await until(lambda: client.interrupts == 1, "interrupted")
+    await client.say(result(**ABORTED, origin=WOKEN))
+    await until(lambda: rig.state() == "idle", "idle")
+    await client.say(init())  # a command that finished later
+    await asyncio.sleep(3 * stop.grace)
+    check(client.interrupts == 1 and not client.closing and rig.pane._background_open and rig.state() == "busy",
+          f"a later background turn goes on: {client.interrupts} {client.closing} {rig.state()}")
+    await client.say(said("LATER"), result(origin=WOKEN))
+    check("[background] LATER" in terminal.seen() and rig.state() == "idle", "and is shown")
+
+    await client.say(init())
+    terminal.type("\x03")
+    await until(lambda: client.interrupts == 2, "interrupted")
+    terminal.type("typed\n")
+    await asyncio.sleep(0.1)
+    check(len(client.sent) == 1, "a line typed during a stop waits")
+    await client.say(result(**ABORTED, origin=WOKEN))
+    await until(lambda: len(client.sent) == 2, "and is sent when the stop is over")
+    check(rig.told[-2:] == ["Stop", "UserPromptSubmit"], f"after idle: {rig.told}")
+    await client.say(init())
+    await asyncio.sleep(3 * stop.grace)
+    check(client.interrupts == 2 and not client.closing and rig.state() == "busy", "the prompt's turn goes on")
+    await client.say(said("TYPED"), result(user_message_uuid=client.sent[-1]["uuid"]))
+    await until(lambda: "TYPED" in terminal.seen() and rig.state() == "idle", "and is answered")
+
+    await client.say(init())
+    terminal.type("\x03")
+    await until(lambda: client.interrupts == 3, "interrupted")
+    terminal.type("dropped\n")
+    await until(lambda: "> dropped" in terminal.rows(), "a line waits")
+    terminal.type("\x03")
+    await settle()
+    await client.say(result(**ABORTED, origin=WOKEN))
+    await until(lambda: rig.state() == "idle", "idle")
+    await terminal.shows("> ", "the prompt is back")
+    await asyncio.sleep(0.3)  # long enough for a line that was kept to be sent
+    check(len(client.sent) == 2 and rig.told[-1] == "Stop", f"Ctrl-C again dropped it: {client.sent} {rig.told}")
+    await leaves(terminal, repl)
+
+
+async def ctrl_c_replaces_a_hung_claude_code(rig: Rig) -> None:
+    terminal, repl, client = await a_repl(rig)
+    before = claude_sdk_pane.INTERRUPT_SECONDS
+    for answers, text in ((True, "one"), (False, "two")):  # the interrupt is taken and no result comes, or it is not taken
+        client.answers_interrupts, client.close_seconds = answers, 0.6
+        claude_sdk_pane.INTERRUPT_SECONDS = 0.3
+        rig.told.clear()
+        await client.say(init())
+        terminal.type("\x03")
+        await until(lambda: client.closing, "it is closed")
+        check(rig.told == ["UserPromptSubmit"] and not client.closed, f"no idle while it closes: {rig.told}")
+        if answers:  # typed while it closes; otherwise as soon as the record says idle
+            terminal.type(text + "\n")
+        await until(lambda: "Stop" in rig.told, "idle")
+        check(client.closed, "idle only once it is closed")
+        if not answers:
+            terminal.type(text + "\n")
+        await until(lambda: Client.latest is not client and Client.latest.sent, "the next prompt goes to a new one")
+        client = Client.latest
+        check([m["message"]["content"] for m in client.sent] == [text], f"once: {client.sent}")
+        await client.say(init(), said(f"REPLY-{text}"), result(user_message_uuid=client.sent[-1]["uuid"]))
+        await until(lambda: f"REPLY-{text}" in terminal.seen() and rig.state() == "idle", "and is answered")
+    claude_sdk_pane.INTERRUPT_SECONDS = before
+    check("error" not in terminal.seen(), f"nothing failed: {terminal.seen()!r}")
+    await leaves(terminal, repl)
+
+
+async def news_without_end_does_not_hold_the_prompt(rig: Rig) -> None:
+    terminal, repl, client = await a_repl(rig)
+    rig.pane._stop.limit = 0.5
+    await client.say(init())
+    terminal.type("\x03")
+    await until(lambda: client.interrupts == 1, "interrupted")
+    terminal.type("typed\n")
+    ended = 0
+    while len(client.sent) == 1 and ended < 200:
+        if client.interrupts > ended:
+            ended += 1
+            await client.say(result(**ABORTED, origin=WOKEN), init())
+        await asyncio.sleep(0.02)
+    check(len(client.sent) == 2, f"after its limit the stop gives up and the line is sent: {ended} turns ended")
+    check("Stop" not in rig.told and rig.state() == "busy", f"and idle was never told, as a turn runs: {rig.told}")
+    await client.say(result(origin=WOKEN), init(), said("TYPED"), result(user_message_uuid=client.sent[-1]["uuid"]))
+    await until(lambda: "TYPED" in terminal.seen() and rig.state() == "idle", "it is answered")
+    await leaves(terminal, repl)
+
+
 def test_the_rule_names_the_sdks_own_types() -> None:
     check(not any(claude_sdk_turns.starts_turn(build()) for build in STRAY.values()), "nothing else begins a turn")
 
@@ -615,7 +844,9 @@ def main() -> int:
         usage_counts_every_model, usage_outlives_claude_code, clear_forgets_the_old_session,
         a_dead_claude_code_leaves_no_background_names, a_display_fault_does_not_end_the_reader,
         an_error_is_shown_before_the_board_hears_of_it,
-        the_prompt_comes_back, a_line_that_ends_as_the_prompt_is_redrawn,
+        the_prompt_comes_back, a_line_that_ends_as_the_prompt_is_redrawn, ctrl_c_stops_a_background_turn,
+        ctrl_c_takes_in_waiting_news, an_old_ctrl_c_leaves_later_turns_alone, ctrl_c_replaces_a_hung_claude_code,
+        news_without_end_does_not_hold_the_prompt,
     ):
         with_rig(scenario)
         print("ok", scenario.__name__)

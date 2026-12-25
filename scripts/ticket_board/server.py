@@ -336,10 +336,11 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
                     process_start_time=session.start_time,
                     process_uid=credentials.uid,
                     expected_generation=int(previous["generation"]) if previous else 0, resume_note=payload.get("resume_note"),
+                    **({"hermes_default": payload["hermes_default"]} if payload.get("hermes_default") else {}),
                 )
-            derived = str(existing["role"])
+            derived, noted = str(existing["role"]), existing.get("hermes_default_noted") is True
         else:
-            derived = self.role_authority.role_for_uid(credentials.uid)
+            derived, noted = self.role_authority.role_for_uid(credentials.uid), False
         if claimed and claimed != derived:
             LOGGER.warning(
                 "Refused role claim %r from peer pid=%s uid=%s: that account is %s",
@@ -351,7 +352,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
             raise CallerIdentityError(
                 f"this pane is registered as {derived}, not {claimed}"
             )
-        self.send_json({"role": derived, "uid": credentials.uid, "pid": credentials.pid})
+        self.send_json({"role": derived, "uid": credentials.uid, "pid": credentials.pid, **({"hermes_default_noted": True} if noted else {})})
 
     def require_operation_allowed(self, operation: str, caller_role: str, ticket_id: str | None = None) -> None:
         cfg = getattr(self.app, "workflow_configuration", lambda: None)()

@@ -41,7 +41,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import team_launcher as t  # noqa: E402
 from scripts import new_project_phases as m  # noqa: E402
-from scripts import training_accounts  # noqa: E402
+from scripts import hermes_default_model, training_accounts  # noqa: E402
 
 from launcher_main_view import launcher_body  # noqa: E402
 
@@ -52,7 +52,8 @@ SEAMS = {"_control_repository_owned_roots": 1, "_owner_home_for_auth": 1, "_owne
          "report_models_were_not_probed": 1, "role_isolation_gaps": 1, "run_first_run_auth_phase": 1,
          "stop_before_launch_for_missing_owner_clis": 1, "stop_before_launch_for_unauthenticated_providers": 1,
          "stop_before_launch_for_unknown_models": 1}
-PARAMETERS = ("home_base", "euid_getter", "input_func", "print_func", "interactive", "yes")
+PARAMETERS = ("home_base", "euid_getter", "input_func", "print_func", "interactive", "yes",
+              "allow_paid_openrouter")  # SYRD-1141
 FROM_P0 = ("first_run_runner", "owner_user", "project_dir", "resolved_slug", "runner", "stages")
 FROM_P3 = ("config", "config_path")
 OUTPUTS = ("config", "first_run_auth_report", "launch_deferred", "launch_runner")
@@ -120,7 +121,7 @@ class World:
         self.stop, self.fail, self.gaps, self.handoff, self.log = stop, fail, gaps or [], handoff, []
         self.auth_home, self.foreground = Path("/fixture/auth-home"), SimpleNamespace(name="foreground")
         self.report, self.confirmed_report = SimpleNamespace(name="report"), SimpleNamespace(name="confirmed report")
-        self.confirmed = SimpleNamespace(project="s373-confirmed")
+        self.confirmed = SimpleNamespace(project="s373-confirmed", roles=[])
         self.roots, self.launch_runner = ("root-a",), SimpleNamespace(name="launch runner")
 
     def step(self, name: str, *detail: object) -> None:
@@ -155,7 +156,7 @@ class World:
 
 def inputs(tmp: Path, world: World, said: list, **overrides: object) -> dict:
     values = dict(home_base=tmp / "homes", euid_getter=lambda: 0, input_func=refuse("the terminal"), print_func=said.append,
-                  interactive=False, yes=False, first_run_runner=SimpleNamespace(name="as the caller passed it"), owner_user=OWNER,
+                  interactive=False, yes=False, allow_paid_openrouter=False, first_run_runner=SimpleNamespace(name="as the caller passed it"), owner_user=OWNER,
                   project_dir=tmp / "project", resolved_slug="s373", runner=lambda *a, **k: None, stages=Stages(world.log),
                   config=SimpleNamespace(project="s373-before"), config_path=tmp / "provision" / "s373.json")
     values.update(overrides)
@@ -164,7 +165,9 @@ def inputs(tmp: Path, world: World, said: list, **overrides: object) -> dict:
 
 def run(world: World, values: dict) -> object:
     ask = lambda slug, config, **kw: world.step("training", slug, config, kw)  # noqa: E731
-    with patched(t, **world.seams()), patched(training_accounts, ask_for_new=ask):
+    paid = lambda config, **kw: world.step("paid-openrouter", config, kw) or (config, world.stop != "paid-openrouter")  # noqa: E731
+    with patched(t, **world.seams()), patched(training_accounts, ask_for_new=ask), \
+            patched(hermes_default_model, for_new=paid):
         return judged(m._run_new_project_sign_in, **values)
 
 
@@ -248,7 +251,7 @@ def test_either_import_order_gives_one_set_of_objects() -> None:
 
 def test_the_seams_and_nothing_bound_read_through_the_launcher() -> None:
     fn = phase_def()
-    check(ast.unparse(fn.body[0]) == "from scripts import team_launcher as launcher, training_accounts", "the launcher imported first, when it runs")
+    check(ast.unparse(fn.body[0]) == "from scripts import hermes_default_model, team_launcher as launcher, training_accounts", "the launcher imported first, when it runs")
     through: dict[str, int] = {}
     for node in ast.walk(fn):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "launcher":
@@ -260,8 +263,9 @@ def test_the_seams_and_nothing_bound_read_through_the_launcher() -> None:
     check(not bound & set(through), f"nothing the phase binds is read through the launcher: {bound & set(through)}")
     check(ast.unparse(fn.body[1]) == "stages.begin('provider sign-in and folder trust', waits_for_you=True)", "the stage begun first")
     stops = [ast.unparse(s) for s in fn.body if isinstance(s, ast.If) and ast.unparse(s.body) == "return 1"]
-    check([next(n for n in STOPS if n in s) for s in stops] == list(STOPS) and all(s.endswith("\n    return 1") for s in stops),
-          f"the three stops, each the command's own 1, in their order: {stops}")
+    # SYRD-1141: the fourth is a Hermes role's unasked cost.
+    check([next(n for n in (*STOPS, "not may_start") if n in s) for s in stops] == [*STOPS, "not may_start"] and all(s.endswith("\n    return 1") for s in stops),
+          f"the four stops, each the command's own 1, in their order: {stops}")
     source = ast.get_source_segment((ROOT / "scripts" / "new_project_phases.py").read_text(encoding="utf-8"), fn)
     check("# No live model probe here, deliberately." in source.split("stages.begin(")[0], "the SYRD-246 rationale above the stage, inside the phase")
 
@@ -283,8 +287,8 @@ def test_the_interface_and_the_result() -> None:
                                                             for f in fields) and m.NewProjectSignIn.__dataclass_params__.frozen,
           "four frozen fields, no defaults")
     returns = sorted(ast.unparse(n) for n in ast.walk(fn) if isinstance(n, ast.Return))
-    check(returns == ["return 1"] * 3 + ["return NewProjectSignIn(config=config, first_run_auth_report=first_run_auth_report, "
-                                          "launch_deferred=launch_deferred, launch_runner=launch_runner)"], f"three stops and the record: {returns}")
+    check(returns == ["return 1"] * 4 + ["return NewProjectSignIn(config=config, first_run_auth_report=first_run_auth_report, "
+                                          "launch_deferred=launch_deferred, launch_runner=launch_runner)"], f"four stops and the record: {returns}")
 
 
 def test_the_command_calls_it_and_returns_its_stops() -> None:
@@ -336,7 +340,7 @@ def test_the_sign_in_and_everything_after_it() -> None:
         got = run(world, values)
         check(isinstance(got, m.NewProjectSignIn), f"it goes on: {got!r}")
         check(world.names() == ["begin", "auth-home", "foreground", "auth", "missing-clis", "unauthenticated", "confirm", "unknown-models",
-                                "not-probed", "owned-roots", "git-runner", "training", "isolation"], f"the order: {world.names()}")
+                                "paid-openrouter", "not-probed", "owned-roots", "git-runner", "training", "isolation"], f"the order: {world.names()}")
         check(world.log[0] == ("begin", "provider sign-in and folder trust", {"waits_for_you": True}), "a stage that waits for you")
         check(world.log[1] == ("auth-home", OWNER, tmp / "homes" / OWNER), "the owner's home, falling back under the home base")
         check(world.log[2][1] is values["first_run_runner"], "the watched window chosen from exactly what the caller passed")
@@ -351,21 +355,25 @@ def test_the_sign_in_and_everything_after_it() -> None:
                                                                         print_func=said.append), f"the owner confirms: {kw}")
         check(world.log[7][1] is world.confirmed_report and world.log[7][2] == dict(project="s373-confirmed", print_func=said.append),
               "the unknown-model stop reads the confirmed report, for the confirmed configuration's project")
-        check(world.log[8][1] is world.confirmed and world.log[9][1] is world.confirmed, "the notice and the roots from the confirmed configuration")
-        check(world.log[10][1] == dict(owner_user=OWNER, project_dir=tmp / "project", owned_roots=world.roots, runner=values["runner"]),
+        c, kw = world.log[8][1:]
+        check(c is world.confirmed and kw == dict(config_path=values["config_path"], allow_paid=False, runner=values["runner"],
+                                                  input_func=values["input_func"], can_ask=True, print_func=said.append),
+              f"SYRD-1141: a Hermes role's cost settled for the confirmed configuration: {kw}")
+        check(world.log[9][1] is world.confirmed and world.log[10][1] is world.confirmed, "the notice and the roots from the confirmed configuration")
+        check(world.log[11][1] == dict(owner_user=OWNER, project_dir=tmp / "project", owned_roots=world.roots, runner=values["runner"]),
               "the launch runner for the owner's project")
-        check(world.log[11][1:] == ("s373", world.confirmed, dict(yes=False, interactive=True, input_func=values["input_func"],
+        check(world.log[12][1:] == ("s373", world.confirmed, dict(yes=False, interactive=True, input_func=values["input_func"],
                                                                    print_func=said.append)),
-              f"SYRD-1097: the accounts asked about once signed in, before a role starts: {world.log[11]}")
-        check(world.log[12][1] is world.confirmed, "isolation of the confirmed configuration")
+              f"SYRD-1097: the accounts asked about once signed in, before a role starts: {world.log[12]}")
+        check(world.log[13][1] is world.confirmed, "isolation of the confirmed configuration")
         check((got.config, got.first_run_auth_report, got.launch_runner) == (world.confirmed, world.confirmed_report, world.launch_runner)
               and got.config is world.confirmed and got.first_run_auth_report is world.confirmed_report and got.launch_deferred is False,
               "the confirmation's configuration and report, the launch runner, not deferred")
 
 
 def test_each_stop_is_the_commands_1_with_nothing_after() -> None:
-    order = ["begin", "auth-home", "foreground", "auth", "missing-clis", "unauthenticated", "confirm", "unknown-models"]
-    for stop in ("missing-clis", "unauthenticated", "unknown-models"):
+    order = ["begin", "auth-home", "foreground", "auth", "missing-clis", "unauthenticated", "confirm", "unknown-models", "paid-openrouter"]
+    for stop in ("missing-clis", "unauthenticated", "unknown-models", "paid-openrouter"):
         with tempfile.TemporaryDirectory(prefix="syrd373.") as tmp:
             tmp = Path(tmp)
             world, said = World(stop=stop), []
@@ -401,7 +409,7 @@ def test_a_deferred_launch_and_its_handoff() -> None:
 
 def test_every_refusal_stops_what_follows() -> None:
     order = ["begin", "auth-home", "foreground", "auth", "missing-clis", "unauthenticated", "confirm", "unknown-models",
-             "not-probed", "owned-roots", "git-runner", "training", "isolation", "handoff"]
+             "paid-openrouter", "not-probed", "owned-roots", "git-runner", "training", "isolation", "handoff"]
     for step in order[1:]:
         with tempfile.TemporaryDirectory(prefix="syrd373.") as tmp:
             tmp = Path(tmp)
@@ -466,7 +474,7 @@ def test_the_command_hands_p4_its_values_and_reads_back_all_four() -> None:
                      _run_new_project_sign_in=lambda **kw: handed.append(kw) or answer, **p5_fence(seen)):
             got = judged(t.switchyard_new_command, **given)
         check(isinstance(got, Fence), f"stopped at P5: {got!r}")
-        check(len(handed) == 1 and tuple(handed[0]) == PARAMETERS + FROM_P0 + FROM_P3, f"P4 called once, with its 13 values: {handed}")
+        check(len(handed) == 1 and tuple(handed[0]) == PARAMETERS + FROM_P0 + FROM_P3, f"P4 called once, with its 14 values: {handed}")
         wrong = ([n for n in PARAMETERS if handed[0][n] is not given[n]] + [n for n in FROM_P0 if handed[0][n] is not getattr(p0, n)]
                  + [n for n in FROM_P3 if handed[0][n] is not getattr(p3, n)])
         check(wrong == [], f"each the very value: the command's own, P0's or P3's: {wrong}")

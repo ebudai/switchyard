@@ -91,6 +91,8 @@ def switchyard_new_command(
     benches: tuple[tuple[str, str], ...] | None = None,
     #: `--commercial` / `--non-commercial` (SYRD-1092); None asks, or keeps the artifact's.
     commercial: bool | None = None,
+    #: `--allow-paid-openrouter` (SYRD-1141): the User agreed to what a Hermes role with no model of its own may cost.
+    allow_paid_openrouter: bool = False,
 ) -> int:
     from scripts import team_launcher as launcher
 
@@ -272,6 +274,7 @@ def switchyard_new_command(
         print_func=print_func,
         interactive=interactive,
         yes=yes,
+        allow_paid_openrouter=allow_paid_openrouter,
         first_run_runner=first_run_runner,
         owner_user=owner_user,
         project_dir=project_dir,

@@ -260,21 +260,21 @@ WHERE a.process_pid = %s AND a.process_start_time = %s AND a.process_uid = %s
         process_pid: int,
         process_start_time: int,
         process_uid: int,
-        expected_generation: int, resume_note: Any = None,
+        expected_generation: int, resume_note: Any = None, hermes_default: Any = None,
     ) -> dict[str, Any]:
-        """Atomically publish routing data and the process that may wield it; a fresh start's note (SYRD-950) with it."""
+        """Atomically publish routing data and the process that may wield it; a start's notes (SYRD-950, SYRD-1141) with it."""
         if not target.split(":", 1)[0].startswith(f"{self.project}-"):
             raise ValueError("runtime target belongs to another project")
         with self._pg_connect() as conn:
             row = conn.execute(
                 """
-SELECT r.*, ticket_board.note_fresh_start(r.role, %s::jsonb) AS fresh_start_noted FROM ticket_board.register_role_runtime(
+SELECT r.*, ticket_board.note_fresh_start(r.role, %s::jsonb) AS fresh_start_noted, ticket_board.note_hermes_default(r.role, %s::jsonb) AS hermes_default_noted FROM ticket_board.register_role_runtime(
     %s::text, %s::text, %s::text, %s::text, %s::text,
     %s::bigint, %s::bigint, %s::bigint, %s::bigint
 ) r
 """,
                 (
-                    json.dumps(resume_note) if isinstance(resume_note, dict) else None, role, runtime, target, worktree, session_dir, process_pid,
+                    *(json.dumps(note) if isinstance(note, dict) else None for note in (resume_note, hermes_default)), role, runtime, target, worktree, session_dir, process_pid,
                     process_start_time, process_uid, expected_generation,
                 ),
             ).fetchone()

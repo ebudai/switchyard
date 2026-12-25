@@ -263,6 +263,9 @@ def prepare_hermes_home_for_role(role: RoleConfig, *, session_dir: Path) -> Path
             _symlink_shared_hermes_entry(source, hermes_home / entry)
     if local:
         link_shared(hermes_home, shared_home, linked)
+    from scripts import hermes_default_model
+
+    hermes_default_model.at_start(role, session_dir=session_dir, hermes_home=hermes_home)  # SYRD-1141
     return hermes_home
 
 

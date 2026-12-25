@@ -11,6 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 
 from ticket_board.write_client import UnixHTTPConnection
+from ticket_board import hermes_default_note
 from fresh_start_note import take
 
 
@@ -40,6 +41,10 @@ def main(argv: list[str] | None = None) -> int:
     note = take(args.target, args.session_dir)
     if note is not None:
         request["resume_note"] = note
+    # SYRD-1141: Hermes on its account's own default can cost money. Told once the board says it told the Director.
+    spending = hermes_default_note.pending(args.target, args.session_dir) if args.runtime == "hermes" else None
+    if spending is not None:
+        request["hermes_default"] = spending
     payload = json.dumps(request).encode("utf-8")
     connection = UnixHTTPConnection(args.socket, timeout=10)
     try:
@@ -54,6 +59,8 @@ def main(argv: list[str] | None = None) -> int:
         if response.status != 200:
             print(f"switchyard: runtime registration refused: {body}", file=sys.stderr)
             return 1
+        if spending is not None and '"hermes_default_noted": true' in body:
+            hermes_default_note.told(args.target, args.session_dir)
     finally:
         connection.close()
     os.execvpe(command[0], command, os.environ)

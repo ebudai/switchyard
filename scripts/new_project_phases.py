@@ -73,6 +73,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Sequence
@@ -1024,6 +1025,7 @@ def _run_new_project_sign_in(
     print_func: Callable[[str], None],
     interactive: bool | None,
     yes: bool,
+    allow_paid_openrouter: bool,
     first_run_runner: Callable[..., subprocess.CompletedProcess[Any]] | _NoRunnerInjected,
     owner_user: str,
     project_dir: Path,
@@ -1033,7 +1035,7 @@ def _run_new_project_sign_in(
     config: ProjectConfig,
     config_path: Path,
 ) -> NewProjectSignIn | int:
-    from scripts import team_launcher as launcher, training_accounts
+    from scripts import hermes_default_model, team_launcher as launcher, training_accounts
 
     # No live model probe here, deliberately. This used to ask every configured
     # role's model to read a file and prove it had, once per role and again when
@@ -1080,6 +1082,12 @@ def _run_new_project_sign_in(
     if launcher.stop_before_launch_for_unknown_models(
         first_run_auth_report, project=config.project, print_func=print_func
     ):
+        return 1
+    # SYRD-1141: a Hermes role with no model runs the account's own default, which is readable only now.
+    config, may_start = hermes_default_model.for_new(
+        config, config_path=config_path, allow_paid=allow_paid_openrouter, runner=runner, input_func=input_func,
+        can_ask=not yes and (sys.stdin.isatty() if interactive is None else interactive), print_func=print_func)
+    if not may_start:
         return 1
     launcher.report_models_were_not_probed(config, print_func=print_func)
     launch_runner = launcher._owner_project_git_runner(

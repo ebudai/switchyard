@@ -1002,6 +1002,7 @@ def switch_role_runtime(
     #: How the stopped pane's board registration is handed to the new one
     #: (SYRD-559). None uses the defaults and the tenant's own board.
     handover: RuntimeHandover | None = None,
+    before_change: Callable[[], None] = lambda: None,  # called once nothing refuses the switch any more (SYRD-1141)
 ) -> RuntimeSwitchResult:
     # Root repairing a stopped role's model needs no Director: the gate that
     # names this repair is what keeps the Director down (SYRD-593).
@@ -1101,8 +1102,7 @@ def switch_role_runtime(
             configured_changed=True,
             live_session_changed=False,
             reconnected_slots=checks.visible_slots,
-            forced=force and not own,
-            reason=reason,
+            forced=force and not own, reason=reason,
             argument_changes=checks.argument_changes,
             model_changed=not (checks.requested_model is None or checks.requested_model == checks.current_model),
         )
@@ -1128,6 +1128,7 @@ def switch_role_runtime(
     journal_path = journal_path_for(config, config_path=config_path, role_name=role_name)
     if operator:
         stopped_project_model_repair.make_owner_dirs(journal_path.parent, config_path, owner_user=journal.owner_user)
+    before_change()
     journal.write(journal_path)
 
     if own:
@@ -1242,8 +1243,7 @@ def switch_role_runtime(
         configured_changed=True,
         live_session_changed=live_changed,
         reconnected_slots=reconnected,
-        forced=force,
-        reason=reason,
+        forced=force, reason=reason,
         journal_path=str(journal_path),
         argument_changes=checks.argument_changes,
         model_changed=not (checks.requested_model is None or checks.requested_model == checks.current_model),

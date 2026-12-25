@@ -132,7 +132,7 @@ def test_the_seams_the_local_import_and_the_dispatch() -> None:
     # SYRD-692: the local model service profile comes from its own module, imported beside role_runtime.
     # SYRD-1096: the model question's policy context, the project's setting and whether a switch is pending.
     check(imports == ["from scripts import team_launcher as launcher",
-                      "from scripts import hermes_local_profile, interrupted_switch, model_menu, role_runtime",
+                      "from scripts import hermes_default_model, hermes_local_profile, interrupted_switch, model_menu, role_runtime",
                       "from scripts.ticket_board import model_policy"]
           and not [n for n in ast.walk(command) if isinstance(n, ast.Attribute) and n.attr == "role_runtime"],
           f"role_runtime is still the command's own import, never the launcher's: {imports}")

@@ -8,6 +8,7 @@ for themselves. The launcher makes the role's home and command, and Switchyard's
 
 * `work`: a ticket's worth -- turns, a tool, a subagent, compression, a title, `/model` -- and every request is for the
   declared model;
+* `adopted`: the same for a role that was given no model and took the account's free default (SYRD-1141);
 * `limits`: the per-minute limit and a busy or failing provider are waited out inside the turn; every other refusal ends
   it after one request, and the pane is idle;
 * `shorten`: a conversation refused as too long, which Hermes shortens and sends again: the pane is busy all along;
@@ -45,7 +46,7 @@ import team_launcher_presentation_test as presentation_fixture  # noqa: E402
 from scripts import hermes_local_profile, hermes_openrouter, model_validation, provider_fallback_switch, role_credentials, team_launcher  # noqa: E402
 from scripts.ticket_board import openrouter_free as free, openrouter_proxy, pane_activity_gate, pane_state  # noqa: E402
 
-SCENARIOS = ("work", "limits", "shorten", "busy", "refused", "probe")
+SCENARIOS = ("work", "adopted", "limits", "shorten", "busy", "refused", "probe")
 MODEL, KEY = "z-ai/glm-5.3:free", "sk-or-v1-FAKEKEY0123456789"
 NEEDS = ("bwrap", "tmux", "hermes", "curl", "ps")
 ME = pwd.getpwuid(os.geteuid()).pw_name
@@ -283,7 +284,9 @@ def tenants():
 
 def test_which_roles_and_what_they_are_given() -> None:
     with tenants() as make:
-        for shared, expected in (("", True), ("model:\n  provider: auto\n", True), ("model: x\n", True),
+        for shared, expected in (("", True), ("model:\n  provider: custom\n", True),  # SYRD-1141: Hermes then goes to OpenRouter
+                                 ("model:\n  provider: orown\ncustom_providers:\n- name: orown\n  base_url: https://openrouter.ai/api/v1\n", True),
+                                 ("model:\n  base_url: http://127.0.0.1:1/v1\n", True), ("model:\n  provider: auto\n", True), ("model: x\n", True),
                                  ("model:\n  provider: custom\n  base_url: https://openrouter.ai/api/v1\n", True),
                                  ("model:\n  provider: nous\n", False), ("model:\n  provider: custom\n  base_url: https://x.example/v1\n", False)):
             tenant = make(shared=shared)
@@ -451,6 +454,13 @@ def judge_work(found: dict[str, Any], _lab: Path) -> None:
     # `/model` to a paid one: nothing goes, and the pane does not stand as busy.
     check("this role runs only its declared free model" in found["other_model_screen"].replace("\n", " "), found["other_model_screen"])
     check(found["other_model"]["source"] == free.DEAD_TURN_SOURCE, found["other_model"])
+
+
+def judge_adopted(found: dict[str, Any], _lab: Path) -> None:
+    check(found["model"] == MODEL and len(found["said"]) == 1 and f"main takes {MODEL}" in found["said"][0], found["said"])
+    turns, helpers = ([r for r in found["api"] if bool(r["tools"]) is kind] for kind in (True, False))
+    check(any(r["tools"] != turns[0]["tools"] and "say hello" in r["last"] for r in turns), "the subagent ran")
+    check(any("REPLY-0" in r["last"] for r in helpers) and any("summary" in r["last"] for r in helpers), "the title and the compression too")
 
 
 def judge_limits(found: dict[str, Any], _lab: Path) -> None:

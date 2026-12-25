@@ -92,10 +92,47 @@ they are left to choose, and `/model` or a fallback can name one. So:
 One limit remains. The key file belongs to the account that runs the project, so a program written to read that account's
 files could read it. The credit limit on the key covers that case.
 
+## A role with no model of its own
+
+A Hermes role that names no model runs the default of the account's Hermes setup (`~/.hermes/config.yaml`). On OpenRouter
+that can cost money: the default may be a paid model, and beside a free one Hermes's helper tasks may pick a paid model by
+themselves. So `set-role-runtime` and `switchyard new` look at that default (SYRD-1141):
+
+| The account's Hermes default | What happens |
+| --- | --- |
+| Ends in `:free` | It becomes the role's own model, and the command says so. The role runs behind the proxy like any other here |
+| Another OpenRouter model | The command says that the role can spend money on OpenRouter and asks; Enter means no |
+| Cannot be read, names no model, or may be on OpenRouter as far as the setup tells | The same question |
+| A local model, or another provider | Nothing: the role runs as before |
+
+Without a terminal, and in `switchyard new --yes`, that question is not asked: the command refuses and names
+`--allow-paid-openrouter`. Only the User agrees to the cost. The yes holds for that role and that default, and is kept only
+if the command goes through; another default is asked about again. After a no, `switchyard new` has created everything but
+starts no role, and prints the commands to go on with.
+
+What counts as OpenRouter is where Hermes itself then goes (0.15.2), which is not always what the setup seems to say:
+
+- **No `provider`:** OpenRouter, even beside a `base_url`, which Hermes ignores there. A local model needs
+  `provider: custom` (or `auto`) with its `base_url`.
+- **`custom`, `ollama` and the like without a `base_url`:** OpenRouter.
+- **A provider the setup describes itself** (`custom_providers`, `providers`): OpenRouter when its address is.
+- **`${NAME}` as provider or address, or a provider Switchyard does not know:** open, so the question is asked.
+
+`scripts/hermes_provider.py` has this rule. It also decides whether a role on a `:free` model gets the proxy. On a
+commercial project Hermes is refused without a named model, as before.
+
+**A role that is already so** starts as it did. Its start says once that it can spend money, and the Director gets one
+notice with the command that settles it. Both come again only if the account's default changes.
+
+`scripts/hermes_default_model.py` has the rule, and `tests/hermes_default_model_test.py` its tests.
+
 ## Not covered
 
-- **A Hermes role with no model of its own:** it runs the default model of the account's Hermes setup, without the proxy,
-  even when that default ends in `:free`. Its helper tasks may then pick a paid model. Always give `--model`.
+- **A Hermes role that already runs with no model of its own,** or one added by `add-role` without `--model`: it runs the
+  account's Hermes default without the proxy, and can spend money. Its start says so once and the Director is told; it is
+  not stopped. See [A role with no model of its own](#a-role-with-no-model-of-its-own).
+- **Hermes on another provider whose fallbacks or helper tasks use OpenRouter,** or one sent there by `CUSTOM_BASE_URL` in
+  Hermes's own `.env`: only the main model's provider in `config.yaml` is looked at.
 - **A person typing `/model ... --provider ...` in the pane:** Hermes then talks to that provider directly, with whatever
   sign-in for it the account has. The agent itself cannot do this.
 - **A free model as a fallback only:** the role runs behind the proxy while it is on the fallback, but `switchyard status`

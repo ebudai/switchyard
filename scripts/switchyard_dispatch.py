@@ -88,6 +88,7 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             no_upstream_report=args.no_upstream_report,
             benches=benches_onboarding.from_flags(args.ephemeral, args.concurrency),
             **({} if args.commercial is None else {"commercial": args.commercial}),
+            **({"allow_paid_openrouter": True} if args.allow_paid_openrouter else {}),
         )
     if argv[0].casefold() == "agy-credential":
         parser = argparse.ArgumentParser(prog="switchyard agy-credential")
@@ -646,6 +647,7 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             **({} if args.local is None else {"local": args.local}),  # SYRD-692: every other switch is called as before
             **({} if args.compact_at is None else {"compact_at": args.compact_at}),  # SYRD-1067: likewise
+            **({"allow_paid_openrouter": True} if args.allow_paid_openrouter else {}),  # SYRD-1141: likewise
         )
     if argv[0].casefold() == "present":
         args = launcher._build_switchyard_present_parser().parse_args(argv[1:])

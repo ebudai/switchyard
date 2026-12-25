@@ -487,7 +487,7 @@ WHERE id = %s
                     "background_child", "blocked_pane", "uat_question", "execution_lease",
                     "provider_quota_hold", "invalid_user_wait", "audit_return_missing",
                     "report_follow_up", "report_closed",  # SYRD-827 report ended
-                    "pull_pinned_rework", "tool_denials", "draft_splice", "fresh_start",
+                    "pull_pinned_rework", "tool_denials", "draft_splice", "fresh_start", "hermes_default",
                     "provider_fallback_failure", "cross_model_fallback", "cross_model_complexity",
                     "autonomous_mode_summary", "agy_menu_recovery",
                     "complexity_streak", "model_choice", "provider_fallback_return"}:  # SYRD-539..1102

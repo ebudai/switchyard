@@ -317,6 +317,9 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1117_syrd1149_create_during_delivery.sql": OlderCode(
         True, "replaces next_ticket_id, create_ticket and file_bug with the same signatures and results, and adds one "
         "function only they call: a creation takes other locks, which older code never names"),
+    "pgu1118_syrd1141_hermes_default.sql": OlderCode(
+        True, "adds note_hermes_default, which only the new board service's registration calls; an older listener delivers "
+        "such a Director notice already queued as any Director update"),
 }
 
 

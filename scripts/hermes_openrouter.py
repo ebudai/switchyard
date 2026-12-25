@@ -85,7 +85,12 @@ def is_free_role(role: RoleConfig, shared_home: Path) -> bool:
     if not getattr(role, "cli", None) or not _uses_hermes(role) or getattr(role, "hermes_local", None) is not None \
             or not openrouter_free.is_free_model(role_command.started_model(role)):
         return False
-    chosen = _shared_config(shared_home).get("model")
+    from scripts import hermes_provider
+
+    document = _shared_config(shared_home)
+    if hermes_provider.destination(document) == hermes_provider.OPENROUTER:
+        return True
+    chosen = document.get("model")
     chosen = chosen if isinstance(chosen, dict) else {}
     provider, address = (str(chosen.get(key) or "").strip().lower() for key in ("provider", "base_url"))
     # Another provider's own `:free` model is that provider's business, and its role starts as it always did.

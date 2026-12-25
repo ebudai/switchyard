@@ -32,7 +32,9 @@ audit model [Opus 5.6]:
 
 Enter takes what the prompt names: the model Switchyard recommends for that role where the list has it (Router Haiku,
 a Researcher on agy Gemini Neon Low, else the runtime's default for a new role). With none recommended it keeps the
-current model; a new role takes the first listed, or on Hermes names none, so Hermes uses its own configured model.
+current model; a new role takes the first listed, or on Hermes names none, so Hermes uses its own configured model. On
+OpenRouter that model is then [looked at](openrouter-free-models.md#a-role-with-no-model-of-its-own): a free one becomes the
+role's own, any other needs a yes.
 
 So on a role that stays on its runtime, Enter moves it to the recommended model when that is not the one it has; `k`
 keeps it.

@@ -795,6 +795,10 @@ GRANT SELECT ON ticket_board.fresh_start_reports TO ticket_board_service;
 REVOKE EXECUTE ON FUNCTION ticket_board.note_fresh_start(text, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.note_fresh_start(text, jsonb) TO ticket_board_service;
 
+-- SYRD-1141: likewise a start's note that Hermes runs its account's own default model.
+REVOKE EXECUTE ON FUNCTION ticket_board.note_hermes_default(text, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.note_hermes_default(text, jsonb) TO ticket_board_service;
+
 -- SYRD-1018: per-notice delivery status from the host phone bridge, read and written through the board service alone.
 REVOKE ALL ON ticket_board.user_notify_bridge_state, ticket_board.user_notice_deliveries FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.record_user_notice_status(boolean, text, jsonb) FROM PUBLIC;

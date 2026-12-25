@@ -65,10 +65,12 @@ def set_project_role_runtime_command(
     local: bool | None = None,
     #: SYRD-1067: `None` keeps the role's compaction limit; `""` goes back to the agy default.
     compact_at: str | None = None,
+    #: SYRD-1141: the User agreed that a Hermes role with no model of its own may spend money on OpenRouter.
+    allow_paid_openrouter: bool = False,
 ) -> int:
     from scripts import team_launcher as launcher
 
-    from scripts import hermes_local_profile, interrupted_switch, model_menu, role_runtime
+    from scripts import hermes_default_model, hermes_local_profile, interrupted_switch, model_menu, role_runtime
     from scripts.ticket_board import model_policy
 
     existing = launcher._role_named(config, role_name)
@@ -257,6 +259,12 @@ def set_project_role_runtime_command(
                        else f"switchyard: too many invalid answers for {exc}; nothing was changed")
             return 1
 
+    agreed = None  # SYRD-1141: a yes to what the role may cost, kept only if the switch goes ahead
+    if runtime == "hermes" and profile is None and (current_profile is None or local is False):
+        chosen_model, agreed = hermes_default_model.for_switch(
+            config, existing, chosen_model, allow_paid=allow_paid_openrouter, can_ask=can_ask, dry_run=dry_run,
+            runner=runner, owner_args=owner_args, input_func=input_func, print_func=print_func)
+
     chosen_effort = None if effort is None else effort.strip()
     if chosen_effort:
         # Checked before anything is written, against the model the role will
@@ -312,6 +320,7 @@ def set_project_role_runtime_command(
             # Only when chosen, so a switch without one is called exactly as before.
             **({} if chosen_effort is None else {"effort": chosen_effort}),
             **({} if chosen_compact_at is None else {"compact_at": chosen_compact_at}),
+            **({} if agreed is None else {"before_change": agreed.keep}),
             force=force,
             reason=reason,
             dry_run=dry_run,
@@ -320,9 +329,13 @@ def set_project_role_runtime_command(
             print_func=print_func,
         )
     except BaseException:
+        if agreed is not None:
+            agreed.undo()
         if written:
             hermes_local_profile.restore_entry(config, config_path, role_name, previous, runner=runner)
         raise
+    if agreed is not None and not dry_run:
+        agreed.keep()  # also where there was nothing to change
     if limit_to_record is not None:
         agy_compaction.record_only(config, config_path=config_path, role_name=role_name, compact_at=limit_to_record,
                                    dry_run=dry_run, runner=runner, print_func=print_func, after_switch=True)

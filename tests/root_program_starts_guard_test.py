@@ -211,6 +211,7 @@ PROGRAMS = {
         director_rebind.py | _model_problems | owner_args
         first_run_auth.py | runner | args
         gui_window_launch.py | konsole_launch_args | prefix
+        hermes_default_model.py | for_new | owner_args
         model_validation.py | confirm_unknown_models_with_owner | owner_args
         project_role_runtime.py | choose_model | owner_args
         project_role_runtime.py | set_project_role_runtime_command | owner_args

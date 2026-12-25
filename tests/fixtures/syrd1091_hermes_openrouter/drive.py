@@ -196,6 +196,46 @@ def work():
     result["record"], result["processes"] = record(), processes()
 
 
+def adopted():
+    """SYRD-1141: a role given no model, on an account whose default is free and whose helpers choose for themselves. What
+    `set-role-runtime` gives it is what runs here."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from scripts import hermes_default_model
+    from scripts.ticket_board import model_policy
+
+    shared = HOME / ".hermes/config.yaml"
+    text = shared.read_text()  # YAML by now: the hooks' installer wrote it again
+    assert text.count("anthropic/claude-opus-4") == 1, text
+    shared.write_text(text.replace("anthropic/claude-opus-4", MODEL))
+    chosen = shared.read_bytes()
+    model_policy.REGISTRY_DIR, model_policy.TRUSTED_OWNER_UIDS = LAB, frozenset({os.getuid()})
+    (LAB / "g.json").write_text(json.dumps({"commercial": {"value": False}}))
+    (LAB / "g.json").chmod(0o600)
+    config = SimpleNamespace(project="g", run_as_user="", role_state_isolation=False, session_dir=SESSIONS)
+    result["said"] = []
+    result["model"], _agreed = hermes_default_model.for_switch(
+        config, replace(role(model=""), cli=["codex"]), "", allow_paid=False, can_ask=False, dry_run=False,
+        runner=subprocess.run, owner_args=(), input_func=input, print_func=result["said"].append)
+    start(model=result["model"])
+    turn("hello there")
+    turn("TOOLCALL:delegate_task " + json.dumps({"goal": "say hello", "context": "none"}) + ":END")
+    until(lambda: "delegate_task" not in api()[-1]["last"] and api()[-1]["tools"] == api()[0]["tools"], "the subagent's result")
+    time.sleep(2)
+    for number in range(4):
+        turn(f"message {number} " + "word " * 300)
+    before = len(api())
+    tmux("send-keys", "-t", "g-main", "-l", "/compress")
+    time.sleep(0.3)
+    tmux("send-keys", "-t", "g-main", "Enter")
+    until(lambda: any(not row["tools"] for row in api()[before:]), "a compression request")
+    time.sleep(2)
+    turn("still there?")
+    if shared.read_bytes() == chosen:
+        shared.write_bytes(kept)  # as the end's own check wants it
+
+
 def limits():
     """The short limits are waited out in one turn; the day's and the balance end it at once, and are recorded."""
     start(wait="60")

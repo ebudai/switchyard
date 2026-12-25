@@ -42,6 +42,10 @@ def _build_switchyard_new_parser() -> argparse.ArgumentParser:
     commercial.add_argument(
         "--commercial", dest="commercial", action="store_true", default=None,
         help="this project could make money, whatever the --from artifact says")
+    parser.add_argument(
+        "--allow-paid-openrouter", action="store_true",
+        help="the User agrees that a Hermes role with no model of its own may spend money on OpenRouter when the "
+             "account's Hermes default is not a free model or cannot be read; asked at a terminal, refused without one")
     parser.add_argument("--source-repo", type=Path, help="Switchyard source checkout or exported release to deploy")
     parser.add_argument(
         "--commit-git-dir",
@@ -652,6 +656,12 @@ def _build_switchyard_set_role_runtime_parser() -> argparse.ArgumentParser:
         "--no-local-qwen", dest="local", action="store_const", const=False,
         help="take the role off the local model service; name the hosted model it runs instead with --model",
     )
+    parser.add_argument(
+        "--allow-paid-openrouter", action="store_true",
+        help="the User agrees that the role may spend money on OpenRouter: for Hermes with no model named, "
+             "when the account's Hermes default is not a free model or cannot be read; "
+             "asked at a terminal, refused without one. "
+             "A free default becomes the role's own model")
     return parser
 
 

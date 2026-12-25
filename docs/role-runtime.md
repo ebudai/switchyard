@@ -310,7 +310,8 @@ session, and the board is not written. See
 
 A Hermes role whose model ends in `:free` runs behind a proxy of its own: it can reach that model only, never a paid one,
 and is held when the account's free requests for the day are used up. See
-[Free OpenRouter models through Hermes](openrouter-free-models.md).
+[Free OpenRouter models through Hermes](openrouter-free-models.md). A Hermes role given no model takes the account's default
+when that is free, and otherwise needs a yes to the cost ([there](openrouter-free-models.md#a-role-with-no-model-of-its-own)).
 
 ## Hermes on the local model service
 

@@ -480,7 +480,8 @@ def with_the_report_choice(label: str, gold: dict) -> dict:
         elif name == "_prepare_new_project_board":
             kwargs.update(upstream_report="resolve_new_project_choices.upstream_report")
         elif name == "_run_new_project_sign_in":
-            kwargs.update(yes=given.get("yes", False))  # SYRD-1097: with --yes it asks about no account
+            kwargs.update(yes=given.get("yes", False),  # SYRD-1097: with --yes it asks about no account
+                          allow_paid_openrouter=given.get("allow_paid_openrouter", False))  # SYRD-1141
         elif name in ("_launch_new_project_panes", "the rebound panes phase"):
             kwargs.update(report_summary="prepare_new_project_board.report_summary")
     if isinstance(out["result"], dict) and "NewProjectBoard" in out["result"]:

@@ -562,6 +562,10 @@ Router gives the size in the same `router-assign` as the complexity (`--size sma
   until OpenRouter's reset. A hold whose notice says a person has to look at the account's balance has no reset: tell the
   User, it is tried again every 30 minutes. `switchyard status` shows the requests left
   ([guide](../openrouter-free-models.md)).
+- **"<role> can spend money on OpenRouter"**: a Hermes role that names no model started on its account's own default. Nothing
+  was stopped. Ask the User whether that is wanted; `switchyard set-role-runtime <project> <role> --cli hermes` with `--model`
+  settles it, and `--allow-paid-openrouter` records the User's yes, never your own
+  ([guide](../openrouter-free-models.md#a-role-with-no-model-of-its-own)).
 - **After a limit reset or added credit, clear nothing by hand** for Claude roles: the first turn answered on the account, yours included, ends the hold of every role on it.
 
 To change `provider_ranking`, `fallbacks`, `exclude`, or `fallback_level`, use `ticket-board-workflow` so the board, project files (`workflow.json` / launcher config), and rollback journal stay in sync (one supported command per step, with `CONFIG` set to the project's launcher config):

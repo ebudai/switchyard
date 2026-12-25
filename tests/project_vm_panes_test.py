@@ -363,7 +363,7 @@ def test_the_window_is_this_hosts_with_each_tab_attaching_through_the_runner() -
     with Patched(panes, vm_project=lambda slug: "switchyard-vm", showing=lambda slug, uid: 0), \
             Patched(team_launcher, untrusted_root_executable_reasons=lambda *a, **k: []):
         said = []
-        code = panes.open_windows("vmp", run=lambda *a, **k: SimpleNamespace(returncode=1, stdout=""),
+        code = panes.open_windows("vmp", run=lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr=""),
                                   print_func=said.append)
         check(code == 1 and f"--desktop-user {ME}" in said[-1] and "board-ui-user vmp" in said[-1],
               f"a refused crossing names the User's one step: {said}")

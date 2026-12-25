@@ -719,9 +719,10 @@ def test_cli_panes_and_runner_wiring() -> None:
             # Default commit resolved from /opt/switchyard/current
             rc = panes.install_release_command(["sapi"], shared_root=opt, owner_uid=MY_UID, run=fake_sudo,
                                                print_func=lines.append)
-            check(rc == 0 and len(ran_cmds) == 2 and ran_cmds[0][:4] == ["sudo", "-n", "-l", "-u"]
+            check(rc == 0 and len(ran_cmds) == 2 and ran_cmds[0][:3] == ["sudo", "-n", "-u"]
+                  and ran_cmds[0][-3:] == ["pane", "sapi", "probe"]
                   and ran_cmds[1][-4:] == ["pane", "sapi", "install-release", NEW],
-                  f"probes sudo -n -l then runs pane sapi install-release <current>: rc={rc} cmds={ran_cmds}")
+                  f"asks about the rule, then runs pane sapi install-release <current>: rc={rc} cmds={ran_cmds}")
             # Sudo password refusal runs nothing
             ran_cmds.clear()
             rc = panes.install_release_command(["sapi", NEW], shared_root=opt, owner_uid=MY_UID,

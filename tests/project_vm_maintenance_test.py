@@ -62,7 +62,8 @@ def event(tmp: Path, text: str) -> None:
         log.write(text + "\n")
 
 
-# Root's panes rule, stood in: `-l` is the host's probe; otherwise the runner's own main as the VM account, its state
+# Root's panes rule, stood in: the host's `probe` is refused unless MAINT_RULE says yes;
+# else the runner's own main as the VM account, its state
 # and status records under this test's directory, with the SUDO_UID sudo sets.
 STANDIN_SUDO = '''import json, os, sys
 from pathlib import Path
@@ -70,13 +71,15 @@ tmp = Path(os.environ["MAINT_TMP"])
 args = sys.argv[1:]
 with open(tmp / "sudo.log", "a") as log:
     log.write(json.dumps({"argv": args, "cwd": os.getcwd()}) + "\\n")
-if args[:2] == ["-n", "-l"]:
-    sys.exit(0 if os.environ.get("MAINT_RULE") == "yes" else 1)
+if args[-1] == "probe" and os.environ.get("MAINT_RULE") != "yes":
+    print("sudo: a password is required", file=sys.stderr)
+    sys.exit(1)
 if args[:3] != ["-n", "-u", os.environ["MAINT_ACCOUNT"]] or args[3] != os.environ["MAINT_RUNNER"]:
     print("stand-in sudo: not the panes rule: " + repr(args), file=sys.stderr)
     sys.exit(1)
 with open(tmp / "events.log", "a") as log:
-    log.write(" ".join(args[4:6] + args[6:]).replace(os.environ["MAINT_SLUG"] + " ", "") + "\\n")
+    if args[-1] != "probe":
+        log.write(" ".join(args[4:6] + args[6:]).replace(os.environ["MAINT_SLUG"] + " ", "") + "\\n")
 sys.path[:0] = [os.environ["MAINT_SCRIPTS"]]
 os.environ["SUDO_UID"] = os.environ["MAINT_SUDO_UID"]
 import project_vm, project_vm_attach
@@ -252,8 +255,8 @@ def switchyard(tmp: Path, env: dict, *argv: str, **changes: str) -> SimpleNamesp
                            elapsed=elapsed)
 
 
-def probes(*words: str) -> list[list[str]]:
-    return [["-n", "-l", "-u", ME, str(panes.RUNNER), "pane", SLUG, word] for word in words]
+def probe() -> list[str]:
+    return ["-n", "-u", ME, str(panes.RUNNER), "pane", SLUG, "probe"]
 
 
 #: What each host step is, in the events the stand-ins record.
@@ -273,9 +276,9 @@ def test_vm_upgrade_runs_every_step_in_order_and_says_what_changed() -> None:
         vm_json = (tmp / "vmstate" / "vms" / SLUG / "vm.json").read_bytes()
         r = switchyard(tmp, env, "vm-upgrade", SLUG)
         check(r.code == 0 and "RETURNED 0" in r.out, f"it succeeds: {r.code} {r.said[-1500:]}")
-        check([e["argv"] for e in r.sudo[:4]] == probes("stop-panes", "upgrade", "reboot", "start"),
-              f"every pane command it runs is probed first: {r.sudo[:4]}")
-        check(all(e["cwd"] == "/" for e in r.sudo[4:]), f"each crossing is run from /: {r.sudo}")
+        check(r.sudo[0]["argv"] == probe() and [e["argv"] for e in r.sudo].count(probe()) == 1,
+              f"the rule is asked about once, before anything: {r.sudo[:4]}")
+        check(all(e["cwd"] == "/" for e in r.sudo), f"each crossing is run from /: {r.sudo}")
         check(r.events == STOP + UPGRADE + REBOOT + START,
               f"stop the tenant, upgrade, restart the VM, wait for it, start the tenant: {r.events}")
         check("vm-upgrade vmup: stop the tenant, upgrade the VM's system (pacman -Syu), restart the VM and wait for it "
@@ -296,7 +299,7 @@ def test_vm_restart_is_the_same_without_the_upgrade() -> None:
         tmp = Path(name)
         env = stage(tmp)
         r = switchyard(tmp, env, "vm-restart", SLUG)
-        check(r.code == 0 and [e["argv"] for e in r.sudo[:3]] == probes("stop-panes", "reboot", "start")
+        check(r.code == 0 and r.sudo[0]["argv"] == probe()
               and r.events == STOP + REBOOT + START,
               f"stop, restart, wait, start; no upgrade: {r.code} {r.events} {r.said[-800:]}")
         check("packages upgraded" not in r.out and "kernel: 6.12.1-arch1-1 (unchanged)" in r.out
@@ -419,9 +422,10 @@ def test_no_rule_or_a_caller_the_vm_does_not_record_runs_nothing() -> None:
         tmp = Path(name)
         env = stage(tmp)
         r = switchyard(tmp, env, "vm-upgrade", SLUG, MAINT_RULE="no")
-        check(r.code == 1 and [e["argv"] for e in r.sudo] == probes("stop-panes") and r.events == []
-              and "sudo would ask for a password" in r.out and f"--desktop-user {ME}" in r.out,
-              f"no rule: the first probe alone, nothing stopped: {r.code} {r.sudo} {r.said[-500:]}")
+        check(r.code == 1 and [e["argv"] for e in r.sudo] == [probe()] and r.events == []
+              and "sudo would ask for a password" in r.out and "it said: sudo: a password is required" in r.out
+              and f"--desktop-user {ME}" in r.out,
+              f"no rule: the probe alone, sudo's words shown, nothing stopped: {r.code} {r.sudo} {r.said[-500:]}")
         r = switchyard(tmp, env, "vm-upgrade", SLUG, MAINT_SUDO_UID=str(os.getuid() + 1))
         check(r.code == 2 and r.events == ["pane stop-panes"] and "is not a User of vmup's VM" in r.err
               and "tenant did not stop (status 2); nothing else was run" in r.out,
@@ -456,7 +460,7 @@ def test_root_needs_no_rule() -> None:
         r = switchyard(tmp, env, "vm-upgrade", SLUG, MAINT_ROOT_CALLER="1", MAINT_SUDO_UID="0", MAINT_RULE="no")
         root_stop = ["pane stop-panes", "answers", "tenant start-check", "tenant stop"]
         root_start = ["pane start", "answers", "tenant start"]
-        check(r.code == 0 and not any("-l" in e["argv"] for e in r.sudo)
+        check(r.code == 0 and not any("probe" in e["argv"] for e in r.sudo)
               and r.events == root_stop + UPGRADE + REBOOT + root_start,
               f"no probe; SUDO_UID 0 admitted; no window as root: {r.code} {r.events} {r.said[-800:]}")
 

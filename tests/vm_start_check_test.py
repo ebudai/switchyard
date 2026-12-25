@@ -648,12 +648,11 @@ def test_restart_and_vm_restart_from_the_host_stop_nothing_and_say_why() -> None
         with tempfile.TemporaryDirectory(dir="/tmp") as name:
             tmp = Path(name)
             env = vm_stage(tmp, 76)
-            # vm-restart first probes each word with `sudo -l`; the panes rule is in place.
-            life.write(tmp / "host" / "sudo", f"#!{sys.executable}\nimport sys\n"
-                       "if sys.argv[1:3] == ['-n', '-l']:\n    raise SystemExit(0)\n" + life.STANDIN_SUDO, 0o755)
             r = life.switchyard(tmp, env, *argv, LIFE_SHOWING=showing)
             words = [call[-1] for call in r.sudo]
             expected = ["restart"] if argv[0] == "restart" and showing == "1" else ["stop-panes"]
+            if argv[0].startswith("vm-"):
+                expected = ["probe", *expected]  # the panes rule is asked about first, and is in place
             check(r.exit == ["EXIT 76 []"] and words == expected and r.helper == [f"{SLUG} start-check"]
                   and "WINDOW" not in r.out and "CLOSED" not in r.out and "--desktop-user" not in r.out
                   and "was not stopped: its start would be refused" in r.out
@@ -673,7 +672,7 @@ def test_the_missing_rule_is_named_only_when_sudo_would_ask() -> None:
 
         def run(argv, rule=rule, **_kwargs):
             calls.append(list(argv))
-            return SimpleNamespace(returncode=rule if "-l" in argv else 1, stdout="")
+            return SimpleNamespace(returncode=rule if argv[-1] == "probe" else 1, stdout="", stderr="")
 
         for act in (lambda say: panes._in_vm(SLUG, ME, "start", run=run, print_func=say),
                     lambda say: panes.open_windows(SLUG, run=run, print_func=say)):
@@ -685,9 +684,8 @@ def test_the_missing_rule_is_named_only_when_sudo_would_ask() -> None:
                 act(said.append)
             last = said[-1]
             probe = calls[-1]
-            check(probe[1:5] == ["-n", "-l", "-u", ME]
-                  and probe[-3:-1] == ["pane", SLUG] and probe[-1] == calls[0][-1],
-                  f"probes the exact pane word: {said} {probe}")
+            check(probe[1:] == ["-n", "-u", ME, str(panes.RUNNER), "pane", SLUG, "probe"] and len(calls) == 2,
+                  f"asks by running the pane word that does nothing, once, never the failed one again: {said} {calls}")
             if named:
                 check("--desktop-user" in last and "status 1" in last,
                       f"sudo would ask: names the missing panes rule: {said} {probe}")

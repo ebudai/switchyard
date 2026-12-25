@@ -43,6 +43,7 @@ _SECOND_UID_USERNS_SUITES: tuple[str, ...] = (
     "owner_file_writes_test",
     "owner_git_root_account_test",
     "owner_runtime_dir_test",
+    "project_vm_sudo_prompt_test",
     "presentation_state_boundary_test",
     "presentation_writes_test",
     "privileged_artifact_privacy_test",

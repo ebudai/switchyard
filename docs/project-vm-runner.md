@@ -401,11 +401,19 @@ User refuses.
 Nothing runs when:
 - **The slug has no project VM** on this host (no status record the host believes). It says so and names
   `switchyard status`.
-- **sudo would ask for a password**, because the host has no panes rule for this account. It names the host setup's
-  `--desktop-user` and the VM's `board-ui-user`.
+- **sudo would ask for a password**, because the host has no panes rule for this account. It shows what sudo said, and
+  names the host setup's `--desktop-user` and the VM's `board-ui-user`.
 - **The VM does not answer** (stopped, or still booting). It names the VM's own start, `sudo -u switchyard-vm
   /opt/switchyard/current/scripts/switchyard-project-vm start sapi` (or `switchyard start sapi` to boot the VM and
   start the tenant).
+
+## Whether sudo would ask for a password
+
+`switchyard vm`, `vm-upgrade`, `vm-restart`, `vm-install-release` and `vm-resize` ask this before they run anything,
+and `start`, `attach` and the window's opening ask it after a pane command fails, to choose the advice they give. They
+have sudo run `sudo -n -u <VM account> switchyard-project-vm pane <slug> probe`, a word that does nothing, under the
+same `pane *` rule (SYRD-1135). `-n` never asks. `sudo -n -l` is not used: it says what an account may run, not whether
+it needs a password, and answers yes for any account with full rights and one unrelated NOPASSWD rule.
 
 ## Upgrading or restarting a VM
 
@@ -440,8 +448,8 @@ restarting the tenant** above, including when that check is in force).
 
 Both go through the panes rule, as `switchyard vm` does, as two more exact words: `pane sapi upgrade` and
 `pane sapi reboot`. The runner lets in only a caller the VM records as its User, or root, and neither word takes
-anything more: the guest scripts are fixed, and nothing the caller types reaches ssh. Each pane command is checked
-with `sudo -n -l` first, so nothing is stopped when sudo would ask for a password. Do not interrupt `vm-upgrade`
+anything more: the guest scripts are fixed, and nothing the caller types reaches ssh. The rule is asked about first, so
+nothing is stopped when sudo would ask for a password. Do not interrupt `vm-upgrade`
 while pacman runs: Ctrl-C ends the connection to the guest mid-upgrade.
 
 ## Switchyard releases in the VM

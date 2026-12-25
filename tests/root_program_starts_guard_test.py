@@ -176,13 +176,11 @@ PROGRAMS = {
         command_crossing.py | _switchyard_exec_with_root | sudo_bin
         paste_image.py | to_vm | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo')
         project_vm_panes.py | _in_vm | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo')
-        project_vm_panes.py | _why | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo')
         project_vm_panes.py | door | sudo
         project_vm_panes.py | install_release_command | sudo
-        project_vm_panes.py | maintenance_command | sudo
         project_vm_panes.py | open_windows | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo')
         project_vm_panes.py | resize_command | sudo
-        project_vm_panes.py | shell_command | sudo
+        project_vm_panes.py | sudo_refusal | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo')
         switchyard-integrate | main | args.sudo
         switchyard-publish | main | args.sudo
         ticket_board/sudo_secure_path.py | host_secure_path | SUDO

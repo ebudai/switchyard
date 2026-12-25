@@ -34,6 +34,10 @@ import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
 
+from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+
+isolate_tmux_bus()  # SYRD-55: this suite's tmux panes must not reach the user's systemd bus
+
 import team_launcher as tl  # noqa: E402
 from scripts import model_validation, role_command  # noqa: E402
 

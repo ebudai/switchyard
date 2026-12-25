@@ -60,6 +60,8 @@ OTHER_VALUES = {
 #: `root_checked_plan_identity` refuses these before root's record is asked for the others (SYRD-664).
 REFUSED_AT_LOAD = ("owner_user", "owner_home", "board_root")
 RULE = Path("/etc/sudoers.d/40-switchyard-secure-path")
+#: How the next release's rule differs from the one of the release that installs it (SYRD-1160).
+NEXT_RULE = "# Switchyard, the next release: sudo"
 PLANTED = {"PLANTED": "x", "GIT_SSH_COMMAND": "/planted", "GIT_DIR": "/planted", "PYTHONPATH": "/planted",
            "SWITCHYARD_PUBLISH_PROC_ROOT": "/planted", "SUDO_ASKPASS": "/planted", "HOME": "/planted"}
 #: Runs a program as sudo would, then says which environment it ended with.
@@ -458,6 +460,10 @@ def put_in_place(release: Path, out: dict) -> None:
     second = release.with_name("b" * 40)
     shutil.copytree(release, second, symlinks=True)
     (second / ".switchyard-release.json").write_text(json.dumps({"commit": second.name}))
+    carried = second / "scripts" / "ticket_board" / "sudo_secure_path.py"
+    text = carried.read_text()
+    assert text.count("# Switchyard: sudo") == 1, "the rule's first line, which this release changes"
+    carried.write_text(text.replace("# Switchyard: sudo", NEXT_RULE))
     old = release.with_name("c" * 40)  # from before SYRD-1143: it carries no rule
     shutil.copytree(release, old, symlinks=True)
     (old / ".switchyard-release.json").write_text(json.dumps({"commit": old.name}))
@@ -473,6 +479,7 @@ def put_in_place(release: Path, out: dict) -> None:
         except (IndexError, ValueError):
             code, moved = done.returncode, []
         out[f"place/{name}"] = [code, moved, RULE.is_file(), said[-900:], Path("/opt/switchyard/current").resolve().name]
+        out[f"rule-written/{name}"] = RULE.read_text() if RULE.is_file() else ""
 
     activated("shared", "--commit", second.name)
     activated("shared-again", "--commit", second.name)
@@ -581,6 +588,12 @@ def after(out: dict) -> None:
         answer = out[f"place/{name}"]
         check(answer[:3] == [0, moved, True] and answer[4] == current * 40,
               f"install-shared-release, {name}: the rule is written before the release is current: {answer}")
+    # The release that runs the command is "a" throughout; "b" carries another rule, and "c" none.
+    for name, theirs in (("shared", True), ("shared-again", True), ("shared-old", False), ("shared-rollback", True)):
+        written = out[f"rule-written/{name}"]
+        check(written.startswith(NEXT_RULE) is theirs and "secure_path=" in written,
+              f"install-shared-release, {name}: the rule written is the one the release carries, "
+              f"or this one's where it carries none: {written}")
     answer = out["place/shared-refused"]
     check(answer[:3] == [0, [False], False] and "was not installed" in answer[3] and answer[4] == "a" * 40,
           f"install-shared-release, a rule that cannot be written: a warning, and the release goes in: {answer}")

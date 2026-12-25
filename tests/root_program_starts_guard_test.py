@@ -6,11 +6,12 @@ account. No scan can tell whose value a variable holds, so this suite keeps the 
 question arises, and fails for a place it does not know:
 
 - `ENVIRONMENTS`: every call under `scripts/` that hands a program an environment: `env=`, the third argument of
-  `execve`, or an `"env"` put in a dictionary; and every change to `os.environ`. Python looks the program up along the
-  PATH of that environment, `sudo` included.
+  `execve`, or an `"env"` put in a dictionary; and every change to `os.environ`, under that name or one it was given.
+  Python looks the program up along the PATH of that environment, `sudo` included.
 - `PROGRAMS`: every start whose program is not written out. The command is followed back through the names, lists and
   choices of its function and module, into the function of ours that builds it, and out to the callers of a function
-  that is only handed it. The line names where the first word is computed.
+  that is only handed it, and into a word later put at its front (`argv[0] = ...`, `argv[:0] = ...`). The line names
+  where the first word is computed.
 - `GIT_DIRS`: every place that names a repository to git with `--git-dir`, in one word or two, which skips git's check
   of who owns it.
 - every program a sudo grant names has its interpreter in full and in isolated mode, and is under a rule that gives
@@ -24,6 +25,8 @@ What it cannot see, so a reviewer has to:
 - a command in one string: `shell=True`, `sh -c`, a script written to a file, a unit file;
 - a loop over commands that another function lists, a command from a tuple taken apart, an attribute or a subscript:
   the line names the variable, and what is put in it can change without it;
+- `os.environ` under a name taken apart from a tuple, kept on an object or handed to a function; and a word put at the
+  front of a command that is one of those, or by an index that is computed;
 - a function called through a variable, `getattr`, or a name that several files define: neither the commands it builds
   nor those it is handed are followed there. A start is known by its name (`STARTS`), so an import under another name
   hides it;
@@ -363,6 +366,7 @@ class Scope:
         self.parameters: list[str] = []
         self.values: dict[str, list[ast.expr]] = {}
         self.added: dict[str, list[ast.expr]] = {}  # to a list after it was made: the program only if it began empty
+        self.fronted: dict[str, list[ast.expr]] = {}  # put at its front after it was made: the program as well
         self.unknown: set[str] = set()  # given by a loop, a `with`, or an unpacking
         if isinstance(node, FUNCTIONS):
             given = node.args
@@ -390,6 +394,8 @@ class Scope:
         elif isinstance(child, ast.AugAssign) and isinstance(child.target, ast.Name):
             self.added.setdefault(child.target.id, []).append(child.value)
         for target in targets:
+            if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and child.value is not None:
+                self._note_front(target.value.id, target.slice, child.value)
             if isinstance(target, ast.Name) and getattr(child, "value", None) is not None:
                 self.values.setdefault(target.id, []).append(child.value)
             elif isinstance(target, (ast.Tuple, ast.List)):
@@ -409,6 +415,36 @@ class Scope:
                     child.args[0] if how == "extend" else ast.List([child.args[0]], ast.Load()))
             elif how == "insert" and isinstance(child.args[0], ast.Constant) and child.args[0].value == 0:
                 self.values.setdefault(name, []).append(ast.List([child.args[-1]], ast.Load()))
+
+    def _note_front(self, name: str, index: ast.expr, value: ast.expr) -> None:
+        """`name[0] = word`, or a slice from the front given other words."""
+        def zero(node: ast.expr | None) -> bool:
+            return isinstance(node, ast.Constant) and node.value == 0
+
+        if isinstance(index, ast.Slice) and (index.lower is None or zero(index.lower)):
+            self.fronted.setdefault(name, []).append(value)
+        elif zero(index):
+            self.fronted.setdefault(name, []).append(ast.List([value], ast.Load()))
+
+    def fronts(self, name: str) -> "list[tuple[Scope, ast.expr]]":
+        """What is put at the front of `name`, here and out to the scope that binds it."""
+        found, scope = [], self
+        while scope is not None:
+            found += [(scope, value) for value in scope.fronted.get(name, [])]
+            if name in scope.values or name in scope.parameters or name in scope.unknown:
+                break
+            scope = scope.outer
+        return found
+
+    def environment(self, node: ast.expr, seen: frozenset[str] = frozenset()) -> bool:
+        """`os.environ`, `environ`, or a name given one of them."""
+        if is_environ(node):
+            return True
+        if isinstance(node, (ast.BoolOp, ast.IfExp)):
+            choices = node.values if isinstance(node, ast.BoolOp) else [node.body, node.orelse]
+            return any(self.environment(value, seen) for value in choices)
+        given = self.given(node.id) if isinstance(node, ast.Name) and node.id not in seen else None
+        return given is not None and any(given[0].environment(value, seen | {node.id}) for value in given[1])
 
     def given(self, name: str) -> "tuple[Scope, list[ast.expr]] | None":
         """The scope that gives `name` a value, and the values; None for a parameter or a name it does not know."""
@@ -492,8 +528,9 @@ class Scan:
                     if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) \
                             and target.slice.value == "env":
                         self.environments.add(f"{here} | - | {said(child.value, 90)}")
-                    if is_environ(target.value if isinstance(target, ast.Subscript) else target) and not (
-                            isinstance(target, ast.Name)):
+                    if (scope.environment(target.value) if isinstance(target, ast.Subscript) else
+                            scope.environment(target) if isinstance(child, ast.AugAssign) else is_environ(target)
+                            and not isinstance(target, ast.Name)):
                         self.environments.add(f"{here} | os.environ | {said(child, 90)}")
             elif isinstance(child, ast.Call):
                 self._call(here, child, scope)
@@ -507,7 +544,7 @@ class Scan:
     def _call(self, here: str, call: ast.Call, scope: Scope) -> None:
         called, where = names(call.func, scope), here.split(" | ")[0]
         if isinstance(call.func, ast.Attribute) and call.func.attr in ("update", "setdefault", "putenv") \
-                and (is_environ(call.func.value) or call.func.attr == "putenv"):
+                and (scope.environment(call.func.value) or call.func.attr == "putenv"):
             self.environments.add(f"{here} | os.environ | {said(call, 90)}")
         arguments = list(call.args)
         if "partial" in called and arguments and names(arguments[0], scope) & STARTS:
@@ -566,14 +603,16 @@ class Scan:
         if isinstance(node, (ast.NamedExpr, ast.Starred, ast.Await)):
             return again(node.value)
         if isinstance(node, ast.Name):
+            front = {program for within, value in scope.fronts(node.id) for program in again(value, within)}
             values = scope.given(node.id)
             if values is not None:
-                return {program for value in values[1] for program in again(value, values[0])}
+                return front | {program for value in values[1] for program in again(value, values[0])}
             taker = scope.taker(node.id)
             if taker is not None and not building:
                 method = taker.parameters[:1] in (["self"], ["cls"])
                 self.handed.setdefault(id(taker.node), set()).add((taker.parameters.index(node.id), node.id, method))
-                return set()
+                return front
+            return front | {said(node, 70)}
         if isinstance(node, ast.Call):
             called = names(node.func, scope)
             if called & {"list", "tuple"}:
@@ -676,6 +715,12 @@ def main() -> int:
             "new.py | new | os.environ | os.environ['PATH'] = role.path",
         f"os.environ |= role.env\nsubprocess.run({sudo})": "new.py | new | os.environ | os.environ |= role.env",
         "os.putenv('PATH', role.path)": "new.py | new | os.environ | os.putenv('PATH', role.path)",
+        # The same, under another name of the process's environment (SYRD-1160).
+        "e = os.environ\ne['PATH'] = role.path": "new.py | new | os.environ | e['PATH'] = role.path",
+        "e = os.environ\ne.update(role.env)": "new.py | new | os.environ | e.update(role.env)",
+        "e = os.environ\nf = e\nf.setdefault('PATH', role.path)":
+            "new.py | new | os.environ | f.setdefault('PATH', role.path)",
+        "e = role.env or os.environ\ne |= role.env": "new.py | new | os.environ | e |= role.env",
     }.items():
         assert seen(body) == ([expected], [], []), f"an environment: {body}: {seen(body)}"
     cli = "new.py | new | role.cli[0]"
@@ -696,6 +741,11 @@ def main() -> int:
         "subprocess.run([str(word) for word in role.cli])": "new.py | new | role.cli",
         "subprocess.run(role.cli)": "new.py | new | role.cli",
         "binary = f'{role.home}/bin/x'\nos.execv(binary, ['x'])": "new.py | new | f'{role.home}/bin/x'",
+        # A word put in front of a command after it was made (SYRD-1160).
+        "argv = ['x']\nargv[0] = role.cli[0]\nsubprocess.run(argv)": cli,
+        "argv = ['--help']\nargv[:0] = [role.cli[0]]\nsubprocess.run(argv)": cli,
+        "argv = ['--help']\nargv[0:0] = role.cli\nsubprocess.run(argv)": "new.py | new | role.cli",
+        "argv = ['x', '--help']\nargv[:1] = [role.cli[0]]\nsubprocess.run(argv)": cli,
     }.items():
         assert seen(body) == ([], [expected], []), f"a computed program: {body}: {seen(body)}"
     # Through a function of ours: one that builds the command, and one that is only handed it.
@@ -704,11 +754,20 @@ def main() -> int:
     hand = "def hand(cwd, command):\n    subprocess.run(command, cwd=cwd)\n"
     for call in ("hand('/', [role.cli[0]])", "hand('/', command=[role.cli[0]])", "self.hand('/', [role.cli[0]])"):
         assert seen(call, other=hand)[1] == [cli], call
+    # Putting a word in front hides nothing of what was there: a parameter's callers, and a name it does not know.
+    front = "def hand(command):\n    command[:0] = ['sudo']\n    subprocess.run(command)\n"
+    assert seen("hand([role.cli[0]])", other=front)[1] == [cli]
+    front = "def hand(role, command):\n    command[:0] = [role.cli[0]]\n    subprocess.run(command)\n"
+    assert seen("hand(role, TOOL)", other=front)[1] == ["other.py | hand | role.cli[0]"]
+    assert seen("for argv in role.commands:\n    argv[0] = role.cli[0]\n    subprocess.run(argv)")[1] == [
+        "new.py | new | argv", cli]
     for body in ("subprocess.run(['git', f'--git-dir={repo}', 'log'])", "subprocess.run(['git', '--git-dir', str(repo)])",
                  "subprocess.run(['git', '--git-dir=' + str(repo)])"):
         assert seen(body) == ([], [], ["new.py | new"]), f"--git-dir: {body}: {seen(body)}"
     for body in ("subprocess.run(['git', 'log'])", "argv = ['git']\nargv.append(role.branch)\nsubprocess.run(argv)",
-                 "subprocess.run(TOOL + [role.branch])", "conn.execute(role.query)"):
+                 "subprocess.run(TOOL + [role.branch])", "conn.execute(role.query)",
+                 "argv = ['git', 'log']\nargv[1] = role.branch\nargv[1:] = role.words\nsubprocess.run(argv)",
+                 "e = dict(os.environ)\ne['PATH'] = role.path\ne.update(role.env)"):
         assert seen(body) == ([], [], []), f"a program that is written out: {body}: {seen(body)}"
     assert compared("x", {"a", "b"}, {"why": "a\nc\nc"}) == [
         "x, not looked at yet: b", "x, listed but gone: c", "x, listed twice: c"]

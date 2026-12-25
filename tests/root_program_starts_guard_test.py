@@ -82,6 +82,7 @@ ENVIRONMENTS = {
         launch_environment.py | applied | os.environ | os.environ.update(clean)
         launch_environment.py | applied | os.environ | os.environ.update(saved)
         owner_git.py | heard | argv | {**os.environ, 'LC_ALL': 'C'}
+        project_vm_panes.py | sudo_would_ask | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo') | {**os.environ, 'LC_ALL': 'C'}
         provider_auth_status.py | _run_owner_cli_probe | args | launcher._pane_identity_scrubbed_env()
         provider_session.py | _run_provider_first_run | - | launcher._pane_identity_scrubbed_env()
         repository_hooks.py | _acting | os.environ | os.environ['HOME'] = account.pw_dir
@@ -176,13 +177,10 @@ PROGRAMS = {
         command_crossing.py | _switchyard_exec_with_root | sudo_bin
         paste_image.py | to_vm | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo')
         project_vm_panes.py | _in_vm | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo')
-        project_vm_panes.py | _why | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo')
         project_vm_panes.py | door | sudo
         project_vm_panes.py | install_release_command | sudo
-        project_vm_panes.py | maintenance_command | sudo
         project_vm_panes.py | open_windows | os.environ.get('SWITCHYARD_SUDO_BIN', 'sudo')
         project_vm_panes.py | resize_command | sudo
-        project_vm_panes.py | shell_command | sudo
         switchyard-integrate | main | args.sudo
         switchyard-publish | main | args.sudo
         ticket_board/sudo_secure_path.py | host_secure_path | SUDO

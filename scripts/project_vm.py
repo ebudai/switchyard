@@ -10,6 +10,7 @@
     switchyard-project-vm pane SLUG present | attach SLOT | image EXT [ROLE] | start | stop | restart
                                           (the host's window, Ctrl-V and `switchyard start|stop|restart`, via sudo)
     switchyard-project-vm pane SLUG shell [-- COMMAND...]   (`switchyard vm SLUG`, the same way: SYRD-1005)
+    switchyard-project-vm pane SLUG probe   (does nothing: whether sudo runs it without a password, SYRD-1135)
     switchyard-project-vm pane SLUG resize [--mem-gib N] [--cpus N]   (`switchyard vm-resize SLUG`, SYRD-1115)
     switchyard-project-vm resize SLUG [--mem-gib N] [--cpus N]
     switchyard-project-vm start SLUG | stop SLUG
@@ -736,7 +737,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--commit", default="", help="inspect: check whether the guest board already recorded this commit")
     sub.add_parser("pane", help="SLUG present | SLUG attach SLOT | SLUG image EXT [ROLE] | SLUG start|stop|restart | "
                                 "SLUG upgrade|reboot | SLUG install-release COMMIT | SLUG resize [--mem-gib N] "
-                                "[--cpus N] | SLUG shell [-- COMMAND...]: "
+                                "[--cpus N] | SLUG shell [-- COMMAND...] | SLUG probe (does nothing): "
                                 "what the host window's tabs, its Ctrl-V and the host's `switchyard start|stop|restart`, "
                                 "`switchyard vm-upgrade|vm-restart|vm-install-release|vm-resize` and `switchyard vm` "
                                 "run, through the sudoers rule the host setup's --desktop-user installs "
@@ -758,6 +759,8 @@ def main(argv: list[str] | None = None) -> int:
                   "| upgrade | reboot | install-release COMMIT | resize [--mem-gib N] [--cpus N] | "
                   "shell [-- COMMAND...]", file=sys.stderr)
             return 2
+        if head[at + 2:] == ["probe"]:  # SYRD-1135: does nothing; that sudo ran it is what the host asked
+            return 0
         directory = vm_dir(state_root(options.state_dir), head[at + 1])
         try:
             info = json.loads((directory / "vm.json").read_text())

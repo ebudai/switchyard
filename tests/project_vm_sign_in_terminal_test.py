@@ -126,20 +126,16 @@ STANDIN_SUDO = """\
 #!{python} -I
 import os, sys
 args = sys.argv[1:]
-probe = False
 while args and args[0].startswith("-"):
-    flag = args.pop(0)
-    if flag == "-l":
-        probe = True
-    elif flag == "-u":
+    if args.pop(0) == "-u":
         args.pop(0)
-if probe:
-    sys.exit(1 if os.environ.get("SUDO_NO_RULE") == "1" else 0)
 runner = {runner!r}
 if args[0] == runner:
     if os.environ.get("SUDO_NO_RULE") == "1":
         sys.stderr.write("sudo: a password is required\\n")
         sys.exit(1)
+    if args[-1] == "probe":
+        sys.exit(0)
     with open({log!r}, "a") as handle:
         handle.write("%s %d\\n" % (args[-1], os.isatty(0)))
     os.execv(sys.executable, [sys.executable, "-B", {driver!r}, *args[1:]])
@@ -469,7 +465,7 @@ def test_a_sign_in_that_fails_stops_the_start_there(route: Route) -> None:
           f"too-long hand-off prints its own message: {code} {err.getvalue()!r}")
 
     def run_exit_3(argv, **_kwargs):
-        return SimpleNamespace(returncode=0 if "-l" in argv else 3, stdout="")
+        return SimpleNamespace(returncode=0 if argv[-1] == "probe" else 3, stdout="", stderr="")
 
     saved_untrusted = team_launcher.untrusted_root_executable_reasons
     saved_vm_project, saved_showing = panes.vm_project, panes.showing

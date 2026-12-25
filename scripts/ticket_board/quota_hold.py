@@ -38,7 +38,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from . import agy_menu_recovery, agy_usage, api_credits, openrouter_free, provider_prompt, provider_quota, provider_refusal, ticket_size, zai_plan
+from . import agy_menu_recovery, agy_usage, api_credits, openrouter_free, provider_prompt, provider_quota, provider_refusal, role_session_loss, ticket_size, zai_plan
 from .tmux_target import exact_tmux_target
 
 GRACE_ENV = "TICKET_BOARD_QUOTA_HOLD_GRACE_SECONDS"
@@ -876,6 +876,11 @@ def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int,
     A held provider account (SYRD-672) is asked first, and fails closed.
     """
     if provider_refusal.hold_delivery(listener, conn, notification_id, attempts, kind, target_role, payload, phase):
+        return True
+    if role_session_loss.switching(listener, target_role):
+        # SYRD-1155: its new pane is registered before the switch is recorded, and the model for this ticket would be
+        # chosen from the old record. Recording the switch makes the notice due.
+        listener.ledger.requeue(conn, notification_id, attempts, f"{HOLD_ERROR}: its switch is under way", delay_seconds=2.0)
         return True
     if not getattr(listener, "_provider_quota_holds_present", False):
         return False

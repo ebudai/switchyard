@@ -59,8 +59,12 @@ def board_get(url: str) -> Any:
         return json.loads(response.read().decode("utf-8"))
 
 
-def decide(role: RoleConfig, recorded: str, *, runtime: str) -> Recovery | None:
-    """What this launch of `role` does, given the session its own record names (may be empty); None names no board."""
+def decide(role: RoleConfig, recorded: str, *, runtime: str, fresh_if_unrecorded: bool = False) -> Recovery | None:
+    """What this launch of `role` does, given the session its own record names (may be empty); None names no board.
+
+    `fresh_if_unrecorded` is for a caller that knows a fresh start erases nothing (SYRD-1155): a pane that has had no
+    turn yet, or a move to another provider, has no conversation this start could go on with.
+    """
     board = str((role.env or {}).get("TICKET_BOARD_URL") or "").strip()
     if not board:
         return None
@@ -87,6 +91,11 @@ def decide(role: RoleConfig, recorded: str, *, runtime: str) -> Recovery | None:
     refusal = (f"team-launcher: not starting {role.role}: {{why}}. A fresh start would erase {ticket}'s conversation; "
                f"to go on without it, the Director can defer {ticket} and admit it again, or start it on another "
                "implementer")
+    unrecorded = (action == "refuse" or action == "resume_recorded" and not recorded
+                  or action == "resume" and not answer.get("session_id"))
+    if fresh_if_unrecorded and unrecorded:
+        return Recovery("fresh", event="recovery_nothing_to_resume", message=(
+            f"team-launcher: {reason}, and there is no conversation of it to resume; starting a fresh session"))
     if action == "refuse":
         return Recovery("refuse", event="recovery_refused", message=refusal.format(why=reason))
     if action == "resume_recorded":
@@ -108,7 +117,7 @@ def decide(role: RoleConfig, recorded: str, *, runtime: str) -> Recovery | None:
                                                    if recorded != session else "")))
 
 
-def prepare(role: RoleConfig, session_dir: Path, *, entry: str) -> Recovery | None:
+def prepare(role: RoleConfig, session_dir: Path, *, entry: str, fresh_if_unrecorded: bool = False) -> Recovery | None:
     """Decide, record the decision in the pane's resume history, and point the record at the session to resume.
 
     None: the role names no board, and its start goes on exactly as before this change.
@@ -117,7 +126,8 @@ def prepare(role: RoleConfig, session_dir: Path, *, entry: str) -> Recovery | No
     from scripts.role_sessions import _decided
 
     recorded = launcher.session_id_for_role(role, session_dir)
-    recovery = decide(role, recorded, runtime=launcher._role_cli_name(role))
+    recovery = decide(role, recorded, runtime=launcher._role_cli_name(role),
+                      fresh_if_unrecorded=fresh_if_unrecorded)
     if recovery is None:
         return None
     _decided(role, session_dir, entry, recovery.event, recovery.message, recovery.session_id or recorded)

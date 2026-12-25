@@ -1084,4 +1084,19 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.model_try_facts(),
     ticket_board.set_model_tries(boolean, integer, integer, integer) TO ticket_board_service;
 
+-- SYRD-1155 (pgu1111): a role left without a session is the listener's to start again; nobody reads the table.
+REVOKE ALL ON ticket_board.role_session_losses
+    FROM PUBLIC, director, "user", ops, app, audit, inspector, perf, research, main, ticket_board_service,
+         ticket_board_listener;
+REVOKE ALL ON FUNCTION
+    ticket_board.note_role_session_lost(text, jsonb),
+    ticket_board.open_role_session_losses(),
+    ticket_board.note_role_session_start(bigint, text),
+    ticket_board.end_role_session_loss(bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.note_role_session_lost(text, jsonb),
+    ticket_board.open_role_session_losses(),
+    ticket_board.note_role_session_start(bigint, text),
+    ticket_board.end_role_session_loss(bigint, text) TO ticket_board_listener;
+
 COMMIT;

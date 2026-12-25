@@ -332,7 +332,9 @@ def resolve_fallback_level(
 ) -> tuple[int | None, str, bool]:
     """Determine `(level, source, allow_fable)` for a ranked fallback role."""
     if is_implementer_role(role_def):
-        ticket_id = in_flight[0] if in_flight else reserved_ticket_fn(conn, role)
+        # The role's active ticket, which is the one the new pane is handed; the lowest-numbered one is another as
+        # soon as it is in review, and gave a level 3 ticket the model of a level 2 one (SYRD-1155).
+        ticket_id = reserved_ticket_fn(conn, role) or (in_flight[0] if in_flight else "")
         if ticket_id:
             level, allow_fable = ticket_complexity_row(conn, ticket_id)
             if type(level) is int and level in (1, 2, 3):

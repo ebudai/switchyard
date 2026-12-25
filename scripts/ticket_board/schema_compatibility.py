@@ -292,6 +292,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds nullable columns to ticket_token_usage, and tables and functions for the tries of models that older "
         "code does not use; model_results_facts keeps its signature and its answer, with more keys in a round. An older "
         "listener starts every ticket with the level table"),
+    "pgu1111_syrd1155_role_session_losses.sql": OlderCode(
+        True, "adds the role_session_losses table and four listener-only functions, none of which older code reads or "
+        "calls; an older listener leaves a role without a session as it did before"),
 }
 
 

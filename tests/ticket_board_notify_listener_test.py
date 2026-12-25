@@ -1244,6 +1244,8 @@ def test_hook_busy_requeues_with_exponential_backoff() -> None:
 def test_backoff_sequence_is_pinned_to_five_minute_cap() -> None:
     listener = taking_listener(conninfo="", poll_seconds=0)
 
+    # A role down until a weekly limit resets is retried past 1024 times, where the bare power overflows (SYRD-1155).
+    assert listener.ledger.backoff_seconds(5000) == listener.ledger.backoff_seconds(9)
     assert [listener.ledger.backoff_seconds(attempts) for attempts in range(1, 9)] == [
         5.0,
         10.0,

@@ -293,6 +293,7 @@ def ensure_visible_role_session_for_viewer(
     pane_state_dir: Path = DEFAULT_PANE_STATE_DIR,
     force_reload: bool = False,
     bin_user: str = "",
+    fresh_if_unrecorded: bool = False,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
 ) -> int:
     from scripts import team_launcher as launcher
@@ -330,6 +331,7 @@ def ensure_visible_role_session_for_viewer(
                 prefer_resume=True,
                 seed_source="team_launcher.start",
                 post_start_verifier=lambda: _resume_launch_verified(role, runner=runner),
+                fresh_if_unrecorded=fresh_if_unrecorded,
                 bin_user=bin_user,
                 runner=runner,
             )

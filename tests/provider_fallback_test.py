@@ -964,11 +964,27 @@ def test_end_to_end_board_and_listener(cluster: Any, tmp: Path) -> None:
                 facts_held = rr_mod.board_facts(rr_cfg, "main")
                 refs_before = rr_mod.refusals(rr_role, facts_held, pane=None, busy=False, while_holding=(t3,))
                 check(any("held for quota" in r for r in refs_before), f"restart-role must refuse while hold stands: {refs_before}")
+                # SYRD-1155: the role is recorded as having no session. Nothing switches it again meanwhile, and the
+                # notice says the board starts it.
+                def _restarted() -> None:  # by the board or a person: its loss is over
+                    from scripts.ticket_board import role_session_loss
+
+                    row = role_session_loss.open_losses(listener, conn)["main"]
+                    asked: list[Any] = []
+                    was, listener.fallback_switcher = listener.fallback_switcher, asked.append
+                    check(provider_fallback.run(listener, conn, environ=env_zero) == 0 and not asked, "a lost role is not switched")
+                    listener.fallback_switcher = was
+                    conn.execute("SELECT ticket_board.end_role_session_loss(%s, 'running')", (row["id"],))
+
+                check("starts main again by itself" in fail_msg, f"says what happens next: {fail_msg}")
+                _restarted()
                 provider_fallback.run(listener, conn, environ=env_zero)
                 check(len(_failure_notices()) == 2, "retry while queued must not repeat alert")
+                _restarted()
                 aconn.execute("DELETE FROM ticket_board.ticket_notification_queue WHERE dedupe_key = %s", (fail_dedupe,))
                 provider_fallback.run(listener, conn, environ=env_zero)
                 check(len(_failure_notices()) == 1, "retry after delivery must stay deduped via notification_trace")
+                _restarted()
                 # Follow the alert's prerequisite (clear-provider-hold) -> role_restart.refusals now returns []!
                 fixture.post_json(base_url, "/api/tickets/actions/clear_provider_hold",
                                   {"role": "main", "reason": "operator recovery"}, caller="director")
@@ -993,7 +1009,9 @@ def test_end_to_end_board_and_listener(cluster: Any, tmp: Path) -> None:
                     aconn.execute("UPDATE ticket_board.provider_quota_holds SET deadline = clock_timestamp() - interval '5 seconds' WHERE id = %s", (h["hold"],))
                     listener.fallback_switcher = lambda _m: {"status": "failed", "pane_killed": True, "detail": "replacement pane did not register"}
                     provider_fallback.run(listener, conn, environ=env_zero)
+                    _restarted()
                     provider_fallback.run(listener, conn, environ=env_zero)
+                    _restarted()
 
                 fixture.post_json(base_url, f"/api/tickets/{t3}/actions/defer", {"reason": "park t3 for restore test"}, caller="director")
                 _run_failed_restore("turn:5", 90)
@@ -1029,6 +1047,7 @@ def test_end_to_end_board_and_listener(cluster: Any, tmp: Path) -> None:
                       and "may have been stopped" in crash_notices[-1][0]
                       and "The old pane was stopped" not in crash_notices[-1][0], f"reaped crash alert: {crash_notices}")
 
+                _restarted()
                 listener.fallback_switcher = None
                 try:
                     acts_spawn_err = provider_fallback.run(

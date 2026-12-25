@@ -311,7 +311,7 @@ def scenario(root: Path, work: Path) -> dict:
     switch("app", "claude")
     switch("app", "agy")
     real_decide = role_context_recovery.decide
-    role_context_recovery.decide = lambda role, recorded, runtime: role_context_recovery.Recovery(
+    role_context_recovery.decide = lambda role, recorded, runtime, **_kw: role_context_recovery.Recovery(
         "fresh", event="fresh_per_ticket", message="team-launcher: the board says this launch is fresh")
     config, config_path = load()
     tmux = Tmux()
@@ -325,7 +325,7 @@ def scenario(root: Path, work: Path) -> dict:
     out["attach_fresh"] = {"code": code, "resumed": [s for s in ids if s in " ".join(tmux.started())],
                            "events": [e["event"] for e in history(role_now("app"))][-4:], "kept": kept(role_now("app")),
                            "recorded": launcher.session_id_for_role(role_now("app"), own_dir(role_now("app")))}
-    role_context_recovery.decide = lambda role, recorded, runtime: role_context_recovery.Recovery(
+    role_context_recovery.decide = lambda role, recorded, runtime, **_kw: role_context_recovery.Recovery(
         "resume", session_id=recorded, event="recovery_resume_recorded", message="team-launcher: resume what is recorded")
     try:
         out["attach_fresh_next"] = start("app")

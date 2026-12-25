@@ -15,15 +15,26 @@ Spawned by the notify listener as the project owner (when
    preflight, stops the old pane cleanly, starts a fresh session on the target
    provider (`resume=False`), awaits board registration, and reconnects any
    presentation display slots showing the role.
+
+What would stop the replacement from starting is looked for before the old pane
+is ended, the launcher's own refusal included (SYRD-1155): a pane that has had
+no turn, or that moves to another provider, has no conversation to go on with,
+so its replacement starts fresh, and any other refusal leaves the old pane alone.
+
+`start` (SYRD-1155) starts a role a failed switch left without a session, on the
+named setting or on its primary; a role or project somebody stopped stays stopped.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
+import io
 import json
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -129,6 +140,39 @@ def _fresh_primary_config(role: Any, *, declared: dict[str, Any] | None = None) 
     return dataclasses.replace(role, env=env, unset_env=unset, fresh_session_per_ticket=True)
 
 
+@contextlib.contextmanager
+def _heard(role_runner: Callable[..., Any]):
+    """`(runner, said)`: what the launcher prints on stderr inside the block, and what its commands do (SYRD-1155).
+
+    The start answers with an exit code alone. Three roles on syrd were down for up to 53 minutes behind "exited 1"
+    while the launcher had said exactly why.
+    """
+    said = io.StringIO()
+
+    def runner(args: Any, *rest: Any, **kwargs: Any) -> Any:
+        if "stderr" in kwargs or kwargs.get("capture_output"):
+            return role_runner(args, *rest, **kwargs)
+        with tempfile.TemporaryFile() as errors:  # a file, not a pipe: a tmux server the command starts may keep it
+            proc = role_runner(args, *rest, stderr=errors, **kwargs)
+            errors.seek(0)
+            said.write(errors.read().decode("utf-8", "replace"))
+        return proc
+
+    with contextlib.redirect_stderr(said):
+        yield runner, said
+
+
+def _start_refusal(role: Any, session_dir: Path) -> str:
+    """Why the launcher would not start `role` now, in its own words, or "" (SYRD-1155). Changes nothing."""
+    from scripts import role_context_recovery, team_launcher as launcher
+
+    if not launcher._uses_fresh_session_per_ticket(role):
+        return ""
+    recovery = role_context_recovery.decide(
+        role, launcher.session_id_for_role(role, session_dir), runtime=launcher._role_cli_name(role))
+    return recovery.message.removeprefix("team-launcher: ") if recovery is not None and recovery.action == "refuse" else ""
+
+
 def switch_role(
     config: Any,
     *,
@@ -149,14 +193,15 @@ def switch_role(
     pane_state_dir: Path | None = None,
     process_table_reader: Callable[[], list[Any]] | None = None,
 ) -> dict[str, Any]:
-    """Verify and switch one ephemeral role pane to a declared fallback or back to primary."""
-    from scripts import launch_environment, role_restart, team_launcher as launcher
+    """Verify and switch one ephemeral role pane to a declared fallback or back to primary, or start a lost one."""
+    from scripts import launch_environment, role_restart, team_launcher as launcher, worker_admission
     from scripts.ticket_board import (
         claude_background_session as cbs,
         notify_listener as nl,
         pane_activity_gate as gate_mod,
         peer_identity,
         quota_hold,
+        switch_outcome,
     )
 
     root = proc_root or peer_identity.PROC_ROOT
@@ -173,12 +218,12 @@ def switch_role(
     try:
         try:
             facts = role_restart.board_facts(config, role.role, opener=opener)
-        except role_restart.Refused as exc:
-            return {"status": "refused", "role": role.role, "transient": False, "detail": str(exc)}
+        except role_restart.Refused as exc:  # nobody has to see to a start of a lost role: it is asked for again
+            return {"status": "refused", "role": role.role, "transient": action == "start", "detail": str(exc)}
         declared = facts["declared"] or {}
         if not declared.get("active", True) or declared.get("ephemeral") is not True:
             return {"status": "refused", "role": role.role, "transient": False, "detail": "role is not an active ephemeral role"}
-        if facts["leases"]:
+        if facts["leases"] and action != "start":  # a lost session's commands ended with its pane
             ids = ", ".join(str(row.get("id")) for row in facts["leases"])
             return {"status": "refused", "role": role.role, "transient": True, "detail": f"open execution lease(s): {ids}"}
 
@@ -248,10 +293,18 @@ def switch_role(
             except (OSError, ValueError):
                 pass
             target_role = _fresh_primary_config(role, declared=declared)
+        elif action == "start":
+            target_role = (override_role_config(role, runtime=runtime, model=model, effort=effort, billing=billing)
+                           if runtime else _fresh_primary_config(role, declared=declared))
         else:
             return {"status": "refused", "role": role.role, "transient": False, "detail": f"unknown action {action!r}"}
 
         role_runner = launcher.role_process_runner_for(config, role, runner=runner)
+        if action == "start" and role_runner(launcher.tmux_has_session_args(role), stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL).returncode == 0:
+            # Somebody was faster, and its pane registers in a moment.
+            return {"status": "refused", "role": role.role, "transient": True, "pane_killed": False,
+                    "detail": f"{role.role} has a session already ({role.tmux_session})"}
         registration = facts["registration"] or {}
         old_pane = role_restart._process(launcher.pane_pid_for_role(role, runner=role_runner), root)
         if old_pane is not None:
@@ -270,7 +323,7 @@ def switch_role(
         hook_state = nl.PaneHookStateStore(state_dir).read(role.target)
         cur_rt = str(registration.get("runtime") or "")
         idle_ok = (
-            hook_state is None
+            hook_state is None or action == "start"
             or hook_state.state == "idle"
             or (action in {"switch", "restore"} and cur_rt == "codex" and (hook_state.state, hook_state.source) in quota_hold.CODEX_UNENDED)
         )
@@ -300,10 +353,20 @@ def switch_role(
             config, target_role, session_dir=session_dir, pane_state_dir=state_dir, role_runner=role_runner,
             # Only a fallback, or a level started with another CLI (SYRD-1102), may be one that never opened this worktree;
             # a restore goes back to one that ran there.
-            check_trust=action == "switch" or action == "apply-model" and target_role.cli[0] != launcher._command_name(role.cli[0]),
+            check_trust=action == "switch" or action in {"apply-model", "start"} and target_role.cli[0] != launcher._command_name(role.cli[0]),
         )
         if preflight:
             return {"status": "refused", "role": role.role, "transient": False, "detail": "; ".join(preflight)}
+
+        # Only a level's model keeps the provider and with it the conversation; the launcher's own idle state still
+        # standing says the pane has had no turn, so there is none (SYRD-1155: every pane right after a switch).
+        turnless = hook_state is not None and str(hook_state.source or "").startswith("team_launcher")
+        fresh_if_unrecorded = action != "apply-model" or turnless
+        if not fresh_if_unrecorded:
+            refusal = _start_refusal(target_role, session_dir)
+            if refusal:
+                return {"status": "refused", "role": role.role, "transient": False, "pane_killed": False,
+                        "detail": refusal}
 
         if old_pane is not None:
             role_runner(launcher.tmux_kill_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -328,23 +391,58 @@ def switch_role(
             return {"status": "failed", "role": role.role, "pane_killed": old_pane is not None,
                     "replacement": replacement, "detail": detail}
 
-        with launch_environment.applied():
+        def stopped(state: Any = None) -> dict[str, Any] | None:
+            """The answer to a `start` that a stop overtook, with nothing left running; None when it may go on.
+
+            A stop waits for a start under way only in a project with pull workers (`record_stop`). Elsewhere it has
+            swept past a pane that was not there yet, so this is asked again once the pane is there; and where the
+            start failed, since a stop may be what ended its pane.
+            """
+            if action != "start":
+                return None
+            if state is None:
+                with worker_admission.locked_state(config.session_dir) as now:
+                    return stopped(now)
+            who, why = worker_admission.stopped_on_purpose(config, role.role, state, runner=runner)
+            if not who:
+                return None
+            if session_alive():
+                left = failed(f"{why} while it started")
+                if left["replacement"] == "running":
+                    return left
+            return {"status": "refused", "role": role.role, "transient": False, "pane_killed": False,
+                    "stopped": who, "detail": why}
+
+        with contextlib.ExitStack() as stack:
+            if action == "start":
+                state = stack.enter_context(worker_admission.locked_state(config.session_dir))
+                if (answer := stopped(state)) is not None:
+                    return answer
+            stack.enter_context(launch_environment.applied())
+            heard, said = stack.enter_context(_heard(role_runner))
             rc = (ensure or launcher.ensure_visible_role_session_for_viewer)(
                 target_role, mode="attach-or-start", session_dir=session_dir, pane_state_dir=state_dir,
-                bin_user=config.run_as_user, runner=role_runner,
+                bin_user=config.run_as_user, runner=heard, fresh_if_unrecorded=fresh_if_unrecorded,
             )
+        if said.getvalue():
+            print(said.getvalue(), end="", file=sys.stderr)
+        words = switch_outcome.launcher_words(said.getvalue())
         if rc != 0:
-            return failed(f"replacement start exited {rc}")
+            return stopped() or failed(f"replacement start exited {rc}" + (f": {words}" if words else ""))
         row = role_restart._await_registration(
             config, role.role, old_pane, opener=opener, sleep=sleep, clock=clock, proc_root=root, session_alive=session_alive
         )
         if row is None:
-            return failed("replacement pane did not register")
+            return stopped() or failed("replacement pane did not register" + (f": {words}" if words else ""))
+        if (answer := stopped()) is not None:
+            return answer
         role_restart.reconnect_slots(
             config, config_path=config_path, role_name=role.role, runner=runner, print_func=lambda _msg: None
         )
+        if (answer := stopped()) is not None:  # a stop whose sweep was still under way a moment ago
+            return answer
         return {
-            "status": {"switch": "switched", "restore": "restored", "apply-model": "applied"}[action],
+            "status": {"switch": "switched", "restore": "restored", "apply-model": "applied", "start": "started"}[action],
             "role": role.role,
             "runtime": launcher._command_name(target_role.cli[0]),
             "model": target_role.model,
@@ -358,7 +456,7 @@ def switch_role(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Switch an ephemeral role pane to a provider fallback or primary (SYRD-1025).")
-    parser.add_argument("action", choices=["switch", "restore", "apply-model"])
+    parser.add_argument("action", choices=["switch", "restore", "apply-model", "start"])
     parser.add_argument("project")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--role", required=True)
@@ -383,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         resume_session_id=args.resume_session,
     )
     print(json.dumps(answer, sort_keys=True))
-    return 0 if answer.get("status") in {"switched", "restored", "applied"} else 1
+    return 0 if answer.get("status") in {"switched", "restored", "applied", "started"} else 1
 
 
 if __name__ == "__main__":

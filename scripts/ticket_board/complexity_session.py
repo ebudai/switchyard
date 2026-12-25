@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import api_credits, complexity_recovery as _rec, demand_start, listener_health, model_policy, model_tries, provider_fallback, role_kinds, session_context, switch_outcome, ticket_complexity as tc
+from . import api_credits, complexity_recovery as _rec, demand_start, listener_health, model_policy, model_tries, provider_fallback, role_kinds, role_session_loss, session_context, switch_outcome, ticket_complexity as tc
 
 SWITCH_SCRIPT = Path(__file__).resolve().parents[1] / "provider_fallback_switch.py"
 USAGE_INTERVAL_SECONDS = 15.0
@@ -125,7 +125,7 @@ def _project_complexity_config(conn: Any) -> tuple[dict[str, Any], bool]:
 def _active_fallback_for(conn: Any, role: str) -> dict[str, Any] | None:
     try:
         row = conn.execute(
-            "SELECT fallback_runtime, fallback_model, fallback_effort, primary_runtime, primary_model "
+            "SELECT fallback_runtime, fallback_model, fallback_effort, primary_runtime, primary_model, fallback_level "
             "FROM ticket_board.role_provider_fallbacks "
             "WHERE role = %s AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
             (role,),
@@ -135,9 +135,9 @@ def _active_fallback_for(conn: Any, role: str) -> dict[str, Any] | None:
     if row is None:
         return None
     keys = ("fallback_runtime", "fallback_model", "fallback_effort", "primary_runtime", "primary_model")
-    if isinstance(row, dict):
-        return {k: _text(row[k]) if row[k] is not None else "" for k in keys}
-    return {k: _text(v or "") for k, v in zip(keys, row)}
+    level = row.get("fallback_level") if isinstance(row, dict) else (row[5] if len(row) > 5 else None)
+    values = [row[k] for k in keys] if isinstance(row, dict) else row
+    return {**{k: _text(v or "") for k, v in zip(keys, values)}, "fallback_level": level}
 
 
 def _project_config_path(project: str, environ: Mapping[str, str] | None = None) -> Path:
@@ -333,6 +333,31 @@ def _pass_over_refused_level(
                                reason=refused, ignored_reason=refused)
 
 
+def _chosen_with_fallback(
+    active_fb: Mapping[str, Any] | None, level: int | None, allow_fable: bool,
+) -> tc.ComplexityResolution | None:
+    """The model a ranked fallback was started on, when it was chosen for this very level (SYRD-1155): the one decision
+    for the ticket, not made a second time from a table that may answer otherwise by now."""
+    if active_fb is None or level is None or allow_fable or active_fb.get("fallback_level") != level:
+        return None
+    runtime, model = str(active_fb["fallback_runtime"]), str(active_fb["fallback_model"])
+    return tc.ComplexityResolution(
+        applied=True, keep_configured=False, runtime=runtime, model=model, effort=str(active_fb["fallback_effort"] or ""),
+        complexity=level, mapping_key=tc.mapping_key_for(runtime, model),
+        reason=f"chosen for level {level} when the role moved to its fallback")
+
+
+def _out_of_quota(conn: Any, runtime: str, model: str, billing: str) -> str:
+    """Why nothing is started on this model now, or "": its provider is held (SYRD-1155)."""
+    try:
+        hold = provider_fallback._target_hold(conn, runtime, model, billing=billing)
+    except Exception:
+        return ""
+    if not hold.get("held"):
+        return ""
+    return f"{runtime} / {model or 'default'} is held" + (f" until {hold['until']}" if hold.get("until") else "")
+
+
 def _resolve_plan(
     session_clear: Any,
     conn: Any,
@@ -388,7 +413,8 @@ def _resolve_plan(
     mappings, proj_fable = _project_complexity_config(conn)
     pool = available_models if available_models is not None else getattr(session_clear, "complexity_available_models", None)
     try:
-        res = tc.resolve_for_role(
+        kept = _chosen_with_fallback(active_fb, level, ticket_allow_fable)
+        res = kept or tc.resolve_for_role(
             base_rt,
             base_model,
             level,
@@ -434,6 +460,8 @@ def _resolve_plan(
             if running_effort is None:
                 running_effort = base_effort
 
+    if kept is not None and running_model is None:  # not to be seen in its process: what it was started on stands
+        running_model, running_effort = kept.model, kept.effort
     takes_effort = tc.runtime_takes_effort(base_rt)
     target_model = (res.model or "").strip()
     target_effort = (res.effort or "").strip() if takes_effort else ""
@@ -442,6 +470,14 @@ def _resolve_plan(
     model_matches = (target_model == cur_model) if target_model else (cur_model == "")
     crosses = active_fb is None and base_rt != cur_rt
     effort_matches = (not takes_effort) or (target_effort == cur_effort) or (target_effort == "" and cur_effort == "")
+    matches = bool(model_matches and effort_matches and not crosses)
+    billing = str((role_def or {}).get("billing") or "") if active_fb is None else ""
+    moves = (base_rt, provider_fallback.provider_allowance(base_rt, target_model, billing)) != (
+        cur_rt, provider_fallback.provider_allowance(cur_rt, cur_model, billing))
+    held = _out_of_quota(conn, base_rt, target_model, billing) if moves and not matches else ""
+    if held:  # the pane goes on with what it runs
+        res = dataclasses.replace(res, applied=False, keep_configured=True, reason=held, ignored_reason=held)
+        matches, base_rt, crosses, target_model, target_effort = True, cur_rt, False, cur_model, (running_effort or "").strip()
     return {
         "non_ephemeral": False,
         "level": level,
@@ -454,7 +490,7 @@ def _resolve_plan(
         "cur_effort": cur_effort,
         "primary_family": primary_family,
         "res": res,
-        "matches": bool(model_matches and effort_matches and not crosses),
+        "matches": matches,
         "from_runtime": cur_rt if crosses else "",
         "chosen": res != normal,
     }
@@ -629,6 +665,8 @@ def _finalize_switch(
             target_model=target_model, target_effort=target_effort,
             status_val=status or "failed", detail=detail, pane_killed=pane_killed,
             replacement=switch_outcome.replacement_of(answer), from_runtime=str(meta.get("from_runtime") or ""),
+            starts_again=role_session_loss.note(session_clear, conn, target_role, answer, action="apply-model",
+                                                ticket_id=ticket_id),
         )
         if notification_id is not None:
             delay = _rec.backoff_seconds(session_clear.ledger, 1)

@@ -157,6 +157,7 @@ def _start_role_session(
     bin_user: str = "",
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
     startup_capture: bool = False,
+    fresh_if_unrecorded: bool = False,
 ) -> int:
     from scripts import team_launcher as launcher
     from scripts.hermes_local_profile import start_refusal
@@ -196,7 +197,8 @@ def _start_role_session(
 
         from scripts import role_context_recovery
 
-        recovery = role_context_recovery.prepare(role, session_dir, entry=seed_source)
+        recovery = role_context_recovery.prepare(role, session_dir, entry=seed_source,
+                                                 fresh_if_unrecorded=fresh_if_unrecorded)
         if recovery is not None and recovery.action == "refuse":
             return 1
         if recovery is not None and recovery.action == "fresh":

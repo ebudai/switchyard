@@ -79,6 +79,7 @@ def alert_relaunch_failure(
     pane_killed: bool | None,
     replacement: str = "",
     from_runtime: str = "",
+    starts_again: bool = False,
 ) -> None:
     project = project_name(session_clear)
     base_cmd = f"switchyard restart-role {project} {role}" if project else f"switchyard restart-role <project> {role}"
@@ -90,7 +91,9 @@ def alert_relaunch_failure(
         stopped = f"The existing pane for {role} was left untouched."
     else:
         stopped = switch_outcome.describe(role, pane_killed, replacement)
-    clean_detail = (detail or "").strip()[-400:] or f"status={status_val or 'unknown'}"
+    if starts_again:
+        stopped = f"{stopped} {switch_outcome.starts_again(role)}"
+    clean_detail = switch_outcome.short(detail) or f"status={status_val or 'unknown'}"
     eff = f" ({target_effort})" if target_effort else ""
     was = from_runtime or runtime
     cfg_desc = f"{was} / {configured_model or from_model or 'default'}"

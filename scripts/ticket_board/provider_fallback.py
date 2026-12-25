@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import (agy_usage, api_credits, demand_start, model_policy, openrouter_free, provider_fallback_ranked as ranked, provider_quota, quota_hold,
-               switch_outcome, ticket_size, training_policy, zai_plan)
+               role_session_loss, switch_outcome, ticket_size, training_policy, zai_plan)
 from .provider_fallback_ranked import (
     DEFAULT_PROVIDER_RANKING,
     RANKED_PROVIDERS,
@@ -704,15 +704,13 @@ def _failure_episode(meta: Mapping[str, Any], status_val: str) -> str:
 
 
 def _reserved_ticket(conn: Any, role: str) -> str:
+    """The ticket the role is on: its active one, as the launcher and `restart-role` name it, else the lowest it has."""
     try:
-        row = conn.execute(
-            "SELECT ticket_id FROM ticket_board.serial_focus WHERE implementer = %s",
-            (role,),
-        ).fetchone()
-        if row:
-            val = row["ticket_id"] if isinstance(row, dict) else row[0]
-            if val:
-                return _text(val)
+        row = conn.execute("SELECT q.ticket_id FROM ticket_board.serial_queue() q WHERE q.implementer = %s AND q.active "
+                           "ORDER BY q.queue_position LIMIT 1", (role,)).fetchone()
+        val = (row["ticket_id"] if isinstance(row, dict) else row[0]) if row else None
+        if val:
+            return _text(val)
     except Exception:
         pass
     in_flight = _in_flight_tickets_for_role(conn, role)
@@ -728,6 +726,7 @@ def _format_failure_message(
     pane_killed: bool | None,
     replacement: str = "",
     held_ticket: str = "",
+    starts_again: bool = False,
 ) -> str:
     action = str(meta.get("action") or "switch")
     role = str(meta.get("role") or "")
@@ -737,7 +736,7 @@ def _format_failure_message(
     else:
         to_desc = _fmt_provider(str(meta.get("primary_runtime") or ""), str(meta.get("primary_model") or ""))
     primary_desc = _fmt_provider(str(meta.get("primary_runtime") or ""), str(meta.get("primary_model") or ""))
-    clean_detail = (detail or "").strip()[-400:] or f"status={status_val or 'unknown'}"
+    clean_detail = switch_outcome.short(detail) or f"status={status_val or 'unknown'}"
     if status_val == "refused" and pane_killed is not True:
         return (
             f"Provider fallback {action} refused for {role} (from {from_desc} to {to_desc}): "
@@ -747,6 +746,8 @@ def _format_failure_message(
     base_cmd = f"switchyard restart-role {project} {role}" if project else f"switchyard restart-role <project> {role}"
     cmd = f"{base_cmd} --while-holding {held_ticket}" if held_ticket else base_cmd
     stopped = switch_outcome.describe(role, pane_killed, replacement)
+    if starts_again:
+        stopped = f"{stopped} {switch_outcome.starts_again(role)}"
     if action == "switch":
         recovery = (
             f"While the primary quota hold stands, `switchyard restart-role` refuses; first clear the hold with "
@@ -754,9 +755,7 @@ def _format_failure_message(
             f"then recover with `{cmd}`, which starts {role} on its primary provider ({primary_desc}), not the fallback."
         )
     else:
-        recovery = (
-            f"Recover with `{cmd}`, which starts {role} on its primary provider ({primary_desc}), not the fallback."
-        )
+        recovery = f"Recover with `{cmd}`, which starts {role} on its primary provider ({primary_desc}), not the fallback."
     return (
         f"Provider fallback {action} failed for {role} (from {from_desc} to {to_desc}): "
         f"{clean_detail}. {stopped} {recovery}"
@@ -844,19 +843,20 @@ def _apply_switch_result(listener: Any, conn: Any, meta: dict[str, Any], answer:
             role, meta.get("primary_runtime") or "", meta.get("primary_model") or "",
         )
         return True
-    detail = str(answer.get("detail") or "").strip()[-400:]
+    detail = switch_outcome.short(str(answer.get("detail") or ""))
     listener.logger.warning(
         "Provider fallback %s for %s did not complete (status=%s): %s",
-        action, role, status_val or "unknown", detail[-300:],
+        action, role, status_val or "unknown", detail,
     )
     if _is_transient_refusal(answer):
         return False
     pane_killed = answer.get("pane_killed") if isinstance(answer.get("pane_killed"), bool) else None
     held_ticket = "" if (status_val == "refused" and pane_killed is not True) else _reserved_ticket(conn, role)
     episode = _failure_episode(meta, status_val)
+    lost = role_session_loss.note(listener, conn, role, answer, action=action, ticket_id=held_ticket, switch=meta)
     message = _format_failure_message(
         listener, meta, status_val, detail, pane_killed=pane_killed,
-        replacement=switch_outcome.replacement_of(answer), held_ticket=held_ticket,
+        replacement=switch_outcome.replacement_of(answer), held_ticket=held_ticket, starts_again=lost,
     )
     _alert_director_failure(listener, conn, role, episode, message)
     return False
@@ -884,8 +884,7 @@ def _reap_child(listener: Any, conn: Any, child: Any) -> bool:
     if "status" not in answer:
         answer["status"] = "failed"
     if "detail" not in answer:
-        rc = getattr(child, "returncode", None)
-        answer["detail"] = (err or "").strip() or (f"helper exited {rc}" if rc is not None else "helper returned no status")
+        answer["detail"] = (err or "").strip() or f"helper exited {getattr(child, 'returncode', None)} without an answer"
     return _apply_switch_result(listener, conn, getattr(child, "meta", {}), answer)
 
 
@@ -982,7 +981,7 @@ def run(
         }
         active_fbs = _active_fallback_map(conn)
         holds = _active_quota_holds(conn)
-        leased_roles = _open_lease_roles(conn)
+        leased_roles = _open_lease_roles(conn) | role_session_loss.open_losses(listener, conn).keys()  # nothing to switch
         health_models = _health_models(conn)
         backoff = _backoff_seconds(environ)
         last_attempt: dict[str, float] = listener.__dict__.setdefault("_provider_fallback_attempt_at", {})
@@ -1005,7 +1004,8 @@ def run(
             active_fb = active_fbs.get(role)
 
             # Reconcile if operator/manual restart moved the role away from its recorded fallback runtime.
-            if active_fb is not None and reg["runtime"] != active_fb["fallback_runtime"]:
+            if active_fb is not None and reg["runtime"] != active_fb["fallback_runtime"] \
+                    and not role_session_loss.switching(listener, role):  # its own start is recorded as it ends
                 conn.execute("SELECT ticket_board.end_role_fallback(%s, %s, %s)", (role, "external_runtime_change", False))
                 active_fb = None
 

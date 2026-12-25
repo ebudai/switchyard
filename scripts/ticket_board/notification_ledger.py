@@ -32,7 +32,9 @@ class NotificationLedger:
         self._traced_hold_reason: dict[int, str] = {}
 
     def backoff_seconds(self, attempts: int) -> float:
-        exponent = max(attempts - 1, 0)
+        # Bounded: a role can be down until its provider's weekly limit resets, and past 1024 the power no longer fits a
+        # float, which ended every pass of the listener (SYRD-1155).
+        exponent = min(max(attempts - 1, 0), 64)
         return min(self.requeue_max_seconds, self.requeue_base_seconds * (2**exponent))
 
     def safe_json_payload(self, payload: str) -> Any:

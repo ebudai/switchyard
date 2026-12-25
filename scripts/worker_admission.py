@@ -40,6 +40,7 @@ import fcntl
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -244,6 +245,27 @@ def record_operator_stop(session_dir: Path, roles: Iterable[str], stopped: bool,
             else:
                 state["operator_stopped"].pop(role, None)
                 state["failed"].pop(role, None)
+
+
+def stopped_on_purpose(config: Any, role_name: str, state: Mapping[str, Any], *,
+                       runner: Callable[..., Any]) -> tuple[str, str]:
+    """("role", why), ("project", why) or ("", ""): whether somebody stopped this role, or everything (SYRD-1155).
+
+    `state` is the record `locked_state` yields. In a project with pull workers a stop records itself there and waits
+    for a start under way; elsewhere it does neither (`record_stop`), so a start asks this again once its pane is up.
+    """
+    from scripts import team_launcher as launcher
+
+    if role_name in state["operator_stopped"]:
+        return "role", f"an operator stopped {role_name}"
+    if state.get("stopped"):
+        return "project", "the project was stopped"
+    others = [role for role in config.roles if role.role != role_name]
+    if others and not any(launcher.role_process_runner_for(config, role, runner=runner)(
+            launcher.tmux_has_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            for role in others):
+        return "project", "the project is stopped: none of its other roles has a live session"
+    return "", ""
 
 
 # --- deciding, as the project account ---------------------------------------------

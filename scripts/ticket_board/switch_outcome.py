@@ -28,3 +28,24 @@ def describe(role: str, pane_killed: bool | None, replacement: str = "") -> str:
         return (f"{old or 'The old pane may have been stopped'}. The replacement's start could not be confirmed, "
                 f"and the session could not be ended: it is STILL RUNNING for {role}, without a window slot or notices.")
     return f"{old or 'The old pane may have been stopped'}; a replacement may be running unrecorded for {role}."
+
+
+def short(text: str, limit: int = 600) -> str:
+    """`text` on one line, cut in its middle: a reason starts with what was refused and may end with its cause."""
+    line = " ".join(str(text or "").split())
+    if len(line) <= limit:
+        return line
+    head = limit * 2 // 3
+    return f"{line[:head].rstrip()} [...] {line[-(limit - head):].lstrip()}"
+
+
+def launcher_words(said: str) -> str:
+    """What the launcher printed during a start, for a notice: each line once, without its own name (SYRD-1155)."""
+    lines = [line.strip().removeprefix("team-launcher: ") for line in said.splitlines() if line.strip()]
+    return short(" / ".join(dict.fromkeys(lines)))
+
+
+def starts_again(role: str) -> str:
+    """What the board does next for a role it recorded as left without a session (`role_session_loss`)."""
+    return (f"The board starts {role} again by itself, at once and then when its provider's hold ends; "
+            "you are told if that fails too. To do it by hand:")

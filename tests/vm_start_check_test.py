@@ -481,7 +481,9 @@ def test_the_check_refuses_with_commands_that_work_where_they_are_read() -> None
                   and "nothing was stopped" in said[2]
                   and said[3:] == [f"switchyard:   keep what each one ran last{where}: {command} --keep running",
                                    f"switchyard:   or put each back on its configuration{where}: {command} "
-                                   "--keep configured"],
+                                   "--keep configured",
+                                   f"switchyard:   or keep a model picked since a role's last turn{where}: {command} "
+                                   "--role <role> --model <model>"],
                   f"refused for every role, changing nothing (in a VM: {placed}): {code} {said}")
         for role in tenant.config.roles:
             with open(launcher.role_session_dir(tenant.config, role) / f"otto-{role.role}_0.0.resume.log", "a") as log:

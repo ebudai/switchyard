@@ -7157,6 +7157,103 @@ BEGIN
 END;
 $$;
 
+-- SYRD-1176: everything set_blockers must hold before it reads or writes blockers, taken together or not at all: the
+-- ticket itself (FOR UPDATE), every local blocker it names or already waits on (FOR SHARE), its implementer
+-- assignment locks, and the ticket each of those slots passes to if this one gives it up (FOR KEY SHARE, as its
+-- hand-over notice locks it). Taking the ticket first and then waiting for a blocker or an implementer lock would
+-- deadlock with a close, which updates waiting tickets and settles the implementer's slot; so would taking the slot
+-- and then waiting for the next ticket, when that one is being closed; taking two blockers in sequence would deadlock
+-- when one waits on the other. FOR SHARE on each local blocker waits for a close in progress and holds a
+-- close that starts next until set_blockers commits, without blocking a listener's delivery hold (FOR SHARE).
+CREATE OR REPLACE FUNCTION ticket_board.lock_tickets_for_set_blockers(p_ticket_id text, p_blocker_ids text[])
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SET search_path = ticket_board, pg_temp
+AS $$
+DECLARE
+    v_named text[] := ARRAY(
+        SELECT DISTINCT ticket_board.normalize_blocker_ref(raw_id)
+        FROM unnest(coalesce(p_blocker_ids, ARRAY[]::text[])) AS raw_id
+        WHERE raw_id IS NOT NULL
+          AND btrim(raw_id) <> ''
+          AND NOT ticket_board.is_external_blocker(ticket_board.normalize_blocker_ref(raw_id))
+          AND ticket_board.normalize_blocker_ref(raw_id) <> p_ticket_id
+        ORDER BY 1
+    );
+    v_blockers text[];
+    v_assignee text;
+    v_role text;
+    v_wait_id text;
+    v_wait_update boolean;
+    v_wait_assignment bigint;
+BEGIN
+    LOOP
+        v_wait_id := p_ticket_id;
+        v_wait_update := true;
+        v_wait_assignment := NULL;
+        BEGIN
+            SELECT t.assignee
+            INTO v_assignee
+            FROM ticket_board.tickets t
+            WHERE t.id = p_ticket_id
+            FOR UPDATE NOWAIT;
+
+            SELECT ARRAY(
+                SELECT DISTINCT ref
+                FROM (
+                    SELECT unnest(v_named) AS ref
+                    UNION
+                    SELECT b.blocker_ticket_id AS ref
+                    FROM ticket_board.ticket_blockers b
+                    WHERE b.ticket_id = p_ticket_id
+                      AND NOT b.resolved
+                      AND NOT ticket_board.is_external_blocker(b.blocker_ticket_id)
+                      AND b.blocker_ticket_id <> p_ticket_id
+                ) refs
+                ORDER BY 1
+            ) INTO v_blockers;
+
+            v_wait_update := false;
+            FOREACH v_wait_id IN ARRAY v_blockers LOOP
+                PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR SHARE NOWAIT;
+            END LOOP;
+
+            IF v_assignee IS NOT NULL AND ticket_board.declared_workflow() IS NOT NULL THEN
+                FOR v_role IN
+                    SELECT ticket_board.slot_implementers(p_ticket_id, v_assignee, v_assignee)
+                LOOP
+                    v_wait_assignment := ticket_board.implementer_assignment_lock_key(v_role);
+                    IF NOT pg_try_advisory_xact_lock(v_wait_assignment) THEN
+                        RAISE lock_not_available;
+                    END IF;
+                    v_wait_assignment := NULL;
+                    v_wait_id := ticket_board.ticket_current_reserved_ticket(v_role, p_ticket_id);
+                    PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR KEY SHARE NOWAIT;
+                END LOOP;
+            END IF;
+            RETURN;
+        EXCEPTION WHEN lock_not_available THEN  -- releases every lock taken in this attempt
+            NULL;
+        END;
+
+        BEGIN
+            IF v_wait_assignment IS NOT NULL THEN
+                PERFORM pg_advisory_xact_lock(v_wait_assignment);
+            ELSIF v_wait_update THEN
+                PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR UPDATE;
+            ELSE
+                PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR SHARE;
+            END IF;
+            RAISE EXCEPTION USING ERRCODE = 'SY176', MESSAGE = 'free again';
+        EXCEPTION WHEN SQLSTATE 'SY176' THEN  -- it is free: let go of it, and try for all of them
+            NULL;
+        END;
+    END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.lock_tickets_for_set_blockers(text, text[]) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION ticket_board.set_blockers(
     id text,
     ids text[],
@@ -7178,6 +7275,7 @@ BEGIN
     PERFORM ticket_board.enter_ui_delegation('set_blockers', set_blockers.id, format('ticket %s', set_blockers.id));  -- SYRD-598
     actor := ticket_board.require_actor(ARRAY['director'], 'set_blockers');
     PERFORM ticket_board.leave_ui_delegation();
+    PERFORM ticket_board.lock_tickets_for_set_blockers(set_blockers.id, ids);
     SELECT tickets.blocked_reason
     INTO current_reason
     FROM ticket_board.tickets

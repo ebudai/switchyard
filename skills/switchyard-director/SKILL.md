@@ -409,9 +409,16 @@ only you and the User may do them (the User from the board page).
   commands are reported to you with pid and ticket. The resume tells each such role once that work resumed. A turn
   Claude Code begins when background work ends is interrupted too; a prompt a role scheduled for itself is not.
 - **At a resume**, each role with active, runnable work is told to carry on. An implementer with only queued tickets
-  is not started: you get one notice naming them. Send it a line if it should work ahead.
+  is not started: you get one notice naming them. Send it a line if it should work ahead, after the resume (not while
+  work is paused).
 
-Your pane is exempt, a person typing into any pane still works, and the Publisher keeps publishing. Held notices go
+**While work is paused, start nothing.** Send no role its ticket, a reminder, a "carry on" or any other line, by
+`directorctl send` or any other way. A silent role is what the pause is for; the board tells each role that has work
+when the pause ends. Your pane is exempt so that you can read the board, answer the User, write tickets and comments,
+and finish what is in your own hands, not to message roles. The one exception is a message the User asks you to send
+a role during the pause. Do not end a pause the User set unless the User says so.
+
+A person typing into any pane still works, and the Publisher keeps publishing. Held notices go
 once at the resume if still current. Stall, idle-owner and lease clocks do not run while paused. Read it with
 `ticket-board-read pause`; it also heads `ticket-board-read director` and shows on the board page and in `switchyard
 status`. Prefer a pause to `switchyard stop` whenever the board itself should stay up.
@@ -519,7 +526,7 @@ These reshape the running team rather than a ticket, so they belong to you:
 - `directorctl capture <target>` reads one pane, read-only, when one of the
   reasons under "Yield after routing" below applies - never to watch.
   `directorctl send` types into one - prefer routing the ticket, which notifies
-  without yanking a pane mid-work, and never send into a busy pane.
+  without yanking a pane mid-work, and never send into a busy pane or while work is paused.
 
 ## Yield after routing: quota-safe monitoring
 

@@ -301,7 +301,10 @@ class Level:
     def settle(self) -> list[dict[str, Any]]:
         """Both steps. What changed, for the Director."""
         changes: list[dict[str, Any]] = []
-        held: dict[tuple[str, str], str] = {}  # what a way had won with the setting that is replaced here
+        # What a way had won with a setting that is replaced: by another here, or because it is not offered any more, such as
+        # an old version of its model. Neither leaves anything to inherit, and the Director is told of both, once.
+        held = {pair: key for pair, key in self.cheaper.items()
+                if pair[0] in self.offers and setting_of(key) not in self.offers[pair[0]].settings}
         for way, offer in self.offers.items():
             now, measure = self.best_of(way), measure_of(way)
             if self.best.get(way, now.key) != now.key:  # it is not offered any more: this level starts anew
@@ -346,8 +349,10 @@ class Level:
         changes = [change for change in changes if (change["way"], change.get("over")) not in held]
         for (one, two), key in held.items():
             if (one, two) not in self.cheaper and (two, one) not in self.cheaper and two in self.offers:
+                old, new = setting_of(key), self.best_of(one)
+                gone = "" if old in self.offers[one].settings else f" took the place of {old.said()}, which is not offered any more, and"
                 changes.append({"way": two, "from": key, "to": self.best_of(two).key, "over": one, "open": True, "measure": "costs_us",
-                                "why": f"{self.best_of(one).said()} has yet to show on its own tickets that it is the better of the two"})
+                                "why": f"{new.said()}{gone} has yet to show on its own tickets that it is the better of the two"})
         return changes
 
     def _outdone(self, one: Setting, two: Setting) -> str:

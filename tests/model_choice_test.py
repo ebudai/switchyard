@@ -283,7 +283,16 @@ def what_a_way_keeps() -> None:
     check(Level([], offers, won, NOW).chosen([PLAN, GEMINI]) == agy, "the old version")
     check(Level([], later, won, NOW).chosen([PLAN, GEMINI]) == HIGH, "the new one before anything is settled")
     level, changes = settled(tickets(agy, around(0.3, 20)) + plan, offers=later, state=won)
-    check(level.chosen([PLAN, GEMINI]) == HIGH and level.cheaper == {} and not changes and level.next_try([PLAN, GEMINI]) is not None, "and after")
+    check(level.chosen([PLAN, GEMINI]) == HIGH and level.cheaper == {} and level.next_try([PLAN, GEMINI]) is not None, "and after")
+    # The Director is told which took whose place, and what is started with until it has shown itself. Once.
+    check([(c["way"], c["over"], c["from"], c["to"], c.get("open")) for c in changes] == [(PLAN, GEMINI, agy.key, HIGH.key, True)], changes)
+    text = model_outcomes.notice(1, changes, tickets(agy, around(0.3, 20)) + plan)
+    check(f"it no longer starts with {cost.WAYS[GEMINI]}, unless that is its own: claude-haiku-5-5 high on claude instead of gemini-4-helium-high on agy" in text
+          and "Why: gemini-5-helium-high on agy took the place of gemini-4-helium-high on agy, which is not offered any more, and "
+              "has yet to show on its own tickets that it is the better of the two" in text, text)
+    again = Level(tickets(agy, around(0.3, 20)) + plan, later, level.state(), NOW)
+    check(not again.settle(), "not on every pass")
+    check(not settled(plan, offers={GEMINI: later[GEMINI]}, state=won)[1], "nothing to say where the other way is not offered")
     level, changes = settled(tickets(newer, around(0.3)) + plan, offers=later, state=level.state())
     check([c["over"] for c in changes] == [PLAN] and level.chosen([PLAN, GEMINI]) == newer, changes)
     # A new version of the one that lost: the winner stays, and the new one is tried against it.
@@ -330,6 +339,16 @@ def a_new_setting_earns_its_own_win() -> None:
         check(settled(plan + first + more, offers=offers)[0].chosen([PLAN, FREE]) in (chosen, FREE_A), (name, "from the same tickets alone"))
         again = Level(plan + first + more, offers, level.state(), NOW)
         check(not again.settle() and again.chosen([PLAN, FREE]) == chosen, (name, "and it stays so"))
+    # A setting that takes another's place and, in the same pass, wins over a way that the old one had not: that is told,
+    # though the win it takes over is not.
+    agy = Setting("agy", "gemini-4-helium-high")
+    third = {**offers, GEMINI: Offer(agy, (agy,))}
+    rows = (plan + first + elsewhere + tickets(FREE_B, around(1e5, 10), audit=0.1) + tickets(agy, around(3.0, 20), audit=0.1))
+    level, changes = settled(rows, offers=third, state=won)
+    mine = [(c["from"], c["to"], c.get("over")) for c in changes if c["way"] == FREE]
+    check(mine == [(FREE_A.key, FREE_B.key, None), (agy.key, FREE_B.key, GEMINI)], changes)
+    check(f"Where a role can use both, {cost.WAYS[FREE]} now come before {cost.WAYS[GEMINI]}: openai/gpt-oss-2:free on hermes"
+          in model_outcomes.notice(1, changes, rows), model_outcomes.notice(1, changes, rows))
     # The Director is told what the others start with now, and why.
     level, changes = settled(plan + first + elsewhere, offers=offers, state=won)
     text = model_outcomes.notice(1, changes, plan + first + elsewhere)

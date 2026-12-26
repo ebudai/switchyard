@@ -459,6 +459,37 @@ def it_decides(cluster, root: Path) -> None:
         board.close()
 
 
+def a_new_version_takes_the_winners_place(cluster, root: Path) -> None:
+    """A way had won with a model that the sign-in no longer lists: the Director is told what took its place, once."""
+    board = Tries(cluster, "replaced", Repo(root / "replaced"))
+    place = home(root / "replaced-home")
+    try:
+        board.agy_left()
+        board.listener.agy_models_reader = lambda: [*AGY, "gemini-5-helium-high"]
+        won = json.dumps({"best": {}, "before": {}, "cheaper": [["plan:agy-gemini", "plan:claude", "agy|gemini-4-helium-high|"]]})
+        board.sql(f"INSERT INTO ticket_board.model_try_levels (level, state) VALUES (1, '{won}');")
+
+        def one_more() -> str:
+            ticket = board.new(1)
+            board.start(ticket)
+            board.finish(ticket, usd=1.0)
+            before = board.notices()
+            check(board.settle(place) == 1, "one level has new tickets")
+            return "\n".join(board.notices()[len(before):])
+
+        told = one_more()
+        check("gemini-5-helium-high on agy took the place of gemini-4-helium-high on agy, which is not offered any more" in told
+              and "claude-haiku-5-5 high on claude instead of gemini-4-helium-high on agy" in told, told)
+        check(one_more() == "", "not again with the next ticket")
+        for _ in range(4):
+            board.busy.clear()
+            board.deliver()
+        arrived = [text for target, text in board.sent if "director" in target and text == told]
+        check(len(arrived) == 1 and told not in board.notices(), ("sent, and once", arrived, board.notices()))
+    finally:
+        board.close()
+
+
 def read_cli_text(board: Tries, *argv: str, role: str = "director") -> str:
     with mock.patch.dict(os.environ, {"TICKET_BOARD_WRITE_TOKEN": board.server.write_token}), \
             mock.patch.object(read_client, "DEFAULT_BOARD_URL", "http://elsewhere.invalid"), \
@@ -536,7 +567,7 @@ def upgraded(cluster, root: Path) -> None:
 
 
 PARTS = {"off": off_is_as_before, "limits": what_may_be_tried, "family": whose_work_is_reviewed_by_whom, "ticket": one_ticket,
-         "cross": another_cli, "usedup": used_up_on_the_way, "heldcli": held_on_another_cli, "fallback": on_a_fallback, "decides": it_decides, "who": only_the_director, "upgraded": upgraded}
+         "cross": another_cli, "usedup": used_up_on_the_way, "heldcli": held_on_another_cli, "fallback": on_a_fallback, "decides": it_decides, "replaced": a_new_version_takes_the_winners_place, "who": only_the_director, "upgraded": upgraded}
 
 if __name__ == "__main__":
     raise SystemExit(run("model_tries_board_test", *([PARTS[name] for name in sys.argv[1:]] or PARTS.values())))

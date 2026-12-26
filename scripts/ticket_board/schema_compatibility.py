@@ -341,6 +341,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1124_syrd1174_route_during_close.sql": OlderCode(
         True, "replaces two trigger functions of the tickets table and adds one function only they call: a move into "
         "implementation takes the same locks a moment earlier. Older code calls none of them"),
+    "pgu1126_syrd1176_set_blockers_during_close.sql": OlderCode(
+        True, "adds lock_tickets_for_set_blockers and replaces set_blockers with the same signature, locking local "
+        "blockers and the ticket's implementer slots together before reading or writing blockers, and resolves any "
+        "local blocker already left unresolved on a done or cancelled ticket. Older code calls set_blockers identically"),
 }
 
 

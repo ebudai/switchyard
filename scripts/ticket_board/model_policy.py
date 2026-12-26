@@ -4,10 +4,11 @@ A project says whether it is `commercial` -- could it make money -- in root's re
 (/etc/switchyard/projects/<slug>.json), which no role can write. A project that does not say counts as commercial.
 `RULES` holds what follows from the setting:
 
-1. A commercial project uses no host run by a Chinese company, and no host that is not known (SYRD-1180). It goes by
-   where the requests are sent (a `claude-glm` role's endpoint, Hermes's provider), never by who made the model.
-   OpenRouter passes requests on to many hosts, Chinese ones too, so it is accepted only when the request itself is
-   limited to allowed hosts (`provider_routing.only`).
+1. A commercial project uses no host run by a Chinese company, no host that passes requests on to other operators
+   without enforceable host restriction, and no host that is not known (SYRD-1180). It goes by where the requests are
+   sent (a `claude-glm` role's endpoint, Hermes's provider), never by who made the model. OpenRouter passes requests on
+   to many hosts, Chinese ones too, so it is accepted only when the request itself is limited to allowed hosts
+   (`provider_routing.only`).
 2. A commercial project uses no provider, plan or model that trains on the project's data (`training_policy`, SYRD-1097).
 
 Callers: `refusal` for one choice, `violations` for several, `read_policy` for a project's setting. The launcher, the
@@ -40,6 +41,7 @@ SETTING_KEY = "commercial"
 class Host:
     name: str
     chinese: bool = False
+    forwards: bool = False  # passes requests on to other/decentralized operators without enforceable restriction
 
 
 @dataclass(frozen=True)
@@ -91,40 +93,40 @@ SILICONFLOW_HOST = Host("SiliconFlow", True)
 ZERO_ONE_HOST = Host("01.AI", True)
 BAICHUAN_HOST = Host("Baichuan", True)
 
-# Allowed (non-Chinese) hosts.
+# Forwarding / proxy / decentralized hosts (pass requests on to other operators; refused on commercial projects).
+NOUS_HOST = Host("Nous Research", forwards=True)
+HUGGINGFACE_HOST = Host("Hugging Face", forwards=True)
+CHUTES_HOST = Host("Chutes", forwards=True)
+VENICE_HOST = Host("Venice", forwards=True)
+PERPLEXITY_HOST = Host("Perplexity", forwards=True)
+ARCEE_HOST = Host("Arcee AI", forwards=True)
+HYPERBOLIC_HOST = Host("Hyperbolic", forwards=True)
+PARASAIL_HOST = Host("Parasail", forwards=True)
+TOGETHER_HOST = Host("Together AI", forwards=True)
+DEEPINFRA_HOST = Host("DeepInfra", forwards=True)
+FIREWORKS_HOST = Host("Fireworks AI", forwards=True)
+AI21_HOST = Host("AI21 Labs", forwards=True)
+
+# Allowed (non-Chinese, direct-operator) hosts.
 ANTHROPIC_HOST = Host("Anthropic")
 OPENAI_HOST = Host("OpenAI")
 GOOGLE_HOST = Host("Google")
 GITHUB_HOST = Host("GitHub")
 OLLAMA_HOST = Host("Ollama")
-NOUS_HOST = Host("Nous Research")
-FIREWORKS_HOST = Host("Fireworks AI")
-TOGETHER_HOST = Host("Together AI")
+FIREWORKS_US_HOST = Host("Fireworks AI (US)")
 GROQ_HOST = Host("Groq")
 CEREBRAS_HOST = Host("Cerebras")
-BASETEN_HOST = Host("Baseten")
-DEEPINFRA_HOST = Host("DeepInfra")
 SAMBANOVA_HOST = Host("SambaNova")
 MISTRAL_HOST = Host("Mistral AI")
 XAI_HOST = Host("xAI")
 COHERE_HOST = Host("Cohere")
-NVIDIA_HOST = Host("NVIDIA")
-HUGGINGFACE_HOST = Host("Hugging Face")
 AMAZON_HOST = Host("Amazon Bedrock")
 AZURE_HOST = Host("Microsoft Azure")
-ARCEE_HOST = Host("Arcee AI")
-HYPERBOLIC_HOST = Host("Hyperbolic")
 NEBIUS_HOST = Host("Nebius")
 SCALEWAY_HOST = Host("Scaleway")
 OVH_HOST = Host("OVHcloud")
-VENICE_HOST = Host("Venice")
-CHUTES_HOST = Host("Chutes")
-LAMBDA_HOST = Host("Lambda")
-PERPLEXITY_HOST = Host("Perplexity")
 FRIENDLI_HOST = Host("FriendliAI")
-PARASAIL_HOST = Host("Parasail")
 CRUSOE_HOST = Host("Crusoe")
-AI21_HOST = Host("AI21 Labs")
 
 #: Runtimes that always send requests to one known host. `claude-glm` and `hermes` depend on endpoint/provider config.
 RUNTIME_HOSTS: dict[str, Host] = {
@@ -152,41 +154,44 @@ HOST_DOMAINS: dict[str, Host] = {
     "siliconflow.cn": SILICONFLOW_HOST, "siliconflow.com": SILICONFLOW_HOST,
     "01.ai": ZERO_ONE_HOST, "lingyiwanwu.com": ZERO_ONE_HOST,
     "baichuan-ai.com": BAICHUAN_HOST,
-    # Allowed hosts
+    # Forwarding / proxy / decentralized hosts (refused on commercial projects)
+    "nousresearch.com": NOUS_HOST,
+    "huggingface.co": HUGGINGFACE_HOST,
+    "chutes.ai": CHUTES_HOST,
+    "venice.ai": VENICE_HOST,
+    "perplexity.ai": PERPLEXITY_HOST,
+    "arcee.ai": ARCEE_HOST,
+    "hyperbolic.xyz": HYPERBOLIC_HOST,
+    "parasail.io": PARASAIL_HOST,
+    "together.xyz": TOGETHER_HOST, "together.ai": TOGETHER_HOST,
+    "deepinfra.com": DEEPINFRA_HOST,
+    "fireworks.ai": FIREWORKS_HOST,
+    "ai21.com": AI21_HOST,
+    # Allowed hosts (exact service domains only for multi-tenant clouds so customer VMs/functions are refused)
+    "us.api.fireworks.ai": FIREWORKS_US_HOST,
     "ollama.com": OLLAMA_HOST,
     "anthropic.com": ANTHROPIC_HOST,
     "openai.com": OPENAI_HOST,
     "googleapis.com": GOOGLE_HOST, "google.com": GOOGLE_HOST,
     "github.com": GITHUB_HOST, "githubcopilot.com": GITHUB_HOST,
-    "nousresearch.com": NOUS_HOST,
-    "fireworks.ai": FIREWORKS_HOST,
-    "together.xyz": TOGETHER_HOST, "together.ai": TOGETHER_HOST,
     "groq.com": GROQ_HOST,
     "cerebras.ai": CEREBRAS_HOST,
-    "baseten.co": BASETEN_HOST,
-    "deepinfra.com": DEEPINFRA_HOST,
     "sambanova.ai": SAMBANOVA_HOST,
     "mistral.ai": MISTRAL_HOST,
     "x.ai": XAI_HOST,
     "cohere.com": COHERE_HOST, "cohere.ai": COHERE_HOST,
-    "nvidia.com": NVIDIA_HOST,
-    "huggingface.co": HUGGINGFACE_HOST,
-    "amazonaws.com": AMAZON_HOST,
-    "azure.com": AZURE_HOST,
-    "arcee.ai": ARCEE_HOST,
-    "hyperbolic.xyz": HYPERBOLIC_HOST,
     "nebius.com": NEBIUS_HOST, "nebius.ai": NEBIUS_HOST,
-    "scaleway.com": SCALEWAY_HOST, "scw.cloud": SCALEWAY_HOST,
-    "ovh.net": OVH_HOST, "ovh.com": OVH_HOST, "ovhcloud.com": OVH_HOST,
-    "venice.ai": VENICE_HOST,
-    "chutes.ai": CHUTES_HOST,
-    "lambda.ai": LAMBDA_HOST, "lambdalabs.com": LAMBDA_HOST,
-    "perplexity.ai": PERPLEXITY_HOST,
+    "api.scaleway.ai": SCALEWAY_HOST,
+    "endpoints.kepler.ai.cloud.ovh.net": OVH_HOST,
     "friendli.ai": FRIENDLI_HOST,
-    "parasail.io": PARASAIL_HOST,
-    "crusoe.ai": CRUSOE_HOST,
-    "ai21.com": AI21_HOST,
+    "crusoe.ai": CRUSOE_HOST, "crusoecloud.com": CRUSOE_HOST,
 }
+
+#: Exact managed model-service hostname patterns for multi-tenant clouds (never matches customer VMs/functions).
+_SERVICE_DOMAIN_PATTERNS: tuple[tuple[re.Pattern[str], Host], ...] = (
+    (re.compile(r"^bedrock(?:-runtime)?(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com$"), AMAZON_HOST),
+    (re.compile(r"^[a-z0-9-]+\.(?:openai|cognitiveservices|(?:services|models)\.ai)\.azure\.com$"), AZURE_HOST),
+)
 
 #: Hermes provider names and OpenRouter `provider.only` slugs (normalized lowercase, hyphens).
 PROVIDER_HOSTS: dict[str, Host] = {
@@ -210,6 +215,20 @@ PROVIDER_HOSTS: dict[str, Host] = {
     "tencentmaas": TENCENT_HOST, "tokenhub": TENCENT_HOST,
     "baidu": BAIDU_HOST, "qianfan": BAIDU_HOST,
     "siliconflow": SILICONFLOW_HOST,
+    # Forwarding / proxy / decentralized hosts (refused on commercial projects)
+    "nous": NOUS_HOST, "nous-portal": NOUS_HOST, "nousresearch": NOUS_HOST,
+    "hf": HUGGINGFACE_HOST, "hugging-face": HUGGINGFACE_HOST, "huggingface": HUGGINGFACE_HOST,
+    "huggingface-hub": HUGGINGFACE_HOST,
+    "chutes": CHUTES_HOST,
+    "venice": VENICE_HOST,
+    "perplexity": PERPLEXITY_HOST,
+    "arcee": ARCEE_HOST, "arcee-ai": ARCEE_HOST, "arceeai": ARCEE_HOST,
+    "hyperbolic": HYPERBOLIC_HOST,
+    "parasail": PARASAIL_HOST,
+    "together": TOGETHER_HOST, "together-ai": TOGETHER_HOST,
+    "deepinfra": DEEPINFRA_HOST,
+    "fireworks": FIREWORKS_HOST, "fireworks-ai": FIREWORKS_HOST,
+    "ai21": AI21_HOST,
     # Allowed hosts
     "anthropic": ANTHROPIC_HOST, "claude": ANTHROPIC_HOST, "claude-code": ANTHROPIC_HOST, "claude-oauth": ANTHROPIC_HOST,
     "openai": OPENAI_HOST, "openai-api": OPENAI_HOST, "codex": OPENAI_HOST, "openai-codex": OPENAI_HOST,
@@ -217,40 +236,23 @@ PROVIDER_HOSTS: dict[str, Host] = {
     "gemini-cli": GOOGLE_HOST, "gemini-oauth": GOOGLE_HOST, "google-gemini-cli": GOOGLE_HOST,
     "google-vertex": GOOGLE_HOST, "vertex": GOOGLE_HOST,
     "copilot": GITHUB_HOST, "github": GITHUB_HOST, "github-copilot": GITHUB_HOST,
-    "github-model": GITHUB_HOST, "github-models": GITHUB_HOST, "copilot-acp": GITHUB_HOST,
-    "copilot-acp-agent": GITHUB_HOST, "github-copilot-acp": GITHUB_HOST,
+    "copilot-acp": GITHUB_HOST, "copilot-acp-agent": GITHUB_HOST, "github-copilot-acp": GITHUB_HOST,
     "ollama-cloud": OLLAMA_HOST,
-    "nous": NOUS_HOST, "nous-portal": NOUS_HOST, "nousresearch": NOUS_HOST,
-    "fireworks": FIREWORKS_HOST, "fireworks-ai": FIREWORKS_HOST,
-    "together": TOGETHER_HOST, "together-ai": TOGETHER_HOST,
     "groq": GROQ_HOST,
     "cerebras": CEREBRAS_HOST,
-    "baseten": BASETEN_HOST,
-    "deepinfra": DEEPINFRA_HOST,
     "sambanova": SAMBANOVA_HOST,
     "mistral": MISTRAL_HOST, "mistral-ai": MISTRAL_HOST,
     "grok": XAI_HOST, "x-ai": XAI_HOST, "x.ai": XAI_HOST, "xai": XAI_HOST,
     "grok-oauth": XAI_HOST, "x-ai-oauth": XAI_HOST, "xai-grok-oauth": XAI_HOST, "xai-oauth": XAI_HOST,
     "cohere": COHERE_HOST,
-    "nvidia": NVIDIA_HOST, "nvidia-nim": NVIDIA_HOST,
-    "hf": HUGGINGFACE_HOST, "hugging-face": HUGGINGFACE_HOST, "huggingface": HUGGINGFACE_HOST,
-    "huggingface-hub": HUGGINGFACE_HOST,
     "amazon": AMAZON_HOST, "amazon-bedrock": AMAZON_HOST, "aws": AMAZON_HOST, "aws-bedrock": AMAZON_HOST,
     "bedrock": AMAZON_HOST,
     "azure": AZURE_HOST, "azure-ai": AZURE_HOST, "azure-ai-foundry": AZURE_HOST, "azure-foundry": AZURE_HOST,
-    "arcee": ARCEE_HOST, "arcee-ai": ARCEE_HOST, "arceeai": ARCEE_HOST,
-    "hyperbolic": HYPERBOLIC_HOST,
     "nebius": NEBIUS_HOST, "nebius-ai": NEBIUS_HOST,
     "scaleway": SCALEWAY_HOST,
     "ovhcloud": OVH_HOST, "ovh": OVH_HOST,
-    "venice": VENICE_HOST,
-    "chutes": CHUTES_HOST,
-    "lambda": LAMBDA_HOST,
-    "perplexity": PERPLEXITY_HOST,
     "friendli": FRIENDLI_HOST,
-    "parasail": PARASAIL_HOST,
     "crusoe": CRUSOE_HOST,
-    "ai21": AI21_HOST,
 }
 
 #: Known training_policy.Service names mapped to their host (for accounts that do not set `account.host`).
@@ -289,10 +291,13 @@ def _trusted_json(path: Path) -> tuple[Any, str]:
 
 
 def host_of_domain(hostname: str) -> Host | None:
-    """Who runs `hostname`, by exact domain or parent domain, or None when not known."""
+    """Who runs `hostname`, by exact service pattern, exact domain, or parent domain, or None when not known."""
     host = (hostname or "").strip().lower().rstrip(".")
     if not host:
         return None
+    for pattern, owner in _SERVICE_DOMAIN_PATTERNS:
+        if pattern.fullmatch(host):
+            return owner
     parts = host.split(".")
     for index in range(len(parts)):
         candidate = ".".join(parts[index:])
@@ -361,6 +366,9 @@ def openrouter_only_refusal(only_hosts: Sequence[str]) -> str:
                     "project uses only a host whose operator is known")
         if host.chinese:
             return f"OpenRouter's provider_routing.only names {slug}, which is run by {host.name}, a Chinese company"
+        if host.forwards:
+            return (f"OpenRouter's provider_routing.only names {slug} ({host.name}), which passes requests on to other "
+                    "hosts, and Switchyard cannot limit to whom")
     return ""
 
 
@@ -369,6 +377,8 @@ def _host_refusal(label: str, host: Host | None) -> str:
         return (f"who runs {label} is not known, and a commercial project uses only a host whose operator is known")
     if host.chinese:
         return f"{label} is run by {host.name}, a Chinese company"
+    if host.forwards:
+        return f"{label} ({host.name}) passes requests on to other hosts, and Switchyard cannot limit to whom"
     return ""
 
 

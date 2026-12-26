@@ -5,8 +5,10 @@ role from one agent CLI to another. It is a Director command and needs no root:
 the board authorizes the workflow change by caller role, and everything else it
 touches belongs to the project owner.
 
-A commercial project uses no Chinese provider, and no host that is not known: such a `--cli`, endpoint or
-`--model` is refused, as is such a fallback or complexity level. Only the User changes that setting
+A commercial project uses no Chinese provider, no host that passes requests on to other operators without enforceable
+host restriction (such as OpenRouter without `provider_routing.only`, Nous Portal, Hugging Face, Chutes, Venice,
+Perplexity, Together AI, DeepInfra, Fireworks's global endpoint, or AI21), and no host that is not known: such a
+`--cli`, endpoint or `--model` is refused, as is such a fallback or complexity level. Only the User changes that setting
 ([the commercial setting](syrd-1092-commercial-setting.md)). Nor does it use an account that is trained on, or that the
 User has not confirmed is not ([the training check](syrd-1097-training-check.md)).
 

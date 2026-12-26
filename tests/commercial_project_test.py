@@ -158,27 +158,43 @@ def test_hosts_and_the_record(records: Records, tmp: Path) -> None:
         ("https://api.openai.com/v1", "OpenAI"),
         ("https://generativelanguage.googleapis.com/v1", "Google"),
         ("https://api.githubcopilot.com", "GitHub"),
-        ("https://api.fireworks.ai/inference/v1", "Fireworks AI"),
-        ("https://api.together.xyz/v1", "Together AI"),
+        ("https://us.api.fireworks.ai/inference/v1", "Fireworks AI (US)"),
         ("https://api.groq.com/openai/v1", "Groq"),
         ("https://api.cerebras.ai/v1", "Cerebras"),
         ("https://api.mistral.ai/v1", "Mistral AI"),
         ("https://api.x.ai/v1", "xAI"),
-        ("https://api.deepinfra.com/v1", "DeepInfra"),
-        ("https://inference-api.nousresearch.com/v1", "Nous Research"),
+        ("https://api.friendli.ai/serverless/v1", "FriendliAI"),
+        ("https://api.studio.nebius.com/v1", "Nebius"),
+        ("https://api.inference.crusoecloud.com/v1", "Crusoe"),
+        ("https://bedrock-runtime.us-east-1.amazonaws.com", "Amazon Bedrock"),
+        ("https://demo.openai.azure.com/openai/v1", "Microsoft Azure"),
+        ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "OVHcloud"),
+        ("https://api.scaleway.ai/v1", "Scaleway"),
     ):
         _hostname, host = model_policy.host_of_url(url)
-        check(host is not None and not host.chinese and host.name == company, f"{url} -> {host}")
+        check(host is not None and not host.chinese and not host.forwards and host.name == company, f"{url} -> {host}")
 
-    for slug in ("ollama-cloud", "fireworks", "together", "anthropic", "openai", "google", "copilot",
-                 "groq", "cerebras", "mistral", "xai", "nous", "deepinfra", "baseten", "amazon-bedrock", "azure"):
+    for slug in ("ollama-cloud", "friendli", "nebius", "anthropic", "openai", "google", "copilot",
+                 "groq", "cerebras", "mistral", "xai", "sambanova", "amazon-bedrock", "azure", "crusoe"):
         host = model_policy.host_of_provider(slug)
-        check(host is not None and not host.chinese, f"provider {slug!r} is allowed: {host}")
-
-    check(model_policy.host_of_url("https://api.mystery-host.example/v1")[1] is None, "unknown URL host")
-    check(model_policy.host_of_provider("unknown-seller") is None, "unknown provider slug")
+        check(host is not None and not host.chinese and not host.forwards, f"provider {slug!r} is allowed: {host}")
 
     policy = model_policy.Policy(commercial=True, declared=True, project="demo")
+    for removed in ("github-models", "nvidia", "nvidia-nim", "lambda", "baseten"):
+        check(model_policy.host_of_provider(removed) is None, f"removed/unsettled host {removed!r} is unknown")
+    baseten_acct = lambda: (training_policy.Account(training_policy.OLLAMA, training=False, host="baseten"),)
+    check("who runs baseten is not known" in model_policy.refusal(
+        policy, "hermes", "z-ai/glm-5.4", accounts=baseten_acct), "baseten refused by name")
+    for unknown_url in (
+        "https://inference.baseten.co/v1", "https://api.mystery-host.example/v1",
+        "https://ec2-3-1-2-3.ap-east-1.compute.amazonaws.com/v1", "https://box.eastus.cloudapp.azure.com/v1",
+        "https://vps-1234.vps.ovh.net/v1", "https://x.functions.fnc.fr-par.scw.cloud/v1",
+    ):
+        check(model_policy.host_of_url(unknown_url)[1] is None, f"unsettled/rented/unknown URL: {unknown_url}")
+        check("is not known" in model_policy.refusal(
+            policy, "claude-glm", "glm-5.4", endpoint=unknown_url), f"refused on claude-glm: {unknown_url}")
+    check(model_policy.host_of_provider("unknown-seller") is None, "unknown provider slug")
+
     # Chinese host refused on claude-glm, naming host, setting, and rule.
     said = model_policy.refusal(policy, "claude-glm", "glm-5.4", endpoint=ZAI_ENDPOINT, where="role ops")
     for part in ("role ops: api.z.ai is run by Z.ai, a Chinese company", "demo is commercial: yes",
@@ -212,8 +228,8 @@ def test_hosts_and_the_record(records: Records, tmp: Path) -> None:
     for only, expected_part in (
         ((), "OpenRouter passes requests on to many hosts"),
         (("z-ai",), "run by Z.ai, a Chinese company"),
-        (("fireworks", "deepseek"), "run by DeepSeek, a Chinese company"),
-        (("fireworks", "mystery-host"), "operator is not known"),
+        (("nebius", "deepseek"), "run by DeepSeek, a Chinese company"),
+        (("nebius", "mystery-host"), "operator is not known"),
         (("openrouter",), "names OpenRouter itself"),
     ):
         acct = lambda o=only: (training_policy.Account(
@@ -221,7 +237,7 @@ def test_hosts_and_the_record(records: Records, tmp: Path) -> None:
         why = model_policy.refusal(confirmed_or, "hermes", "z-ai/glm-5.4", accounts=acct)
         check(expected_part in why, f"OpenRouter only={only}: {why}")
     good_or = lambda: (training_policy.Account(
-        training_policy.OPENROUTER, fingerprint=or_fp, host="openrouter", only_hosts=("fireworks", "together")),)
+        training_policy.OPENROUTER, fingerprint=or_fp, host="openrouter", only_hosts=("friendli", "nebius")),)
     check(model_policy.refusal(confirmed_or, "hermes", "z-ai/glm-5.4", accounts=good_or) == "",
           "OpenRouter restricted to allowed western hosts is accepted")
     check("free offer" in model_policy.refusal(confirmed_or, "hermes", "z-ai/glm-5.3:free", accounts=good_or),

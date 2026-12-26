@@ -338,6 +338,9 @@ DECLARED: dict[str, OlderCode] = {
         "notification_trace that writes only the latter, and functions only the new board calls, and replaces "
         "check_ticket_review_independence with the same signature and return keys; an older listener sends a queued flag "
         "without asking whether it still holds, as it did before"),
+    "pgu1124_syrd1179_drain_state.sql": OlderCode(
+        True, "adds the table work_pause_drain and two functions only the new listener and board service call; older code "
+        "records nothing there, and a newer page reads a drain it has not looked at as still draining"),
 }
 
 

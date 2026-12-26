@@ -5,6 +5,9 @@ whom. While a pause stands the page shows a banner saying so. The panel under it
 "Drain" (no notifications; a turn already running finishes), "Stop now" (that, and running turns are interrupted)
 or "Resume work". Each is a recorded board action, sent as the User (`pause_work`, `resume_work`); the database
 admits only the Director and the User. The Director's pane is exempt whoever sets it.
+
+While a drain stands the Drain button says what the board does (SYRD-1179): "Draining", or "Drained" in green, with who
+is still working in its tooltip.
 """
 
 from __future__ import annotations
@@ -24,6 +27,13 @@ STYLE_WORK_PAUSE = """    .work-pause {
     .work-pause-panel input {
       flex: 1 1 220px;
       min-width: 0;
+    }
+    .work-pause-panel button.drained,
+    .work-pause-panel button.drained:disabled {
+      background: #1a7f37;
+      border-color: #1a7f37;
+      color: #ffffff;
+      opacity: 1;
     }
     .work-pause-status {
       flex-basis: 100%;
@@ -68,9 +78,19 @@ SCRIPT_WORK_PAUSE = """    const WORK_PAUSE_MODES = {
         banner.replaceChildren();
       }
       panel.dataset.mode = pause ? pause.mode : '';
-      panel.querySelector('[data-pause-mode="drain"]').disabled = Boolean(pause && pause.mode === 'drain');
+      const drainButton = panel.querySelector('[data-pause-mode="drain"]');
+      drainButton.disabled = Boolean(pause && pause.mode === 'drain');
+      showDrain(drainButton, pause && pause.mode === 'drain' ? status.drain || { state: 'draining' } : null);
       panel.querySelector('[data-pause-mode="stop"]').disabled = Boolean(pause && pause.mode === 'stop');
       panel.querySelector('[data-pause-resume]').disabled = !pause;
+    }
+
+    function showDrain(button, drain) {
+      button.dataset.title = button.dataset.title || button.title;
+      const drained = Boolean(drain && drain.state === 'drained');
+      button.textContent = drain ? (drained ? 'Drained' : 'Draining') : 'Drain';
+      button.title = drain ? (drain.detail || []).join('\\n') : button.dataset.title;
+      button.classList.toggle('drained', drained);
     }
 
     async function sendWorkPause(operation, payload) {

@@ -710,6 +710,14 @@ GRANT EXECUTE ON FUNCTION ticket_board.report_work_pause_background(bigint, text
 GRANT EXECUTE ON FUNCTION ticket_board.work_pause_notice_is_current(jsonb) TO ticket_board_service, ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.work_pause_status() TO ticket_board_service, ticket_board_listener;
 
+-- SYRD-1179 (pgu1124): what the listener saw of a drain. Written through the listener's function alone, read through
+-- the board service's.
+REVOKE ALL ON ticket_board.work_pause_drain FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.note_work_pause_drain(bigint, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.work_pause_drain_status() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.note_work_pause_drain(bigint, jsonb) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.work_pause_drain_status() TO ticket_board_service;
+
 -- SYRD-738 (pgu1039): rebind a held Director. Root's functions are granted to no role.
 REVOKE ALL ON ticket_board.director_rebinds FROM PUBLIC;
 REVOKE ALL ON SEQUENCE ticket_board.director_rebinds_id_seq FROM PUBLIC;

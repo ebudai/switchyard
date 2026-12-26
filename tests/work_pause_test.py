@@ -951,7 +951,7 @@ def static_cases(root: Path) -> None:
 const elements = {};
 function element(id) {
   const el = { id, hidden: true, children: [], dataset: {}, textContent: '', value: '', disabled: false, listeners: {},
-    replaceChildren(...kids) { this.children = kids; }, focus() {},
+    replaceChildren(...kids) { this.children = kids; }, focus() {}, title: '', classList: { toggle() {} },
     addEventListener(name, fn) { this.listeners[name] = fn; },
     querySelector(sel) { return elements[sel] || (elements[sel] = element(sel)); } };
   return el;

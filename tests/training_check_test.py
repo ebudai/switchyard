@@ -1086,7 +1086,7 @@ def test_hermes_yaml_host_and_only_enforcement(records: Records, tmp: Path) -> N
                 check("not a valid provider slug" in str(exc), exc)
 
     # Multi-entry provider_routing.only: accepted by policy, emitted as repeatable --only flags, enforced on httpx POST.
-    valid_yaml = "model:\n  provider: openrouter\nprovider_routing:\n  only:\n    - deepinfra/fp8\n    - fireworks\n"
+    valid_yaml = "model:\n  provider: openrouter\nprovider_routing:\n  only:\n    - friendli/fp8\n    - nebius\n"
     check(check_refusal(valid_yaml) == "", "multi-entry western only list allowed")
     sessions = home / ".local/state/demo/sessions"
     role = _role(tmp, model="qwen/qwen3-coder")
@@ -1097,7 +1097,7 @@ def test_hermes_yaml_host_and_only_enforcement(records: Records, tmp: Path) -> N
     commercial(records, "demo", answered(or_account))
     cmd = role_command.cli_command_for_role(role, session_dir=sessions)
     only_pairs = [(cmd[i], cmd[i + 1]) for i in range(len(cmd) - 1) if cmd[i] == "--only"]
-    check(only_pairs == [("--only", "deepinfra/fp8"), ("--only", "fireworks")],
+    check(only_pairs == [("--only", "friendli/fp8"), ("--only", "nebius")],
           f"repeatable --only flags without comma-joining: {cmd}")
 
     lib, bin_dir = tmp / "lib", tmp / "bin"
@@ -1113,19 +1113,113 @@ def test_hermes_yaml_host_and_only_enforcement(records: Records, tmp: Path) -> N
 
     # Direct wrapper invocation with comma-injected --only is refused before Hermes runs.
     raw_bad = [sys.executable, "-I", str(Path(hermes_data_policy.__file__).resolve()),
-               "check", "--role", "main", "--only", "deepinfra/fp8,z-ai", "--", "hermes"]
+               "check", "--role", "main", "--only", "friendli/fp8,z-ai", "--", "hermes"]
     done, sent = _run_hermes(raw_bad, env)
     check(done.returncode == 1 and "not a valid provider slug" in done.stderr and not sent,
           f"comma-injected --only refused by wrapper: {done}")
 
     # Valid repeatable --only enforces exact list on every OpenRouter POST (including after relaunch).
     argv = hermes_data_policy.pane_command("main", ["hermes", "--relaunch"],
-                                           only=("deepinfra/fp8", "fireworks"), python=sys.executable)
+                                           only=("friendli/fp8", "nebius"), python=sys.executable)
     done, sent = _run_hermes(argv, env)
-    want = {"data_collection": "deny", "only": ["deepinfra/fp8", "fireworks"]}
+    want = {"data_collection": "deny", "only": ["friendli/fp8", "nebius"]}
     check(done.returncode == 0 and [(r["host"], r["provider"]) for r in sent] == [
         ("openrouter.ai", want), ("openrouter.ai", want), ("api.example.com", None)] * 2,
           f"repeatable --only enforced across relaunch: {sent} {done.stderr}")
+
+
+def test_forwarding_hosts_refused_with_confirmed_accounts(records: Records, tmp: Path) -> None:
+    """Forwarding/proxy/decentralized hosts are refused on a commercial project even when the account is confirmed,
+    both as a direct host (by provider name and by URL) and inside OpenRouter's provider_routing.only."""
+    forwarding_hosts = (
+        (("nous", "nous-portal", "nousresearch"), ("https://inference-api.nousresearch.com/v1",), "nousresearch.com", "Nous Research"),
+        (("huggingface", "hf", "hugging-face", "huggingface-hub"), ("https://router.huggingface.co/v1",), "huggingface.co", "Hugging Face"),
+        (("chutes",), ("https://llm.chutes.ai/v1",), "chutes.ai", "Chutes"),
+        (("venice",), ("https://api.venice.ai/api/v1",), "venice.ai", "Venice"),
+        (("perplexity",), ("https://api.perplexity.ai",), "perplexity.ai", "Perplexity"),
+        (("arcee", "arcee-ai", "arceeai"), ("https://models.arcee.ai/v1",), "arcee.ai", "Arcee AI"),
+        (("hyperbolic",), ("https://api.hyperbolic.xyz/v1",), "hyperbolic.xyz", "Hyperbolic"),
+        (("parasail",), ("https://api.parasail.io/v1",), "parasail.io", "Parasail"),
+        (("together", "together-ai"), ("https://api.together.xyz/v1", "https://api.together.ai/v1"), "together.xyz", "Together AI"),
+        (("deepinfra",), ("https://api.deepinfra.com/v1",), "deepinfra.com", "DeepInfra"),
+        (("fireworks", "fireworks-ai"), ("https://api.fireworks.ai/inference/v1",), "fireworks.ai", "Fireworks AI"),
+        (("ai21",), ("https://api.ai21.com/studio/v1",), "ai21.com", "AI21 Labs"),
+    )
+    for slugs, urls, domain, company in forwarding_hosts:
+        home = tmp / slugs[0]
+        # 1. Direct Hermes host by every provider name/alias, with a confirmed account (training rule satisfied).
+        for slug in slugs:
+            by_name = home / f"by-name-{slug}"
+            by_name.mkdir(parents=True)
+            (by_name / "config.yaml").write_text(f"model:\n  provider: {slug}\n")
+            found_name = tp.accounts("hermes", home=by_name, hermes_home=by_name, env={})
+            check(bool(found_name), f"{slug}: expected discovered account by provider name")
+            confirmed_name = tuple(tp.Account(a.service, fingerprint="c" * 32, host=a.host) for a in found_name)
+            commercial(records, "demo", *(answered(a) for a in confirmed_name))
+            pol = model_policy.read_policy("demo")
+            check(all(tp.unsettled(a, model_policy.confirmed_accounts(), "demo") == "" for a in confirmed_name),
+                  f"{slug}: account must be confirmed for training rule")
+            why_name = model_policy.refusal(pol, "hermes", "z-ai/glm-5.4", accounts=lambda f=confirmed_name: f)
+            check("passes requests on" in why_name and "Switchyard cannot limit to whom" in why_name and company in why_name,
+                  f"{slug} by provider name must be refused as forwarding: {why_name}")
+
+        # 2. Direct Hermes host by address (base_url), with a confirmed account, plus claude-glm endpoint.
+        for idx, url in enumerate(urls):
+            by_url = home / f"by-url-{idx}"
+            by_url.mkdir(parents=True)
+            (by_url / "config.yaml").write_text(f"model:\n  provider: custom\n  base_url: {url}\n")
+            found_url = tp.accounts("hermes", home=by_url, hermes_home=by_url, env={})
+            check(bool(found_url), f"{url}: expected discovered account by URL")
+            confirmed_url = tuple(tp.Account(a.service, fingerprint="d" * 32, host=a.host) for a in found_url)
+            commercial(records, "demo", *(answered(a) for a in confirmed_url))
+            pol = model_policy.read_policy("demo")
+            check(all(tp.unsettled(a, model_policy.confirmed_accounts(), "demo") == "" for a in confirmed_url),
+                  f"{url}: account must be confirmed for training rule")
+            why_url = model_policy.refusal(pol, "hermes", "z-ai/glm-5.4", accounts=lambda f=confirmed_url: f)
+            check("passes requests on" in why_url and "Switchyard cannot limit to whom" in why_url and company in why_url,
+                  f"{url} by URL must be refused as forwarding: {why_url}")
+            why_cg = model_policy.refusal(pol, "claude-glm", "glm-5.4", endpoint=url)
+            check("passes requests on" in why_cg and "Switchyard cannot limit to whom" in why_cg and company in why_cg,
+                  f"{url} on claude-glm must be refused as forwarding: {why_cg}")
+
+        # 3. OpenRouter provider_routing.only naming every provider slug/alias and domain, with OpenRouter confirmed.
+        for idx, only_entry in enumerate((*slugs, domain)):
+            or_dir = home / f"only-{idx}"
+            or_dir.mkdir(parents=True)
+            (or_dir / "config.yaml").write_text(
+                f"model:\n  provider: openrouter\nprovider_routing:\n  only:\n    - {only_entry}\n"
+            )
+            (or_dir / ".env").write_text(f"OPENROUTER_API_KEY={KEY}\n")
+            found_or = tp.accounts("hermes", home=or_dir, hermes_home=or_dir, env={})
+            commercial(records, "demo", *(answered(a) for a in found_or if a.fingerprint))
+            pol = model_policy.read_policy("demo")
+            why_or = model_policy.refusal(pol, "hermes", "z-ai/glm-5.4", accounts=lambda f=found_or: f)
+            check("passes requests on" in why_or and "Switchyard cannot limit to whom" in why_or and company in why_or,
+                  f"OpenRouter only=[{only_entry}] must be refused as forwarding: {why_or}")
+
+    # Nous Portal service fallback (empty account.host) is also refused even when confirmed.
+    nous_acct = tp.Account(tp.NOUS, fingerprint="b" * 32, host="")
+    commercial(records, "demo", answered(nous_acct))
+    why_fb = model_policy.refusal(model_policy.read_policy("demo"), "hermes", "z-ai/glm-5.4", accounts=lambda: (nous_acct,))
+    check("passes requests on" in why_fb and "Switchyard cannot limit to whom" in why_fb,
+          f"NOUS service fallback must be refused as forwarding: {why_fb}")
+    # US-only Fireworks endpoint is allowed with a confirmed account; rented cloud VMs/functions are refused as unknown.
+    fw_us = tp.Account(tp.Service("Fireworks AI (US)", ""), fingerprint="e" * 32, host="https://us.api.fireworks.ai/inference/v1")
+    commercial(records, "demo", answered(fw_us))
+    check(model_policy.refusal(model_policy.read_policy("demo"), "hermes", "z-ai/glm-5.4", accounts=lambda: (fw_us,)) == "",
+          "us.api.fireworks.ai must be allowed with confirmed account")
+    for idx, rented in enumerate(("https://ec2-3-1-2-3.ap-east-1.compute.amazonaws.com/v1",
+                                  "https://box.eastus.cloudapp.azure.com/v1",
+                                  "https://vps-1234.vps.ovh.net/v1",
+                                  "https://x.functions.fnc.fr-par.scw.cloud/v1")):
+        r_dir = tmp / f"rented-{idx}"
+        r_dir.mkdir()
+        (r_dir / "config.yaml").write_text(f"model:\n  provider: custom\n  base_url: {rented}\n")
+        found_r = tuple(tp.Account(a.service, fingerprint="f" * 32, host=a.host)
+                        for a in tp.accounts("hermes", home=r_dir, hermes_home=r_dir, env={}))
+        commercial(records, "demo", *(answered(a) for a in found_r))
+        check("is not known" in model_policy.refusal(model_policy.read_policy("demo"), "hermes", "z-ai/glm-5.4",
+                                                     accounts=lambda f=found_r: f), f"rented host refused: {rented}")
 
 
 def main() -> int:
@@ -1141,6 +1235,7 @@ def main() -> int:
                            (test_a_change_of_role_and_a_switch, (records,)), (test_the_user_is_asked, (records,)),
                            (test_a_commercial_projects_hermes, (records,)),
                            (test_hermes_yaml_host_and_only_enforcement, (records,)),
+                           (test_forwarding_hosts_refused_with_confirmed_accounts, (records,)),
                            (test_the_installed_hermes, ())):
             place = tmp / test.__name__
             place.mkdir()

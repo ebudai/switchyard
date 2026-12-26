@@ -14,8 +14,10 @@ that first, or every step below is refused ([the commercial setting](syrd-1092-c
 pkexec switchyard set-commercial syrd no --reason "the code is public"
 ```
 
-On a commercial project, `claude-glm` is allowed with a non-Chinese host whose terms rule out training — for example
-Ollama's cloud (`https://ollama.com`, key file `~/.config/switchyard/glm-ollama.com.key`).
+On a commercial project, `claude-glm` is allowed with a known non-Chinese host that runs the model itself (not a
+forwarding or decentralized proxy such as OpenRouter, Hugging Face, Venice, Together AI, DeepInfra, or Fireworks's
+global endpoint) and whose terms rule out training — for example Ollama's cloud (`https://ollama.com`, key file
+`~/.config/switchyard/glm-ollama.com.key`).
 
 ## The endpoint and the model
 

@@ -19,7 +19,8 @@ since when. This module does what only the listener can, while one stands:
     never exits on it; a second press or an idle pane turns it into an exit in the others. A pane waiting on its
     provider's own question is left alone: an Esc there answers it. A turn begun after stop was set was begun by a
     person typing, which still works, and is left alone too -- unless the runtime says it began the turn itself, as
-    claude-sdk does for a background command that finished (SYRD-1116), or that its prompt was sent before the
+    claude-sdk does for a background command that finished (SYRD-1116) and as Claude Code's task-notification prompt
+    shows for `claude` and `claude-glm` (SYRD-1169), or that its prompt was sent before the
     interrupt and waited behind it (SYRD-1139): that one is interrupted whenever it began, each time, while the stop
     stands.
   - Claude Code, Codex and Copilot run no turn-end hook for an interrupted turn, and agy ran none offline: the pane
@@ -48,6 +49,10 @@ from typing import Any
 from .claude_sdk_turns import KEPT_SOURCE, SELF_STARTED_SOURCE
 from .tmux_target import exact_tmux_target
 
+#: The pane hook's source for a turn `claude` or `claude-glm` began itself: its prompt is a task notification (SYRD-1169).
+CLI_SELF_STARTED_SOURCES = ("claude.background.UserPromptSubmit", "claude-glm.background.UserPromptSubmit")
+#: Turns a stop pause interrupts whenever they began: nobody typed them after it.
+UNTYPED_SOURCES = (SELF_STARTED_SOURCE, KEPT_SOURCE, *CLI_SELF_STARTED_SOURCES)
 HOLD_ERROR = "work_paused"
 #: The pause's own queued notices: the resume's, and the Director's two (background commands, roles not started). The board decides whether each
 #: is still current (notification_eligibility); the stop notice is typed by `run`, not queued.
@@ -229,7 +234,7 @@ def _role(listener: Any, conn: Any, gate: Any, pause: dict[str, Any], stop_since
     turn = getattr(state, "turn_started_at", None) if state is not None else None
     interrupted = 0
     if (state is not None and state.state in ("busy", "blocked") and turn is not None and stop_since is not None
-            and (turn <= stop_since or state.source in (SELF_STARTED_SOURCE, KEPT_SOURCE))):
+            and (turn <= stop_since or state.source in UNTYPED_SOURCES)):
         # once per turn: the board records it first, and refuses it twice
         interrupted = _interrupt(listener, conn, gate, pause_id, role, target, runtime, turn)
         record = _row(conn, pause_id, role)

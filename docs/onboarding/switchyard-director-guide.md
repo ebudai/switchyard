@@ -1790,9 +1790,12 @@ while paused the board, the listener, every pane and every conversation stay up,
   set it has that turn interrupted with its runtime's own interrupt: Esc for Claude Code, Codex and agy, Esc Esc for
   Copilot, Ctrl-C for `claude-sdk`, and for Hermes the pause notice itself, typed into the running turn (Hermes's own
   interrupt is a message). No session or CLI is killed, so every conversation stays resumable. A turn that begins
-  after you set it was begun by a person typing, and is left alone. A `claude-sdk` pane also says which turns it began
-  itself, for a background command that finished, and which answer a prompt that was already waiting when its turn was
-  interrupted: those are interrupted as well, whenever they begin. Once a pane's
+  after you set it was begun by a person typing, and is left alone. Claude Code (`claude`, `claude-glm` and
+  `claude-sdk`) also begins turns itself, when a background command, sub-agent or Monitor ends, and the pane says which
+  those are; a `claude-sdk` pane says too which answer a prompt that was already waiting when its turn was
+  interrupted. All of these are interrupted as well, whenever they begin. Two turns are not known from a typed one in a
+  `claude` or `claude-glm` pane, and run on: a prompt the role scheduled for itself (`CronCreate`, `ScheduleWakeup`),
+  and a prompt that was typed during a turn, before you set the stop, and waited behind it. Once a pane's
   interrupted turn is over it is told once that work is paused, to record where it is on its ticket, and to start
   nothing new until told work has resumed. A pane waiting on its provider's own question is left alone, since an Esc
   would answer it. Background commands under a pane are reported to you with pid and ticket, and nothing is killed:

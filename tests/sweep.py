@@ -231,6 +231,7 @@ REQUIREMENT_PROBES: dict[str, Callable[[], bool]] = {
     "a second uid in a user namespace": _probe_second_uid_userns,
     "root": _probe_root,
     "the claude-sdk package": _probe_claude_sdk,
+    "the claude CLI": lambda: os.access(os.environ.get("SWITCHYARD_CLAUDE_CLI") or "/opt/claude-code/bin/claude", os.X_OK),
 }
 
 

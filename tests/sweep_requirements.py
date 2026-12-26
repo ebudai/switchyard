@@ -186,6 +186,10 @@ REQUIRES: dict[str, tuple[str, ...]] = {
         "claude_sdk_real_package_test",
         "claude_sdk_real_stop_test",
     ),
+    # It runs a pane on Claude Code itself, which root installs (SYRD-1169).
+    "the claude CLI": (
+        "claude_real_cli_stop_test",
+    ),
 }
 
 #: Suites that call `live_boundary.isolate()` at the top of main() rather than at module level, each for a measured

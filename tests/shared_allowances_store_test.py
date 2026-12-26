@@ -17,7 +17,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from one_unit_systemd import Systemd  # noqa: E402
 from scripts import shared_allowances as service, shared_allowances_store as store, user_notify_setup as setup  # noqa: E402
 from scripts.ticket_board import openrouter_free, openrouter_proxy, shared_allowance  # noqa: E402
 
@@ -490,13 +492,10 @@ def the_service(folder: Path) -> None:
     running.pass_once(everyone=True)
     check("writable by nobody else" in boards.said["one"]["answer"].get("problem", ""), "one that others may write is not believed")
     # The unit.
-    ran: list[list[str]] = []
-    runner = lambda argv, **_k: ran.append(argv) or mock.Mock(returncode=0, stderr="")  # noqa: E731
-    check(service.install(paths, apply=False, out=printed.append, runner=runner) == 0 and not ran and not list(paths.unit_dir.iterdir()), "a preview")
+    systemd = Systemd(paths.unit_dir / service.UNIT)  # the install's cases: host_service_install_test.py
+    check(service.install(paths, apply=False, out=printed.append, runner=systemd) == 0 and not systemd.changes and not list(paths.unit_dir.iterdir()), "a preview")
     with mock.patch.object(service.os, "geteuid", lambda: 0):
-        for step in (["systemctl", "enable", "--now", service.UNIT], ["systemctl", "try-restart", service.UNIT]):
-            ran.clear()
-            check(service.install(paths, apply=True, out=printed.append, runner=runner) == 0 and ran == [["systemctl", "daemon-reload"], step], ran)
+        check(service.install(paths, apply=True, out=printed.append, runner=systemd) == 0, printed[-1])
     unit = (paths.unit_dir / service.UNIT).read_text()
     check(all(line in unit for line in ("ProtectSystem=strict", "ProtectHome=yes", "StateDirectory=switchyard/shared-allowances", "StateDirectoryMode=0700")), unit)
 

@@ -43,7 +43,9 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from one_unit_systemd import Systemd  # noqa: E402
 from scripts import user_notify as bridge_mod  # noqa: E402
 from scripts import user_notify_pushover as pushover  # noqa: E402
 from scripts import user_notify_setup as setup  # noqa: E402
@@ -721,27 +723,23 @@ def director_ad_hoc(tmp: Path) -> None:
 
 def install_preserves(tmp: Path) -> None:
     host = Host(tmp / "install", enabled=False)
-    calls: list[list[str]] = []
-
-    def runner(argv, **_kwargs):
-        calls.append(argv)
-        return subprocess.CompletedProcess(argv, 0, "", "")
+    systemd = Systemd(host.paths.unit_dir / setup.UNIT)
     said: list[str] = []
     config = host.paths.config.read_bytes()
-    code = setup.install(host.paths, apply=True, runner=runner, out=said.append, euid=lambda: 0)
-    first = list(calls)
-    calls.clear()
-    code2 = setup.install(host.paths, apply=True, runner=runner, out=said.append, euid=lambda: 0)
+    code = setup.install(host.paths, apply=True, runner=systemd, out=said.append, euid=lambda: 0)
+    first = systemd.changes
+    systemd.calls.clear()
+    code2 = setup.install(host.paths, apply=True, runner=systemd, out=said.append, euid=lambda: 0)
     unit = (host.paths.unit_dir / setup.UNIT).read_text()
-    check(code == code2 == 0 and first == [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", setup.UNIT]]
-          and calls == [["systemctl", "daemon-reload"], ["systemctl", "try-restart", setup.UNIT]],
-          f"a first install starts the service; a reinstall restarts it only if running, enabling nothing: {calls}")
+    check(code == code2 == 0 and first == [["daemon-reload"], ["enable", "--now"]]
+          and systemd.changes == [["daemon-reload"], ["try-restart"]],
+          f"a first install starts the service; a reinstall restarts it only if running, enabling nothing: {systemd.calls}")
     check(host.paths.config.read_bytes() == config and setup.load_config(host.paths)["enabled"] is False,
           "install never writes the configuration: a disabled bridge stays disabled")
     check("ExecStart=/usr/bin/python3 -I -B /opt/switchyard/current/scripts/user_notify.py serve" in unit
           and "Restart=always" in unit and "tmux" not in unit and TOKEN not in unit and "ProtectHome=yes" in unit,
           f"one supervised host service, starting no pane, carrying no secret: {unit}")
-    check(setup.install(host.paths, apply=True, runner=runner, out=said.append, euid=lambda: 1000) == 1,
+    check(setup.install(host.paths, apply=True, runner=systemd, out=said.append, euid=lambda: 1000) == 1,
           "only root installs it")
 
 

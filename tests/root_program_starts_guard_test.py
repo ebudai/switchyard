@@ -286,6 +286,7 @@ PROGRAMS = {
         project_teardown.py | _run_teardown_actions | action.command
         release_notice.py | ensure_timer | argv
         ticket_board/database_admin.py | administer_release_database | command
+        user_notify_setup.py | install_service | step
     """,
     "the command the program's own caller typed after it; it is given to nobody else": """
         switchyard-record-rollout | main | rest[boundary + 1:]

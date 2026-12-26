@@ -219,22 +219,15 @@ WantedBy=multi-user.target
 
 def install(paths: setup.Paths, *, apply: bool, out: Callable[[str], None],
             runner: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
-    """Write the unit; start it the first time, restart it after an upgrade if it runs."""
+    """Write the unit and start or restart it, as the phone bridge's install does (`setup.install_service`)."""
     unit = paths.unit_dir / UNIT
-    first = not unit.exists()
     if not apply:
-        out(f"{ME}: install (preview; nothing was changed)\n  write {unit}\n  systemctl daemon-reload\n"
-            f"  systemctl {'enable --now' if first else 'try-restart'} {UNIT}\nRun it again with --apply to do this.")
+        step = setup.install_step(unit, runner)
+        steps = f"  write {unit}\n  systemctl daemon-reload\n  {shlex.join(step)}" if step else f"  nothing: {UNIT} is masked"
+        out(f"{ME}: install (preview; nothing was changed)\n{steps}\nRun it again with --apply to do this.")
         return 0
     _root()
-    setup.write_root_file(unit, render_unit(), 0o644)
-    for argv in (["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", UNIT] if first else ["systemctl", "try-restart", UNIT]):
-        done = runner(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        if done.returncode != 0:
-            out(f"{ME}: {shlex.join(argv)} failed: {' '.join(done.stderr.split())[:300]}")
-            return 1
-    out(f"{ME}: {'installed and started' if first else 'reinstalled'} {UNIT}")
-    return 0
+    return setup.install_service(ME, unit, render_unit(), runner, out)
 
 
 def _root() -> None:

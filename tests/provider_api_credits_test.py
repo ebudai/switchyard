@@ -508,17 +508,31 @@ def test_credential_isolation_and_claude_leak_guards(tmp: Path) -> None:
             captured_target.append(target_role)
             return 0
 
+        from scripts import team_launcher
+        hermes_home = team_launcher.hermes_home_for_role(_role("hermes"), session_dir=tmp / "sess")
+        hermes_home.mkdir(parents=True, exist_ok=True)
+        (hermes_home / "config.yaml").write_text("model:\n  provider: ollama-cloud\n", encoding="utf-8")
+
         cfg_obj = SimpleNamespace(
             project="pgu", run_as_user="", board_url="http://127.0.0.1:1",
             role_state_isolation=False, session_dir=tmp / "sess",
             roles=[_role("claude")],
         )
-        sw_res = provider_fallback_switch.switch_role(
-            cfg_obj, config_path=tmp / "cfg.json", role_name="main", action="switch",
-            runtime="hermes", model="claude-opus-5-5", billing="api_credits",
-            runner=lambda *_a, **_k: SimpleNamespace(returncode=1, stdout="", stderr=""),
-            ensure=_capture_ensure, pane_state_dir=tmp / "ps",
-        )
+        # SYRD-1180: isolate HOME so the host user's ~/.hermes cannot override the test's config.yaml/.env.
+        prev_home = os.environ.get("HOME")
+        os.environ["HOME"] = str(tmp)
+        try:
+            sw_res = provider_fallback_switch.switch_role(
+                cfg_obj, config_path=tmp / "cfg.json", role_name="main", action="switch",
+                runtime="hermes", model="claude-opus-5-5", billing="api_credits",
+                runner=lambda *_a, **_k: SimpleNamespace(returncode=1, stdout="", stderr=""),
+                ensure=_capture_ensure, pane_state_dir=tmp / "ps",
+            )
+        finally:
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
         check(
             sw_res.get("status") == "switched"
             and len(captured_target) == 1

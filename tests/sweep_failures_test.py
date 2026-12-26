@@ -127,9 +127,149 @@ def test_a_message_that_starts_partway_through_a_name() -> None:
           f"{same(chr(39) + '/a/ops.git' + chr(39), ['/a/ops'])}")
 
 
+def test_drift_only_classification_and_no_extra_runs() -> None:
+    # SYRD-1181: every passing summary format (unprivileged checks ok, privileged child ran N checks,
+    # trailing NOT RUN summary after ok, cases ok, plus the privileged case ok) with LIVE DRIFT is drift only,
+    # while a failed check + LIVE DRIFT still counts as red.
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-drift-1181."))
+    drift_block = (
+        "test boundary: LIVE DRIFT while running tests/{stem}.py\n"
+        "  /run/user/1006/syrd-ticket-board/pane-state/syrd-main_0.0.activity.json: inode 1 -> 2, contents changed\n"
+        "  namespace command: unshare --user /usr/sbin/python3 tests/{stem}.py\n"
+    )
+    passing_patterns = {
+        "owner_file_writes_test": (
+            "owner_file_writes_test: privileged child ran 73 checks\n"
+            "owner_file_writes_test: 7 unprivileged checks ok\n"
+        ),
+        "worktree_inheritance_test": (
+            "worktree_inheritance_test: privileged child ran 35 checks\n"
+            "worktree_inheritance_test: 7 unprivileged checks ok\n"
+        ),
+        "tenant_paths_test": (
+            "tenant_paths_test: privileged child ran 70 checks\n"
+            "tenant_paths_test: 21 unprivileged checks ok\n"
+        ),
+        "legacy_presentation_launch_test": (
+            "legacy_presentation_launch_test: 161 checks ok\n"
+            "legacy_presentation_launch_test: 2 real-GUI integration case(s) NOT RUN (opt in with SWITCHYARD_GUI_INTEGRATION=1): a, b\n"
+        ),
+        "repository_hooks_root_owner_test": (
+            "repository_hooks_root_owner_test: privileged child ran 36 checks\n"
+        ),
+        "caller_cli_discovery_privileged_test": (
+            "caller_cli_discovery_privileged_test: 3 cases ok\n"
+        ),
+        "privileged_helper_no_follow_test": (
+            "privileged_helper_no_follow_test: 13 tests plus the privileged case ok\n"
+        ),
+        "new_project_writes_test": (
+            "new_project_writes_test: privileged child ran 30 checks\n"
+            "tenant_paths: refused: /tmp/x is a symbolic link; root does not follow it. Nothing further was changed.\n"
+        ),
+        "role_cutover_writes_test": (
+            "role_cutover_writes_test: privileged child ran 39 checks\n"
+            "team-launcher: failed to clear pane state for ops: /tmp/x is a symbolic link; root does not follow it\n"
+        ),
+        "team_launcher_desktop_policy_owner_test": (
+            "desktop policy ownership: real privileged repeated upgrades, atomic owner/mode, tenant access, protected files, dry-run and failure cleanup passed\n"
+        ),
+        "team_launcher_declarative_workflow_test": (
+            "declarative launcher: exported enabled/disabled provisioning, project target guard, preserved designer/desktop, idempotent projection and SessionStart remit passed\n"
+        ),
+        "root_runs_its_own_copy_test": (
+            "root_runs_its_own_copy_test: ok (156 checks)\n"
+        ),
+        "onboarding_release_provenance_test": (
+            "onboarding_release_provenance_test: ok (459 checks; namespace part ran)\n"
+        ),
+    }
+    try:
+        for stem, body in passing_patterns.items():
+            log = tmp / f"{stem}.log"
+            log.write_text(f"# tests/{stem}.py: host\n" + body + drift_block.format(stem=stem))
+            res = sweep.Result(sweep.Plan(f"tests/{stem}.py", "host", ""), "FAIL", 1.0, log)
+            check(sweep_failures._is_drift_only(res), f"{stem} with LIVE DRIFT must be drift only")
+
+        for stem, body in (
+            ("broken_with_drift_test", "AssertionError: FAILED CHECK: real failure\n"),
+            ("only_not_run_test", "only_not_run_test: 2 case(s) NOT RUN\n"),
+            ("owner_file_writes_test", (
+                "Traceback (most recent call last):\n"
+                "  File 'tests/owner_file_writes_test.py', line 10, in main\n"
+                "AssertionError: not refused; expected ('symbolic link',)\n"
+                "owner_file_writes_test: 7 unprivileged checks ok\n"
+            )),
+            ("owner_file_writes_test", (
+                "tenant_paths: refused: /tmp/x is not owned by root. Nothing further was changed.\n"
+                "owner_file_writes_test: 7 unprivileged checks ok\n"
+            )),
+            ("config_path_bounds_test", (
+                "unshare: unrecognized option '--bad'\n"
+                "config_path_bounds_test: 11 unprivileged checks ok\n"
+            )),
+            ("stall_episode_states_test", "stall_episode_states_test: 12 of 30 checks ok\n"),
+            ("x_test", "x_test: 3 failed checks ok\n"),
+            ("archived_copy_test", "archived_copy_test: 40 checks ok, 2 cases failed\n"),
+        ):
+            log = tmp / f"{stem}.log"
+            log.write_text(f"# tests/{stem}.py: host\n" + body + drift_block.format(stem=stem))
+            res = sweep.Result(sweep.Plan(f"tests/{stem}.py", "host", ""), "FAIL", 1.0, log)
+            check(not sweep_failures._is_drift_only(res), f"{stem} must NOT be drift only")
+
+        # End-to-end: a drift-only suite on the first pass is classified as drift only without rerunning
+        # against/rerun, and never blamed by --since; a broken+drift suite is still broken here.
+        repo = tmp / "repo"
+        (repo / "tests").mkdir(parents=True)
+        runs_file = tmp / "runs.txt"
+        drift_suite = (
+            "import sys\n"
+            f"with open({str(runs_file)!r}, 'a') as f: f.write('run\\n')\n"
+            "print('unpriv_drift_test: privileged child ran 70 checks', flush=True)\n"
+            "print('unpriv_drift_test: 21 unprivileged checks ok', flush=True)\n"
+            f"sys.stderr.write({drift_block.format(stem='unpriv_drift_test')!r})\n"
+            "sys.stderr.flush()\n"
+            "raise SystemExit(97)\n"
+        )
+        broken_suite = (
+            "import sys\n"
+            "print('AssertionError: real break', file=sys.stderr, flush=True)\n"
+            f"sys.stderr.write({drift_block.format(stem='real_break_test')!r})\n"
+            "sys.stderr.flush()\n"
+            "raise SystemExit(97)\n"
+        )
+        (repo / "tests" / "unpriv_drift_test.py").write_text(drift_suite)
+        (repo / "tests" / "real_break_test.py").write_text("print('real_break_test: 1 checks ok')\n")
+        _git(repo, "init")
+        _git(repo, "config", "user.name", "Test")
+        _git(repo, "config", "user.email", "test@example.com")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "base")
+        base_sha = _git(repo, "rev-parse", "HEAD")
+        (repo / "tests" / "real_break_test.py").write_text(broken_suite)
+        _git(repo, "commit", "-am", "candidate")
+
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(tmp / "xdg-cache")}), contextlib.redirect_stdout(out):
+            rc = sweep.main(["--root", str(repo), "--out", str(tmp / "out"), "--jobs", "1", "--no-sandbox",
+                             "--since", base_sha])
+        text = out.getvalue()
+        check(rc == 1, f"real_break_test makes sweep exit 1: rc={rc}\n{text}")
+        check("sweep:   broken here (1): real_break_test" in text, f"real_break_test is broken here:\n{text}")
+        check("sweep:   drift only (checks passed) (1): unpriv_drift_test" in text,
+              f"unpriv_drift_test is drift only:\n{text}")
+        check("unpriv_drift_test was broken by" not in text, f"drift-only suite is never blamed:\n{text}")
+        check("real_break_test was broken by" in text, f"real break is blamed:\n{text}")
+        run_count = len(runs_file.read_text().splitlines()) if runs_file.exists() else 0
+        check(run_count == 1, f"drift-only suite runs once, not up to four times: ran {run_count} times")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> int:
     test_the_same_failure_is_the_same_whatever_this_run_was_called()
     test_a_message_that_starts_partway_through_a_name()
+    test_drift_only_classification_and_no_extra_runs()
     print(f"sweep_failures_test: {CHECKS} checks ok")
     return 0
 

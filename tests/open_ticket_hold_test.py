@@ -12,7 +12,7 @@ was typed. A pass asks every waiting notice again; how long one would have waite
 
 * the incident, with Audit's own command still running, and with none;
 * each way the open ticket can leave the reviewer lets the next go out, after one clear, once;
-* it goes out in the next round, not when its delay is over, the earlier deadline first;
+* it goes out in the next round, not when its delay is over, the earlier deadline first, whoever else still waits;
 * a review held back before its hand-off, and let go in each way it can be, holds the next one;
 * a reviewer that went quiet is prompted, and the Director told, about the open ticket only;
 * two auditors work side by side;
@@ -303,6 +303,37 @@ def freed_at_once(rig: Rig) -> None:
     rig.passes(elapsed=False)
     check(rig.about(mark, "audit", second) == ["/clear", second],
           f"and a shared-allowance wait for the open ticket ends the same way: {rig.typed[mark:]}")
+
+
+def freed_beside_a_held_one(rig: Rig) -> None:
+    """One auditor's open review does not keep the other, freed, waiting (SYRD-1174): each held notice is asked about."""
+    held, waits_for_held = "PGU-700", "PGU-701"
+    done, next_up = "PGU-702", "PGU-703"
+    for role, ticket in (("audit", held), ("audit-2", done)):
+        rig.seed(ticket, "audit", role)
+        rig.handed(ticket, role)
+        rig.in_a_turn(role)  # so that the board gives the later reviews to nobody else
+    for role, ticket in (("audit", waits_for_held), ("audit-2", next_up)):
+        rig.seed(ticket, "audit", role)
+    for role in ("audit", "audit-2"):
+        rig.turn_ends(role)
+    rig.passes(2)
+    check([rig.waiting(waits_for_held, "audit"), rig.waiting(next_up, "audit-2")]
+          == [[f"open_ticket: {held} is still open with audit"], [f"open_ticket: {done} is still open with audit-2"]],
+          f"each waits for its own auditor's review: {rig.waiting(waits_for_held, 'audit')} {rig.waiting(next_up, 'audit-2')}")
+    # The one that goes on waiting is looked at first.
+    for ticket, role, seconds in ((waits_for_held, "audit", 20), (next_up, "audit-2", 25)):
+        rig.sql(f"UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() + interval "
+                f"'{seconds} seconds' WHERE ticket_id = '{ticket}' AND target_role = '{role}';")
+    before = due_at(rig, waits_for_held, "audit")
+    mark = len(rig.typed)
+    rig.do(done, "audit_sign_off", "audit-2", text="Audited.")
+    rig.turn_ends("audit-2")
+    rig.passes(elapsed=False)
+    check(rig.about(mark, "audit-2", next_up) == ["/clear", next_up],
+          f"the freed auditor is handed {next_up} in the next round: {rig.typed[mark:]}")
+    check(rig.since(mark, "audit") == [] and due_at(rig, waits_for_held, "audit") == before,
+          f"and {waits_for_held} goes on waiting for {held}: {rig.typed[mark:]}")
 
 
 def ways_out(rig: Rig, third: int) -> None:
@@ -769,7 +800,8 @@ CASES = {case.__name__: (case, workflow) for case, workflow in (
     (incident_with_child, lambda: document(auditors=2)), (incident_idle, lambda: document(auditors=2)),
     (ways_out_1, lambda: document(auditors=2)), (ways_out_2, lambda: document(auditors=2)),
     (ways_out_3, lambda: document(auditors=2)), (quiet_reviewer, lambda: document(auditors=2)),
-    (freed_at_once, lambda: document(auditors=2)), (released_1, lambda: document(auditors=2)), (released_2, lambda: document(auditors=2)),
+    (freed_at_once, lambda: document(auditors=2)), (freed_beside_a_held_one, lambda: document(auditors=2)),
+    (released_1, lambda: document(auditors=2)), (released_2, lambda: document(auditors=2)),
     (blocked_while_it_waits, lambda: document(auditors=2)), (news_of_the_other, lambda: document(auditors=2)),
     (two_auditors, lambda: document(auditors=2)), (wait_ends_meanwhile, lambda: document(auditors=2)),
     (wait_ends_before_the_send, lambda: document(auditors=2)), (ended_notice, lambda: document(auditors=2)),

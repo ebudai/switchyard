@@ -15294,6 +15294,18 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION ticket_board.slot_implementers(p_ticket_id text, p_old_assignee text, p_new_assignee text)
+RETURNS SETOF text LANGUAGE sql STABLE SET search_path = ticket_board, pg_temp AS $$
+-- SYRD-1174: every implementer whose slot a change of this ticket can move, in the order their assignment locks are
+-- taken. All of them, and always in this order: two changes that each move two slots would otherwise deadlock.
+    SELECT DISTINCT btrim(lower(r)) AS implementer
+    FROM unnest(ARRAY[p_old_assignee, p_new_assignee,
+        (SELECT ns.last_implementer_assignee FROM ticket_board.ticket_notification_state ns WHERE ns.ticket_id = p_ticket_id)]) r
+    WHERE ticket_board.ticket_is_implementer_assignee(btrim(lower(r)))
+    ORDER BY implementer;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.slot_implementers(text, text, text) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION ticket_board.settle_serial_focus_for_ticket()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 -- SYRD-568: a ticket's stage, owner, manual control or parking moved, so the
@@ -15308,10 +15320,7 @@ BEGIN
         RETURN NULL;
     END IF;
     FOR v_role IN
-        SELECT DISTINCT r FROM unnest(ARRAY[
-            CASE WHEN TG_OP = 'UPDATE' THEN OLD.assignee END, NEW.assignee,
-            (SELECT ns.last_implementer_assignee FROM ticket_board.ticket_notification_state ns WHERE ns.ticket_id = NEW.id)]) r
-        WHERE coalesce(r, '') <> '' ORDER BY r
+        SELECT ticket_board.slot_implementers(NEW.id, CASE WHEN TG_OP = 'UPDATE' THEN OLD.assignee END, NEW.assignee)
     LOOP
         PERFORM ticket_board.settle_serial_focus(v_role, true, NEW.id);
     END LOOP;
@@ -30838,6 +30847,14 @@ BEGIN
         -- SYRD-568: a ticket waiting in its implementer's queue is handed over
         -- when it becomes that implementer's active ticket, by
         -- settle_serial_focus, and not before.
+        --
+        -- SYRD-1174: whether it waits is asked with the slot's lock held, as settle_serial_focus holds it a moment later.
+        -- Asked before, a ticket routed while the active one was being closed still looked queued: nothing was sent, and
+        -- then it was given the slot without a word. The same locks in the same order as there, so nothing new is waited for.
+        IF ticket_board.declared_stage_kind(NEW.state) = 'implementation' THEN
+            PERFORM pg_advisory_xact_lock(ticket_board.implementer_assignment_lock_key(r))
+            FROM ticket_board.slot_implementers(NEW.id, OLD.assignee, NEW.assignee) r;
+        END IF;
         IF ticket_board.ticket_serial_waiting(NEW.id) THEN
             RETURN NULL;
         END IF;

@@ -54,5 +54,5 @@ close when the first waits on it, because the close updates it.
 A creation still waits for a write in progress, as before. A write that has changed a ticket and then waits for the one
 being sent makes a creation wait until the send is over.
 
-The hand-off gap also exists for a plain `route` to an implementer whose active ticket is being closed. That is older
-than this change and is not repaired here.
+The hand-off gap also existed for a plain `route` to an implementer whose active ticket is being closed. SYRD-1174
+repairs it (`docs/syrd-1174-route-during-close.md`).

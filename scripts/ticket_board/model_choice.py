@@ -301,7 +301,6 @@ class Level:
     def settle(self) -> list[dict[str, Any]]:
         """Both steps. What changed, for the Director."""
         changes: list[dict[str, Any]] = []
-        held: dict[tuple[str, str], str] = {}  # what a way had won with the setting that is replaced here
         for way, offer in self.offers.items():
             now, measure = self.best_of(way), measure_of(way)
             if self.best.get(way, now.key) != now.key:  # it is not offered any more: this level starts anew
@@ -325,10 +324,11 @@ class Level:
                 changes.append({"way": way, "from": now.key, "to": setting.key, "why": why, "measure": measure})
                 self.before[way] = {"key": now.key, "at": self.now}
                 self.best[way] = setting.key
-                held |= {pair: key for pair, key in self.cheaper.items() if pair[0] == way and key == now.key}
-        # Less use within a way is not less cost to us: Audit's part may be larger. So the new setting inherits no win.
-        self.cheaper = {pair: key for pair, key in self.cheaper.items()
-                        if pair[0] not in self.offers or key == self.best_of(pair[0]).key}
+        # What a way had won with another setting than it uses now: one that does better here, another normal one, or because
+        # the old one is not offered any more. Nothing is inherited: less use within a way is not less cost to us, since
+        # Audit's part may be larger. Every win that is dropped for this is told, once.
+        held = {pair: key for pair, key in self.cheaper.items() if pair[0] in self.offers and key != self.best_of(pair[0]).key}
+        self.cheaper = {pair: key for pair, key in self.cheaper.items() if pair not in held}
         for bad, good in permutations(self.offers, 2):
             worse, now = self.best_of(bad), self.best_of(good)
             if (good, bad) not in self.cheaper and (why := self._outdone(worse, now)):
@@ -346,8 +346,13 @@ class Level:
         changes = [change for change in changes if (change["way"], change.get("over")) not in held]
         for (one, two), key in held.items():
             if (one, two) not in self.cheaper and (two, one) not in self.cheaper and two in self.offers:
+                old, new = setting_of(key), self.best_of(one)
+                # Which replaced which, unless the change within the way says it already.
+                said = any(change["way"] == one and "over" not in change and change["from"] == key for change in changes)
+                gone = "" if old in self.offers[one].settings else ", which is not offered any more,"
+                replaced = "" if said else f" took the place of {old.said()}{gone} and"
                 changes.append({"way": two, "from": key, "to": self.best_of(two).key, "over": one, "open": True, "measure": "costs_us",
-                                "why": f"{self.best_of(one).said()} has yet to show on its own tickets that it is the better of the two"})
+                                "why": f"{new.said()}{replaced} has yet to show on its own tickets that it is the better of the two"})
         return changes
 
     def _outdone(self, one: Setting, two: Setting) -> str:

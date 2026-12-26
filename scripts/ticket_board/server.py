@@ -878,7 +878,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
                 raise ValueError(
                     "set_blockers needs something to wait on: a blocked_reason alone is a note, not a "
                     "wait. Name it in blocked_by -- a ticket here (PREFIX-N), work on another board "
-                    "(project:PREFIX-N), or a person (operator:<name>)"
+                    "(project:PREFIX-N), or a person (operator:<name>); to remove them, set-blockers <id> --clear"
                 )
         elif operation == "add_comment":
             patch = {"comment": {"who": caller, "text": str(payload.get("text", "")), "urgent": bool(payload.get("urgent", False))}}

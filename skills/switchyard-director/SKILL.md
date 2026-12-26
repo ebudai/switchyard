@@ -371,7 +371,10 @@ carried when it was given.
   release is refused until this board resolves it. The release moves nothing;
   the owner still submits through every gate. A `blocked_reason` with nothing
   in `blocked_by` is only a note: it blocks nothing and silences nothing, so
-  `set-blockers` refuses it - name what the ticket waits on. The implementation
+  `set-blockers` refuses it - name what the ticket waits on. To remove every blocker
+  and the reason, give `set-blockers <id> --clear` alone; it is refused while an
+  external or operator blocker stands, and that one ends only with
+  `release-external-blocker`. The implementation
   owner keeps that explanation current itself (`set-blocked-reason`),
   so you need not rewrite it; the owner's edit changes the text only, never
   your blockers, the stage, the assignee or a wait, and is in the field audit.

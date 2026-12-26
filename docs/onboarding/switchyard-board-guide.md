@@ -391,6 +391,9 @@ the project runs the plan gate)
   until this board's own repository resolves it. The release moves nothing. A
   `blocked_reason` with an empty `blocked_by` is a note, not a wait: it suppresses no
   reminder, and `set-blockers` refuses it (SYRD-285).
+- Clearing (director) — `set-blockers <id> --clear`, given alone, removes every blocker and the
+  reason (SYRD-1171). It is refused while an external or operator blocker stands; that one ends
+  only with `release-external-blocker`.
 - The User is never a dependency (SYRD-662). `request-dependency`, `await-role` and every
   other write refuse to name the User, and say what to do instead: finish the stage through
   its declared transition, with the UAT steps on the ticket, so it reaches User Review after

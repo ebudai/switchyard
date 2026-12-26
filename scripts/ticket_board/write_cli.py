@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from . import autonomous_mode_ops, board_stall, documentation_gate, read_client, stage_cli, test_tier, workflow_relays, write_client, write_payload
+    from . import autonomous_mode_ops, blocker_request, board_stall, documentation_gate, read_client, stage_cli, test_tier, workflow_relays, write_client, write_payload
 except ImportError:  # pragma: no cover - `python write_client.py` runs outside the package
-    import autonomous_mode_ops, board_stall, documentation_gate, read_client, stage_cli, test_tier, workflow_relays, write_client, write_payload  # type: ignore[no-redef]
+    import autonomous_mode_ops, blocker_request, board_stall, documentation_gate, read_client, stage_cli, test_tier, workflow_relays, write_client, write_payload  # type: ignore[no-redef]
 
 #: SYRD-624: all a Librarian may write. The board refuses anything else regardless.
 LIBRARIAN_COMMANDS = frozenset({"documentation_sign_off", "documentation_no_change", "documentation_kick_back",
@@ -888,13 +888,13 @@ def _build_parser() -> argparse.ArgumentParser:
     blockers.add_argument(
         "--blocked-by",
         action="append",
-        required=True,
         help=(
             "a ticket on this board (PREFIX-N), work on another board as project:PREFIX-N, or a person as "
             "operator:<name>; those two never resolve by themselves and stay until release-external-blocker"
         ),
     )
-    add_free_text_argument(blockers, "--blocked-reason", required=True)
+    add_free_text_argument(blockers, "--blocked-reason")
+    blockers.add_argument("--clear", action="store_true", help="remove every blocker and the reason, given alone; refused while an external blocker stands")
     explain = subparsers.add_parser(
         "set-blocked-reason", help="the owner of a ticket in implementation, from its own pane: replace or clear the "
                                    "ticket's blocker explanation, and nothing else; a note, never a wait (SYRD-723)")
@@ -1204,7 +1204,7 @@ def main(argv: list[str] | None = None) -> int:
         elif command == "set_manually_controlled":
             response = client.set_manually_controlled(args.ticket_id, args.value)
         elif command == "set_blockers":
-            response = client.set_blockers(args.ticket_id, blocked_by=args.blocked_by, blocked_reason=args.blocked_reason)
+            response = client.set_blockers(args.ticket_id, **blocker_request.set_blocker_request(args, parser))
         elif command == "set_blocked_reason":
             if args.clear == bool(args.blocked_reason.strip()):
                 parser.error("set-blocked-reason: give --blocked-reason with the new text, or --clear")

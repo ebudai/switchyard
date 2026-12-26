@@ -54,9 +54,9 @@ CLI_SELF_STARTED_SOURCES = ("claude.background.UserPromptSubmit", "claude-glm.ba
 #: Turns a stop pause interrupts whenever they began: nobody typed them after it.
 UNTYPED_SOURCES = (SELF_STARTED_SOURCE, KEPT_SOURCE, *CLI_SELF_STARTED_SOURCES)
 HOLD_ERROR = "work_paused"
-#: The pause's own queued notices: the resume's, and the Director's two (background commands, roles not started). The board decides whether each
-#: is still current (notification_eligibility); the stop notice is typed by `run`, not queued.
-DIRECTOR_NOTICE_KINDS = frozenset({"work_pause_background", "work_resume_not_started"})
+#: The pause's own queued notices: the resume's, and the Director's three (background commands, roles not started, a pause
+#: the User set). The board decides whether each is still current (notification_eligibility); the stop notice is typed by `run`, not queued.
+DIRECTOR_NOTICE_KINDS = frozenset({"work_pause_background", "work_resume_not_started", "work_pause_director"})
 NOTICE_KINDS = DIRECTOR_NOTICE_KINDS | {"work_resumed"}
 #: How often a held notice asks again while the pause stands; the resume makes it due at once.
 RECHECK_SECONDS = 300.0

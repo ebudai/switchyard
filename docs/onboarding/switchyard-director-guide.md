@@ -1815,7 +1815,10 @@ by `directorctl send` or any other way. A silent role is what the pause is for; 
 work when the pause ends. Your own pane is exempt so that you can read the board, answer the User, write tickets and
 comments, and finish what is already in your own hands. That exemption is not leave to message roles. The one
 exception is a message to a role that the User asks you to send during the pause: send what they asked for, and no
-more. Do not end a pause the User set unless the User says so.
+more. `directorctl send`, `send-file` and `submit` refuse to type into a role's pane while work is paused, and say who
+paused it, when and why; for the User's message, put `--user-asked` straight after the command. If the board cannot be
+asked, the command sends and says it could not check. When the User sets a pause, or changes its mode, you get one
+notice with the mode and the reason; a pause you set queues none. Do not end a pause the User set unless the User says so.
 
 Every set, change and resume is recorded with who and when. A set or a change also needs a reason; a resume's reason
 is optional, and one left out reads "no reason given". Only you and the User may do them; the User has the

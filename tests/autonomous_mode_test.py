@@ -772,7 +772,10 @@ def run_all() -> None:
             check(b2.reserved("app") == a1, f"drain wins: app still held by {a1}, got {b2.reserved('app')}")
             check(b2.reserved("main") == m1, f"drain wins: main still held by {m1}, got {b2.reserved('main')}")
             delivered = b2.drain_notifications()
-            check(len(delivered) == 0, f"drain wins: zero notifications delivered while paused: {delivered}")
+            # SYRD-1192: all that goes is the Director's one word of the User's pause.
+            check(len(delivered) == 1 and delivered[0][0] == "pgu-director:0.0"
+                  and delivered[0][1].startswith("WORK PAUSED: the User set a drain."),
+                  f"drain wins: nothing but the Director's notice of the pause while paused: {delivered}")
 
             # Also: a new ticket entering final_gate DURING drain must NOT start queued work!
             o1 = b2.create_and_route("Ops ticket during drain", "ops")

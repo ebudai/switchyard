@@ -133,7 +133,8 @@ ENVIRONMENTS = {
         ticket_board/commit_cache.py | resolve_known_commit | *git_args | _git_env()
         ticket_board/file_size_policy.py | _git | argv | env
         ticket_board/notification_dispatch.py | __call__ | self.directorctl_bin | env
-        ticket_board/notification_dispatch.py | submit_only | self.directorctl_bin | {**os.environ, 'DIRECTORCTL_SUBMIT_ONLY': composer}
+        ticket_board/notification_dispatch.py | submit | self.directorctl_bin | {**os.environ, **BOARD_DELIVERY}
+        ticket_board/notification_dispatch.py | submit_only | self.directorctl_bin | {**os.environ, **BOARD_DELIVERY, 'DIRECTORCTL_SUBMIT_ONLY': composer}
         ticket_board/publisher.py | __call__ | argv | self.env
         ticket_board/publisher.py | raw | argv | self.env
         ticket_board/training_policy.py | _codex | os.environ | environ['PATH'] = path or owner_path(home, environ)
@@ -258,7 +259,6 @@ PROGRAMS = {
         ticket_board/codex_effort.py | read_help | words[0]
         ticket_board/complexity_session.py | _launch_switch | sys.executable
         ticket_board/demand_start.py | trigger | sys.executable
-        ticket_board/notification_dispatch.py | submit | self.directorctl_bin
         ticket_board/provider_fallback.py | _start_switch | sys.executable
         ticket_board/role_session_loss.py | _start_next | sys.executable
         ticket_board/session_scratchpads.py | _start | sys.executable

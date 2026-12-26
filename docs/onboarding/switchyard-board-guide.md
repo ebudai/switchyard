@@ -1024,6 +1024,8 @@ directorctl status                            # which sessions exist
 ```
 
 Targets look like `<project>-ops:0.0`.
+While the project's work is paused, `send`, `send-file` and `submit` refuse to type into another role's pane (not the
+Director's). `--user-asked`, straight after the command, sends anyway: only when the User asked for that message.
 Before sending, `directorctl` exits tmux copy-mode in the target pane, so a
 pane that was scrolled up still receives and submits the message.
 

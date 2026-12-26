@@ -416,7 +416,9 @@ only you and the User may do them (the User from the board page).
 `directorctl send` or any other way. A silent role is what the pause is for; the board tells each role that has work
 when the pause ends. Your pane is exempt so that you can read the board, answer the User, write tickets and comments,
 and finish what is in your own hands, not to message roles. The one exception is a message the User asks you to send
-a role during the pause. Do not end a pause the User set unless the User says so.
+a role during the pause: `directorctl send`, `send-file` and `submit` refuse to type into a role's pane while work is
+paused, and take `--user-asked`, straight after the command, for that message only. When the User sets or changes a
+pause, you get one notice saying so. Do not end a pause the User set unless the User says so.
 
 A person typing into any pane still works, and the Publisher keeps publishing. Held notices go
 once at the resume if still current. Stall, idle-owner and lease clocks do not run while paused. Read it with

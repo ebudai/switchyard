@@ -24424,6 +24424,29 @@ EXCEPTION WHEN insufficient_privilege THEN
 END;
 $$;
 
+-- SYRD-1192: the Director is told of a pause, or a change of its mode, that the Director did not set: the User sets
+-- one on the board page, and the Director had no other way to learn of it. One notice for each, on the Director's own
+-- anchor ticket; a board with no ticket has nowhere to hang it and no work to hold.
+CREATE OR REPLACE FUNCTION ticket_board.tell_director_of_work_pause(p_pause ticket_board.work_pauses)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    anchor text := ticket_board.director_notice_anchor();
+    change integer := jsonb_array_length(p_pause.changes);
+BEGIN
+    IF anchor IS NULL THEN RETURN; END IF;
+    -- What to do comes before the reason: the Director's pane is typed only a notice's first 200 characters.
+    PERFORM ticket_board.enqueue_notification(
+        anchor, 'ticket_update', 'director', format(
+            'WORK PAUSED: the User set %s. Until it ends, start nothing and message no role (`ticket-board-read '
+            'pause`). Reason: %s', CASE p_pause.mode WHEN 'drain' THEN 'a drain' ELSE 'stop now' END,
+            left(coalesce(p_pause.changes->-1->>'reason', p_pause.reason), 300)),
+        jsonb_build_object('kind', 'work_pause_director', 'reason', 'work_pause_director', 'pause', p_pause.id,
+                           'change', change, 'mode', p_pause.mode, 'id', anchor, 'target_role', 'director'),
+        format('work-pause-director:%s:%s', p_pause.id, change));
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.tell_director_of_work_pause(ticket_board.work_pauses) FROM PUBLIC;
+
 -- Set the pause, or change its mode. The Director or the User, with a reason; repeating the standing mode changes
 -- nothing. Returns what stands.
 CREATE OR REPLACE FUNCTION ticket_board.pause_work(p_mode text, p_reason text)
@@ -24446,6 +24469,7 @@ BEGIN
         RETURNING * INTO cur;
         PERFORM pg_notify('ticket_board_state_transition',
                           jsonb_build_object('kind', 'work_pause', 'pause', cur.id, 'mode', cur.mode)::text);
+        IF actor <> 'director' THEN PERFORM ticket_board.tell_director_of_work_pause(cur); END IF;
         RETURN jsonb_build_object('pause', cur.id, 'began', true, 'changed', true, 'mode', cur.mode, 'by', actor);
     END IF;
     IF cur.mode = p_mode THEN
@@ -24460,6 +24484,7 @@ BEGIN
      WHERE id = cur.id RETURNING * INTO cur;
     PERFORM pg_notify('ticket_board_state_transition',
                       jsonb_build_object('kind', 'work_pause', 'pause', cur.id, 'mode', cur.mode)::text);
+    IF actor <> 'director' THEN PERFORM ticket_board.tell_director_of_work_pause(cur); END IF;
     RETURN jsonb_build_object('pause', cur.id, 'began', false, 'changed', true, 'mode', cur.mode, 'by', actor);
 END;
 $$;
@@ -24616,6 +24641,11 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_bo
         WHEN 'work_pause_background' THEN EXISTS (
             SELECT FROM ticket_board.work_pauses p
              WHERE p.id = (p_payload->>'pause')::bigint AND p.ended_at IS NULL)
+        -- SYRD-1192: the Director's word of the User's pause, while that pause stands as it was told.
+        WHEN 'work_pause_director' THEN EXISTS (
+            SELECT FROM ticket_board.work_pauses p
+             WHERE p.id = (p_payload->>'pause')::bigint AND p.ended_at IS NULL
+               AND jsonb_array_length(p.changes) = (p_payload->>'change')::int)
         ELSE true END;
 $$;
 

@@ -20,6 +20,9 @@ DEFAULT_DIRECTORCTL = directorctl_path(__file__)
 #: a draft was begun under the notice's own keys, so Enter was not pressed.
 HOLD_DRAFT_EXIT = 75
 DRAFT_SPLICED_EXIT = 76
+#: SYRD-1192: set on the listener's directorctl calls. directorctl refuses a hand-typed send to a role while work is
+#: paused; the listener's delivery obeys the pause itself, and the one notice of a stop goes through directorctl too.
+BOARD_DELIVERY = {"DIRECTORCTL_BOARD_DELIVERY": "1"}
 #: What directorctl says it typed, under the same flag, once the keys have gone (SYRD-979).
 TYPED_LINE = "directorctl: typed "
 #: A notice a draft holds waits as for an active pane (the listener's PANE_BUSY_REQUEUE_ERROR, the same words).
@@ -67,7 +70,7 @@ class DirectorctlSender:
         self.director_typing_max_attempts = director_typing_max_attempts
 
     def __call__(self, target: str, message: str) -> dict[str, Any]:
-        env = os.environ.copy()
+        env = {**os.environ, **BOARD_DELIVERY}
         env["DIRECTORCTL_DIRECTOR_TYPING_MAX_ATTEMPTS"] = str(self.director_typing_max_attempts)
         env["DIRECTORCTL_DIAGNOSTICS"] = "1"
         env["DIRECTORCTL_HOLD_DRAFT"] = "1"  # SYRD-944: never typed into a draft, never "delivering anyway"
@@ -85,12 +88,12 @@ class DirectorctlSender:
     def submit_only(self, target: str, composer: str) -> None:
         """Press submit while the composer still holds only this text; directorctl refuses otherwise (SYRD-979)."""
         subprocess.run([self.directorctl_bin, "submit", target], check=True, timeout=self.timeout_seconds, text=True,
-                       capture_output=True, env={**os.environ, "DIRECTORCTL_SUBMIT_ONLY": composer})
+                       capture_output=True, env={**os.environ, **BOARD_DELIVERY, "DIRECTORCTL_SUBMIT_ONLY": composer})
 
     def submit(self, target: str) -> None:
         """Press submit on text already in the composer, typing nothing (SYRD-565)."""
         subprocess.run([self.directorctl_bin, "submit", target], check=True, timeout=self.timeout_seconds,
-                       text=True, capture_output=True)
+                       text=True, capture_output=True, env={**os.environ, **BOARD_DELIVERY})
 
 
 def typed_text(output: str | bytes | None) -> str:

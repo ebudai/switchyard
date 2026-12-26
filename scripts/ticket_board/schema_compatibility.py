@@ -353,6 +353,10 @@ DECLARED: dict[str, OlderCode] = {
         "dismiss_notification_by_key with the same signatures and results: they lock the ticket row FOR KEY SHARE "
         "before the queue row FOR UPDATE (with SKIP LOCKED in claim_notification), which older callers invoke "
         "identically"),
+    "pgu1129_syrd1192_director_told_of_user_pause.sql": OlderCode(
+        True, "adds one function only pause_work calls and replaces pause_work and work_pause_notice_is_current with the "
+        "same signatures and results: a pause the Director did not set queues one more Director notice; an older listener "
+        "does not know its kind, and judges it as any ticket update"),
 }
 
 

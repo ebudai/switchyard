@@ -35,7 +35,8 @@ The recovery writes nothing about the fallback, so the listener returns the role
   a fallback takes a fresh session per ticket, so a conversation the board cannot name would otherwise be found only
   after the pane had ended.
 
-`switchyard restart-role` still refuses a role on a fallback of another runtime; that is a separate ticket.
+`switchyard restart-role` builds its replacement the same way for a role on a fallback
+([details](syrd-1184-restart-role-on-fallback.md)).
 
 ## Tests
 

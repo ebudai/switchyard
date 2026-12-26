@@ -505,7 +505,8 @@ These reshape the running team rather than a ticket, so they belong to you:
   success.
 - `switchyard restart-role <project> <role>` restarts one role's pane on the
   current release, prompt and environment, resuming its recorded conversation:
-  after an upgrade, a prompt change or a new report link. It refuses while the
+  after an upgrade, a prompt change or a new report link. A role on a provider
+  fallback restarts on that fallback; only the board moves it back. It refuses while the
   role works or a command still runs from its pane (named by process; an earlier turn's
   background command counts), runs a leased command, has its provider held, or holds a ticket
   you did not name with `--while-holding`. Only you, from your registered pane, or

@@ -389,6 +389,37 @@ def reconnect_slots(config: Any, *, config_path: Path, role_name: str, runner: C
     return ""
 
 
+def replacement_for(config: Any, role: Any, facts: dict[str, Any], *, pane: tuple[int, int] | None,
+                    role_runner: Callable[..., Any], opener: Callable[..., Any], proc_root: Path) -> tuple[Any, str]:
+    """(the role as it is to be restarted, '' or why its live pane is not one to end) (SYRD-1184).
+
+    A role on a fallback restarts on it, with that fallback's model, effort and billing: moving it back to its own
+    provider stays the listener's job. The pane must run that fallback, or the role's own CLI; said here, before the
+    launcher is asked, so that a dry run says the same.
+    """
+    from scripts import provider_fallback_switch, team_launcher as launcher
+    from scripts.ticket_board import claude_background_session as cbs
+
+    try:
+        runs = provider_fallback_switch.running_role(
+            config, role, registration=facts["registration"], pane=pane, opener=opener, proc_root=proc_root,
+            fallback_only=True)
+    except (OSError, ValueError) as exc:
+        return role, f"the board did not say whether {role.role} runs on a fallback ({exc})"
+    if pane is None or any(cbs.is_live_daemon_or_helper_pid(pid, proc_root=proc_root)
+                           for pid in pane_tree(pane[0], proc_root)):
+        return runs, ""  # no pane to end, or a backgrounded Claude, which this command is the recovery of
+    for candidate in (runs, role):
+        if launcher.live_command_matches_role(candidate, runner=role_runner):
+            return candidate, ""
+    own = launcher._command_name(role.cli[0])
+    if runs is role:
+        return role, (f"{role.role}'s pane does not run its own CLI ({own}), and the board records no fallback for it, "
+                      "so it is not restarted")
+    return runs, (f"{role.role}'s pane runs neither its own CLI ({own}) nor the fallback the board records "
+                  f"({launcher._command_name(runs.cli[0])}), so it is not restarted")
+
+
 def refusals(role: Any, facts: dict[str, Any], *, pane: tuple[int, int] | None, busy: bool | str,
              while_holding: Sequence[str], others: Sequence[object] = ()) -> list[str]:
     """Every reason not to restart this role now; empty when it may be. `busy` may say why, to follow the role's name."""
@@ -592,6 +623,9 @@ def restart_role_command(
         pane_state_dir = launcher.default_pane_state_dir_for_user(
             config.run_as_user or launcher.current_user_name(), project=config.project)
         own = alive and role_self_restart.own_pane_role(config, [role], runner=runner) is not None
+        # From here `role` is what the replacement is: the launcher entry, or the fallback the role runs on.
+        role, not_its_pane = replacement_for(config, role, facts, pane=pane, role_runner=role_runner,
+                                             opener=opener, proc_root=root)
         # The caller's own pane is busy with the very turn that runs this command, which the successor waits out; so
         # there its turn is no refusal, but any other process in the pane is -- the pane's end would kill it.
         busy = alive and not own and _role_is_busy(role, pane_state_dir=pane_state_dir, runner=role_runner,
@@ -599,6 +633,7 @@ def restart_role_command(
         # Each named as the kernel names it, so the refusal says what it would end (SYRD-801).
         others = [f"{pid} {_name(pid, root)}".strip() for pid in other_work(pane[0], root)] if own and pane else []
         problems = refusals(role, facts, pane=pane, busy=busy, while_holding=while_holding, others=others)
+        problems += [not_its_pane] if not_its_pane else []
         session_dir = launcher.role_session_dir(config, role)
         if not problems:
             # Its own pane too (Audit on ce2e6d4e): the successor ends the pane before its start can fail, so what
@@ -612,9 +647,14 @@ def restart_role_command(
             return 1
         conversation = launcher.session_id_for_role(role, session_dir) or "none recorded"
         verb = "start" if not alive else "restart"
-        # SYRD-1136: asked while the old pane stands; the replacement's own launch record would hide the pick.
-        restart_model_note.say_replaced_pick(config, config_path=config_path, role=role, opener=opener,
-                                             print_func=print_func)
+        # SYRD-1136: asked while the old pane stands; the replacement's own launch record would hide the pick. It is
+        # about the configured model, which a role on a fallback does not start on.
+        if role is known[role_name]:
+            restart_model_note.say_replaced_pick(config, config_path=config_path, role=role, opener=opener,
+                                                 print_func=print_func)
+        else:
+            print_func(f"switchyard: {role.role} is on a fallback and restarts on it: "
+                       f"{launcher._command_name(role.cli[0])} / {role.model}")
         if dry_run:
             print_func(f"switchyard: would {verb} {role.role}" + (" through a successor, as it is this command's own "
                        "pane" if own else "") + f"; its recorded conversation ({conversation}) resumes where its "

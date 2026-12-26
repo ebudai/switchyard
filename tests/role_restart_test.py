@@ -109,7 +109,7 @@ class Board:
         self.gets.append(path)
         body = {"workflow": self.workflow, "runtime-assignments": {"assignments": self.assignments},
                 "reservations": {"reservations": self.reservations}, "execution-leases": {"leases": self.leases},
-                "provider-holds": self.holds}[path]
+                "provider-holds": self.holds, "provider-fallbacks": {"roles": []}}[path]
         return io.BytesIO(json.dumps(body).encode())
 
 
@@ -221,7 +221,9 @@ class Rig:
         lock = lambda config, role: self.lockdir / f"{role.role}.lock"  # noqa: E731
         pane_root = (lambda: None) if self.caller is None else (lambda: SimpleNamespace(
             pid=self.caller_pane[0], start_time=self.caller_pane[1]))
+        # The stand-in pane has no process tree to compare (SYRD-1184); the live suites compare a real one.
         with mock.patch.object(role_runtime, "_is_busy", lambda *a, **k: self.busy), \
+                mock.patch.object(launcher, "live_command_matches_role", lambda *a, **k: True), \
                 mock.patch.object(role_self_restart, "own_pane_role", self.own_pane_role), \
                 mock.patch.object(role_self_restart, "caller_pane_root", pane_root), \
                 mock.patch.object(role_restart, "root_parent_ran_me", lambda proc_root: self.operator), \

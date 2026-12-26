@@ -757,27 +757,29 @@ def test_the_user_changes_it(records: Records, tmp: Path) -> None:
         # What a role runs now is the board's to say: a fallback changes no configuration.
         paid, free = "anthropic/claude-sonnet-5-6", "nvidia/nemotron-4-super:free"
 
-        def told(*rows: tuple[str, str, str], research: tuple[str, str] = ("claude", "claude-opus-5-6")) -> str:
+        def told(*rows: tuple[str, str, str], research: tuple[str, str] = ("claude", "claude-opus-5-6"),
+                 mode: str = "fallback", accounts: Any = lambda *_a, **_k: ()) -> str:
             nonlocal running
             config["roles"][2].update({"cli": [research[0]], "model": research[1], "live_commands": [research[0]]})
             config_path.write_text(json.dumps(config))
-            running = [{"role": role, "active_runtime": runtime, "active_model": model} for role, runtime, model in rows]
-            with mock.patch.object(training_policy, "accounts", lambda *_a, **_k: ()):
+            running = [{"role": r, "active_runtime": cli, "active_model": model, "mode": mode} for r, cli, model in rows]
+            with mock.patch.object(training_policy, "accounts", accounts):
                 return run(True, reason="it may sell")[1]
 
-        replaced = "audit runs on Hermes in place of its own CLI, and `restart-role` refuses it there"
-        said = told(("audit", "hermes", paid), ("research", "claude", "claude-opus-5-6"))
-        check(replaced in said and "by: switchyard restart porter" in said and "goes on without that until it is replaced" in said
-              and "sudo switchyard restart-role" not in said, f"a role on a Hermes fallback is named, with what replaces its pane: {said}")
+        audit = "sudo switchyard restart-role porter audit"
+        said = told(("audit", "hermes", paid))  # `restart-role` restarts it on that fallback (SYRD-1184)
+        check(f"switchyard:   {audit}\n" in said + "\n" and "replaced" in said and "refuses it" not in said, f"named: {said}")
+        said = told(("audit", "hermes", paid), accounts=lambda cli, **_k: or_unrestricted() if cli == "hermes" else ())
+        check(f"{audit}   (refused until" in said, f"and that it is refused, judged by what it runs: {said}")
         check("Hermes" not in told(("audit", "hermes", free)), "not on a free model, whose pane is another")
         check("Hermes" not in told(("audit", "claude", "claude-opus-5-6")), "nor back on its own")
-        check("Hermes" not in told(("research", "codex", "gpt-5.5"), research=("hermes", paid)),
-              "a Hermes role that runs on another CLI now has no such pane")
-        said = told(("research", "hermes", "z-ai/glm-5.4"), research=("hermes", paid))
-        check(f"  {restart}" in said.splitlines()[-1] and "refused until" not in said,
-              f"restart-role starts the configured model, whatever fallback runs, so that one is asked: {said}")
+        check("Hermes" not in told(("research", "codex", "gpt-5.5"), research=("hermes", paid)), "no such pane off Hermes")
         said = told(("research", "hermes", paid), research=("hermes", free))
-        check(f"{restart}   (refused until" in said, f"a paid model on a role configured for a free one: {said}")
+        check(f"  {restart}" in said.splitlines()[-1] and "refused until" not in said, f"the other way about: {said}")
+        said = told(("audit", "hermes", paid), mode="primary")  # a level's model is no fallback, so it refuses that pane
+        check("`restart-role` refuses it there" in said and "by: switchyard restart porter" in said, said)
+        said = told(("research", "hermes", paid), research=("hermes", free), mode="primary")
+        check(f"{restart}   (refused until" in said, f"the configured model is the one asked about: {said}")
         config["roles"][2].update({"cli": ["claude"], "model": "claude-opus-5-6", "live_commands": ["claude"]})
         config_path.write_text(json.dumps(config))
         for running in (None, [{"role": "main"}, 7]):

@@ -129,13 +129,16 @@ def running_role(
     pane: tuple[int, int] | None,
     opener: Callable[..., Any] = urllib_request.urlopen,
     proc_root: Path = Path("/proc"),
+    fallback_only: bool = False,
 ) -> Any:
     """`role` as the board records it running now: the program, its model and its effort (SYRD-1131).
 
     The launcher's entry names the role's own program, so whatever restarts a pane from that entry alone moves a
     role off its fallback while the board still records it there. The program is the board's record. The model and
     effort are those the registered pane was started with, which is what the board's health records, and without a
-    pane to read, a fallback's recorded model. A role on its own program and setting is returned as it is.
+    pane to read, a fallback's recorded model and declared effort. A role on its own program and setting is
+    returned as it is. `fallback_only` returns it as it is unless it runs a fallback (SYRD-1184): a role the board
+    records on none, or whose pane registered its own program since, is its launcher entry's.
     Raises OSError or ValueError when the board does not say.
     """
     from scripts import role_command, role_restart, team_launcher as launcher
@@ -148,6 +151,8 @@ def running_role(
     runtime = str(record.get("active_runtime") or own)
     model = effort = ""
     registration = registration or {}
+    if fallback_only and (not on_fallback or runtime != own and registration.get("runtime") == own):
+        return role
     if pane is not None and registration.get("runtime") == runtime \
             and (registration.get("process_pid"), registration.get("process_start_time")) == pane:
         model = listener_health.model_of(pane[0], proc=proc_root) or ""
@@ -155,6 +160,10 @@ def running_role(
             effort = listener_health.effort_of(pane[0], proc=proc_root) or ""
     if not model and on_fallback:
         model = str(record.get("active_model") or "")
+    if not effort and on_fallback:  # nothing was read from a pane: the effort the role's workflow declares for it
+        declared, index = record.get("declared_fallbacks"), int(record.get("fallback_index") or 0)
+        if isinstance(declared, list) and 0 < index <= len(declared) and declared[index - 1].get("runtime") == runtime:
+            effort = str(declared[index - 1].get("effort") or "")
     if runtime == own:
         configured = role_command.started_model(role).removesuffix("[1m]")
         if not on_fallback and model in ("", configured) and effort in ("", role.effort):

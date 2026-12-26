@@ -19,8 +19,8 @@ and its check, the display slot, the board, the listener's fallback pass and its
 * A replacement that is gone: the Director is told none is running.
 * One that cannot be ended: the Director is told it is still running.
 * On a Hermes fallback, the project is set to commercial (SYRD-1142): `set-commercial` names the role, whose pane goes on
-  without the exclusion of providers that collect data. `restart-role` does refuse it, as said there, and a stop and a
-  start do replace the pane.
+  without the exclusion of providers that collect data, with the `restart-role` that replaces it (SYRD-1184): the role
+  stays on its fallback, and its new pane has the exclusion.
 * A CLI never told to trust the role's worktree would stop at a question nobody sees: refused, the old pane untouched.
 """
 
@@ -68,7 +68,8 @@ def text(value: Any) -> str:
 class Project:
     """One tenant: a private tmux server, stand-in providers, a board, and a listener."""
 
-    def __init__(self, tmp: Path, cluster: Any, fallback: str) -> None:
+    def __init__(self, tmp: Path, cluster: Any, fallback: str, *, primary: str = "claude",
+                 models: dict[str, str] | None = None, effort: str = "") -> None:
         import psycopg
         import ticket_board_write_api_test as fixture
         from assigned_implementation_queue_test import build_board, workflow
@@ -76,6 +77,7 @@ class Project:
         from scripts.ticket_board import notify_listener as nl, pane_activity_gate as gate_mod
 
         self.tmp, self.fallback, self.launcher, self.nl, self.fixture = tmp, fallback, launcher, nl, fixture
+        self.primary, self.models = primary, {**MODELS, **(models or {})}
         self.socket = tmp / "tmux" / f"tmux-{os.getuid()}" / "default"
         self.socket.parent.mkdir(mode=0o700, parents=True)
         os.environ.pop("TMUX", None)
@@ -90,7 +92,7 @@ class Project:
         self.real_tmux = shutil.which("tmux", path=os.environ["SYRD1126_PATH"])
         assert self.real_tmux, "no tmux binary on PATH"
         self.program("tmux", f'#!/bin/sh\nexec {shlex.quote(self.real_tmux)} -S {shlex.quote(str(self.socket))} "$@"\n')
-        for cli in MODELS:
+        for cli in self.models:
             self.provider(cli)
         os.environ["PATH"] = f"{self.bindir}:{os.environ['SYRD1126_PATH']}"
         self.trust(True)
@@ -108,7 +110,8 @@ class Project:
         document = workflow(ROOT)
         for role in document["roles"]:
             if role["name"] == "main":
-                role.update(runtime="claude", ephemeral=True, fallbacks=[{"runtime": fallback, "model": MODELS[fallback]}])
+                entry = {"runtime": fallback, "model": self.models[fallback], **({"effort": effort} if effort else {})}
+                role.update(runtime=primary, ephemeral=True, fallbacks=[entry])
         self.app.apply_workflow(document, expected_revision=0, dry_run=False, caller_role="director")
         self.conn = psycopg.connect(listener_url, autocommit=True)
         self.aconn = psycopg.connect(self.admin, autocommit=True)
@@ -119,11 +122,11 @@ class Project:
             "project": "pgu", "board_url": self.base, "session_dir": str(tmp / "sessions"), "layout": "columns",
             "desktop_access": {"mode": "headless"}, "presentation": {},
             "roles": [{"role": "main", "slot": 0, "target": "pgu-main:0.0", "tmux_session": "pgu-main",
-                       "workdir": str(self.workdir), "cli": ["claude"], "live_commands": ["claude"],
-                       "model": MODELS["claude"], "ephemeral": True, "env": {"PATH": os.environ["PATH"]}}]}))
+                       "workdir": str(self.workdir), "cli": [primary], "live_commands": [primary],
+                       "model": self.models[primary], "ephemeral": True, "env": {"PATH": os.environ["PATH"]}}]}))
         self.config = launcher.load_project_config("pgu", self.config_path)
         self.role = next(r for r in self.config.roles if r.role == "main")
-        check(self.role.live_commands == ["claude"], f"the entry names its program, as real ones do: {self.role}")
+        check(self.role.live_commands == [primary], f"the entry names its program, as real ones do: {self.role}")
 
         self.store = nl.PaneHookStateStore(tmp / "panes")
         gate = gate_mod.PaneActivityGate(state_store=self.store)
@@ -172,9 +175,10 @@ class Project:
 
     def running(self) -> str:
         """Which provider the role's pane runs, from the kernel; "" when it runs none or is gone."""
+        # A commercial project's Hermes runs behind `hermes_data_policy.py`, so its own name stands further along.
         names = {Path(arg).name for argv in self.launcher.process_tree_argvs(self.launcher.pane_pid_for_role(self.role) or 0)
-                 for arg in argv[:2]}
-        return next((cli for cli in MODELS if cli in names), "")
+                 for arg in (argv if any(word.endswith("hermes_data_policy.py") for word in argv[:3]) else argv[:2])}
+        return next((cli for cli in self.models if cli in names), "")
 
     # -- the board -----------------------------------------------------------------------------------------------
     def register(self) -> None:
@@ -218,7 +222,7 @@ class Project:
                                  "ticket_board.role_runtime_assignments WHERE role = 'main'").fetchone()
         now = datetime.now(timezone.utc)
         noted = self.conn.execute("SELECT ticket_board.note_provider_quota('main', %s::jsonb)", (json.dumps({
-            "runtime": "claude", "generation": row[0], "pid": row[1], "start_time": row[2], "session": "s-1",
+            "runtime": self.primary, "generation": row[0], "pid": row[1], "start_time": row[2], "session": "s-1",
             "target": self.role.target, "source": "claude.StopFailure", "observed_at": now.isoformat(),
             "turn": f"stopfailure:{now.timestamp()}", "message": "You've hit your weekly limit", "limit": "seven_day",
             "account": ACCOUNT, "reset_at": (now + timedelta(days=3)).isoformat()}),)).fetchone()[0]
@@ -268,15 +272,15 @@ class Project:
         return [message for target, message in self.sent if target == self.role.target]
 
     def start_primary(self) -> None:
-        """The role's Claude pane, started and registered as on any day."""
+        """The role's own pane (Claude, unless the case names another), started and registered as on any day."""
         rc = self.launcher.ensure_visible_role_session_for_viewer(
             self.role, mode="attach-or-start", session_dir=self.launcher.role_session_dir(self.config, self.role),
             pane_state_dir=self.tmp / "panes", bin_user="", runner=subprocess.run)
         end = time.monotonic() + 60
-        while rc == 0 and self.running() != "claude" and time.monotonic() < end:
+        while rc == 0 and self.running() != self.primary and time.monotonic() < end:
             time.sleep(0.1)  # a loaded host: the pane is there before its program is
         self.register()
-        check(rc == 0 and self.running() == "claude", f"the primary runs: rc={rc} running={self.running()!r}")
+        check(rc == 0 and self.running() == self.primary, f"the primary runs: rc={rc} running={self.running()!r}")
 
     def slot(self) -> dict[str, Any]:
         from scripts import presentation_controller
@@ -433,23 +437,20 @@ def set_to_commercial(p: Project) -> None:
         check("hermes_data_policy" not in before[1], f"without the exclusion: {before}")
         commercial(True)
         said = "\n".join(project_commercial.hermes_restarts("pgu", p.config, model_policy.read_policy("pgu"), get=lambda _c, path: p.get(path)))
-        check("main runs on Hermes in place of its own CLI, and `restart-role` refuses it there" in said
-              and "by: switchyard restart pgu" in said and "sudo switchyard restart-role" not in said, f"named: {said}")
+        check("sudo switchyard restart-role pgu main" in said and "refuses" not in said and "refused until" not in said,
+              f"named: {said}")
 
-        heard, lines = io.StringIO(), []
-        with mock.patch.object(role_restart, "caller_authority", lambda *_a, **_k: ""), contextlib.redirect_stderr(heard), \
-                mock.patch.object(role_restart, "_role_is_busy", lambda *_a, **_k: ""):
+        lines: list[str] = []
+        # A pane this young counts as still starting; whether it is busy is `restart_role_idle_pane_live_test`'s.
+        with mock.patch.object(role_restart, "caller_authority", lambda *_a, **_k: ""), \
+                mock.patch.object(role_restart, "_role_is_busy", lambda *_a, **_k: ""), \
+                mock.patch.object(p.launcher, "default_pane_state_dir_for_user", lambda *_a, **_k: p.tmp / "panes"):
             code = role_restart.restart_role_command(p.config, config_path=p.config_path, role_name="main",
                                                      while_holding=(ticket,), opener=p.opener, print_func=lines.append)
-        check(code == 1 and "does not match configured CLI" in heard.getvalue() and pane() == before,
-              f"restart-role refuses it and ends nothing; if it no longer does, `hermes_restarts` should name it: {lines} {heard.getvalue()}")
-
-        check(p.launcher.stop_role_sessions(p.config, print_func=lines.append) == 0 and not p.alive(), f"a stop ends that pane: {lines}")
-        p.start_primary()
-        check(pane()[0] != before[0] and p.running() == "claude", f"and a start runs what is configured: {pane()}")
-        again = provider_fallback_switch.override_role_config(p.role, runtime="hermes", model=MODELS["hermes"])
-        command = " ".join(map(str, role_command.cli_command_for_role(again, session_dir=p.tmp / "sessions")))
-        check("hermes_data_policy.py check --role main -- hermes" in command, f"a Hermes pane started from now on has it: {command}")
+        after = pane()
+        check(code == 0 and after[0] != before[0] and p.running() == "hermes", f"restart-role replaces it: {lines} {after}")
+        check("hermes_data_policy" in after[1] and p.fallback_state()["mode"] == "fallback",
+              f"on its fallback still, with the exclusion: {after} {p.fallback_state()}")
 
 
 CASES = (("agy", switch_and_return), ("hermes", set_to_commercial), ("codex", switch_and_return), ("agy", ended_unrecognised), ("agy", ended_unregistered),

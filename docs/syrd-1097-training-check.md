@@ -26,8 +26,9 @@ not that a rule is broken; `sudo switchyard status <project>` can look.
 
 A Hermes pane that is running when you set a project to `yes` goes on without the exclusion of providers that collect
 data until it is replaced. The command names each such role and its `restart-role` command. It asks the board what each
-role runs now, so it also names one configured on another CLI that runs on a Hermes fallback. `restart-role` refuses that
-one; `switchyard restart <project>` replaces its pane.
+role runs now, so it also names one configured on another CLI that runs on a Hermes fallback; `restart-role` restarts that
+one on its fallback. One that runs Hermes because of a complexity level's model, with no fallback recorded, is refused by
+`restart-role`, and `switchyard restart <project>` replaces its pane.
 
 For a project in a VM, answer there: `switchyard vm sapi -- sudo pkexec switchyard set-commercial sapi --confirm-accounts`.
 

@@ -134,7 +134,7 @@ def _end_for_reload(
     *,
     exists: bool,
     pane_state_dir: Path,
-    force_reload: bool,
+    force_reload: bool | None,
     runner: Callable[..., subprocess.CompletedProcess[Any]],
 ) -> int:
     """End the role's live session for a reload, and return 0 only once its pane's process has gone (SYRD-767).
@@ -144,6 +144,9 @@ def _end_for_reload(
     at once raced that exit: on syrd every restart's first start was refused and its pane closed, and Audit's second
     start too. So the old pane is waited for as a runtime switch waits for it (SYRD-559), and asked more firmly if it
     will not go; one that outlives that refuses the reload, with nothing started.
+
+    `force_reload` is None for a caller that has no `--force` to give (`restart-role` among them), which is then not
+    told of one (SYRD-1184).
     """
     from scripts import team_launcher as launcher
     from scripts import runtime_handover
@@ -154,8 +157,8 @@ def _end_for_reload(
         return 1
     if not force_reload and not launcher.live_command_matches_role(role, runner=runner):
         print(
-            f"refusing to reload {role.tmux_session}: live pane command does not match configured CLI; "
-            "rerun with --force to override",
+            f"refusing to reload {role.tmux_session}: live pane command does not match configured CLI"
+            + ("" if force_reload is None else "; rerun with --force to override"),
             file=sys.stderr,
         )
         return 1
@@ -291,7 +294,7 @@ def ensure_visible_role_session_for_viewer(
     mode: str,
     session_dir: Path,
     pane_state_dir: Path = DEFAULT_PANE_STATE_DIR,
-    force_reload: bool = False,
+    force_reload: bool | None = None,
     bin_user: str = "",
     fresh_if_unrecorded: bool = False,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,

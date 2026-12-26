@@ -308,6 +308,11 @@ switchyard restart-role <project> <role> [--while-holding <ticket>] [--dry-run]
   - the board variables the launcher gives the role reached it.
 
   If not, it says so and fails.
+- **A role on a provider fallback restarts on the fallback,** with the fallback's model, effort,
+  billing and conversation. The board goes on recording the fallback, and moving the role back to
+  its own provider stays the board's job. The pane must run that fallback or the role's own CLI; a
+  pane that runs neither is refused, and the refusal names both
+  ([details](../syrd-1184-restart-role-on-fallback.md)).
 - **The window shows it again.** Every display slot that showed the role is reconnected
   to the replacement, and each is checked the way `switchyard present <project> list`
   reads it. There is no `present show` step left for anyone, and another role being stopped
@@ -323,6 +328,7 @@ switchyard restart-role <project> <role> [--while-holding <ticket>] [--dry-run]
   - it runs a leased command;
   - its provider is held, for quota or by a safety hold;
   - its pane runs a process the board did not register, or one it has no registration for;
+  - its pane runs neither the role's own CLI nor the fallback the board records for it;
   - it is not an active workflow role;
   - the board does not answer, because the project is stopped;
   - another restart of it, or its successor's, is in flight;

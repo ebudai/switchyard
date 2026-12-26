@@ -138,6 +138,15 @@ class Api(http.server.ThreadingHTTPServer):
             return text("LATE")
         if "tool_result" in said and "PAID-THEN-FAIL" in called:
             return []  # refused
+        if "tool_result" in said and "BEFORE-REFUSAL" in called:
+            return []  # refused
+        if "tool_result" in said and "FIRST-WORDS" in called and "TELL-" not in said:
+            return text("LAST-WORDS")
+        if "TELL-AS-YOU-GO" in said:  # text, then a tool that runs until the test says go
+            gate = f"until [ -e {self.files / 'told'} ]; do sleep 0.05; done"
+            return text("FIRST-WORDS") + use("Bash", command=gate, description="Wait for the test")
+        if "TELL-THEN-FAIL" in said:
+            return text("BEFORE-REFUSAL") + use("Bash", command="true", description="x")
         for marker in ("PAID-THEN-HANG", "PAID-THEN-FAIL"):
             if marker in said and "tool_result" not in said:
                 return use("Bash", command=f"true {marker}", description="x")
@@ -398,6 +407,50 @@ def main() -> int:
         time.sleep(1.0)
         total = results()[-1][0]
         check(abs(written() - total) < 1e-9, f"every turn's cost is written: {written()} of {total}: {results()[-5:]}")
+
+        # SYRD-1133, in a cleared session: each message is on the screen when it is complete, above the turn's line.
+        pane.tmux("send-keys", "-t", pane.pane, "-R")
+        pane.tmux("clear-history", "-t", pane.pane)
+        ask("/clear", "Session cleared")
+        pane.tmux("send-keys", "-t", pane.pane, "-R")
+        pane.tmux("clear-history", "-t", pane.pane)
+
+        def rows_of(shown: str) -> list[int]:
+            return [number for number, row in enumerate(pane.screen().split("\n")) if row == shown]
+
+        send("TELL-AS-YOU-GO")
+        until(lambda: rows_of("FIRST-WORDS") and "Bash: Wait for the test" in pane.screen(),
+              lambda: f"the first words are shown while the tool runs: {pane.screen()!r}")
+        screen = pane.screen().rstrip("\n").split("\n")
+        check(record().get("state") == "busy" and "LAST-WORDS" not in pane.screen() and screen[-2].startswith("working ")
+              and rows_of("FIRST-WORDS")[0] < len(screen) - 2 and screen[-1].rstrip() == ">",
+              f"the turn still runs, its line directly above the prompt: {screen}")
+        (files / "told").touch()
+        settled("LAST-WORDS")
+        screen = pane.screen()
+        check(len(rows_of("FIRST-WORDS")) == 1 and len(rows_of("LAST-WORDS")) == 1
+              and rows_of("FIRST-WORDS")[0] < rows_of("LAST-WORDS")[0], f"once each, in order: {screen!r}")
+
+        (files / "told").unlink()
+        pane.tmux("send-keys", "-t", pane.pane, "-R")
+        pane.tmux("clear-history", "-t", pane.pane)
+        send("TELL-AS-YOU-GO")
+        until(lambda: rows_of("FIRST-WORDS") and "Bash: Wait for the test" in pane.screen(),
+              lambda: f"shown again: {pane.screen()!r}")
+        pane.tmux("send-keys", "-t", pane.pane, "C-c")
+        settled("Interrupted · ready for next prompt")
+        screen = pane.screen()
+        check(len(rows_of("FIRST-WORDS")) == 1
+              and screen.index("FIRST-WORDS\n") < screen.index("Interrupted · ready for next prompt"),
+              f"an interrupted turn: its words stay, once, before the banner: {screen!r}")
+        (files / "told").touch()
+
+        send("TELL-THEN-FAIL")
+        until(lambda: "claude-sdk error (api_error): " in pane.screen(), lambda: f"refused: {pane.screen()!r}")
+        screen = pane.screen()
+        check(len(rows_of("BEFORE-REFUSAL")) == 1 and screen.count("refused") == 1
+              and screen.index("BEFORE-REFUSAL\n") < screen.index("claude-sdk error"),
+              f"a turn that ends in an error: its words once, the error once: {screen!r}")
     print(f"OK: {CHECKS} checks")
     return 0
 

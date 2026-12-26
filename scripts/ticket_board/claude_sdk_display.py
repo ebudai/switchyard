@@ -8,7 +8,9 @@ the board's hooks and the input line. How text is laid out is `claude_sdk_view`;
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Mapping
 
 try:
@@ -31,6 +33,29 @@ def model_usage_tokens(model_usage: Any) -> int | None:
         return None
     return sum(int(model.get(key) or 0) for model in model_usage.values() if isinstance(model, Mapping)
                for key in _MODEL_TOKEN_KEYS)
+
+
+def last_cost_state(path: Path | None) -> dict[str, Any]:
+    """The last `cost-state` entry of a Claude transcript, which a resumed session counts on from; {} without one."""
+    found: dict[str, Any] = {}
+    if path is None or not path.is_file():
+        return found
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"cost-state"' not in line:
+                continue
+            obj = json.loads(line)
+            if isinstance(obj, dict) and obj.get("type") == "cost-state":
+                found = obj
+    except Exception:
+        return found
+    return found
+
+
+def transcript_cost_state(path: Path | None) -> float:
+    """Return `totalCostUSD` from the last `cost-state` entry in a Claude transcript, or 0.0."""
+    val = last_cost_state(path).get("totalCostUSD")
+    return float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0 else 0.0
 
 
 def _spent(requests: int, tokens: int, cost_usd: float) -> str:
@@ -139,6 +164,12 @@ class PaneDisplay:
             fits = not width or _view.columns(label) + _view.columns(rows[0]) <= width
             rows = [label + rows[0], *rows[1:]] if fits else [label.rstrip(), *rows]
         self._rows(rows)
+
+    def _wrote(self, text: str, background: bool, follows: bool) -> None:
+        """A message the role wrote, as soon as it is complete (SYRD-1133), a blank line after the turn's earlier one."""
+        if background or follows:
+            self._println("")
+        self._say(text, "[background] " if background else "")
 
     def _print_usage(self, result: Any) -> None:
         turn = self.totals.add(

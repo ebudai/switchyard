@@ -162,8 +162,8 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   messages between turns, such as when a background command is stopped or a
   skill file changes, and those leave the pane idle.
 * **Background commands**: one that finishes while the pane is idle wakes the
-  role. Its reply is shown as `[background] ...`, and the prompt is printed
-  again below it. A prompt sent meanwhile gets its own reply. Text you were
+  role. Each of its messages is shown as `[background] ...`, with the prompt
+  below. A prompt sent meanwhile gets its own reply. Text you were
   typing is put back behind the prompt, where you can go on editing it; the
   board does not type a notice until you send or clear it.
 * **What the pane shows**: while a turn runs, one line says so, with the time it
@@ -172,7 +172,10 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   After five minutes without a message from the turn it counts in whole
   minutes, so that the screen holds still and a turn that hangs is still
   reported as stalled. Background work that still runs is named on the line
-  above the prompt. Replies are wrapped at spaces to the pane's width, with
+  above the prompt. Each message the role writes is printed above these lines as
+  soon as it is complete, not when the turn ends, and a turn that fails or is
+  interrupted leaves what was written on the screen. A sub-agent's text is not
+  printed. Replies are wrapped at spaces to the pane's width, with
   Markdown headings, bold, lists, code and tables laid out as text; the
   transcript keeps the Markdown. A board notice is shown by its ticket line.
   After each turn a `usage:` line gives the requests, tokens and dollars for the

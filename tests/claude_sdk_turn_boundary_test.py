@@ -19,7 +19,10 @@ line. `claude_sdk_real_package_test` runs the same pane with the real SDK.
 * an interrupted answered turn is over at its result, however late, and is interrupted again if none comes; a prompt that
   waits behind the turn Ctrl-C ends is answered once, also by a new Claude Code, unless Ctrl-C comes again (SYRD-1139);
 * the usage line counts every model's tokens, goes on when Claude Code dies or a session is resumed, and starts again
-  at `/clear`.
+  at `/clear`;
+* each message the role writes is on the screen as soon as it is complete, once, also when its turn fails, is
+  interrupted or is cut off; a sub-agent's text and text given to the role are not printed; a refusal's text is said
+  once, by the error line (SYRD-1133).
 """
 
 from __future__ import annotations
@@ -457,6 +460,158 @@ async def an_error_is_shown_before_the_board_hears_of_it(rig: Rig) -> None:
     rig.pane.hooks.emit = noting  # type: ignore[method-assign]
     await answered(rig, "two", is_error=True, result="BROKEN")
     check(at_failure == [True], f"printed, then told: {at_failure}")
+
+
+def times(printed: str, words: str) -> int:
+    return printed.count(words)
+
+
+async def each_message_is_shown_when_it_is_complete(rig: Rig) -> None:
+    client = await rig.first_turn()
+    before = len(rig.out.getvalue())
+    turn = await rig.prompt("mine")
+    await client.say(init(), said("PART-ONE"))
+    check(times(rig.out.getvalue()[before:], "PART-ONE") == 1 and not turn.done() and rig.state() == "busy",
+          f"the first message is shown while its turn runs: {rig.out.getvalue()[before:]!r}")
+    await client.say(said("\n\n"), said("PART-TWO"))
+    check(rig.out.getvalue()[before:] == "PART-ONE\n\nPART-TWO\n",
+          f"in order, a blank line between them, nothing for an empty one: {rig.out.getvalue()[before:]!r}")
+    await client.say(result())
+    printed = rig.out.getvalue()[before:]
+    check(printed.startswith("PART-ONE\n\nPART-TWO\nusage: this turn") and times(printed, "PART-") == 2,
+          f"and nothing again at the end: {printed!r}")
+    check((await turn).text == "PART-ONE\n\n\n\nPART-TWO", f"the reply is still all of it: {turn.result()!r}")
+    printed = await answered(rig, "next")
+    check(printed.startswith("NEXT\nusage"), f"a new turn's first message has no blank line before it: {printed!r}")
+
+
+async def a_woken_turn_shows_each_message_as_its_own(rig: Rig) -> None:
+    client = await rig.first_turn()
+    before = len(rig.out.getvalue())
+    await client.say(init(), said("WOKEN-ONE"))
+    check(rig.out.getvalue()[before:] == "\n[background] WOKEN-ONE\n" and rig.state() == "busy",
+          f"shown while the woken turn runs: {rig.out.getvalue()[before:]!r}")
+    await client.say(said("WOKEN-TWO"), result(origin=WOKEN))
+    printed = rig.out.getvalue()[before:]
+    check(printed.startswith("\n[background] WOKEN-ONE\n\n[background] WOKEN-TWO\nusage")
+          and times(printed, "WOKEN-") == 2, f"each one marked, each once: {printed!r}")
+
+
+async def only_what_the_role_writes_is_shown(rig: Rig) -> None:
+    client = await rig.first_turn()
+    before = len(rig.out.getvalue())
+    turn = await rig.prompt("mine")
+    await client.say(init(), said("OWN"),
+                     message("AssistantMessage", content=[types.SimpleNamespace(text="SUBTEXT")],
+                             parent_tool_use_id="toolu_1"),
+                     message("UserMessage", content=[types.SimpleNamespace(text="GIVEN")], parent_tool_use_id=None),
+                     result())
+    printed = rig.out.getvalue()[before:]
+    check("OWN" in printed and "SUBTEXT" not in printed and "GIVEN" not in printed,
+          f"a sub-agent's and a given text are not the role's: {printed!r}")
+    check((await turn).text == "OWN", f"nor part of its reply: {turn.result()!r}")
+
+
+async def a_refusal_is_said_once(rig: Rig) -> None:
+    client = await rig.first_turn()
+    before = len(rig.out.getvalue())
+    turn = await rig.prompt("mine")
+    await client.say(init(), said("PART"), said("API Error: 400 refused", error="unknown"))
+    check("PART" in rig.out.getvalue()[before:] and "API Error" not in rig.out.getvalue()[before:],
+          f"Claude Code's own words for a failure wait for the result: {rig.out.getvalue()[before:]!r}")
+    await client.say(result(is_error=True, result="API Error: 400 refused"))
+    await turn
+    printed = rig.out.getvalue()[before:]
+    check(times(printed, "PART") == 1 and times(printed, "API Error: 400 refused") == 1
+          and "claude-sdk error (api_error): API Error: 400 refused" in printed,
+          f"the reply once and the error once: {printed!r}")
+
+
+async def a_failed_turn_with_no_reason_does_not_repeat_the_reply(rig: Rig) -> None:
+    client = await rig.first_turn()
+    before = len(rig.out.getvalue())
+    turn = await rig.prompt("mine")
+    await client.say(init(), said("PART"), result(is_error=True, result=""))
+    outcome = await turn
+    printed = rig.out.getvalue()[before:]
+    check(times(printed, "PART") == 1 and "claude-sdk error (api_error): Claude Code gave no reason" in printed,
+          f"the reply is on the screen already: {printed!r}")
+    check(outcome.error_message == "PART", f"the record keeps what it had: {outcome}")
+
+    before = len(rig.out.getvalue())
+    turn = await rig.prompt("again")
+    await client.say(init(), said("PART"), said("NOT-SHOWN", error="unknown"), result(is_error=True, result=""))
+    await turn
+    printed = rig.out.getvalue()[before:]
+    check(times(printed, "PART") == 1 and "claude-sdk error (api_error): NOT-SHOWN" in printed,
+          f"what was held back is the reason: {printed!r}")
+
+    before = len(rig.out.getvalue())
+    await client.say(init(), said("WOKEN"), result(is_error=True, result="", origin=WOKEN))
+    printed = rig.out.getvalue()[before:]
+    check(times(printed, "WOKEN") == 1 and "claude-sdk background error (api_error): Claude Code gave no reason" in printed,
+          f"the same for a woken turn: {printed!r}")
+
+
+async def what_was_written_is_there_once_however_the_turn_ends(rig: Rig) -> None:
+    client = await rig.first_turn()
+    before = len(rig.out.getvalue())
+    turn = await rig.prompt("mine")
+    await client.say(init(), said("CUT-PART"), result(terminal_reason="aborted_streaming", is_error=True))
+    await turn
+    printed = rig.out.getvalue()[before:]
+    check(times(printed, "CUT-PART") == 1 and printed.index("CUT-PART") < printed.index("Interrupted"),
+          f"interrupted: {printed!r}")
+
+    before = len(rig.out.getvalue())
+    turn = await rig.prompt("then")
+    await client.say(init(), said("DIED-PART"), None)  # Claude Code goes away mid-turn
+    outcome = await turn
+    printed = rig.out.getvalue()[before:]
+    check(outcome.ok and outcome.text == "DIED-PART" and times(printed, "DIED-PART") == 1, f"cut off: {printed!r}")
+
+
+async def a_message_that_did_not_reach_the_screen_is_printed_at_the_end(rig: Rig) -> None:
+    client = await rig.first_turn()
+    shown = rig.pane.backend.on_text
+
+    def broken(text: str, background: bool, follows: bool) -> None:
+        if "LOST" in text:
+            raise ValueError("display")
+        shown(text, background, follows)
+    rig.pane.backend.on_text = broken
+    before = len(rig.out.getvalue())
+    turn = await rig.prompt("mine")
+    await client.say(init(), said("LOST-ONE"), said("KEPT-TWO"))
+    check("LOST-ONE" not in rig.out.getvalue()[before:] and "KEPT-TWO" in rig.out.getvalue()[before:]
+          and not rig.pane.backend._client_dead, f"the reader goes on: {rig.out.getvalue()[before:]!r}")
+    await client.say(result())
+    await turn
+    printed = rig.out.getvalue()[before:]
+    check(times(printed, "LOST-ONE") == 1 and times(printed, "KEPT-TWO") == 1, f"each once: {printed!r}")
+
+    before = len(rig.out.getvalue())
+    await client.say(init(), said("LOST-WOKEN"), said("SEEN-WOKEN"), result(origin=WOKEN))
+    printed = rig.out.getvalue()[before:]
+    check(times(printed, "[background] LOST-WOKEN") == 1 and times(printed, "SEEN-WOKEN") == 1,
+          f"a woken turn's too, and only that one: {printed!r}")
+
+    before = len(rig.out.getvalue())
+    turn = await rig.prompt("then")
+    await client.say(init(), said("LOST-CUT"), None)
+    await turn
+    check(times(rig.out.getvalue()[before:], "LOST-CUT") == 1, f"a cut-off turn's too: {rig.out.getvalue()[before:]!r}")
+
+
+async def a_key_in_a_message_is_redacted(rig: Rig) -> None:
+    client = await rig.first_turn()
+    before = len(rig.out.getvalue())
+    turn = await rig.prompt("mine")
+    await client.say(init(), said(f"key sk-ant-api03-FAKE and {rig.pane.backend._proxy.proxy_token} here"))
+    check("key [REDACTED] and [REDACTED] here" in rig.out.getvalue()[before:]
+          and "sk-ant" not in rig.out.getvalue()[before:], f"as it is shown: {rig.out.getvalue()[before:]!r}")
+    await client.say(result())
+    await turn
 
 
 class Terminal:
@@ -1062,6 +1217,10 @@ def main() -> int:
         news_without_end_does_not_hold_the_prompt, an_interrupted_turn_is_over_at_its_result,
         lines_that_wait_outlive_ctrl_c, a_turn_that_ended_before_ctrl_c_is_not_the_interrupted_one,
         a_prompt_behind_the_turn_ctrl_c_ends, a_replaced_claude_code_is_given_all_that_waits,
+        each_message_is_shown_when_it_is_complete, a_woken_turn_shows_each_message_as_its_own,
+        only_what_the_role_writes_is_shown, a_refusal_is_said_once,
+        a_failed_turn_with_no_reason_does_not_repeat_the_reply, what_was_written_is_there_once_however_the_turn_ends,
+        a_message_that_did_not_reach_the_screen_is_printed_at_the_end, a_key_in_a_message_is_redacted,
     ):
         with_rig(scenario)
         print("ok", scenario.__name__)

@@ -79,6 +79,7 @@ _turns, _prompt_input = _import_tb("claude_sdk_turns"), _import_tb("claude_sdk_i
 _view, _display, _stop = _import_tb("claude_sdk_view"), _import_tb("claude_sdk_display"), _import_tb("claude_sdk_stop")
 INTERRUPTED_BANNER = _stop.INTERRUPTED_BANNER
 UsageTotals, _usage_tokens, _model_usage_tokens = _display.UsageTotals, _display.usage_tokens, _display.model_usage_tokens
+_last_cost_state, _transcript_cost_state = _display.last_cost_state, _display.transcript_cost_state
 
 
 def _redact(text: str, api_key: str = "", *extra: str) -> str:
@@ -273,6 +274,12 @@ class TurnResult:
     error_message: str = ""
     transcript_written: bool = False
     interrupted: bool = False
+    unshown: str | None = None  # of `text`, what did not reach the screen as it was written; None: none of it did
+    error_line: str = ""  # what the pane says of a failed turn, where `error_message` is a reply already on the screen
+
+    @property
+    def pending(self) -> str:
+        return self.text if self.unshown is None else self.unshown
 
 
 class PaneHookEmitter:
@@ -446,40 +453,6 @@ class StubHttpBackend:
         )
 
 
-def _extract_message_text(message: Any) -> list[str]:
-    parts: list[str] = []
-    content = getattr(message, "content", None)
-    if isinstance(content, list):
-        for block in content:
-            btext = getattr(block, "text", None)
-            if isinstance(btext, str) and btext:
-                parts.append(btext)
-    return parts
-
-
-def _last_cost_state(path: Path | None) -> dict[str, Any]:
-    """The last `cost-state` entry of a Claude transcript, which a resumed session counts on from; {} without one."""
-    found: dict[str, Any] = {}
-    if path is None or not path.is_file():
-        return found
-    try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            if '"cost-state"' not in line:
-                continue
-            obj = json.loads(line)
-            if isinstance(obj, dict) and obj.get("type") == "cost-state":
-                found = obj
-    except Exception:
-        return found
-    return found
-
-
-def _transcript_cost_state(path: Path | None) -> float:
-    """Return `totalCostUSD` from the last `cost-state` entry in a Claude transcript, or 0.0."""
-    val = _last_cost_state(path).get("totalCostUSD")
-    return float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0 else 0.0
-
-
 def _is_connection_error(exc: BaseException) -> bool:
     name = type(exc).__name__
     if name in {"CLIConnectionError", "ProcessError", "CLIJSONDecodeError"}:
@@ -499,6 +472,7 @@ class ClaudeAgentSdkBackend:
         session_id: str = "",
         on_unsolicited_turn: Callable[[str, TurnResult | None], None] | None = None,
         on_message: Callable[[Any], None] | None = None,
+        on_text: Callable[[str, bool, bool], None] | None = None,
     ) -> None:
         self.model, self.effort, self.cwd, self.yolo = model, effort, cwd, yolo
         self.resume = (resume or "").strip()
@@ -516,6 +490,7 @@ class ClaudeAgentSdkBackend:
         self._session_tokens: int = 0
         self._client_last_reported_tokens: int = 0
         self.on_message = on_message  # every message, and None when the connection is gone
+        self.on_text = on_text  # each message the role writes, as soon as it is complete
 
     def _heard(self, message: Any) -> None:
         """For the pane's display only: nothing it does may end the reader."""
@@ -525,6 +500,17 @@ class ClaudeAgentSdkBackend:
             self.on_message(message)
         except Exception as exc:
             print(f"claude-sdk: cannot show what runs ({self._redact_msg(str(exc))})", file=sys.stderr)
+
+    def _show(self, text: str, background: bool, follows: bool) -> bool:
+        """A role's message on the screen at once; False when it was not put there, so the turn's end prints it."""
+        if self.on_text is None:
+            return False
+        try:
+            self.on_text(self._redact_msg(text), background, follows)
+        except Exception as exc:
+            print(f"claude-sdk: cannot show what was written ({self._redact_msg(str(exc))})", file=sys.stderr)
+            return False
+        return True
 
     def _record_sdk_tokens(self, message: Any) -> tuple[int, int]:
         """`(turn_tokens, session_tokens)` from `model_usage`, the connection's running total as its cost is: a new
@@ -596,9 +582,10 @@ class ClaudeAgentSdkBackend:
                         self._prompt = None
                         if ended is not None and ended.announced:
                             self._end_background(None)
-                        prompt.settle(self._turn_result(ended.texts if ended else [], message))
+                        ended = ended or _turns.OpenTurn()
+                        prompt.settle(self._turn_result(ended.texts, message, ended.unshown))
                     elif ended is not None and (ended.announced or not _turns.was_aborted(message)):
-                        self._end_background(self._turn_result(ended.texts, message))
+                        self._end_background(self._turn_result(ended.texts, message, ended.unshown))
                     else:  # nobody is told of this turn, and it was paid for all the same
                         self._bill(message)
                     if self._prompt is not None:
@@ -609,12 +596,12 @@ class ClaudeAgentSdkBackend:
                     if not begins:
                         continue
                     turn = _turns.OpenTurn()
-                turn.texts.extend(_extract_message_text(message))
                 # Its owner is known from its result; with no prompt outstanding it can only be Claude Code's own.
                 if begins and self._prompt is None and not turn.announced:
                     turn.announced = True
                     if self.on_unsolicited_turn is not None:
                         self.on_unsolicited_turn("start", None)
+                turn.hear(message, self._show)  # after the start, so the turn's line is below what it writes
         except asyncio.CancelledError:
             if turn is not None and turn.announced:
                 self._end_background(TurnResult(ok=False, interrupted=True))
@@ -625,15 +612,17 @@ class ClaudeAgentSdkBackend:
         self._heard(None)
         sid = self._current_session_id
         cut_off = turn.texts if turn is not None else []
+        left = self._redact_msg("\n".join(turn.unshown)) if turn is not None else ""
         prompt, self._prompt = self._prompt, None
         if turn is not None and turn.announced:
             self._end_background(
-                TurnResult(ok=True, text="\n".join(cut_off), session_id=sid) if ending is None else
+                TurnResult(ok=True, text="\n".join(cut_off), unshown=left, session_id=sid) if ending is None else
                 TurnResult(ok=False, session_id=sid, error_kind="api_error", error_message=self._redact_msg(str(ending)))
             )
             cut_off = []
         if prompt is not None:
-            prompt.settle(ending or (TurnResult(ok=True, text="\n".join(cut_off), session_id=sid) if cut_off else
+            done = TurnResult(ok=True, text="\n".join(cut_off), unshown=left, session_id=sid)
+            prompt.settle(ending or (done if cut_off else
                                      EOFError("claude-sdk subprocess exited before completing turn")))
 
     def _end_background(self, result: TurnResult | None) -> None:
@@ -654,20 +643,25 @@ class ClaudeAgentSdkBackend:
                                   getattr(message, "session_id", None) or self._current_session_id, turn_cost)
         return turn_cost, sess_cost
 
-    def _turn_result(self, texts: list[str], message: Any) -> TurnResult:
+    def _turn_result(self, texts: list[str], message: Any, unshown: list[str] | None = None) -> TurnResult:
         """The outcome a result message gives its turn. Costs are read here, in the order results arrive: each is
         the connection's running total."""
         text, sid, usage = "\n".join(texts), self._current_session_id, getattr(message, "usage", None)
+        left = None if unshown is None else self._redact_msg("\n".join(unshown))
         turn_cost, sess_cost = self._bill(message)  # an interrupted or failed turn was paid for too
         if getattr(message, "is_error", False):
-            safe_msg = self._redact_msg(str(getattr(message, "result", "") or "") or text)
+            said = str(getattr(message, "result", "") or "")
+            safe_msg = self._redact_msg(said or text)
+            repeats = not said and unshown is not None and unshown != texts
             return TurnResult(
                 ok=False, session_id=sid, interrupted=_turns.was_aborted(message), error_message=safe_msg,
+                error_line=(left or "Claude Code gave no reason") if repeats else "",
                 error_kind="billing_error" if _is_credits_exhausted(safe_msg) else "api_error",
                 cost_usd=turn_cost, session_cost_usd=sess_cost,
             )
         turn_tokens, sess_tokens = self._record_sdk_tokens(message)
-        return TurnResult(ok=True, text=text, session_id=sid, usage=dict(usage) if isinstance(usage, dict) else {},
+        return TurnResult(ok=True, text=text, unshown=left, session_id=sid,
+                          usage=dict(usage) if isinstance(usage, dict) else {},
                           cost_usd=turn_cost, session_cost_usd=sess_cost, interrupted=_turns.was_aborted(message),
                           requests=self._proxy.take_requests() if self._proxy is not None else 0,
                           tokens=turn_tokens, session_tokens=sess_tokens)
@@ -878,7 +872,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
                 resume=(resume or "").strip(), session_id=self.session_id,
                 environ=self.environ, hooks=self.hooks,
                 api_key=self.api_key, on_unsolicited_turn=self._handle_unsolicited_turn,
-                on_message=self._heard,
+                on_message=self._heard, on_text=self._wrote,
             )
 
     def _redacted(self, text: str) -> str:
@@ -920,16 +914,17 @@ class ClaudeSdkPane(_display.PaneDisplay):
             self._println("\n" + INTERRUPTED_BANNER)
             payload["interrupted"] = True
         elif result.ok:
-            if result.text:
+            if result.pending:
                 self._println("")
-                self._say(result.text, "[background] ")
+                self._say(result.pending, "[background] ")
             self._print_usage(result)
             payload.update(background_completion=True, usage=result.usage, total_cost_usd=result.cost_usd,
                            session_cost_usd=self.totals.total_cost_usd)
             record = bool(self.session_id and not self._session_recorded)
         else:
             safe_msg = _redact(result.error_message, self.api_key)
-            self._eprintln(f"\nclaude-sdk background error ({result.error_kind or 'api_error'}): {safe_msg}")
+            why = result.error_line or safe_msg
+            self._eprintln(f"\nclaude-sdk background error ({result.error_kind or 'api_error'}): {why}")
             state, source = "busy", "claude-sdk.StopFailure"
             payload.update(error=result.error_kind or "api_error", last_assistant_message=safe_msg)
         if self._at_prompt:
@@ -1014,7 +1009,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
                 }
                 if tpath is not None:
                     fail_payload["transcript_path"] = str(tpath)
-                self._eprintln(f"claude-sdk error ({result.error_kind or 'api_error'}): {safe_msg}")
+                self._eprintln(f"claude-sdk error ({result.error_kind or 'api_error'}): {result.error_line or safe_msg}")
                 self.hooks.emit("busy", "claude-sdk.StopFailure", fail_payload, session_id=self.session_id)
                 settled = True
                 return result
@@ -1030,8 +1025,8 @@ class ClaudeSdkPane(_display.PaneDisplay):
                                 "content": [{"type": "text", "text": result.text}], "usage": result.usage},
                     "usage": result.usage, "totalCostUsd": result.cost_usd,
                 })
-            if result.text:
-                self._say(result.text)
+            if result.pending:
+                self._say(result.pending)
             self._print_usage(result)
             stop_payload = {
                 "session_id": self.session_id,

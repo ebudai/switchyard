@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 #: The pane hook's source for the start of a turn Claude Code began itself. The board tells it by this from a turn a
 #: person or the board typed: a stop pause ends the first whenever it began (work_pause, SYRD-1116).
@@ -82,5 +82,28 @@ class Prompt:
 class OpenTurn:
     """A turn that has begun and not ended. `announced`: the pane was told it runs without a prompt."""
 
-    texts: list[str] = field(default_factory=list)
+    texts: list[str] = field(default_factory=list)  # what the role wrote in it
+    unshown: list[str] = field(default_factory=list)  # of those, what is not on the screen
     announced: bool = False
+    shown: bool = False  # one of its messages is on the screen
+
+    def hear(self, message: Any, show: Callable[[str, bool, bool], bool]) -> None:
+        """Take in what the role wrote in this message, and put it on the screen at once (SYRD-1133).
+
+        The role's own is an assistant message of the main conversation: not a sub-agent's, and not text given to the
+        role. The one Claude Code writes for a failed request (`error`) waits for the result, whose line says the same.
+        `show` takes the text, whether the turn is Claude Code's own and whether it wrote before; False: not shown.
+        """
+        if type(message).__name__ != "AssistantMessage" or getattr(message, "parent_tool_use_id", None) is not None:
+            return
+        for block in getattr(message, "content", None) or ():
+            text = getattr(block, "text", None)
+            if not isinstance(text, str) or not text:
+                continue
+            self.texts.append(text)
+            if not text.strip():
+                continue
+            if not getattr(message, "error", None) and show(text, self.announced, self.shown):
+                self.shown = True
+            else:
+                self.unshown.append(text)

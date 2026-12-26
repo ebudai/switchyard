@@ -348,6 +348,11 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1127_syrd1179_drain_state.sql": OlderCode(
         True, "adds the table work_pause_drain and two functions only the new listener and board service call; older code "
         "records nothing there, and a newer page reads a drain it has not looked at as still draining"),
+    "pgu1128_syrd1175_claim_notification_lock_order.sql": OlderCode(
+        True, "replaces claim_notification, notification_delivery_superseded, dead_letter_notification and "
+        "dismiss_notification_by_key with the same signatures and results: they lock the ticket row FOR KEY SHARE "
+        "before the queue row FOR UPDATE (with SKIP LOCKED in claim_notification), which older callers invoke "
+        "identically"),
 }
 
 

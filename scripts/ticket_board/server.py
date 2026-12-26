@@ -40,7 +40,6 @@ from .build_identity import (
     build_id_from_file,
     build_id_from_release_path,
 )
-from .frontend import render_html
 from .local_peer_authority import (
     PANE_SOCKET_MODE,
     SO_PEERCRED_FORMAT,
@@ -929,6 +928,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
                 f" window.TICKET_BOARD_BUILD_ID = {json.dumps(self.server.build_id)};"
                 f" window.PGU_TICKET_BOARD_BUILD_ID = {json.dumps(self.server.build_id)};</script>\n"
             )
+            from .frontend import render_html  # SYRD-1185: load page modules only when the page is requested
             page = render_html(project=getattr(self.app, "project", "pgu"), project_name=getattr(self.app, "project_name", "PGU"),
                                ticket_prefix=getattr(self.app, "ticket_prefix", "PGU"))
             body = page.replace("  <script>\n", token_script + "  <script>\n", 1).encode("utf-8")

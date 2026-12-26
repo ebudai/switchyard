@@ -403,7 +403,8 @@ only you and the User may do them (the User from the board page).
 - **Drain**: nothing is typed into any role pane but yours. A turn already running finishes; board writes still work.
 - **Stop now**: drain, and each busy role's running turn is interrupted with its runtime's own interrupt
   (nothing killed, conversations kept). Each interrupted role is told once to record where it is; background
-  commands are reported to you with pid and ticket. The resume tells each such role once that work resumed.
+  commands are reported to you with pid and ticket. The resume tells each such role once that work resumed. A turn
+  Claude Code begins when background work ends is interrupted too; a prompt a role scheduled for itself is not.
 - **At a resume**, each role with active, runnable work is told to carry on. An implementer with only queued tickets
   is not started: you get one notice naming them. Send it a line if it should work ahead.
 

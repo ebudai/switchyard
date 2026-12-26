@@ -620,7 +620,10 @@ def scenario(root: Path) -> dict:
               f"drain -> stop again: the turn running when stop was set again is interrupted: {panes['app'].keys}")
         # SYRD-1116: turns the runtime says it began itself are nobody's typing: each is interrupted, whenever it began.
         # SYRD-1139: so is that of a prompt sent before the interrupt, which waited behind the interrupted turn.
-        for number, source in ((2, SELF_STARTED_SOURCE), (3, SELF_STARTED_SOURCE), (4, KEPT_SOURCE)):
+        # SYRD-1169: as are those `claude` and `claude-glm` began, whose hook names them by the task-notification prompt.
+        untyped = (SELF_STARTED_SOURCE, SELF_STARTED_SOURCE, KEPT_SOURCE, "claude.background.UserPromptSubmit",
+                   "claude-glm.background.UserPromptSubmit")
+        for number, source in enumerate(untyped, start=2):
             panes["app"].busy()
             store.write(TARGETS["app"], "busy", source=source)
             run_pass()
@@ -632,7 +635,7 @@ def scenario(root: Path) -> dict:
         panes["app"].busy()
         store.write(TARGETS["app"], "busy", source="codex.UserPromptSubmit")
         run_pass()
-        check(panes["app"].keys == ["Escape"] * 4, f"one a person begins after those is still left alone: {panes['app'].keys}")
+        check(panes["app"].keys == ["Escape"] * 6, f"one a person begins after those is still left alone: {panes['app'].keys}")
         resume("second stop over")
         # A resume notice that waited out a later pause would say work resumed after the wrong one: it is dropped.
         sends.clear()
@@ -843,6 +846,65 @@ def scenario(root: Path) -> dict:
     return seen
 
 
+def hook_cases(root: Path) -> None:
+    """SYRD-1169: the pane hook says which `claude` turns Claude Code began itself, by their prompt."""
+    news = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>"
+    for payload, glm, source in (
+        ({"prompt": news}, False, "claude.background.UserPromptSubmit"),
+        ({"prompt": news}, True, "claude-glm.background.UserPromptSubmit"),
+        ({"prompt": "why did I get a <task-notification>?"}, False, "claude.UserPromptSubmit"),
+        ({"prompt": "go on"}, True, "claude-glm.UserPromptSubmit"),
+        (None, False, "claude.UserPromptSubmit"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="syrd1169-hook.") as scratch:
+            env = {"PATH": "/usr/bin:/bin", "HOME": scratch, **({"SWITCHYARD_CLAUDE_GLM_PANE": "1"} if glm else {})}
+            run = subprocess.run(
+                [sys.executable, "-B", str(root / "scripts" / "ticket-board-pane-idle-hook"), "busy", "--source",
+                 "claude.UserPromptSubmit", "--target", "pgu-main:0.0", "--state-dir", scratch + "/state",
+                 "--session-dir", scratch + "/sessions"],
+                input=json.dumps(payload) if payload is not None else "", env=env, capture_output=True, text=True, timeout=30)
+            records = [json.loads(f.read_text(encoding="utf-8")) for f in Path(scratch, "state").glob("*.json")]
+        check(run.returncode == 0 and len(records) == 1 and records[0]["source"] == source
+              and records[0]["state"] == "busy" and records[0].get("turn_started_at") is not None,
+              f"the record names it {source}: {records} {run.stderr[-300:]}")
+
+
+def joined_cases(root: Path) -> None:
+    """SYRD-1169: news that joins a running turn carries a prompt_id the transcript already has, and changes nothing;
+    a turn Claude Code begins itself has one the transcript gets only after this hook."""
+    news = "<task-notification>\n<task-id>b1</task-id>\n</task-notification>"
+    typed, background = "claude.UserPromptSubmit", "claude.background.UserPromptSubmit"
+    for state, was, prompt_id, source, kept, *prompt in (
+        ("busy", typed, "running", typed, True),
+        ("busy", background, "running", background, True),
+        ("blocked", "claude.PermissionRequest", "running", "claude.PermissionRequest", True),
+        ("idle", "claude.Stop", "running", typed, False),  # a queued prompt's turn: the one before it had stopped
+        ("busy", typed, "new", background, False),  # after an Esc no Stop follows: the record still says busy
+        ("busy", typed, "running", typed, False, "go on"),  # only news is judged so: a typed prompt is recorded
+    ):
+        with tempfile.TemporaryDirectory(prefix="syrd1169-joined.") as scratch:
+            transcript = Path(scratch, "transcript.jsonl")
+            transcript.write_text('{"type":"user","promptId":"running"}\n{"note":"\\"promptId\\":\\"new\\""}\n',
+                                  encoding="utf-8")
+            record = Path(scratch, "state", "pgu-main_0.0.json")
+            hook = [sys.executable, "-B", str(root / "scripts" / "ticket-board-pane-idle-hook"), "busy", "--source", typed,
+                    "--target", "pgu-main:0.0", "--state-dir", scratch + "/state", "--session-dir", scratch + "/sessions"]
+            env = {"PATH": "/usr/bin:/bin", "HOME": scratch}
+            subprocess.run(hook, input="{}", env=env, capture_output=True, text=True, timeout=30, check=True)
+            files = list(Path(scratch, "state").glob("*.json"))
+            check(len(files) == 1, f"a record to start from: {files}")
+            record = files[0]
+            before = {**json.loads(record.read_text(encoding="utf-8")), "state": state, "source": was, "turn_started_at": 100.0}
+            record.write_text(json.dumps(before), encoding="utf-8")
+            run = subprocess.run(hook, env=env, capture_output=True, text=True, timeout=30, input=json.dumps(
+                {"prompt": (prompt or [news])[0], "prompt_id": prompt_id, "transcript_path": str(transcript)}))
+            after = json.loads(record.read_text(encoding="utf-8"))
+        check(run.returncode == 0 and after["source"] == source
+              and (after == before if kept else after["state"] == "busy" and after["turn_started_at"] > 100.0),
+              f"{'a typed prompt' if prompt else 'news'} with a {prompt_id} id on a {state} {was} record: {after} "
+              f"{run.stderr[-300:]}")
+
+
 def static_cases(root: Path) -> None:
     """What needs no board: the measured interrupts, `switchyard status`'s lines, and the board page's switches."""
     sys.path[:0] = [str(root), str(root / "tests")]
@@ -960,6 +1022,8 @@ global.sendBoardWrite = async (path, payload) => { sent.push([path, payload]); r
 
 
 def main() -> int:
+    hook_cases(ROOT)
+    joined_cases(ROOT)
     static_cases(ROOT)
     seen = scenario(ROOT)
     print(json.dumps(seen))

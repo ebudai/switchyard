@@ -189,6 +189,11 @@ def test_auth_and_credential_isolation() -> None:
     check("ANTHROPIC_OAUTH_TOKEN" not in sub_env, "ANTHROPIC_OAUTH_TOKEN stripped")
     check("CLAUDE_AI_SESSION_KEY" not in sub_env, "CLAUDE_AI_SESSION_KEY stripped")
     check(sub_env.get("GIT_CONFIG_PARAMETERS") == "'user.name=SYRD main'", "GIT_CONFIG_PARAMETERS preserved")
+    ttl = "CLAUDE_CODE_PROMPT_CACHE_TTL"
+    check(sub_env.get(ttl) == "1h", f"SYRD-1117: the stored conversation is kept an hour: {sub_env.get(ttl)!r}")
+    for given, kept in (("5m", "5m"), ("1h", "1h"), ("", "1h")):
+        got = claude_sdk_pane.sdk_subprocess_env({"ANTHROPIC_API_KEY": FAKE_KEY, ttl: given}).get(ttl)
+        check(got == kept, f"SYRD-1117: a set time is kept, an empty one is none: {given!r} gave {got!r}")
 
     # StubHttpBackend must refuse non-loopback URLs (never sends stub traffic off-host)
     non_loopback_refused = False

@@ -1040,7 +1040,7 @@ as usual. `release_draft` is unchanged: a draft that needs no design still goes
 straight to triage.
 
 A designer with no pane is not notified or reminded, so tell it when work is
-waiting. A tenant workflow write does not silently replace root's independently
+waiting (not while work is paused). A tenant workflow write does not silently replace root's independently
 held workflow record. The write reports any drift and the exact preview/apply
 `pkexec switchyard adopt-workflow` command for the operator; review and run
 that separate adoption when root's record must change. This section and
@@ -1808,13 +1808,20 @@ while paused the board, the listener, every pane and every conversation stay up,
   work is told too. An implementer whose only open tickets are queued behind one in another role's hands (in review,
   say) is **not** started: you get one notice naming the role, the tickets and what they wait behind. A queued ticket
   cannot be submitted until it is the active one; to have the role work ahead anyway, send it a line naming the
-  ticket. You can change mode without resuming in between.
+  ticket, after the resume (not while work is paused). You can change mode without resuming in between.
+
+**While work is paused, start nothing.** Do not send a role its ticket, a reminder, a "carry on" or any other line,
+by `directorctl send` or any other way. A silent role is what the pause is for; the board tells each role that has
+work when the pause ends. Your own pane is exempt so that you can read the board, answer the User, write tickets and
+comments, and finish what is already in your own hands. That exemption is not leave to message roles. The one
+exception is a message to a role that the User asks you to send during the pause: send what they asked for, and no
+more. Do not end a pause the User set unless the User says so.
 
 Every set, change and resume is recorded with who and when. A set or a change also needs a reason; a resume's reason
 is optional, and one left out reads "no reason given". Only you and the User may do them; the User has the
-same two switches and the resume on the board page. Your pane is exempt whoever set it, so you can still coordinate.
-A person typing into any pane still works, and so does an image the User pastes to a role (`switchyard paste-image`, or Ctrl-V in its tab),
-which is the User's own message. The Publisher keeps publishing: audited work still lands on main.
+same two switches and the resume on the board page. Your pane is exempt whoever set it (see above). A person typing
+into any pane still works, and so does an image the User pastes to a role (`switchyard paste-image`, or Ctrl-V in its
+tab), which is the User's own message. The Publisher keeps publishing: audited work still lands on main.
 
 While paused, stall, idle-owner and lease clocks do not run: the time spent paused is not counted, so resuming fires
 no burst of escalations. The pause is in the board's database, so a restarted listener delivers nothing either.

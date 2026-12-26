@@ -412,6 +412,7 @@ def describe(payload: dict[str, Any]) -> str:
     for change in pause.get("changes") or []:
         lines.append(f"  changed {change.get('from')} -> {change.get('to')} by {change.get('by')} at {change.get('at')}: "
                      f"{change.get('reason')}")
+    lines.extend(f"  {line}" for line in (payload.get("drain") or {}).get("detail") or [])  # SYRD-1179
     held = pause.get("held") or {}
     lines.append("  held for: " + (", ".join(f"{role} ({count})" for role, count in sorted(held.items())) or "nothing yet"))
     for r in pause.get("roles") or []:

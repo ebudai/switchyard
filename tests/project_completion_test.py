@@ -391,10 +391,11 @@ def browser(base: str, status) -> dict:
             page.goto(base + "/", wait_until="domcontentloaded")
             badge = page.locator("#projectCompleteBadge")
             panel = page.locator("#projectCompletionPanel")
-            entry = page.get_by_role("button", name="Project completion")  # under the lanes (SYRD-978)
-            entry.wait_for(timeout=10000)
+            menu = page.get_by_role("button", name="Board menu")  # top right of the header (SYRD-1178)
+            menu.wait_for(timeout=10000)
             out["closed at first"] = panel.is_visible()
-            press(entry)
+            press(menu)
+            press(page.get_by_role("button", name="Project completion"))
             out["complete shown"] = (badge.is_visible(), badge.inner_text(),
                                      panel.locator("[data-project-reopen]").is_enabled(),
                                      panel.locator("[data-project-complete]").is_enabled())

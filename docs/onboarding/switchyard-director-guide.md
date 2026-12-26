@@ -1879,7 +1879,7 @@ stages (`dat`, `director_review` -- discovered from the workflow document as rev
 
 Every project has a `completed` flag, false until the User marks the project complete.
 
-- **Only the User sets it**, from the board page ("Project completion…", the small button under the lanes: a reason, then
+- **Only the User sets it**, from the board page ("Project completion…" in the ⋮ menu at the top right: a reason, then
   "Mark project complete"); the header then shows "Project complete". The database refuses every role, you included, with a refusal naming the User, and there is no
   way to relay it: completion is the User's own judgement, not an approval you enter for them.
 - **You may reopen it**: `ticket-board-write reopen-project --reason-file PATH`. Lowering it only re-arms the notices

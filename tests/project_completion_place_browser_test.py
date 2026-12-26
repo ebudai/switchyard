@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""SYRD-978, in a real browser: the project-completion control is small and under the lanes, not a panel above them.
+"""SYRD-1178, in a real browser: "Project completion..." is in a three-dot menu at the header's top right.
 
-The User: "it should be small and out of the way, not on top of everything else". SYRD-924 put its reason field and two
-buttons in a row of their own above the board's lanes. Now a small "Project completion..." button in a footer under the
-lanes opens them in a popover.
+The User: it "should be in a 3-dot menu in the top right". SYRD-978 had put its button in a footer under the lanes; the
+footer is gone. The menu and the panel open under the three-dot button.
 
 The real page, served by the real server with the stage-strip suite's board (tall lanes, a strip wider than the window),
 in Chromium at desktop and phone widths; only `GET /api/project-completion` is answered here. Main (BEFORE) runs first,
@@ -23,30 +22,39 @@ import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BEFORE = "9ab72c31bd7bb3eac81ec460479f40f208308dfb"
+BEFORE = "efce5b1171522a1346e80c4101b15bca014741a3"
 PANE_ENV_PREFIXES = ("TICKET_BOARD_", "PGU_TICKET_BOARD_", "DIRECTORCTL")
 #: Desktop widths, either side of where the lanes stop stacking (900px), and a phone.
 VIEWPORTS = [(2560, 1440), (1440, 900), (901, 900), (900, 900), (390, 844)]
 STATE = {"available": True, "completed": False, "active": 5, "changed_by": "", "changed_at": "", "reason": "", "idle": {}}
 CHECKS = 0
 
-#: Boxes in the window, and what of the control a person can see.
+#: Boxes in the window, what is open, and where the keyboard is.
 MEASURE = """
 () => {
   const box = (e) => { if (!e || !e.getClientRects().length) return null;
     const r = e.getBoundingClientRect(); return {left: r.left, right: r.right, top: r.top, bottom: r.bottom}; };
+  const button = document.querySelector('.board-menu-button');
+  const list = document.getElementById('boardMenuList');
+  const entry = document.querySelector('[data-opens="projectCompletionPanel"]');
   const panel = document.getElementById('projectCompletionPanel');
-  const entry = document.querySelector('[popovertarget="projectCompletionPanel"]');
-  const board = document.getElementById('board');
-  return {iw: innerWidth, ih: innerHeight, docW: document.documentElement.scrollWidth,
-          docH: document.documentElement.scrollHeight,
-          panel: box(panel), entry: box(entry), strip: box(document.getElementById('boardScroll')), board: box(board),
-          pause: box(document.getElementById('workPausePanel')),
-          after: Boolean(board.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING),
-          focus: document.activeElement === entry ? 'entry' : (document.activeElement.dataset.projectReason === undefined ? '' : 'reason'),
-          reachable: ['[data-project-reason]', '[data-project-complete]'].map((q) => {
-            const e = panel.querySelector(q), r = e.getBoundingClientRect();
-            return document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2) === e; })};
+  const hit = (e) => { const r = e.getBoundingClientRect();
+    return e.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)); };
+  const at = document.activeElement;
+  return {iw: document.documentElement.clientWidth, ih: innerHeight, docW: document.documentElement.scrollWidth,
+          button: box(button), list: box(list), entry: box(entry), panel: box(panel),
+          topbar: box(document.querySelector('.topbar')), strip: box(document.getElementById('boardScroll')),
+          board: box(document.getElementById('board')), footer: document.querySelector('footer') !== null,
+          header: [...document.querySelectorAll('.topbar h1, .topbar label, .topbar .paths div, .stage-nav')]
+            .flatMap((e) => { if (e.matches('label, .stage-nav')) return [box(e)];  // Else the text, not the padded box.
+              const range = document.createRange(); range.selectNodeContents(e);
+              return [...range.getClientRects()].map((r) => ({left: r.left, right: r.right, top: r.top, bottom: r.bottom})); })
+            .filter(Boolean),
+          hit: Boolean(box(button)) && hit(button),
+          reachable: list && list.matches(':popover-open') ? [hit(entry)]
+            : panel.matches(':popover-open') ? ['[data-project-reason]', '[data-project-complete]']
+              .map((q) => hit(panel.querySelector(q))) : [],
+          focus: at === button ? 'button' : at === entry ? 'entry' : at.dataset.projectReason === undefined ? '' : 'reason'};
 }
 """
 
@@ -99,23 +107,31 @@ def scenario(root: Path, shots: Path | None = None) -> dict:
                     page = open_page(width, height, STATE)
                     got = out[f"{width}x{height}"] = {"loaded": page.evaluate(MEASURE)}
                     shot(page, f"{width}-top")
-                    if got["loaded"]["entry"]:
-                        entry = page.locator('[popovertarget="projectCompletionPanel"]')
-                        entry.scroll_into_view_if_needed()
-                        got["at entry"] = page.evaluate(MEASURE)
-                        shot(page, f"{width}-entry")
-                        entry.focus()
+                    got["named"] = page.get_by_role("button", name="Board menu").count()
+                    if got["named"]:
+                        button = page.get_by_role("button", name="Board menu")
+                        for key in ("Enter", "Space"):
+                            button.focus()
+                            page.keyboard.press(key)
+                            got[key] = page.evaluate(MEASURE)
+                            page.keyboard.press("Escape")
+                            got[f"{key} escaped"] = page.evaluate(MEASURE)
                         page.keyboard.press("Enter")
-                        got["opened"] = page.evaluate(MEASURE)
-                        shot(page, f"{width}-open")
+                        shot(page, f"{width}-menu")
                         page.keyboard.press("Tab")
                         got["tabbed"] = page.evaluate(MEASURE)["focus"]
+                        page.keyboard.press("Enter")
+                        got["chosen"] = page.evaluate(MEASURE)
+                        shot(page, f"{width}-panel")
+                        page.keyboard.press("Tab")
+                        got["into panel"] = page.evaluate(MEASURE)["focus"]
                         page.keyboard.press("Escape")
-                        got["escaped"] = page.evaluate(MEASURE)
-                        entry.click()
-                        got["clicked"] = page.evaluate(MEASURE)["panel"] is not None
-                        page.mouse.click(5, 5)
-                        got["clicked away"] = page.evaluate(MEASURE)["panel"] is None
+                        got["panel escaped"] = page.evaluate(MEASURE)
+                        button.click()
+                        page.get_by_role("button", name="Project completion").click()
+                        got["clicked"] = page.evaluate(MEASURE)
+                        page.mouse.click(5, height - 5)
+                        got["clicked away"] = page.evaluate(MEASURE)
                     page.context.close()
                 page = open_page(1440, 900, {"available": False})
                 out["unavailable"] = page.evaluate(MEASURE)
@@ -138,46 +154,62 @@ def run(root: Path) -> dict:
 def before(got: dict) -> None:
     for width, height in VIEWPORTS:
         m = got[f"{width}x{height}"]["loaded"]
-        check(m["panel"] and m["panel"]["bottom"] <= m["board"]["top"] and not m["after"],
-              f"main, {width}px: the control is a row above the lanes: {m['panel']}, lanes from {m['board']['top']}")
+        check(m["footer"] and m["button"] is None, f"main, {width}px: there is a footer under the lanes and no menu")
+
+
+def on_screen(m: dict, box: dict) -> bool:
+    return bool(box) and box["left"] >= 0 and box["top"] >= 0 and box["right"] <= m["iw"] and box["bottom"] <= m["ih"]
 
 
 def candidate(got: dict, base: dict) -> None:
     check(got["errors"] == [], f"the page raises nothing: {got['errors']}")
     for width, height in VIEWPORTS:
         name, view = f"{width}x{height}", got[f"{width}x{height}"]
-        m, main, at = view["loaded"], base[f"{width}x{height}"]["loaded"], view.get("at entry")
-        check(m["panel"] is None and m["after"] and m["entry"] and m["entry"]["top"] >= m["strip"]["bottom"] - 0.5,
-              f"{name}: closed, only the small entry shows, under the lanes: {m['entry']}, strip to {m['strip']['bottom']}")
-        check(m["entry"]["right"] - m["entry"]["left"] <= 160 and m["entry"]["bottom"] - m["entry"]["top"] <= 40.5,
-              f"{name}: and it is small: {m['entry']}")
-        check(m["board"]["top"] < main["board"]["top"] and m["pause"] and m["pause"]["bottom"] <= m["board"]["top"],
-              f"{name}: the lanes moved up by the row it took; the work-pause panel stays above them: "
-              f"{main['board']['top']} -> {m['board']['top']}")
-        check(at["entry"]["top"] >= 0 and at["entry"]["bottom"] <= at["ih"] + 0.5 and at["docW"] <= at["iw"],
-              f"{name}: the entry can be brought into the window, and nothing is wider than it: {at['entry']}")
+        m, main = view["loaded"], base[f"{width}x{height}"]["loaded"]
+        button, topbar = m["button"], m["topbar"]
+        check(view["named"] == 1, f"{name}: a screen reader is told what the button is: {view['named']}")
+        check(button and m["hit"] and m["iw"] - button["right"] <= 20 and 0 <= button["top"] - topbar["top"] <= 20
+              and button["bottom"] <= topbar["bottom"], f"{name}: the menu button is at the header's top right: {button} {topbar}")
+        covered = [b for b in m["header"] if b["left"] < button["right"] and b["right"] > button["left"]
+                   and b["top"] < button["bottom"] and b["bottom"] > button["top"]]
+        check(covered == [] and m["docW"] <= m["iw"], f"{name}: it covers nothing, and nothing is wider than the window: {covered}")
+        check([m["board"][k] for k in ("left", "right", "top")] == [main["board"][k] for k in ("left", "right", "top")],
+              f"{name}: no lane moved: {main['board']} -> {m['board']}")
+        check(not m["footer"] and m["list"] is None and m["panel"] is None,
+              f"{name}: nothing is left at the bottom, and nothing is open")
         if width > 900:
-            check(m["docH"] <= m["ih"] and m["entry"]["bottom"] <= m["ih"] + 0.5,
-                  f"{name}: with no scrolling at all, the page still held to the window: {m['docH']}")
-        opened = view["opened"]
-        box = opened["panel"]
-        check(box and box["left"] >= 0 and box["top"] >= 0 and box["right"] <= opened["iw"] and box["bottom"] <= opened["ih"]
-              and box["right"] - box["left"] <= 380.5 and opened["reachable"] == [True, True],
-              f"{name}: Enter opens it, small, whole in the window with nothing over it: {box} {opened['reachable']}")
-        check(box["bottom"] <= opened["entry"]["top"] + 0.5, f"{name}: and it does not cover its entry: {box} {opened['entry']}")
-        check(view["tabbed"] == "reason", f"{name}: Tab goes into it: {view['tabbed']!r}")
-        check(view["escaped"]["panel"] is None and view["escaped"]["focus"] == "entry",
-              f"{name}: Escape closes it, and the keyboard is back on the entry: {view['escaped']['focus']!r}")
-        check(view["clicked"] and view["clicked away"], f"{name}: a click opens it, and a click elsewhere closes it")
-    check(got["unavailable"]["entry"] is None and got["unavailable"]["panel"] is None,
-          "a board without the flag shows neither the entry nor the control")
+            check(m["strip"]["bottom"] >= m["ih"] - 0.5, f"{name}: the lanes reach the bottom of the window: {m['strip']}")
+        for key in ("Enter", "Space"):
+            opened = view[key]
+            check(on_screen(opened, opened["list"]) and opened["reachable"] == [True]
+                  and opened["list"]["top"] >= opened["button"]["bottom"]
+                  and abs(opened["list"]["right"] - opened["button"]["right"]) <= 1,
+                  f"{name}: {key} opens the menu under the button, on screen: {opened['list']} {opened['reachable']}")
+            closed = view[f"{key} escaped"]
+            check(closed["list"] is None and closed["focus"] == "button",
+                  f"{name}: Escape closes it and gives the focus back: {closed['focus']!r}")
+        check(view["tabbed"] == "entry", f"{name}: Tab goes into the menu: {view['tabbed']!r}")
+        for way in ("chosen", "clicked"):
+            shown = view[way]
+            box = shown["panel"]
+            check(shown["list"] is None and on_screen(shown, box) and box["top"] >= shown["button"]["bottom"]
+                  and box["top"] - shown["button"]["bottom"] <= 8 and box["right"] - box["left"] <= 380.5
+                  and abs(box["right"] - shown["button"]["right"]) <= 1 and shown["reachable"] == [True, True],
+                  f"{name}, {way}: the panel replaces the menu, under the button, on screen: {box} {shown['reachable']}")
+        check(view["into panel"] == "reason", f"{name}: Tab goes into the panel: {view['into panel']!r}")
+        check(view["panel escaped"]["panel"] is None and view["panel escaped"]["focus"] == "button",
+              f"{name}: Escape closes the panel and gives the focus back: {view['panel escaped']['focus']!r}")
+        check(view["clicked away"]["panel"] is None, f"{name}: a click elsewhere closes it")
+    hidden = got["unavailable"]
+    check(hidden["button"] is None and hidden["entry"] is None and hidden["panel"] is None,
+          "a board without the flag shows no menu button, entry or panel")
 
 
 def main() -> int:
     if sys.argv[1:2] == ["--scenario"]:
         print(json.dumps(scenario(Path(sys.argv[2]), Path(sys.argv[3]) if len(sys.argv) > 3 else None)))
         return 0
-    with tempfile.TemporaryDirectory(prefix="syrd978-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="syrd1178-") as tmp:
         archive = subprocess.run(["git", "-C", str(ROOT), "archive", BEFORE, "scripts", "examples", "tests"], check=True,
                                  capture_output=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:

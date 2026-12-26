@@ -333,6 +333,11 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1122_syrd1154_finding_with_waiters.sql": OlderCode(
         True, "replaces the trigger function enforce_publisher_window, which now lets the board refresh the source_json of "
         "the tickets a published finding releases. Older code never calls it, and its Publisher records such a finding too"),
+    "pgu1123_syrd1157_one_cross_model_flag.sql": OlderCode(
+        True, "adds a nullable column to role_provider_fallbacks and to ticket_cross_model_flags, a trigger on "
+        "notification_trace that writes only the latter, and functions only the new board calls, and replaces "
+        "check_ticket_review_independence with the same signature and return keys; an older listener sends a queued flag "
+        "without asking whether it still holds, as it did before"),
 }
 
 

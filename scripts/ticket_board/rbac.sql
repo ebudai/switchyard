@@ -1160,4 +1160,13 @@ REVOKE ALL ON FUNCTION
     ticket_board.note_hold_ended() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.ticket_notice_is_news(text, text) TO ticket_board_listener;
 
+-- SYRD-1157 (pgu1123): whether a queued cross-model flag is still sent.
+REVOKE ALL ON FUNCTION
+    ticket_board.cross_model_flag_owed(bigint, text, text),
+    ticket_board.cross_model_row_owed(text, text, text, text),
+    ticket_board.cross_model_notice_told(bigint),
+    ticket_board.note_cross_model_flag_sent(),
+    ticket_board.cross_model_notice_is_current(jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.cross_model_notice_is_current(jsonb) TO ticket_board_listener;
+
 COMMIT;

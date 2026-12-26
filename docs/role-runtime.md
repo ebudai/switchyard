@@ -489,6 +489,17 @@ last, never excluded**. That keeps cross-model review independence whenever
 another family is unheld, without stranding a role when only the same family is
 available.
 
+When a role does end up on a fallback of the other side's family, the Director
+gets one **cross-model review flag** for that switch, about the ticket the role
+is working on. It covers every ticket the role takes up while it stays on that
+fallback. There is no flag when the role's usual model is of that family too. A
+flag still waiting to be sent is kept while its ticket is the role's, or is in
+review with that role's work and a review of the same family still to come or
+under way. It is dropped once the ticket is reassigned or back with the
+Director, once those reviews are over, or once the role has left that fallback.
+A dropped flag told nobody, so it can be raised again. Each ticket still records
+which model built it.
+
 ### How to change ranked fallbacks
 
 Use `ticket-board-workflow` so the board, the project's launcher config /

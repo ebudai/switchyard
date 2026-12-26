@@ -488,10 +488,16 @@ WHERE id = %s
                     "provider_quota_hold", "invalid_user_wait", "audit_return_missing",
                     "report_follow_up", "report_closed",  # SYRD-827 report ended
                     "pull_pinned_rework", "tool_denials", "draft_splice", "fresh_start", "hermes_default",
-                    "provider_fallback_failure", "cross_model_fallback", "cross_model_complexity",
+                    "provider_fallback_failure",
                     "autonomous_mode_summary", "agy_menu_recovery",
                     "complexity_streak", "model_choice", "provider_fallback_return", "test_time"}:  # SYRD-539..1127
             return target_role == "director"
+        # SYRD-1157: a cross-model flag only while its ticket is still the flagged role's and, for one about a fallback,
+        # the role is still on that fallback.
+        if kind in {"cross_model_fallback", "cross_model_complexity"}:
+            row = conn.execute("SELECT ticket_board.cross_model_notice_is_current(%s::jsonb) AS current",
+                               (payload,)).fetchone()
+            return target_role == "director" and bool(row and (row["current"] if isinstance(row, dict) else row[0]))
         # SYRD-799: a release ready notice is the Director's; SYRD-918: while its release is newer than what runs, and
         # no later one was announced since.
         if kind == release_notice_currency.KIND:

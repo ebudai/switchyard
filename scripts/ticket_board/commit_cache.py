@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Iterator
 
 from .commit_cache_reader import CacheReader, cache_reader
+from .fetch_contention import FETCH_CONTENTION, FETCH_REFS_NOT_UPDATED
 
 #: Where a publication proves itself (SYRD-118). The privileged publisher writes
 #: this namespace into the tenant's trusted commit cache only after it has
@@ -74,6 +75,11 @@ def integration_lock(git_dir: Path, wait: float = LOCK_WAIT_SECONDS) -> Iterator
 #: with a commit somebody has just published. Short enough that a submission
 #: does not hang on an unreachable forge, long enough for an ordinary fetch.
 COMMIT_REFRESH_TIMEOUT_SECONDS = 30
+#: How long, in one refresh, a fetch that lost a ref to another git process is tried again (SYRD-1172), and the
+#: pause between tries. The service gives up at `commit_refresh.wait_bound`, never under 4 s after its ask, and the
+#: ask may wait 2 s of that for this refresh to start, so the retries take one second and no more.
+REFRESH_CONTENTION_SECONDS = 1.0
+REFRESH_CONTENTION_PAUSE = 0.1
 #: Branch names this will hand to git. The board already refuses anything else
 #: when the ask is filed; asked again here so no ref shape can become an
 #: argument to the command that is supposed to be reading it.
@@ -253,9 +259,11 @@ def refresh_commit_repos(commit_git_dirs: tuple[Path, ...]) -> bool:
     URL -- and nothing here is told a remote by a caller, so a submission
     cannot point this at a repository of its choosing. A fetch that fails or
     hangs is not an error in itself; it only means the commit stays unknown,
-    which the caller is then told plainly.
+    which the caller is then told plainly. A fetch that lost a ref to another
+    git process -- a start's fetch or a role's own -- is tried again, for
+    REFRESH_CONTENTION_SECONDS in all (SYRD-1172).
     """
-    refreshed = False
+    refreshed, give_up = False, None
     for commit_git_dir in commit_git_dirs:
         try:
             git_args = commit_repo_git_args(commit_git_dir)
@@ -271,16 +279,23 @@ def refresh_commit_repos(commit_git_dirs: tuple[Path, ...]) -> bool:
                 continue
             try:
                 refspecs = refresh_refspecs(git_args)
-                fetched = subprocess.run(
-                    [*git_args, "-c", "remote.origin.uploadpack=git-upload-pack",
-                     "-c", "core.sshCommand=/usr/bin/ssh", "-c", "core.gitProxy=",
-                     "fetch", "--quiet", "origin", *refspecs],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=COMMIT_REFRESH_TIMEOUT_SECONDS,
-                    env=_git_env(),
-                )
+                while True:
+                    fetched = subprocess.run(
+                        [*git_args, "-c", "remote.origin.uploadpack=git-upload-pack",
+                         "-c", "core.sshCommand=/usr/bin/ssh", "-c", "core.gitProxy=",
+                         "fetch", "--quiet", "origin", *refspecs],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=COMMIT_REFRESH_TIMEOUT_SECONDS,
+                        env={**_git_env(), "LC_ALL": "C"},  # git's words as FETCH_CONTENTION knows them
+                    )
+                    if fetched.returncode != FETCH_REFS_NOT_UPDATED or not FETCH_CONTENTION.search(fetched.stderr):
+                        break
+                    give_up = give_up or time.monotonic() + REFRESH_CONTENTION_SECONDS
+                    if time.monotonic() + REFRESH_CONTENTION_PAUSE >= give_up:
+                        break
+                    time.sleep(REFRESH_CONTENTION_PAUSE)
             except subprocess.TimeoutExpired:
                 continue
         refreshed = refreshed or fetched.returncode == 0

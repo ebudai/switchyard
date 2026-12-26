@@ -128,7 +128,7 @@ ENVIRONMENTS = {
         ticket_board/api_credits.py | _exec_main | cmd[0] | env
         ticket_board/commit_cache.py | _first_answer | *git_args | _git_env()
         ticket_board/commit_cache.py | cache_ref_commit | *git_args | _git_env()
-        ticket_board/commit_cache.py | refresh_commit_repos | *git_args | _git_env()
+        ticket_board/commit_cache.py | refresh_commit_repos | *git_args | {**_git_env(), 'LC_ALL': 'C'}
         ticket_board/commit_cache.py | refresh_refspecs | *git_args | _git_env()
         ticket_board/commit_cache.py | resolve_known_commit | *git_args | _git_env()
         ticket_board/file_size_policy.py | _git | argv | env

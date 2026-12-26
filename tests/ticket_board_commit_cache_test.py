@@ -138,9 +138,10 @@ def test_surface_keeps_two_app_methods_and_moves_the_rest() -> None:
         node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
     } | {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     # The standard library only; os and pwd say which directory the board may not search (SYRD-682); contextlib,
-    # fcntl and time hold the Publisher's integration lock around a refresh (SYRD-754).
+    # fcntl and time hold the Publisher's integration lock around a refresh (SYRD-754); fetch_contention is git's
+    # words for a ref another process took (SYRD-1172).
     assert imported == {"__future__", "os", "pwd", "re", "subprocess", "pathlib", "commit_cache_reader",
-                        "contextlib", "fcntl", "time", "typing"}, imported
+                        "contextlib", "fcntl", "time", "typing", "fetch_contention"}, imported
     assert "://" not in source and "git@" not in source
 
 

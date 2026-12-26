@@ -42,6 +42,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Sequence
 
+# The race as git says it, shared with the listener's refresh of the commit cache (SYRD-1172).
+from scripts.ticket_board.fetch_contention import FETCH_CONTENTION, FETCH_REFS_NOT_UPDATED
+
 
 def _path_owner_user(path: Path) -> tuple[str, str]:
     try:
@@ -209,19 +212,9 @@ def run_owner_correct_git(
     return runner(["sudo", "-u", owner_user, *args], **kwargs)
 
 
-#: Git's exit status for a fetch that reached the remote and found the branch, and could not write a ref.
-FETCH_REFS_NOT_UPDATED = 1
 #: How long a fetch is tried again while another git process updates the refs it writes, and the pause between tries.
 FETCH_CONTENTION_SECONDS = 10.0
 FETCH_CONTENTION_PAUSE = 0.25
-#: Git's own words (in the C locale) for a ref another process moved, made, deleted or holds locked while the fetch
-#: ran. Nothing else a fetch refuses for matches: not the remote, not a missing branch, not a ref whose name is in
-#: the way of this one (`'refs/remotes/origin/main/x' exists; cannot create`).
-FETCH_CONTENTION = re.compile(
-    r"^(?:error|fatal): (?:cannot (?:lock|update) ref '.*': "
-    r"(?:is at [0-9a-f]+ but expected [0-9a-f]+|reference already exists|reference is missing but expected [0-9a-f]+)"
-    r"|(?:cannot lock ref '.*': )?Unable to create '.*\.lock': File exists).*$", re.MULTILINE)
-
 #: Git's words, beside the same exit status, for a ref that cannot be written because another's name is in the way.
 FETCH_REF_IN_THE_WAY = re.compile(r"^error: (?:some local refs could not be updated|cannot lock ref '.*': '.*' exists; "
                                   r"cannot create '.*')", re.MULTILINE)

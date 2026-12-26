@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -801,6 +802,90 @@ def test_reconcile_live_board_applied_panes() -> None:
         board.close()
 
 
+def test_reconcile_ephemeral_rules() -> None:
+    """SYRD-1164: three rules of the reconcile loop for a live, idle ephemeral role."""
+    from unittest import mock
+
+    def live_runner(args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def board_with(ephemeral: bool) -> _BoardServer:
+        app = {"name": "app", "active": True, "ephemeral": ephemeral, "kind": "implementer", "runtime": "claude"}
+        return _BoardServer({
+            "/api/workflow": {"document": {"roles": [app]}},
+            "/api/provider-fallbacks": {"roles": [], "active": [], "history": []},
+            "/api/complexity-report": {"config": {"mappings": {}, "fable_enabled": False}},
+        })
+
+    def reconcile(board_url: str, *, saved_ephemeral: bool, transcript: str = "", **kwargs: Any) -> tuple[list[str], int]:
+        spec: dict[str, Any] = {"role": "app", "ephemeral": saved_ephemeral, "transcript": transcript}
+        if transcript:  # the launcher started it on the saved model, before the hand switch
+            spec["resume_entry"] = {
+                "by": "launcher", "event": "fresh_started", "cli": "claude", "model": "claude-opus-5-6",
+                "effort": "high", "time": datetime(2026, 12, 23, 9, tzinfo=timezone.utc).timestamp(), "saved": {},
+            }
+        out: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            config, config_path, _home = _build_tenant(Path(tmp), board_url=board_url, role_specs=[spec])
+            live = ["claude-sonnet-5-6"]
+
+            def reload(*_args: Any, **_kw: Any) -> int:
+                live[0] = "claude-opus-5-6"
+                return 0
+
+            with (
+                mock.patch.object(launcher, "live_model_for_role", side_effect=lambda *_a, **_kw: live[0]),
+                mock.patch.object(launcher, "ensure_visible_role_session_for_viewer", side_effect=reload) as reload_mock,
+                mock.patch("scripts.role_runtime._is_busy", return_value=False),
+            ):
+                rc = rms.reconcile_role_models_command(
+                    config, config_path=config_path, runner=live_runner, print_func=out.append, **kwargs
+                )
+            check(rc == 0, f"reconcile-ephemeral-rules: exited 0, got {rc}, out={out}")
+        return out, reload_mock.call_count
+
+    left = "left app running on its board-applied model"
+
+    # 1. Somebody switched it by hand: --keep configured still restarts it.
+    switched = _line(
+        type="user", timestamp="2026-12-23T09:59:00.000Z",
+        message={"role": "user", "content": "<command-name>/model</command-name>"},
+    ) + _turn("claude-sonnet-5-6", "high", "2026-12-23T10:00:00.000Z")
+    board = board_with(True)
+    try:
+        for dry_run, said, reloads in ((True, "would restart app on claude-opus-5-6", 0),
+                                       (False, "restarted app on claude-opus-5-6", 1)):
+            out, count = reconcile(
+                board.url, saved_ephemeral=True, transcript=switched, keep="configured", dry_run=dry_run
+            )
+            label = f"hand-switch-keep-configured(dry_run={dry_run})"
+            check(any(said in line for line in out), f"{label}: restarted: {out}")
+            check(count == reloads, f"{label}: {reloads} reload(s), got {count}")
+    finally:
+        board.close()
+
+    # 2. The board is down: the saved configuration is enough, and the board is not asked.
+    down = board_with(False)
+    down.close()
+    asked: list[str] = []
+
+    def down_opener(url: str) -> Any:
+        asked.append(url)
+        raise OSError("board is down")
+
+    out, count = reconcile(down.url, saved_ephemeral=True, board_opener=down_opener)
+    check(any(left in line for line in out) and count == 0, f"saved-ephemeral-board-down: left running: {count} {out}")
+    check(asked == [], f"saved-ephemeral-board-down-unasked: the board was asked: {asked}")
+
+    # 3. Only the board's workflow says it is ephemeral.
+    board = board_with(True)
+    try:
+        out, count = reconcile(board.url, saved_ephemeral=False)
+        check(any(left in line for line in out) and count == 0, f"workflow-only-ephemeral: left running: {count} {out}")
+    finally:
+        board.close()
+
+
 def test_model_tries_and_unavailable_complexity_report() -> None:
     """Finding 2: SYRD-1102 model tries and unavailable /api/complexity-report."""
     # 2a. Model tries launched by Switchyard (not in default complexity level table, empty project mappings).
@@ -1119,6 +1204,7 @@ def main() -> int:
     test_hand_switches_still_refuse()
     test_board_down_start()
     test_reconcile_live_board_applied_panes()
+    test_reconcile_ephemeral_rules()
     test_model_tries_and_unavailable_complexity_report()
     test_mutant_killers()
     print(f"board_applied_model_drift_test: {CHECKS} checks ok")

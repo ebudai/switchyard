@@ -338,6 +338,9 @@ DECLARED: dict[str, OlderCode] = {
         "notification_trace that writes only the latter, and functions only the new board calls, and replaces "
         "check_ticket_review_independence with the same signature and return keys; an older listener sends a queued flag "
         "without asking whether it still holds, as it did before"),
+    "pgu1124_syrd1174_route_during_close.sql": OlderCode(
+        True, "replaces two trigger functions of the tickets table and adds one function only they call: a move into "
+        "implementation takes the same locks a moment earlier. Older code calls none of them"),
 }
 
 

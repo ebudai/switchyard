@@ -195,7 +195,9 @@ contains the credential or a ticket's text.
 - **Configuration is kept.** Installing or upgrading Switchyard never writes the configuration, so an enabled bridge
   stays enabled and a disabled one stays disabled.
 - **Restarting on the new release.** After an upgrade, run `sudo notify install --apply`. It restarts the service on
-  the new release only if it was running, and changes nothing else. It never starts a tenant's panes.
+  the new release only if it was running, and changes nothing else: a service you stopped, disabled or masked stays
+  that way, and the last line says what systemd says of it. A first install that fails leaves nothing installed, so
+  run it again once the cause is fixed. It never starts a tenant's panes.
 - **Boards running an older release** are listed in `status` as predating user events, until they are deployed with
   a release that has them.
 

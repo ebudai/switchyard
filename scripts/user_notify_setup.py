@@ -315,16 +315,69 @@ WantedBy=multi-user.target
 """
 
 
+# -- installing a host service (both of this host's: this bridge and the shared allowances) --------------------------------
+
+
+def _ask(runner: Callable[..., subprocess.CompletedProcess], verb: str, unit: str) -> str:
+    """systemd's one word for `is-enabled` or `is-active` (the exit status only repeats it)."""
+    return runner(["systemctl", verb, unit], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
+
+
+def install_step(unit_path: Path, runner: Callable[..., subprocess.CompletedProcess]) -> list[str]:
+    """What follows writing the unit, by what systemd says of it (SYRD-1166). One it does not know is enabled and
+    started. One it knows is restarted only if it runs, so one somebody stopped or disabled stays so. A masked one gets
+    nothing, `[]`: writing its file would replace the mask."""
+    unit = unit_path.name
+    enabled = _ask(runner, "is-enabled", unit)
+    if enabled.startswith("masked"):
+        return []
+    # An older systemd says nothing at all of a unit it does not know.
+    unknown = enabled == "not-found" or not enabled and not os.path.lexists(unit_path)
+    return ["systemctl", "enable", "--now", unit] if unknown else ["systemctl", "try-restart", unit]
+
+
+def install_service(me: str, unit_path: Path, text: str, runner: Callable[..., subprocess.CompletedProcess],
+                    out: Callable[[str], None], note: str = "") -> int:
+    """Write the unit and take `install_step`; the last line is what systemd says afterwards. A first install that
+    fails is taken back, so that the next one is a first install again."""
+    unit, step = unit_path.name, install_step(unit_path, runner)
+    if not step:
+        out(f"{me}: {unit} is masked: nothing was written or started{note}")
+        return 0
+    first, created = "enable" in step, not os.path.lexists(unit_path)
+    write_root_file(unit_path, text, 0o644)
+    for argv in (["systemctl", "daemon-reload"], step):
+        result = runner(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if result.returncode == 0:
+            continue
+        out(f"{me}: {shlex.join(argv)} failed: {pushover.clean_text(result.stderr, 300)}")
+        if first and created:
+            runner(["systemctl", "disable", "--now", unit], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            unit_path.unlink(missing_ok=True)
+            runner(["systemctl", "daemon-reload"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            out(f"{me}: {unit} is not installed: its unit file was removed again. Run install --apply again once that is fixed{note}")
+        else:
+            out(f"{me}: {unit} is {_ask(runner, 'is-enabled', unit)} and {_ask(runner, 'is-active', unit)}{note}")
+        return 1
+    enabled, active = _ask(runner, "is-enabled", unit), _ask(runner, "is-active", unit)
+    line = f"{me}: {'installed' if first else 'reinstalled'} {unit}; it is {enabled} and {active}"
+    if active != "active" and not first:
+        line += f", and was not started. To start it: sudo systemctl {'start' if enabled.startswith('enabled') else 'enable --now'} {unit}"
+    out(line + note)
+    return 1 if first and active != "active" else 0
+
+
 def install(paths: Paths, *, apply: bool, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
             script: str = INSTALLED_SCRIPT, out: Callable[[str], None] = print, euid: Callable[[], int] | None = None
             ) -> int:
-    """Write the unit. A first install enables and starts it; a reinstall restarts it only if it was running, and
-    leaves whether it is enabled alone. The configuration is never written, so neither is its enabled state."""
+    """Write the unit and start or restart it (`install_service`). The configuration is never written, so neither is its
+    enabled state."""
     unit_path = paths.unit_dir / UNIT
-    first = not unit_path.exists()
-    steps = [f"write {unit_path} running {script}", "systemctl daemon-reload",
-             f"systemctl enable --now {UNIT}" if first else f"systemctl try-restart {UNIT} (only if it is running)"]
     if not apply:
+        step = install_step(unit_path, runner)
+        steps = [f"write {unit_path} running {script}", "systemctl daemon-reload",
+                 shlex.join(step) + (" (only if it is running)" if "try-restart" in step else "")
+                 ] if step else [f"nothing: {UNIT} is masked"]
         out("switchyard-user-notify: install (plan; nothing was changed)\n"
             + "".join(f"  {n}. {step}\n" for n, step in enumerate(steps, 1))
             + f"  {paths.config} is not written: notifications stay {'as configured' if paths.config.exists() else 'off until enabled'}.")
@@ -332,13 +385,5 @@ def install(paths: Paths, *, apply: bool, runner: Callable[..., subprocess.Compl
     if (euid or os.geteuid)() != 0:
         out("switchyard-user-notify: install --apply runs as root")
         return 1
-    write_root_file(unit_path, render_unit(script), 0o644)
-    for argv in (["systemctl", "daemon-reload"],
-                 ["systemctl", "enable", "--now", UNIT] if first else ["systemctl", "try-restart", UNIT]):
-        result = runner(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        if result.returncode != 0:
-            out(f"switchyard-user-notify: {shlex.join(argv)} failed: {pushover.clean_text(result.stderr, 300)}")
-            return 1
-    out(f"switchyard-user-notify: {'installed and started' if first else 'reinstalled'} {UNIT}; "
-        f"its configuration was left as it was")
-    return 0
+    return install_service("switchyard-user-notify", unit_path, render_unit(script), runner, out,
+                           "; its configuration was left as it was")

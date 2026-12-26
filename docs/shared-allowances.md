@@ -33,7 +33,9 @@ You do this once per host. Without `--apply` each command only shows what it wou
    sudo /opt/switchyard/current/scripts/switchyard-shared-allowances status
    ```
 
-After an upgrade of Switchyard, run `install --apply` again: it restarts the service on the new release.
+After an upgrade of Switchyard, run `install --apply` again: it restarts the service on the new release if it is
+running. A service you stopped, disabled or masked stays that way, and the last line says so. A first install that fails
+leaves nothing installed: fix what it names and run it again.
 
 Until the service runs, every project works as before. A project whose board is older than this is passed over.
 

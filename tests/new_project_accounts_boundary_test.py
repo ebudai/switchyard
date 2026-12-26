@@ -393,7 +393,7 @@ def test_the_agy_credential() -> None:
         got = run(world, inputs(tmp, world, said, resolved_agy_credential_source="hostuser"))
         token = tmp / "homes" / OWNER / t.AGY_CREDENTIAL_DIR_NAME / t.AGY_CREDENTIAL_TOKEN_NAME
         check(isinstance(got, SystemExit) and got.code == (
-            f"switchyard: {token} exists but is not a 0600 regular file owned by {OWNER}, so agy could not read it; "
+            f"switchyard: {token} exists but is empty, or is not a 0600 regular file owned by {OWNER}, so agy could not read it; "
             "remove it and rerun, or clear capability_grants.agy_credential_source"), f"unusable: refused: {got!r}")
         check(world.names()[-1] == "agy-state" and not (tmp / "project" / ".switchyard" / "provision").exists(),
               "and nothing after it, not even the provisioning directory")

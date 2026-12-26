@@ -20,6 +20,9 @@ The `claude-sdk` runtime is the inverse:
 * It strips Claude OAuth tokens directly from `os.environ` at startup so neither
   the wrapper nor the SDK subprocess can ever silently bill a `claude.ai`
   subscription.
+* It keeps the stored conversation for an hour, not an API key's 5 minutes, by
+  starting Claude Code with `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` unless that
+  variable is already set; sub-agents keep 5 minutes.
 * Switchyard injects `ANTHROPIC_API_KEY` at process start via
   `api_credits.py exec` only for the `claude-sdk` pane process—never in shell
   profiles, tmux global env, workflow JSON, git, or argv.

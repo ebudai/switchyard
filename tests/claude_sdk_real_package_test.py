@@ -15,7 +15,9 @@ without the package.
 * half a message typed when a background turn prints stays on the prompt's row: the board types nothing into it, and
   Enter sends it whole;
 * what every turn cost is written beside the session records, an interrupted one's and a failed one's too: together they
-  are the SDK's own running total (SYRD-1100).
+  are the SDK's own running total (SYRD-1100);
+* through the pane's proxy, the main conversation asks for its cache to be kept an hour, with the beta header that
+  allows it, and a sub-agent does not (SYRD-1117).
 
 `claude_sdk_real_stop_test` uses the same pane for Ctrl-C and the board's stop pause.
 
@@ -97,6 +99,7 @@ class Api(http.server.ThreadingHTTPServer):
         self.hold.set()
         self.pause = 0.0  # seconds before a prompt is answered
         self.woken = 0  # calls made for a turn Claude Code began itself
+        self.cached: list[tuple[bool, set[str], str]] = []  # per call: a sub-agent's, the cache times asked, the betas
         self.hanging, self.release = threading.Event(), threading.Event()  # a call held for the test to interrupt
         super().__init__(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -166,7 +169,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
-        blocks = self.server.reply(body.get("messages") or [])
+        messages = body.get("messages") or []
+        asked = json.dumps(messages)
+        self.server.cached.append(("SUBAGENT-WORK" in json.dumps(messages[:1]) and "RUN-AGENT" not in asked,
+                                   set(cache_times(body)), self.headers.get("anthropic-beta") or ""))
+        blocks = self.server.reply(messages)
         if not blocks:
             refusal = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "refused"}}).encode()
             self.send_response(400)
@@ -198,6 +205,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def event(self, name: str, **data: Any) -> None:
         self.wfile.write(f"event: {name}\ndata: {json.dumps({'type': name, **data})}\n\n".encode())
         self.wfile.flush()
+
+
+def cache_times(node: Any) -> Iterator[str]:
+    """The time each `cache_control` in a request asks for; one that names none gets the API's 5 minutes."""
+    if isinstance(node, dict):
+        if isinstance(node.get("cache_control"), dict):
+            yield node["cache_control"].get("ttl", "5m")
+        node = list(node.values())
+    for child in node if isinstance(node, list) else []:
+        yield from cache_times(child)
 
 
 def until(condition: Callable[[], object], what: Callable[[], str], wait: float = 60.0) -> None:
@@ -349,6 +366,14 @@ def main() -> int:
         settled("REPLY-TO-half-a-message")
         check(sum("half a mes" in asked for asked in api.asked) == 1, f"it was sent once: {api.asked[-2:]}")
         notice(3)
+
+        # Before the refusal below: after one, Claude Code tries again with fewer betas. A request with no
+        # `cache_control` stores nothing: Claude Code's own for a session title.
+        own = [(times, betas) for sub, times, betas in api.cached if times and not sub]
+        others = [times for sub, times, _betas in api.cached if times and sub]
+        check(own and all(times == {"1h"} and "extended-cache-ttl-" in betas for times, betas in own),
+              f"the main conversation is kept an hour: {own}")
+        check(others and all(times == {"5m"} for times in others), f"a sub-agent's is kept 5 minutes: {others}")
 
         # An interrupted turn and a failed one, each after a call that was paid for.
         def results() -> list[list[Any]]:

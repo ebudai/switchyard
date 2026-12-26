@@ -160,6 +160,7 @@ def sdk_subprocess_env(
     env = dict(os.environ if environ is None else environ)
     strip_oauth_env(env)
     env[CLAUDE_SDK_PANE_ENV] = "1"
+    env["CLAUDE_CODE_PROMPT_CACHE_TTL"] = env.get("CLAUDE_CODE_PROMPT_CACHE_TTL") or "1h"  # a key alone gets 5 minutes (SYRD-1117)
     if proxy_url and proxy_token:
         env["ANTHROPIC_BASE_URL"] = proxy_url
         env["ANTHROPIC_API_KEY"] = proxy_token

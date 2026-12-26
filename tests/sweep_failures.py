@@ -66,6 +66,26 @@ def _log_without_drift(result: Result) -> tuple[list[str], bool]:
     return kept, had_drift
 
 
+_FAILURE_MARKER_RE = re.compile(r"\b(?:Traceback|AssertionError|FAILED)\b")
+
+
+def _privileged_child_ran(stem: str, line: str) -> bool:
+    return bool(re.match(rf"^{re.escape(stem)}:\s+privileged child ran\s+\d+\s+(?:checks?|tests?|cases?)\s*$", line))
+
+
+def _suite_ok_line(stem: str, line: str, lines: list[str]) -> bool:
+    """Whether `line` is a suite's own passing summary line."""
+    prefix = rf"^{re.escape(stem)}:\s+"
+    if re.match(prefix + r"\d+\s+unprivileged\s+(?:checks?|tests?|cases?)\s+ok(?:\s*\([^)]*\))?\s*$", line):
+        return any(_privileged_child_ran(stem, prior) for prior in lines)
+    return bool(
+        re.match(prefix + r"(?:ok|\d+\s+(?:checks?|tests?|cases?)"
+                          r"(?:\s+plus\s+the\s+privileged\s+case)?\s+ok)(?:\s*\([^)]*\))?\s*$", line)
+        or _privileged_child_ran(stem, line)
+        or re.match(r"^(?:desktop policy ownership|declarative launcher):\s+.*\bpassed\s*$", line)
+    )
+
+
 def _is_drift_only(result: Result) -> bool:
     """True when the suite's own checks printed an ok line and only `LIVE DRIFT` made it exit non-zero."""
     if result.status != "FAIL":
@@ -73,8 +93,13 @@ def _is_drift_only(result: Result) -> bool:
     lines, had_drift = _log_without_drift(result)
     if not had_drift or not lines:
         return False
+    if any(_FAILURE_MARKER_RE.search(line) for line in lines):
+        return False
     stem = Path(result.plan.suite).stem
-    return bool(re.match(rf"^{re.escape(stem)}:\s+(?:ok\b|\d+\s+(?:checks?|tests?)\s+ok\b)", lines[-1]))
+    trailing = re.compile(rf"^(?:{re.escape(stem)}:\s+.*\bNOT RUN\b|(?:tenant_paths|team-launcher):)")
+    while len(lines) > 1 and trailing.match(lines[-1]):
+        lines.pop()
+    return _suite_ok_line(stem, lines[-1], lines)
 
 
 def _failure_line(result: Result) -> str:

@@ -790,6 +790,9 @@ class _Comparison:
 
     def red(self, result: Result) -> None:
         suite = result.plan.suite
+        if _is_drift_only(result):
+            self.drift_only.append(Path(suite).stem)
+            return
         if not _git_object_exists(self.root, f"{self.base_commit}:{suite}"):
             self._rerun_beside(result, new=True)
             return

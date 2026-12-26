@@ -345,9 +345,13 @@ def run(listener: Any, conn: Any) -> int:
     return told
 
 
-def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: str, pane_pid: int, table: list,
-               proc_root: Path, directory: Path, terminal: set[str], observe_seconds: float,
-               seen_at: dict[str, float], now: float) -> int:
+def commands_under(gate: Any, table: list, pane_pid: int,
+                   proc_root: Path) -> tuple[dict[str, background_child.Holder], dict[int, set[int]]]:
+    """The commands running under a pane, by holder key: sessions of their own, less what the provider started as it
+    started up, what has exited, and Claude's background-session daemon. With them, the sessions started from inside
+    each, by its session: they are that command's (SYRD-840)."""
+    from . import notify_listener as nl
+
     sample = nl.descendant_work_sample(pane_pid, table)
     provider_started = next((float(row[4]) for row in table if int(row[0]) == pane_pid and len(row) > 4), 0.0)
     furniture_until = provider_started + gate.LAUNCHER_SEED_SETTLE_SECONDS
@@ -366,7 +370,13 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
     for key, outer in outer_of.items():
         if outer:
             nested.setdefault(outer, set()).add(holders[key].session)
-    holders = {key: holder for key, holder in holders.items() if not outer_of[key]}
+    return {key: holder for key, holder in holders.items() if not outer_of[key]}, nested
+
+
+def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: str, pane_pid: int, table: list,
+               proc_root: Path, directory: Path, terminal: set[str], observe_seconds: float,
+               seen_at: dict[str, float], now: float) -> int:
+    holders, nested = commands_under(gate, table, pane_pid, proc_root)
     state = gate.state_store.read(target)
     turn = getattr(state, "turn_started_at", None) if state is not None else None
     open_leases = {_text(row["child"]): row for row in _rows(

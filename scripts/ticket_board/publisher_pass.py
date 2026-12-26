@@ -54,6 +54,7 @@ def work(listener: Any, tickets: list[str]) -> None:
     for ticket in tickets:
         if listener.stop_event.is_set():
             return
+        listener.publishing = ticket  # SYRD-1179: the drain's look names it
         try:
             with listener.connector(listener.conninfo, **listener._connector_kwargs()) as conn:
                 result = publish_ticket(conn, ticket, root=root,

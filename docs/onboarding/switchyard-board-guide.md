@@ -1115,7 +1115,8 @@ The Director (or the User) can pause all work in the project. `ticket-board-read
 mode, who set it, why and since when; the board page shows a banner.
 
 - **Drain.** Nothing new is typed into your pane while it stands. Finish the turn you are in, record it as usual,
-  then stay idle. Board writes still work.
+  then stay idle. Board writes still work. The page's Drain button, and `ticket-board-read pause`, read **Draining**
+  until every pane is idle and then **Drained**; your turn and your background commands are what they wait for.
 - **Stop now.** Your running turn is interrupted on purpose with your CLI's own interrupt; the conversation is kept.
   You then get one notice, starting `WORK PAUSED`: write one comment on your ticket saying what is done, what is
   half-done and what is next, then start nothing new -- no command, ticket or transition. Background commands are

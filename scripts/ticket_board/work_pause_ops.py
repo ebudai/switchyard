@@ -5,7 +5,8 @@
   as the server's role policy asks first (`OPERATOR_OR_CONTROL_OPERATIONS`). The User reaches them from the board
   page's switches.
 * `status` is what `GET /api/work-pause` and `ticket-board-read pause` show: mode, who set it, why, since when, every
-  change, what is held for whom, and what a stop did to each role. Read-only.
+  change, what is held for whom, and what a stop did to each role; while a drain stands, whether it is still draining
+  or drained and who is working, as the listener last saw it (`drain_watch`, SYRD-1179). Read-only.
 
 The listener does the rest (`work_pause`).
 """
@@ -60,4 +61,39 @@ def status(app: Any, _query: Any = None) -> dict[str, Any]:
         if not (present["present"] if isinstance(present, dict) else present[0]):
             return {"paused": False, "pause": None, "recent": []}
         row = conn.execute("SELECT ticket_board.work_pause_status() AS status").fetchone()
-    return _plain(row["status"] if isinstance(row, dict) else row[0])
+        answer = _plain(row["status"] if isinstance(row, dict) else row[0])
+        if (answer.get("pause") or {}).get("mode") == "drain":
+            answer["drain"] = drain(conn)
+    return answer
+
+
+def drain(conn: Any) -> dict[str, Any]:
+    """Draining or drained, who is working, and the same in words. With no look recent enough, draining: never drained
+    on a guess."""
+    seen = None
+    present = conn.execute("SELECT to_regprocedure('ticket_board.work_pause_drain_status()') IS NOT NULL AS present").fetchone()
+    if present["present"] if isinstance(present, dict) else present[0]:
+        row = conn.execute("SELECT ticket_board.work_pause_drain_status() AS drain").fetchone()
+        seen = row["drain"] if isinstance(row, dict) else row[0]
+    if not seen or not seen.get("fresh"):
+        seen = {"state": "draining", "seen_at": (seen or {}).get("seen_at"), "working": [], "leftovers": [],
+                "unknown": [{"role": "", "why": "the listener has not looked at the panes in the last 15 seconds"}]}
+    answer = {key: seen.get(key) for key in ("state", "seen_at", "working", "unknown", "leftovers")}
+    return {**answer, "detail": drain_lines(answer)}
+
+
+def drain_lines(drain: dict[str, Any]) -> list[str]:
+    def line(entry: dict[str, Any]) -> str:
+        who = entry.get("role") or ""
+        if entry.get("ticket"):
+            who += f" on {entry['ticket']}"
+        return f"{who}: {entry['why']}" if who else str(entry["why"])
+
+    working, unknown = drain.get("working") or [], drain.get("unknown") or []
+    if drain.get("state") == "drained":
+        lines = ["Drained: everyone is idle."]
+    elif working or unknown:
+        lines = ["Draining."] + [f"Working: {line(e)}" for e in working] + [f"Unknown: {line(e)}" for e in unknown]
+    else:
+        lines = ["Draining: everyone is idle; waiting a few seconds to be sure."]
+    return lines + [f"Left over, not waited for: {line(e)}" for e in drain.get("leftovers") or []]

@@ -345,6 +345,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds lock_tickets_for_set_blockers and replaces set_blockers with the same signature, locking local "
         "blockers and the ticket's implementer slots together before reading or writing blockers, and resolves any "
         "local blocker already left unresolved on a done or cancelled ticket. Older code calls set_blockers identically"),
+    "pgu1127_syrd1179_drain_state.sql": OlderCode(
+        True, "adds the table work_pause_drain and two functions only the new listener and board service call; older code "
+        "records nothing there, and a newer page reads a drain it has not looked at as still draining"),
 }
 
 

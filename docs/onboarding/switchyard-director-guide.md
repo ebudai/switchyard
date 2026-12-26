@@ -1819,6 +1819,24 @@ which is the User's own message. The Publisher keeps publishing: audited work st
 While paused, stall, idle-owner and lease clocks do not run: the time spent paused is not counted, so resuming fires
 no burst of escalations. The pause is in the board's database, so a restarted listener delivers nothing either.
 
+### Draining, or Drained: is it safe yet
+
+While a drain stands, the board page's Drain button reads **Draining** as long as anyone is working, and **Drained**,
+in green, once everyone is idle -- what to wait for before a reboot. Its tooltip, and `ticket-board-read pause`, name
+who is still working and on which ticket.
+
+- **Idle** is, for every role with a pane, yours included: its turn has ended, by the same pane records the board
+  delivers by, and no command for a ticket it still holds runs under its pane (a test run in the background is work).
+  And the Publisher is not publishing.
+- A command left behind by a finished ticket is named, and not waited for. A role with no session is idle.
+- A role whose state cannot be known keeps it at **Draining**, and is named: a pane with no record of its turns, or a
+  record older than its session. So does a turn a person stopped with Esc, which records no end: it reads as still in
+  a turn until that role's next turn ends. Attach and look before you take the machine down.
+- **Drained** appears once that has held for a few seconds, and turns back by itself when work begins again. The
+  button reads as before once work resumes.
+- It is only shown: nothing is told, stopped or restarted. The listener does the looking, so while it is down the
+  button stays at **Draining**. Stop now has no such word.
+
 See it in `ticket-board-read pause` (mode, set by, reason, since, what each role has waiting, and what a stop did to
 each pane), at the top of `ticket-board-read director`, in a banner on the board page, and in `switchyard status`.
 

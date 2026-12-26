@@ -600,8 +600,8 @@ def main() -> int:
         with urllib.request.urlopen(urls["mefp"] + "/", timeout=20) as response:
             html = response.read().decode()
         check('id="reportAncestry"' in html and "/api/report-ancestry" in html
-              and "run ticket-board-read report-ancestors in a pane" in html,
-              "the board page shows it, and points to the pane's live check for usability")
+              and "report-ancestry-live" not in html and "in a pane" not in html,
+              "the board page shows it, with no live-check sentence (SYRD-1177)")
 
         # A parent change and a removal erase nothing ------------------------------------------------------------
         syrd_link = ra.Link("syrd", "Switchyard", urls["syrd"], "SYRD", "declared")

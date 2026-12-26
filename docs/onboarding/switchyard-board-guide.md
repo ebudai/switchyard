@@ -721,16 +721,20 @@ It lists the immediate parent and every ancestor, nearest first. Each entry show
 
 It never shows a URL or a token.
 
-The board page shows the same ancestors under **Reports go to**, with one difference in
-the credential column. The board service cannot read your project's files, so the page
-says only whether root's records show a credential was **issued** for each ancestor (in
+The board page shows the same ancestors under **Reports go to**. A healthy parent shows only
+its name and ticket prefix, with an arrow between several. A fault is named after the name in
+a few words: **not verified**, **unreachable** or **no credential issued**; the tooltip holds
+the detail. A chain that stops early adds `(stops: …)`.
+
+The board service cannot read your project's files, so its credential answer is root's
+records only: whether a credential was **issued** for each ancestor (in
 `GET /api/report-ancestry`, `credential.issued`, never `usable`). Only
 `report-ancestors`, run in your pane, checks that the credential file is there, readable,
 and bound to your project. If the two views differ, rerun the narrow step below: it
 rewrites a missing or changed credential file, or repairs root's missing issuance record
-without rotating a current private credential. The page itself points to
-`report-ancestors`. This is deliberate least privilege: the board service never reads
-report tokens, and no role's report of what it saw is shown as proof.
+without rotating a current private credential. This is deliberate least privilege: the
+board service never reads report tokens, and no role's report of what it saw is shown as
+proof.
 
 **One target, normally.** `file-report` without `--to` files to the immediate parent,
 exactly as before. Name one ancestor with `--to <project>`: its slug, its name or its

@@ -27,21 +27,18 @@ SCRIPT_REPORTS = """    async function refreshReportAncestry() {
           const item = document.createElement('span');
           item.className = 'report-ancestor';
           item.dataset.project = String(entry.project || '');
-          const board = entry.identity_verified ? 'verified' : (entry.reachable ? 'NOT VERIFIED' : 'unreachable');
+          // A healthy parent shows its name and prefix only. A fault is named in a few words; the detail is in the tooltip.
+          const faults = [];
+          if (!entry.identity_verified) faults.push(entry.reachable ? 'not verified' : 'unreachable');
           // Root's record of issuing it: the board service reads no tenant file, so usability is report-ancestors'.
-          const credential = entry.credential && entry.credential.issued ? 'credential issued' : 'no credential issued';
+          if (!(entry.credential && entry.credential.issued)) faults.push('no credential issued');
           const arrow = index ? ' \\u2192 ' : '';
-          item.textContent = `${arrow}${entry.name} (${entry.ticket_prefix || '?'}): ${board}, ${credential}`;
+          const fault = faults.length ? `: ${faults.join(', ')}` : '';
+          item.textContent = `${arrow}${entry.name} (${entry.ticket_prefix || '?'})${fault}`;
           item.title = [entry.problem, entry.credential && entry.credential.state].filter(Boolean).join('; ');
           target.appendChild(item);
         });
         if (payload.problem) target.appendChild(document.createTextNode(` (stops: ${payload.problem})`));
-        // Root's issuance record only (SYRD-721, Director's decision A): whether a pane's credential is usable now is
-        // the pane's own live check.
-        const live = document.createElement('span');
-        live.className = 'report-ancestry-live';
-        live.textContent = ' \u2014 is a credential usable now? run ticket-board-read report-ancestors in a pane';
-        target.appendChild(live);
       } catch (error) {
         target.textContent = `unknown (${error.message})`;
       }

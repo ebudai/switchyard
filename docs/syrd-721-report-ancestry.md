@@ -144,11 +144,14 @@ records show a credential was *issued* (`credential.issued` in the JSON, where
 the pane's answer has `credential.usable`). This is the Director's decision
 on this ticket (2026-11-01): the board API and UI show only root's issuance
 record, and never call it usable. `report-ancestors` in a pane is the live
-check. The board service never reads report tokens, and no role's report of
-what it saw is shown as proof. The page points to `report-ancestors`. Whether the pane's credential file is
-present, readable and bound to the project is `report-ancestors`' to say, in
-the pane. The guide says which to trust when they differ. No URL in text, and
-no token anywhere.
+check. A healthy parent shows only its name and prefix; a fault is named after
+it in a few words (`not verified`, `unreachable`, `no credential issued`), with
+the detail in the tooltip (SYRD-1177, the User 2026-12-25). The live-check
+sentence is gone from the page. The board service never reads report tokens,
+and no role's report of what it saw is shown as proof. Whether the pane's
+credential file is present, readable and bound to the project is
+`report-ancestors`' to say, in the pane. The guide says which to trust when
+they differ. No URL in text, and no token anywhere.
 
 ## Evidence
 

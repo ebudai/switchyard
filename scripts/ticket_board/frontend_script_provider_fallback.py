@@ -1,4 +1,7 @@
-"""Provider fallback status strip, alert banner, ticket provenance, and cross-model warning (SYRD-1025)."""
+"""Provider fallback status strip, ticket provenance, and cross-model warning (SYRD-1025).
+
+The strip is the only fallback display on the board page: a role on a fallback is shown there as a chip, and no alert
+box is raised for it (SYRD-1177, the User 2026-12-25)."""
 
 from __future__ import annotations
 
@@ -29,8 +32,7 @@ STYLE_PROVIDER_FALLBACK = """    .role-providers-strip {
     }
 """
 
-MARKUP_PROVIDER_FALLBACK = """        <div id="providerFallbackBanner" class="alert alert-blocked" role="alert" hidden></div>
-        <div id="roleProvidersStrip" class="role-providers-strip" aria-label="Role providers" hidden></div>
+MARKUP_PROVIDER_FALLBACK = """        <div id="roleProvidersStrip" class="role-providers-strip" aria-label="Role providers" hidden></div>
 """
 
 SCRIPT_PROVIDER_FALLBACK = """    function formatProviderTarget(runtime, model) {
@@ -86,9 +88,8 @@ SCRIPT_PROVIDER_FALLBACK = """    function formatProviderTarget(runtime, model) 
     }
 
     async function refreshProviderFallbacks() {
-      const banner = document.getElementById('providerFallbackBanner');
       const strip = document.getElementById('roleProvidersStrip');
-      if (!banner || !strip) return;
+      if (!strip) return;
       let status;
       try {
         const response = await fetch('/api/provider-fallbacks', { cache: 'no-store' });
@@ -96,29 +97,6 @@ SCRIPT_PROVIDER_FALLBACK = """    function formatProviderTarget(runtime, model) 
         status = await response.json();
       } catch (error) {
         return;
-      }
-      const active = (status && status.active) || [];
-      if (active.length) {
-        const title = document.createElement('strong');
-        title.textContent = active.length === 1 ? 'Provider fallback active' : `${active.length} provider fallbacks active`;
-        const body = document.createElement('div');
-        body.textContent = active.map((fb) => {
-          const target = formatProviderTarget(fb.fallback_runtime, fb.fallback_model);
-          const primary = formatProviderTarget(fb.primary_runtime, fb.primary_model);
-          const until = fb.until ? ` until ${fb.until}` : '';
-          const lvlSrc = fb.fallback_level_source === 'ticket_complexity'
-            ? ' from ticket complexity'
-            : (fb.fallback_level_source === 'role_level' ? ' from role level' : '');
-          const lvl = fb.fallback_level != null ? `, level ${fb.fallback_level}${lvlSrc}` : '';
-          const note = fb.primary_hold_cleared ? ' (primary hold cleared; returns on next fresh session)' : '';
-          return `${fb.role}: fallback ${fb.fallback_index} (${target}${lvl}; primary ${primary}, ` +
-            `${fb.reason || 'provider_quota_hold'}${until})${note}`;
-        }).join(' | ');
-        banner.replaceChildren(title, body);
-        banner.hidden = false;
-      } else {
-        banner.hidden = true;
-        banner.replaceChildren();
       }
       const roles = (status && status.roles) || [];
       if (roles.length) {

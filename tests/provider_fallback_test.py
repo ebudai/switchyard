@@ -1083,7 +1083,6 @@ def test_end_to_end_board_and_listener(cluster: Any, tmp: Path) -> None:
 def test_board_ui_rendering_and_js_syntax() -> None:
     html = frontend.render_html(project="syrd", project_name="SYRD", ticket_prefix="SYRD")
     for needle in (
-        'id="providerFallbackBanner"',
         'id="roleProvidersStrip"',
         "refreshProviderFallbacks",
         "crossModelAlerts",
@@ -1093,6 +1092,9 @@ def test_board_ui_rendering_and_js_syntax() -> None:
         "/api/provider-fallbacks",
     ):
         check(needle in html, f"Board UI HTML missing {needle!r}")
+    # SYRD-1177: a role on a fallback is a chip in the Role providers strip, never an alert box.
+    for gone in ("providerFallbackBanner", "Provider fallback active", "provider fallbacks active"):
+        check(gone not in html, f"Board UI still has the fallback box: {gone!r}")
     match = re.search(r"<script>\n(.*?)\n  </script>", html, re.DOTALL)
     check(match is not None, "Board UI script block found")
     if match is not None and subprocess.run(["which", "node"], capture_output=True).returncode == 0:

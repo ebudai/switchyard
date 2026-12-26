@@ -195,6 +195,7 @@ PROGRAMS = {
         ticket_board/sudo_secure_path.py | host_secure_path | SUDO
     """,
     "this interpreter, or a program of the installed release or of the system": """
+        agy_credential.py | switchyard_agy_credential_command | args
         conversation_adoption_record.py | plan_argv | RUNUSER
         ephemeral_command.py | prepare | sys.executable
         local_model_service.py | _server_help | str(server)

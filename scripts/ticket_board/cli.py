@@ -135,6 +135,14 @@ def run_server(args: argparse.Namespace) -> int:
         commit_git_dir=commit_git_dir_arg if commit_git_dir_arg else None,
         database_url=args.database,
     )
+    # SYRD-1185: fail a real board start before listening if the page cannot be built.
+    from .frontend import render_html
+
+    render_html(
+        project=getattr(app, "project", "pgu"),
+        project_name=getattr(app, "project_name", "PGU"),
+        ticket_prefix=getattr(app, "ticket_prefix", "PGU"),
+    )
     event_hub = TicketBoardEventHub(app)
     director_notifier = DirectorNotifier()
     role_authority = None

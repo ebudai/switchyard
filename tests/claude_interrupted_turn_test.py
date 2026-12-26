@@ -130,8 +130,13 @@ def test_an_interrupted_claude_turn_is_recovered_after_the_grace() -> None:
 def test_what_still_holds_a_claude_pane() -> None:
     spinner = [WORKING, WORKING.replace("✻ Ruminating…", "✶ Ruminating…")]
     busy, reason, after = verdict(spinner, T0 + GRACE + 10)
-    check(busy and reason == "pane_content_changed" and after[0] == "busy",
-          f"a turn really running -- its spinner moving -- is never recovered: {busy} {reason}")
+    check(busy and reason == "turn_on_screen" and after[0] == "busy",
+          f"a turn really running -- its footer says so (SYRD-1183) -- is never recovered: {busy} {reason}")
+    unsaid = [frame.replace("esc to interrupt", "") for frame in spinner]
+    check(unsaid[0] != spinner[0] and unsaid[0] != unsaid[1], "the footer's words were found, and the spinner moves")
+    busy, reason, after = verdict(unsaid, T0 + GRACE + 10)
+    check(busy and reason == "hook_busy" and after[0] == "busy",
+          f"nor one whose spinner stands above the prompt with nothing in the footer, as in a narrow pane: {busy} {reason}")
     typed = IDLE.replace("\n❯\xa0\n", "\n❯\xa0half a message\n", 1)  # Claude's composer: the prompt and a no-break space
     check(typed != IDLE, "the composer line was found")
     busy, reason, after = verdict(typed, T0 + GRACE + 10, cursor=(17, 42))
@@ -150,7 +155,8 @@ def test_what_still_holds_a_claude_pane() -> None:
           f"and the question is what holds it, not the composer heuristic: blinded, it still holds: {busy} {reason}")
     busy, reason, after = verdict(IDLE, T0 + GRACE + 10, source="hermes.pre_llm_call")
     check(busy and reason == "hook_busy", f"another runtime's busy is as it was: {busy} {reason}")
-    busy, reason, after = verdict(IDLE, T0 + GRACE + 10, source="codex.UserPromptSubmit")
+    codex = json.loads((ROOT / "tests" / "fixtures" / "syrd1128_codex_screens.json").read_text())["screens"]["interrupted"]
+    busy, reason, after = verdict("\n".join(codex["rows"]), T0 + GRACE + 10, source="codex.UserPromptSubmit", cursor=tuple(codex["cursor"]))
     check(not busy and reason == "stale_codex_busy_recovered", f"and Codex's is recovered as before: {busy} {reason}")
 
 

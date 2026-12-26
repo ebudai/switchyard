@@ -46,7 +46,7 @@ What it showed:
    quota is written idle, and its hold is unchanged.
 
    SYRD-550's protections are unchanged: a spinner, a question, typed text or a recent tool call still hold the pane.
-   This applies at any time, not only when the board is idle. Other runtimes are as before.
+   This applies at any time, not only when the board is idle. Other runtimes are as before (agy since SYRD-1183).
 2. **The board stall alert** (`note_board_stall`, migration `pgu1043`). When nothing is runnable and no role reports
    working or running background work, tickets left out only as "its next action is the Director's" are counted.
    - **X:** the board stall threshold. That is the project's declared `board_stall.threshold_seconds`

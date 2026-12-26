@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
 
 from scripts import restart_busy  # noqa: E402
+from scripts.ticket_board import turn_screen  # noqa: E402
 from scripts.ticket_board.notify_listener import PaneActivityGate, PaneHookStateStore  # noqa: E402
 
 CHECKS = 0
@@ -102,7 +103,7 @@ def test_a_screen_that_cannot_be_read() -> None:
 
 def test_codex_status_row() -> None:
     def shown(row: str) -> bool:
-        return restart_busy._shows_turn([row, "", "› Ask Codex to do anything", "", "  ← for agents · ? for shortcuts"], 2)
+        return turn_screen.shows_turn([row, "", "› Ask Codex to do anything", "", "  ← for agents · ? for shortcuts"], 2)
 
     for row in ("• Working (3s • esc to interrupt)", "◦ Working (1m 05s • esc to interrupt) · 1 background terminal running",
                 "• Reading the two files (2h 01m 09s • esc to interrupt)"):

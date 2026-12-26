@@ -132,7 +132,7 @@ def cases() -> list[Case]:
             Case("idle with no record", cli, "idle", restart=cli != "claude"),
             Case("idle after a turn that ended", cli, "idle", "idle"),
             Case("a turn, its record old and its screen moving", cli, "turn", "busy", moves=True,
-                 said=("its screen is changing",), never=(OLD,)),
+                 said=("its screen is changing",) if cli == "agy" else (SHOWN,), never=(OLD,)),
             Case("a turn with no record, its screen moving", cli, "turn", moves=True,
                  said=("its screen is changing",), never=(OLD,)),
             Case("a turn that began just now", cli, "turn", "busy", fresh=True,

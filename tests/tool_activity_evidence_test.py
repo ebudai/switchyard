@@ -143,7 +143,10 @@ def scenario(root: Path) -> dict:
                 return [(self.pid, 1, 50, self.pid, self.started)]  # no daemon of its own: c594's is Codex's
 
         # Every pane's screen is still: a sample sees nothing move, as it saw nothing on SYRD-691.
-        panes = {role: (c594.Pane if RUNTIMES[role] == "codex" else ClaudePane)(shown["director"], p.pid, p.started)
+        # Codex's is its own after an interrupted turn: a screen it does not draw says nothing of its turn (SYRD-1183).
+        codex = json.loads((ROOT / "tests/fixtures/syrd1128_codex_screens.json").read_text())["screens"]["interrupted"]
+        still = {"codex": {"rows": codex["rows"], "joined": codex["rows"], "cursor": codex["cursor"]}, "claude": shown["director"]}
+        panes = {role: (c594.Pane if RUNTIMES[role] == "codex" else ClaudePane)(still[RUNTIMES[role]], p.pid, p.started)
                  for role, p in providers.items()}
         tmux, table = c594.fake_tmux({TARGETS[r]: pane for r, pane in panes.items()})
 

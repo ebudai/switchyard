@@ -378,8 +378,11 @@ def main() -> int:
     check(gate["draft_typed_while_looking"] == [[True, "human_composing"]] * 2,
           f"a draft begun while the gate looks: {gate['draft_typed_while_looking']}")
     check(gate["draft"] == [[True, "human_composing"]] * 2, f"a half-typed draft: {gate['draft']}")
+    # SYRD-1183: a turn whose footer says "esc to interrupt" is told by that, before the wait for the screen to move.
+    shown = [True, "turn_on_screen"]
+    held = {"turn_spinner": [shown] * 2, "turn_streaming": [shown] * 2, "work_late": [moving, shown]}
     for name in ("turn_spinner", "spinner_alone", "turn_streaming", "shell_running", *CUT, *LATE):
-        check(gate[name] == [moving] * 2, f"{name}: a turn or command no hook reported still holds: {gate[name]}")
+        check(gate[name] == held.get(name, [moving] * 2), f"{name}: a turn or command no hook reported still holds: {gate[name]}")
     check(gate["tool_called"] == [moving] * 2, f"a tool ran in this process: {gate['tool_called']}")
     check(gate["cleared_after_a_turn"] == [moving] * 2, f"a turn ran in this process: {gate['cleared_after_a_turn']}")
     check(gate["after_a_turn"][0] == moving, f"a long idle pane keeps the plain comparison: {gate['after_a_turn']}")
@@ -419,7 +422,8 @@ def main() -> int:
         before = child(tree_at(BEFORE, Path(scratch)))
     for name in ("snow_after_seed", "snow_after_hook", "status_line", "snow_after_older_stop"):
         check(before["gate"][name][0] == moving, f"before: {name} was taken for work: {before['gate'][name]}")
-    for name in ("question", "draft", "command_running", "turn_streaming", "shell_running", *CUT, "after_a_turn", "codex"):
+    check(before["gate"]["turn_streaming"] == [moving] * 2, f"turn_streaming was held as well: {before['gate']['turn_streaming']}")
+    for name in ("question", "draft", "command_running", "shell_running", *CUT, "after_a_turn", "codex"):
         check(before["gate"][name] == gate[name], f"{name} is held as before: {before['gate'][name]} / {gate[name]}")
     check(before["fresh_seconds"] is None, f"before: no notice while the snow fell: {before['fresh_seconds']}")
     print(f"fresh start to notice: {now['fresh_seconds']} s; before: none in 45 s of snow")

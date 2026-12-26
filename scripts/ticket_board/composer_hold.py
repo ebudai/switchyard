@@ -63,6 +63,7 @@ HOLD_REASONS = frozenset({"human_composing", "cursor_state_unavailable"})
 #: state yet, a startup latch -- leaves the episode as it is.
 WORK_REASONS = frozenset({
     "hook_busy",
+    "turn_on_screen",
     "hook_blocked",
     "pane_content_changed",
     "working_timer",

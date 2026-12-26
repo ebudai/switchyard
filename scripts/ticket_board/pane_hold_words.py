@@ -15,6 +15,7 @@ WORDS = {
     "pane_content_changed": "its screen is still changing",
     "foreign_runtime_pane_content_changed": "its screen is still changing",
     "hook_busy": "it is in the middle of a turn",
+    "turn_on_screen": "it is in the middle of a turn",
     "hook_blocked": "it is waiting for an answer in its pane",
     "human_composing": "its prompt holds text nobody has sent",
     "pane_child_work": "a command it started is still running",

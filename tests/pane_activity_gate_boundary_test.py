@@ -86,7 +86,8 @@ SEAMS = {
     'PaneActivityGate._untrusted_idle_source_trace': {'ActivityTrace': 2, 'StartingTrace': 1, 'MIN_RECOVERABLE_HOOK_EPOCH_SECONDS': 1, 'TRUSTED_IDLE_SOURCES': 1},  # SYRD-566: provider_starting; SYRD-1089: with when it is over
     # SYRD-594: asks the capacity_retry sibling, through notify_listener, whether the turn ended on Codex's capacity error.
     # SYRD-793: one more answer, a Claude pane served without its hook rewritten.
-    'PaneActivityGate._stale_codex_busy_trace': {'ActivityTrace': 4, 'LOGGER': 1, 'MIN_RECOVERABLE_HOOK_EPOCH_SECONDS': 1,
+    # SYRD-1183: what still holds it is asked of turn_screen, which restart-role asks too.
+    'PaneActivityGate._stale_codex_busy_trace': {'ActivityTrace': 2, 'LOGGER': 1, 'MIN_RECOVERABLE_HOOK_EPOCH_SECONDS': 1,
                                                  'capacity_retry': 1, 'stall_episode': 1},  # SYRD-695: tool activity
     'PaneActivityGate._anti_clobber_trace': {'ActivityTrace': 4},
     'PaneActivityGate._full_activity_trace': {'ActivityTrace': 2},
@@ -252,13 +253,15 @@ SCENARIOS = {
     "a permission prompt waiting": ({"main": {"text": PROMPT}}, [("main", "blocked", "claude.Notification.permission_prompt")]),
     "no hook state": ({"main": {"text": IDLE}}, []),
     "codex working": ({"audit": {"text": CODEX}}, [("audit", "busy", "codex.UserPromptSubmit")]),
-    "codex idle but a timer": ({"audit": {"text": CODEX}}, [("audit", "idle", "codex.Stop")]),
+    # "esc to interrupt" is a turn by itself since SYRD-1183: here only the timer is looked at.
+    "codex idle but a timer": ({"audit": {"text": CODEX.replace(" • esc to interrupt", "")}}, [("audit", "idle", "codex.Stop")]),
     "director typing": ({"director": {"text": TYPED, "cursor": "20 5 40"}}, [("director", "idle", "claude.Stop")]),
     "director idle": ({"director": {"text": IDLE}}, [("director", "idle", "claude.Stop")]),
     "pane gone": ({}, [("main", "idle", "claude.Stop")]),
     "children at work": ({"main": {"text": IDLE, "pid": 101}}, [("main", "idle", "claude.Stop")]),
     "an untrusted idle source": ({"main": {"text": IDLE}}, [("main", "idle", "listener.stale_codex_busy_recovery")]),
-    "a stale codex busy hook": ({"audit": {"text": IDLE}}, [("audit", "busy", "codex.UserPromptSubmit")]),
+    # SYRD-1183: with Codex's own footer, without which the screen does not say that the turn ended.
+    "a stale codex busy hook": ({"audit": {"text": "some output\n\n› \n\n  ← for agents · ? for shortcuts\n", "cursor": "2 2 40"}}, [("audit", "busy", "codex.UserPromptSubmit")]),
     # A pane outside the configured role map: its role is read from its session name, the project prefix first.
     "an unconfigured pane": ({"p-x-main:0.0": {"text": IDLE}}, [("p-x-main:0.0", "idle", "claude.Stop")], {"main": "codex"}),
     # A pane the role map names, whose session name says nothing of its role: the map, not the name, says whose it is.
@@ -620,7 +623,9 @@ def test_the_readers_build_their_gate_from_notify_listener_when_they_run() -> No
 # notify_listener import.
 LATER_IMPORTS = {"PaneActivityGate._target_cursor_state": ["from . import pane_composer, provider_prompt"],
                  "composer_snapshot_from_pane_text": ["from . import pane_composer"],
-                 "PaneActivityGate._untrusted_idle_source_trace": ["from . import fresh_pane_motion"]}
+                 "PaneActivityGate._untrusted_idle_source_trace": ["from . import fresh_pane_motion"],
+                 "PaneActivityGate._idle_cursor_trace": ["from . import turn_screen"],  # SYRD-1183
+                 "PaneActivityGate._stale_codex_busy_trace": ["from . import turn_screen"]}
 
 
 def test_the_seams_read_through_notify_listener_and_nothing_bound() -> None:
@@ -789,7 +794,8 @@ def test_every_answer_is_the_baselines() -> None:
     check(len(dropped) >= 100, f"the composer reads after cursor probes were there to set aside: {len(dropped)}")
     check(len(inserted) >= 100, f"the provider-dating pid reads were there to set aside: {len(inserted)}")  # SYRD-589
     # SYRD-594: one look at each busy Codex pane the record asks about, through both modules, and no other read.
-    check(len(looks) == 12, f"the capacity looks were the only cursor reads added: {len(looks)}")
+    # SYRD-1183: and the first look at the stale busy one, before the wait between captures; also through both.
+    check(len(looks) == 14, f"the capacity looks and that one were the only cursor reads added: {len(looks)}")
 
 
 def test_the_rules_hold_in_the_measured_record() -> None:

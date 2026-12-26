@@ -49,6 +49,15 @@ _BACKGROUND = re.compile(r"· \d+ shells?\b|· ↓ to manage")
 _MODE_LINE = re.compile(r"[⏵⏸]+ \S")
 
 
+def is_spinner(line: str) -> bool:
+    """Whether Claude Code draws this line while a turn runs: "✽ Baking… (5s · ↓ 8 tokens)"."""
+    return _SPINNER.match(line) is not None
+
+
+def is_mode_line(line: str) -> bool:
+    return _MODE_LINE.search(line) is not None
+
+
 def _footer(lines: Sequence[str]) -> tuple[int, list[str]]:
     """The composer's width, and the lines under its lower rule."""
     rules = [at for at, line in enumerate(lines) if line.startswith("────")]

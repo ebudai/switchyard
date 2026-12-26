@@ -1276,6 +1276,10 @@ def test_finish_current_backoff_attempts_stay_below_ten_in_five_minutes() -> Non
     assert attempts < 10
 
 
+#: The prompt and footer Codex shows with no turn running. A screen without them does not say that a turn ended (SYRD-1183).
+CODEX_ENDED = "› Ask Codex to do anything\n\n  ← for agents · ? for shortcuts\n"
+
+
 def test_stale_codex_busy_state_recovers_and_delivers() -> None:
     sent: list[tuple[str, str]] = []
     now = [1_800_000_300.0]
@@ -1283,8 +1287,8 @@ def test_stale_codex_busy_state_recovers_and_delivers() -> None:
         store = PaneHookStateStore(tmp_path)
         gate = PaneActivityGate(
             state_store=store,
-            cursor_position_runner=constant_cursor_runner("2 23 24"),
-            capture_pane_runner=sequenced_capture_runner(""),
+            cursor_position_runner=constant_cursor_runner("2 1 24"),
+            capture_pane_runner=sequenced_capture_runner("\n" + CODEX_ENDED),
             stale_codex_busy_hook_seconds=120,
             wall_time=lambda: now[0],
         )
@@ -1315,11 +1319,11 @@ def test_stale_codex_busy_state_stays_busy_on_cold_cache_when_working_timer_rese
         store = PaneHookStateStore(tmp_path)
         gate = PaneActivityGate(
             state_store=store,
-            cursor_position_runner=constant_cursor_runner("2 23 24"),
+            cursor_position_runner=constant_cursor_runner("2 1 24"),
             capture_pane_runner=targeted_capture_runner(
                 "pgu-ops:0.0",
-                "Working (4s · esc to interrupt)\n",
-                "Working (2s · esc to interrupt)\n",
+                "Working (4s · esc to interrupt)\n" + CODEX_ENDED,
+                "Working (2s · esc to interrupt)\n" + CODEX_ENDED,
             ),
             working_timer_sample_delay_seconds=0.0,
             idle_working_timer_sample_delay_seconds=1.1,
@@ -1347,11 +1351,11 @@ def test_stale_codex_busy_state_recovers_on_cold_cache_when_working_timer_is_sta
         store = PaneHookStateStore(tmp_path)
         gate = PaneActivityGate(
             state_store=store,
-            cursor_position_runner=constant_cursor_runner("2 23 24"),
+            cursor_position_runner=constant_cursor_runner("2 1 24"),
             capture_pane_runner=targeted_capture_runner(
                 "pgu-ops:0.0",
-                "Working (7s · esc to interrupt)\n",
-                "Working (7s · esc to interrupt)\n",
+                "Working (7s · esc to interrupt)\n" + CODEX_ENDED,
+                "Working (7s · esc to interrupt)\n" + CODEX_ENDED,
             ),
             working_timer_sample_delay_seconds=0.0,
             idle_working_timer_sample_delay_seconds=1.1,
@@ -1477,10 +1481,10 @@ def test_codex_probe_detects_working_timer_in_real_footer_region() -> None:
     codex_layout_before = """\
 Some ordinary output above the footer.
 ────────────────────────────────────────────────────────────────────────────────
-• Working (1s • esc to interrupt)
+• Working (1s)
 › Ask Codex to do anything
   gpt-5.5 high · ~/Projects/pgu
-"""
+"""  # without "esc to interrupt", which is a turn by itself (SYRD-1183): here the timer moves
     codex_layout_after = codex_layout_before.replace("Working (1s", "Working (2s")
     sleep_calls: list[float] = []
 

@@ -6,19 +6,15 @@ and the Director quit each CLI in its pane. Two states were behind it, both meas
 (tests/fixtures/syrd1128_agy_interrupt.json):
 
 * **An interrupted turn.** Esc runs no hook, so the record says busy for ever. For Claude and Codex the gate looks at the
-  screen once that record is old; for agy this module does.
+  screen once that record is old, and since SYRD-1183 for agy.
 * **No record.** agy runs no hook until its first turn, so a pane the launcher did not seed has no record at all.
 
 In both the pane may be ended only on proof that it is idle, each part of it seen now: the screen is still, an empty
 prompt is on it with the footer its CLI draws there, no sign of a turn beside it, and no question is open. A record less
 than two minutes old is a live turn, whatever the screen shows.
 
-**A turn the screen shows refuses a restart whatever the record says.** An answer that pauses leaves the screen still, and
-the gate then takes a Claude or Codex record two minutes old for an interrupted turn; for Codex it also writes that down,
-so the next look finds an idle record. Both CLIs say "esc to interrupt" while a turn runs, Codex in one of two places: in
-the footer once an answer has begun, else in its status row, under which the footer is the idle one (measured, 0.177.4
-to 0.180.0, tests/fixtures/syrd1128_codex_screens.json; 0.144.1 always shows the row). Codex 0.166 shows neither while an
-answer pauses: there such a turn still looks interrupted.
+**A turn the screen shows refuses a restart whatever the record says.** What a screen says of a turn is read by
+`scripts/ticket_board/turn_screen.py`, which the gate asks too (SYRD-1183).
 
 **A command still running from the pane refuses a restart whatever the record says**, for the restart would end it. A
 turn that ended, or was interrupted, leaves its background commands running, and the gate's word is about the turn.
@@ -33,17 +29,10 @@ A refusal says what was seen. One that rests on an old record, with nothing seen
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
-#: What Claude Code and Codex write in the footer while a turn runs, and Codex's status row above its prompt, whose first
-#: words change: "• Working (3s • esc to interrupt)".
-_INTERRUPT_HINT = "esc to interrupt"
-_CODEX_STATUS = re.compile(r"^[•◦] \S.* \(\d[\dhms ]*• esc to interrupt")
-#: The footer Codex draws since 0.162 starts so, at every width. 0.166 had none, and no sign of a turn in it either.
-_CODEX_FOOTER = "← for agents"
 #: A command must be there on two looks this far apart: one that ends in between is not still running.
 LOOK_AGAIN_SECONDS = 0.6
 BY_HAND = "If it is idle, quit its CLI in the pane and run this command again"
@@ -58,30 +47,6 @@ def _ago(seconds: float) -> str:
     if minutes < 2:
         return f"{int(max(seconds, 0.0))} s ago"
     return f"{minutes} min ago" if minutes < 120 else f"{minutes // 60} h {minutes % 60} min ago"
-
-
-def _shows_turn(lines: list[str], row: int) -> bool:
-    """Whether Claude Code or Codex says, under the composer at `row` or in Codex's status row, that a turn runs."""
-    return any(_INTERRUPT_HINT in line for line in lines[row + 1:]) or any(_CODEX_STATUS.match(line) for line in lines)
-
-
-def _idle_prompt(lines: list[str], row: int) -> bool:
-    """Whether the composer at `row` is agy's, Codex's or Claude Code's with no turn running. `_shows_turn` came first."""
-    from scripts.ticket_board import claude_background_session as cbs, fresh_pane_motion, pane_composer
-
-    glyph = lines[row].lstrip()[:1]
-    below = [line.strip() for line in lines[row + 1:] if line.strip()]
-    if glyph == ">":  # agy: "esc to cancel" stands here during a turn, and a list of tasks above it while one runs
-        rules = [line for line in below if set(line) == {pane_composer.RULE_CHAR}]
-        return len(rules) == 1 and len(below) == 2 and below[1].startswith(pane_composer.FOOTER_SHORTCUT_HINT)
-    if glyph == "›":
-        # Without today's footer, a prompt it was given may be a turn whose answer has paused: 0.166 shows no sign of one.
-        # With it, the prompt may be an earlier one: a resumed conversation shows them, and has no record.
-        today = any(line.startswith(_CODEX_FOOTER) for line in below)
-        given = any(line.startswith("› ") for line in lines[:row])
-        return today or not given and any(line.startswith(pane_composer.FOOTER_SHORTCUT_HINT) for line in below)
-    return glyph == "❯" and cbs.has_normal_claude_composer(lines) and fresh_pane_motion.footer_is_whole(lines) \
-        and not fresh_pane_motion.shows_work(lines)
 
 
 def _question(kind: str) -> str:
@@ -109,7 +74,7 @@ def _look(gate: Any, target: str) -> tuple[list[str], int, int] | None:
 def _screen(gate: Any, target: str) -> tuple[str, str]:
     """('', '') when the pane is still and shows an empty, idle prompt; else (what was seen in it now, '') or, when
     nothing seen settles it, ('', what the screen fails to show)."""
-    from scripts.ticket_board import pane_composer, provider_prompt
+    from scripts.ticket_board import pane_composer, provider_prompt, turn_screen
 
     moving = gate._working_timer_idle_probe_trace(target)
     if moving.busy and moving.reason == "pane_content_changed":
@@ -121,11 +86,11 @@ def _screen(gate: Any, target: str) -> tuple[str, str]:
     question = provider_prompt.open_prompt(lines)
     if question is not None:
         return _question(question.kind), ""
-    if _shows_turn(lines, y):
+    if turn_screen.shows_turn(lines, y):
         return TURN, ""
     if pane_composer.composing(lines, x, y):
         return DRAFT, ""
-    if moving.busy or y >= len(lines) or not _idle_prompt(lines, y):
+    if moving.busy or y >= len(lines) or not turn_screen.idle_prompt(lines, y):
         return "", "its screen does not show an idle prompt"
     return "", ""
 
@@ -187,7 +152,7 @@ def _commands(gate: Any, target: str) -> str:
 
 def _refused(gate: Any, state: Any, trace: Any) -> str:
     """The gate's own busy verdict, said as what it rests on."""
-    from scripts.ticket_board import provider_prompt
+    from scripts.ticket_board import provider_prompt, turn_screen
 
     kind = trace.reason.removeprefix(provider_prompt.PROVIDER_PROMPT_PREFIX)
     if kind != trace.reason and kind in provider_prompt.KINDS:
@@ -196,6 +161,8 @@ def _refused(gate: Any, state: Any, trace: Any) -> str:
         return _recorded(gate, state, "")
     if trace.reason in ("cursor_state_unavailable", "working_timer_unobservable"):
         return _recorded(gate, state, UNREADABLE)
+    if trace.reason == turn_screen.REASON:
+        return TURN
     if trace.reason == "human_composing":
         return DRAFT
     if trace.reason.endswith("pane_content_changed"):
@@ -223,7 +190,7 @@ def _recorded(gate: Any, state: Any, screen: str) -> str:
 
 def why_busy(gate: Any, target: str) -> str:
     """'' when nothing in the pane is at work, else why it may not be restarted, to follow the role's name."""
-    from scripts.ticket_board import claude_background_session as cbs
+    from scripts.ticket_board import claude_background_session as cbs, turn_screen
 
     busy = gate.is_busy(target)
     trace, state = gate.last_trace(target), gate.state_store.read(target)
@@ -246,6 +213,6 @@ def why_busy(gate: Any, target: str) -> str:
         shown = _look(gate, target)
         if shown is None:
             return f"may be working: {UNREADABLE}. {BY_HAND}"
-        if _shows_turn(shown[0], shown[2]):
+        if turn_screen.shows_turn(shown[0], shown[2]):
             return TURN
     return _commands(gate, target)

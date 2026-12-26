@@ -663,6 +663,7 @@ class PaneActivityGate:
 
     def _target_cursor_state(self, target: str) -> bool | None:
         self._open_prompt_by_target.pop(target, None); self.__dict__.setdefault("_claude_screen_lines", {}).pop(target, None)
+        self.__dict__.setdefault("_screen_rows", {}).pop(target, None)
         try:
             proc = self.cursor_position_runner(
                 ["tmux", "display-message", "-p", "-t", exact_tmux_target(target), "#{cursor_x} #{cursor_y} #{pane_height}"],
@@ -695,6 +696,7 @@ class PaneActivityGate:
             return cursor_x > self.director_composer_home_x
         lines = capture.stdout.splitlines()
         self._open_prompt_by_target[target] = provider_prompt.open_prompt(lines); self.__dict__.setdefault("_claude_screen_lines", {})[target] = lines
+        self._screen_rows[target] = cursor_y
         return pane_composer.composing(lines, cursor_x, cursor_y, self.director_composer_home_x)
 
     def _open_prompt_trace(self, target: str) -> ActivityTrace | None:
@@ -1031,6 +1033,7 @@ class PaneActivityGate:
 
     def _idle_cursor_trace(self, target: str, state: PaneHookState, *, check_trusted_working: bool = False) -> ActivityTrace:
         from . import notify_listener as listener
+        from . import turn_screen
         cursor_composing = self._target_cursor_state(target)
         if (prompt_trace := self._open_prompt_trace(target) or listener.claude_background_session.gate_trace(self, target, state)) is not None:
             return prompt_trace
@@ -1042,6 +1045,8 @@ class PaneActivityGate:
             return listener.ActivityTrace(True, "cursor_state_unavailable")
         if cursor_composing:
             return listener.ActivityTrace(True, "human_composing")
+        if (turn_trace := turn_screen.live_trace(self, target)) is not None:
+            return turn_trace  # SYRD-1183: a turn the record missed, or one an older listener wrote idle
         untrusted_idle_trace = self._untrusted_idle_source_trace(target, state)
         if untrusted_idle_trace is not None and untrusted_idle_trace.busy:
             return untrusted_idle_trace
@@ -1092,11 +1097,12 @@ class PaneActivityGate:
 
     def _stale_codex_busy_trace(self, target: str, state: PaneHookState) -> ActivityTrace | None:
         from . import notify_listener as listener
+        from . import turn_screen
 
-        # SYRD-793: Claude's too. A turn interrupted by Esc runs no Stop, StopFailure or idle_prompt (measured, 2.1.318),
-        # so its UserPromptSubmit busy never ends; the screen, checked below, is what says it did. Served, never
-        # rewritten: the hook's word stands for the busy-pane watchdog (SYRD-695), and the notice's turn replaces it.
-        if state.state != "busy" or not state.source.startswith(("codex.", "claude.", "claude-glm.")):
+        # SYRD-793: Claude's too, and agy's (SYRD-1183). A turn interrupted by Esc runs no hook (measured), so its busy
+        # never ends; the screen, checked below, is what says it did. Served, never rewritten: the hook's word stands for
+        # the busy-pane watchdog (SYRD-695), and the notice's turn replaces it.
+        if state.state != "busy" or not state.source.startswith(("codex.", "claude.", "claude-glm.", "gemini.")):
             return None
         # A turn that ended on Codex's capacity error is over at any age, and is retried, not idle (SYRD-594).
         if state.source.startswith("codex.") and (capacity_trace := listener.capacity_retry.turn_end_trace(self, target, state)) is not None:
@@ -1109,21 +1115,13 @@ class PaneActivityGate:
         # A tool call of the turn since is the turn moving, however long ago it started (SYRD-695).
         if now - listener.stall_episode.hook_word_at(self, state, now) < self.stale_codex_busy_hook_seconds:
             return None
-        working_trace = self._working_timer_trace(
-            target,
-            sample_delay_seconds=self.idle_working_timer_sample_delay_seconds,
-        )
-        if working_trace is not None:
-            return working_trace
-        cursor_composing = self._target_cursor_state(target)
-        if (prompt_trace := self._open_prompt_trace(target)) is not None:
-            return prompt_trace
-        if cursor_composing is None:
-            return listener.ActivityTrace(True, "cursor_state_unavailable")
-        if cursor_composing:
-            return listener.ActivityTrace(True, "human_composing")
-        if state.source.startswith(("claude.", "claude-glm.")):
-            return listener.ActivityTrace(False, "stale_claude_busy")
+        # What the screen says settles most panes without the wait between captures; looked at again after it (SYRD-1183).
+        held = turn_screen.unended_trace(self, target, state) or self._working_timer_trace(
+            target, sample_delay_seconds=self.idle_working_timer_sample_delay_seconds) or turn_screen.unended_trace(self, target, state)
+        if held is not None:
+            return held
+        if not state.source.startswith("codex."):
+            return listener.ActivityTrace(False, "stale_agy_busy" if state.source.startswith("gemini.") else "stale_claude_busy")
         try:
             self.state_store.write(target, "idle", source="listener.stale_codex_busy_recovery", now=now)
         except OSError as exc:

@@ -76,7 +76,7 @@ cannot tell only delays; for a restart it means somebody has to do it by hand.
 Other runtimes (Copilot, Hermes, claude-sdk) are refused on an old busy record as before, now with its age: their screens
 were not measured for this.
 
-## Not changed
+## The listener and the runtime switches
 
-`set-role-runtime` and `reconcile-role-models` still ask the gate alone. So does the listener: it holds notices for an agy
-pane whose turn was interrupted, and takes a paused Codex turn for idle once its record is two minutes old.
+`set-role-runtime`, `reconcile-role-models` and the listener ask the gate alone. Since SYRD-1183 the gate reads the same
+evidence from the screen ([its note](syrd-1183-turns-the-screen-shows.md)).

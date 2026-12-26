@@ -252,7 +252,7 @@ def role_aware_tmux_runner(
 
 WORK_EVIDENCE_REASONS = frozenset(
     {
-        "hook_busy",
+        "hook_busy", "turn_on_screen",  # SYRD-1183
         "pane_content_changed",
         "working_timer",
         "human_composing",

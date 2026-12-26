@@ -16,10 +16,12 @@ from pathlib import Path
 import py_compile
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 from unittest import mock
@@ -99,13 +101,99 @@ def test_suites_start_longest_first_with_the_untimed_among_them() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+#: Folders this scenario process made, one per line, so that the harness can look for what is left of them.
+NOTES: Path | None = None
+
+
+def _note(path: Path) -> Path:
+    if NOTES is not None:
+        with NOTES.open("a", encoding="utf-8") as out:
+            out.write(f"{path}\n")
+    return path
+
+
+def _strays(marks: list[str], groups: list[int]) -> list[tuple[int, str]]:
+    """What of the test is still running: a process in one of its process groups, or whose command or folder names one
+    of its folders. Read from /proc, so a process that outlived its parent is found too."""
+    found: list[tuple[int, str]] = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        try:
+            state, _ppid, pgrp = Path(f"/proc/{entry}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[:3]
+            if state == "Z":  # ended, waiting to be reaped
+                continue
+            command = Path(f"/proc/{entry}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            folder = os.readlink(f"/proc/{entry}/cwd")
+        except OSError:
+            continue
+        if int(pgrp) in groups or any(mark in command or mark in folder for mark in marks):
+            found.append((int(entry), f"pid {entry} ({state}) in {folder}: {command[:160]}"))
+    return found
+
+
+def _settled(marks: Callable[[], list[str]], groups: Callable[[], list[int]], what: str) -> None:
+    """Every process the test started, and every child of those, has ended: a few seconds are allowed, then they are named."""
+    deadline = time.monotonic() + 5
+    found = _strays(marks(), groups())
+    while found and time.monotonic() < deadline:
+        time.sleep(0.05)
+        found = _strays(marks(), groups())
+    check(not found, f"{what}: {[text for _, text in found]}")
+
+
+def _kill_strays(marks: Callable[[], list[str]], groups: Callable[[], list[int]]) -> None:
+    """Clean-up only, after a check has been made: whatever is still running of the test is ended."""
+    for pid, _text in _strays(marks(), groups()):
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+
+
+def _holder_source(folder: Path, release: Path, owner: int, code: int) -> str:
+    """A suite that waits for the release, and ends by itself once the sweep that started it, its folder or the test
+    that made it is gone: a release file that is made and removed again at once is then not the only way out."""
+    return ("import os, sys, time\n"
+            "parent = os.getppid()\n"
+            "def gone():\n"
+            f"    if os.getppid() != parent or not os.path.isdir({str(folder)!r}):\n"
+            "        return True\n"
+            "    try:\n"
+            f"        os.kill({owner}, 0)\n"
+            "    except ProcessLookupError:\n"
+            "        return True\n"
+            "    return False\n"
+            f"while not os.path.exists({str(release)!r}):\n"
+            "    if gone():\n"
+            "        sys.exit(0)\n"
+            "    time.sleep(0.05)\n"
+            f"sys.exit({code})\n")
+
+
+def _stop_point(name: str, procs: list[subprocess.Popen]) -> None:
+    """The harness stops a scenario here, when it is run as a process of its own: the scenario is killed while this point
+    is reached (`kill`), or made to fail a check here (`fail`). In `fail`, a planted program that has no end of its own is
+    left running, so that only the clean-up of the test can end it."""
+    point, _, mode = os.environ.get("SWITCHYARD_TURN_STOP", "").partition(":")
+    if point != name:
+        return
+    mark = Path(os.environ["SWITCHYARD_TURN_MARK"])
+    if mode == "fail":
+        procs.append(subprocess.Popen(
+            [sys.executable, "-c", "import time\nwhile True:\n    time.sleep(0.1)", str(mark.parent)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
+    mark.write_text(name, encoding="utf-8")
+    if mode == "fail":
+        check(False, f"FAILED CHECK: the harness made the test fail at {name}")
+    while True:
+        time.sleep(3600)  # the harness kills the scenario here
+
+
 def test_one_large_sweep_at_a_time_and_a_dead_holder_leaves_the_turn() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="sweep-turn."))
+    tmp = _note(Path(tempfile.mkdtemp(prefix="sweep-turn.")))
     release = tmp / "release"
     ran = tmp / "ran"
-    holding = _tree({"hold_test": f"import os, time\nwhile not os.path.exists({str(release)!r}):\n    time.sleep(0.05)\n",
-                     "also_test": "pass\n"})
-    waiting = _tree({"next_test": f"open({str(ran)!r}, 'a').write('x')\n", "also_test": "pass\n"})
+    waiting = _note(_tree({"next_test": f"open({str(ran)!r}, 'a').write('x')\n", "also_test": "pass\n"}))
+    trees: list[Path] = [waiting]
     env = {**os.environ, "SWITCHYARD_SWEEP_TURN_FILE": str(tmp / "turn"), "SWITCHYARD_SWEEP_TURN_SUITES": "2",
            "XDG_CACHE_HOME": str(tmp / "cache")}
     procs: list[subprocess.Popen] = []
@@ -113,10 +201,11 @@ def test_one_large_sweep_at_a_time_and_a_dead_holder_leaves_the_turn() -> None:
     def start(tree: Path, name: str, *suites: str) -> tuple[subprocess.Popen, Path]:
         log = tmp / f"{name}.txt"
         with log.open("w") as out:
+            # Its own process group, so that everything it starts can be ended with it.
             procs.append(subprocess.Popen(
                 [sys.executable, "-B", str(HERE / "sweep.py"), "--root", str(tree), "--out", str(tmp / name),
                  "--no-sandbox", *(suites or ("--all",))],
-                stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env))
+                stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env, start_new_session=True))
         return procs[-1], log
 
     def until(condition, what: str) -> None:
@@ -125,15 +214,28 @@ def test_one_large_sweep_at_a_time_and_a_dead_holder_leaves_the_turn() -> None:
             time.sleep(0.05)
         check(condition(), what)
 
+    def marks() -> list[str]:
+        return [str(tmp), *(str(tree) for tree in trees)]
+
+    def groups() -> list[int]:
+        return [proc.pid for proc in procs]
+
     try:
-        for ending in ("finishes", "is killed"):
+        for ending, code in (("finishes", 0), ("fails", 1), ("is killed", 0)):
             release.unlink(missing_ok=True)
             ran.unlink(missing_ok=True)
+            holding = _note(_tree({"hold_test": "pass\n", "also_test": "pass\n"}))
+            trees.append(holding)
+            # The suite is owned by this test process: the test that made it is what it waits to be gone.
+            (holding / "tests" / "hold_test.py").write_text(
+                _holder_source(holding, release, os.getpid(), code), encoding="utf-8")
             first, first_log = start(holding, f"first {ending}")
             until(lambda: (tmp / "turn").is_file() and f"pid {first.pid}" in (tmp / "turn").read_text(),
                   f"the first sweep holds the turn: {first_log.read_text()}")
+            _stop_point("holder-running", procs)
             second, second_log = start(waiting, f"second {ending}")
             until(lambda: "waiting for its turn" in second_log.read_text(), f"the second says it waits: {second_log.read_text()}")
+            _stop_point("waiter-waiting", procs)
             check(f"waiting for its turn, 1st; running now: pid {first.pid}, 2 suites of {holding}" in second_log.read_text() and not ran.exists(),
                   f"it names whom it waits for and runs nothing meanwhile: {second_log.read_text()}")
             small, small_log = start(waiting, f"small {ending}", "also_test")
@@ -141,30 +243,150 @@ def test_one_large_sweep_at_a_time_and_a_dead_holder_leaves_the_turn() -> None:
             check(small.returncode == 0 and "waiting for its turn" not in small_log.read_text(),
                   f"a run of fewer suites does not wait: {small_log.read_text()}")
             time.sleep(1.2)  # long enough that the wait is one worth saying
-            if ending == "finishes":
-                release.touch()
-                check(first.wait(timeout=30) == 0, f"first ends: {first_log.read_text()}")
-            else:
-                first.kill()
+            if ending == "is killed":
+                first.kill()  # SIGKILL: the suite it started is left behind, and must end by itself
                 first.wait(timeout=30)
+            else:
+                release.touch()
+                check(first.wait(timeout=30) == code, f"first ends {ending}: {first_log.read_text()}")
             check(second.wait(timeout=30) == 0 and ran.read_text() == "x"
                   and re.search(r"^sweep: waited [1-9]\d*s for its turn before starting$", second_log.read_text(), re.M),
                   f"the second starts once the holder {ending}: {second_log.read_text()}")
-            release.touch()
+            _settled(marks, groups, f"when the first sweep {ending}, nothing it started is left running")
     finally:
         release.touch()
         for proc in procs:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=5)
-        for path in (holding, waiting, tmp):
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)  # the group: a suite and whatever it started
+            proc.wait(timeout=30)
+        for path in (*trees, tmp):
             shutil.rmtree(path, ignore_errors=True)
 
 
-#: One sweep's wait for the turn, with no board declaration: says when it has it, and keeps it until told to stop.
+SCENARIOS = {
+    "turn": ("test_one_large_sweep_at_a_time_and_a_dead_holder_leaves_the_turn", ("holder-running", "waiter-waiting")),
+    "line": ("test_the_turn_goes_to_the_sweep_that_has_waited_longest", ("waiter-starting",)),
+}
+
+
+def _end_with_parent(owner: int) -> None:
+    """From a thread of its own: this process ends, wherever it is, as soon as its parent is no longer `owner`."""
+    def watch() -> None:
+        while os.getppid() == owner:
+            time.sleep(0.02)
+        os._exit(3)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+#: Starts a scenario whose parent is this process, and returns at once: the scenario is then one whose parent is gone.
+LAUNCHER = ("import os, subprocess, sys\n"
+            "log = open(os.path.join(sys.argv[3], 'scenario.txt'), 'w')\n"
+            "subprocess.Popen([sys.executable, '-B', sys.argv[1], '--scenario', sys.argv[2], sys.argv[3], str(os.getpid())],\n"
+            "                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)\n")
+
+
+def _stopped_run(scenario: str, point: str, mode: str, tmp: Path | None = None) -> None:
+    """The scenario runs as a process of its own, whose parent is this harness. It is stopped at `point`: killed with
+    SIGKILL (`kill`), made to fail a check (`fail`), or started by a parent that is gone already (`orphan`). Then nothing
+    of it may be left running."""
+    own = tmp is None
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-stop.")) if tmp is None else tmp
+    mark, notes = tmp / "mark", tmp / "notes"
+    env = {**os.environ, "SWITCHYARD_TURN_STOP": f"{point}:{mode}", "SWITCHYARD_TURN_MARK": str(mark)}
+    what = f"{scenario}, stopped at {point} by {mode}"
+
+    def marks() -> list[str]:
+        return [str(tmp), *(notes.read_text(encoding="utf-8").split() if notes.exists() else [])]
+
+    proc: subprocess.Popen | None = None
+    try:
+        if mode == "orphan":
+            subprocess.run([sys.executable, "-B", "-c", LAUNCHER, str(HERE / "sweep_turn_test.py"), scenario, str(tmp)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           env=env, timeout=60, check=True)
+            time.sleep(3)  # long enough for a scenario that is not stopped to reach its point
+            _settled(marks, lambda: [], f"{what}: its parent was gone before it reached its point")
+            return
+        with (tmp / "scenario.txt").open("w") as out:
+            proc = subprocess.Popen([sys.executable, "-B", str(HERE / "sweep_turn_test.py"), "--scenario", scenario,
+                                     str(tmp), str(os.getpid())],
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env, start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not mark.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        check(mark.exists(), f"{what}: the scenario reached its point: {(tmp / 'scenario.txt').read_text()}")
+        if mode == "kill":
+            check(proc.poll() is None, f"{what}: still running when it is killed")
+            proc.kill()  # SIGKILL: nothing of the scenario gets to clean up after itself
+        proc.wait(timeout=60)
+        check(proc.returncode == (1 if mode == "fail" else -signal.SIGKILL),
+              f"{what}: it ends as stopped: rc={proc.returncode}\n{(tmp / 'scenario.txt').read_text()}")
+        _settled(marks, lambda: [proc.pid], what)
+    finally:
+        if proc is not None:
+            proc.wait(timeout=60)
+        _kill_strays(marks, lambda: [proc.pid] if proc is not None else [])
+        for line in (notes.read_text(encoding="utf-8").split() if notes.exists() else []):
+            shutil.rmtree(line, ignore_errors=True)
+        if own:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_a_stopped_or_failed_run_leaves_nothing_running() -> None:
+    """Each scenario runs as a process of its own and is stopped at each point it reaches: killed with SIGKILL, made to
+    fail a check, or started from a parent that is already gone. The points are chosen, not left to timing; the one in
+    `line` is while a waiter is still starting."""
+    for scenario, (_function, points) in SCENARIOS.items():
+        for point in points:
+            for mode in ("kill", "fail", "orphan"):
+                _stopped_run(scenario, point, mode)
+
+
+def test_a_killed_harness_leaves_nothing_running() -> None:
+    """The harness itself is killed with SIGKILL while its scenario sits at a point: the scenario ends by itself, and so
+    do the sweeps and waiters it started."""
+    for scenario, (_function, points) in SCENARIOS.items():
+        for point in points:
+            tmp = Path(tempfile.mkdtemp(prefix="sweep-stop."))
+            mark, notes = tmp / "mark", tmp / "notes"
+            env = {**os.environ, "SWITCHYARD_TURN_STOP": f"{point}:kill", "SWITCHYARD_TURN_MARK": str(mark)}
+            what = f"{scenario}, its harness killed at {point}"
+
+            def marks() -> list[str]:
+                return [str(tmp), *(notes.read_text(encoding="utf-8").split() if notes.exists() else [])]
+
+            harness: subprocess.Popen | None = None
+            try:
+                harness = subprocess.Popen([sys.executable, "-B", str(HERE / "sweep_turn_test.py"), "--harness",
+                                            scenario, point, str(tmp)],
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                           env=env, start_new_session=True)
+                deadline = time.monotonic() + 60
+                while not mark.exists() and harness.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                check(mark.exists(), f"{what}: the scenario reached its point")
+                harness.kill()  # the harness alone is killed; its scenario is not in its group to be killed with it
+                harness.wait(timeout=30)
+                _settled(marks, lambda: [], what)
+            finally:
+                _kill_strays(marks, lambda: [])
+                for line in (notes.read_text(encoding="utf-8").split() if notes.exists() else []):
+                    shutil.rmtree(line, ignore_errors=True)
+                shutil.rmtree(tmp, ignore_errors=True)
+
+
 WAITER = """
-import os, sys, time, types
+import os, sys, threading, time, types
 from pathlib import Path
+owner = int(sys.argv[6])  # the test that started this waiter: its parent
+def watch():
+    # Ends the waiter, from a thread of its own, as soon as its parent is not the test: whether the turn is being waited
+    # for or held, and whether the test was killed before this line ran (then the parent is already another process).
+    while os.getppid() == owner:
+        time.sleep(0.02)
+    os._exit(3)
+threading.Thread(target=watch, daemon=True).start()
 sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]).parent)]  # tests/, and the tree for `scripts`: from any directory
 import sweep_queue
 sweep_queue.execution_lease.SessionLease = lambda: types.SimpleNamespace(
@@ -189,7 +411,7 @@ class _Line:
     """A turn file that is held, and waiters that come to it one after another."""
 
     def __init__(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="sweep-line."))
+        self.tmp = _note(Path(tempfile.mkdtemp(prefix="sweep-line.")))
         self.held, self.release = self.tmp / "held", self.tmp / "release"
         self.env = {**os.environ, "SWITCHYARD_SWEEP_TURN_FILE": str(self.tmp / "turn")}
         self.procs: list[subprocess.Popen] = []
@@ -212,9 +434,10 @@ class _Line:
         log = self.tmp / f"{name}.txt"
         with log.open("w") as out:
             proc = subprocess.Popen([sys.executable, "-B", "-c", WAITER, str(HERE), name, str(self.held),
-                                     str(self.release), str(poll)],
+                                     str(self.release), str(poll), str(os.getpid())],
                                     stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=self.env)
         self.procs.append(proc)
+        _stop_point("waiter-starting", self.procs)
         _until(lambda: "waiting for its turn" in log.read_text() or (not held and name in self.order()),
                lambda: f"{name} says it waits: {log.read_text()}")
         return proc
@@ -599,4 +822,15 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 5 and sys.argv[1] == "--scenario":
+        # Run by the harness, as a process of its own: it ends with its parent, and its folder records what it made.
+        _end_with_parent(int(sys.argv[4]))
+        NOTES = Path(sys.argv[3]) / "notes"
+        os.environ["XDG_CACHE_HOME"] = str(Path(sys.argv[3]) / "cache")
+        globals()[SCENARIOS[sys.argv[2]][0]]()
+        raise SystemExit(0)
+    if len(sys.argv) == 5 and sys.argv[1] == "--harness":
+        # Run by the harness that kills it: the harness of one scenario, which is killed while its scenario is at a point.
+        _stopped_run(sys.argv[2], sys.argv[3], "kill", Path(sys.argv[4]))
+        raise SystemExit(0)
     raise SystemExit(main())

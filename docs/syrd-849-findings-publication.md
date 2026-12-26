@@ -89,6 +89,13 @@ the Publisher asks the board before the push whether it would record a
 publication at all. A finding that was left on main unrecorded is recorded by
 `publication_retry`, and nothing is pushed again.
 
+**Later (SYRD-1154): findings that other tickets wait for.** The board used to
+refuse a finding's close while another ticket was blocked on it, because the
+release of that ticket was taken for a write to it by the Publisher. The finding
+is now recorded the first time, and those tickets are released as on any other
+close. A finding that was stuck this way needs only `publication_retry` once the
+board is upgraded; its blockers can stay as they are.
+
 ## Test gaps closed
 
 - **The round-scoped timebox notice** (`research_timebox_notice_is_current`).

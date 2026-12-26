@@ -2724,7 +2724,8 @@ BEGIN
     RETURN QUERY
     WITH candidate AS (
         SELECT q.id
-        FROM ticket_board.ticket_notification_queue q
+        FROM ticket_board.tickets t
+        JOIN ticket_board.ticket_notification_queue q ON q.ticket_id = t.id
         WHERE q.next_attempt_at <= p_now
           AND (q.claimed_at IS NULL OR q.claimed_at <= p_now - p_claim_timeout)
           AND q.dead_lettered_at IS NULL
@@ -2742,7 +2743,10 @@ BEGIN
                   OR coalesce(split_part(q.payload ->> 'actor', ' ', 1) = 'user', false)) DESC,
                  q.next_attempt_at, q.id
         LIMIT 1
-        FOR UPDATE SKIP LOCKED
+        -- SYRD-1175: lock tickets before ticket_notification_queue, matching every ticket write, and skip any row
+        -- whose ticket or queue entry is already locked so a writer is never deadlocked by the listener.
+        FOR KEY SHARE OF t SKIP LOCKED
+        FOR UPDATE OF q SKIP LOCKED
     ),
     claimed AS (
         UPDATE ticket_board.ticket_notification_queue q
@@ -3036,9 +3040,11 @@ DECLARE
     delivered_revision bigint;
 BEGIN
     SELECT q.revision, q.claimed_revision INTO current_revision, delivered_revision
-    FROM ticket_board.ticket_notification_queue q
+    FROM ticket_board.tickets t
+    JOIN ticket_board.ticket_notification_queue q ON q.ticket_id = t.id
     WHERE q.id = p_notification_id
-    FOR UPDATE;
+    FOR KEY SHARE OF t
+    FOR UPDATE OF q;
     IF NOT FOUND THEN
         RETURN true;
     END IF;
@@ -3182,6 +3188,13 @@ BEGIN
         RAISE EXCEPTION 'dead_letter_notification requires a non-empty reason';
     END IF;
 
+    PERFORM 1
+    FROM ticket_board.tickets t
+    JOIN ticket_board.ticket_notification_queue q ON q.ticket_id = t.id
+    WHERE q.id = p_notification_id
+    FOR KEY SHARE OF t
+    FOR UPDATE OF q;
+
     UPDATE ticket_board.ticket_notification_queue
     SET claimed_at = NULL,
         dead_lettered_at = now_at,
@@ -3306,13 +3319,15 @@ BEGIN
 
     SELECT q.id
     INTO notification_id
-    FROM ticket_board.ticket_notification_queue q
+    FROM ticket_board.tickets t
+    JOIN ticket_board.ticket_notification_queue q ON q.ticket_id = t.id
     WHERE q.ticket_id = normalized_ticket_id
       AND q.target_role = normalized_target_role
       AND q.kind = normalized_kind
     ORDER BY q.dead_lettered_at NULLS LAST, q.created_at, q.id
     LIMIT 1
-    FOR UPDATE;
+    FOR KEY SHARE OF t
+    FOR UPDATE OF q;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'notification for ticket %, target %, kind % not found',

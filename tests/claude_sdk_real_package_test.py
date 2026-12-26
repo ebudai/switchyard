@@ -241,8 +241,9 @@ def installed() -> bool:
 
 
 @contextmanager
-def real_pane() -> Iterator[SimpleNamespace]:
-    """A pane at its first prompt, with the API it talks to and what its tests read and type."""
+def real_pane(script: str = __file__) -> Iterator[SimpleNamespace]:
+    """A pane at its first prompt, with the API it talks to and what its tests read and type. `script --pane` is the
+    pane's process."""
     from draft_splice_test import Pane
 
     with tempfile.TemporaryDirectory(prefix="s1110r.", dir="/tmp") as raw:
@@ -262,7 +263,7 @@ def real_pane() -> Iterator[SimpleNamespace]:
                "TICKET_BOARD_PANE_SESSION_DIR": str(scratch / "sessions")}
         # exec: the pane's process is the pane itself, which SIGUSR1 is for, whatever shell tmux starts it with.
         command = "exec " + shlex.join(["env", "-i", "-C", str(scratch / "work"), *(f"{k}={v}" for k, v in env.items()),
-                                        PYTHON, "-B", str(Path(__file__).resolve()), "--pane", str(tasks), str(heard)])
+                                        PYTHON, "-B", str(Path(script).resolve()), "--pane", str(tasks), str(heard)])
 
         def record() -> dict[str, Any]:
             found = [p for p in (scratch / "state").glob("*.json") if "activity" not in p.name]

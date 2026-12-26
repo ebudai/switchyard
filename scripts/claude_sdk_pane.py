@@ -473,6 +473,7 @@ class ClaudeAgentSdkBackend:
         on_unsolicited_turn: Callable[[str, TurnResult | None], None] | None = None,
         on_message: Callable[[Any], None] | None = None,
         on_text: Callable[[str, bool, bool], None] | None = None,
+        on_stderr: Callable[[str], None] = lambda line: print(line, file=sys.stderr),
     ) -> None:
         self.model, self.effort, self.cwd, self.yolo = model, effort, cwd, yolo
         self.resume = (resume or "").strip()
@@ -491,6 +492,7 @@ class ClaudeAgentSdkBackend:
         self._client_last_reported_tokens: int = 0
         self.on_message = on_message  # every message, and None when the connection is gone
         self.on_text = on_text  # each message the role writes, as soon as it is complete
+        self.on_stderr = on_stderr  # each line Claude Code writes by itself
 
     def _heard(self, message: Any) -> None:
         """For the pane's display only: nothing it does may end the reader."""
@@ -715,6 +717,10 @@ class ClaudeAgentSdkBackend:
             "permission_mode": "bypassPermissions" if self.yolo else "default",
             "setting_sources": ["user", "project"],
             "env": child_env,
+            # An API key is used on purpose: no warning that claude.ai connectors are off because of it (SYRD-1134).
+            "settings": json.dumps({"disableClaudeAiConnectors": True}),
+            # Left on the terminal, what it writes by itself would land on the prompt.
+            "stderr": lambda line: self.on_stderr(self._redact_msg(line)),
             "hooks": {
                 "PreToolUse": [HookMatcher(hooks=[_pre_tool_hook])],
                 "PostToolUse": [HookMatcher(hooks=[_post_tool_hook])],
@@ -872,7 +878,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
                 resume=(resume or "").strip(), session_id=self.session_id,
                 environ=self.environ, hooks=self.hooks,
                 api_key=self.api_key, on_unsolicited_turn=self._handle_unsolicited_turn,
-                on_message=self._heard, on_text=self._wrote,
+                on_message=self._heard, on_text=self._wrote, on_stderr=self._eprintln,
             )
 
     def _redacted(self, text: str) -> str:

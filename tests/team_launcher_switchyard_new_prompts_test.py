@@ -263,7 +263,10 @@ def test_switchyard_new_existing_owner_decline_aborts_before_mutating() -> None:
 
     assert message == "switchyard: cancelled"
     assert prompts == ["Use existing owner user eric (uid 1000, home /home/eric) [y/N]: "]
-    assert output == ["warning: switchyard: owner user eric (uid 1000, home /home/eric) already exists"]
+    assert output == [
+        "switchyard: no agy sign-in token found; continuing without one (add one later with `sudo switchyard agy-credential seed otto`)",
+        "warning: switchyard: owner user eric (uid 1000, home /home/eric) already exists",
+    ]
     assert calls == []
     assert not output_dir.exists()
     assert not (home_base / "eric").exists()

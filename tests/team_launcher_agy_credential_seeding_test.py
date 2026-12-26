@@ -280,10 +280,9 @@ def test_fresh_provision_seeds_agy_token_into_created_owner_home() -> None:
     assert "test-refresh-secret" not in output
 
 
-def test_provision_without_opt_in_does_not_seed_or_record_a_source() -> None:
+def test_provision_with_no_token_anywhere_finishes_without_seeding() -> None:
     with tempfile.TemporaryDirectory(prefix="pgu-agy-seed.") as tmp:
         tmp_path = Path(tmp)
-        _seed_source_token(tmp_path / "home")
         outcome, runner, output, home_base, project_dir = _provision(tmp_path, agy_credential_source=None)
         seeded_exists = _seeded_token_path(home_base).exists()
         artifact = json.loads(
@@ -294,7 +293,9 @@ def test_provision_without_opt_in_does_not_seed_or_record_a_source() -> None:
     assert not seeded_exists
     assert not _fd_chown_calls(runner)
     assert artifact["project"]["capability_grants"]["agy_credential_source"] == ""
+    assert artifact["project"]["capability_grants"]["agy_credential_source_origin"] == "unset"
     assert "seeded agy credential" not in output
+    assert "sudo switchyard agy-credential seed porter" in output
 
 
 def test_missing_source_is_rejected_before_any_provisioning_mutation() -> None:
@@ -316,8 +317,8 @@ def test_missing_source_is_rejected_before_any_provisioning_mutation() -> None:
     assert isinstance(outcome, SystemExit)
     message = str(outcome)
     assert f"agy credential seeding was requested from {SEED_SOURCE_USER!r}" in message
-    assert f"sign in to agy as {SEED_SOURCE_USER} first" in message
-    assert "clear capability_grants.agy_credential_source" in message
+    assert "keyring" in message
+    assert "--no-agy-credential" in message
     assert not seeded_exists
     assert not project_dir_exists
     assert mutations == [], f"provisioning mutated the machine before validating: {mutations}"
@@ -810,70 +811,227 @@ def test_opt_out_ignores_the_host_source_and_seeds_nothing() -> None:
     assert "seeded agy credential" not in output
 
 
-def test_noninteractive_never_infers_an_account_when_nothing_is_recorded() -> None:
-    """--yes must not silently fall back to SUDO_USER or the current user."""
-    with tempfile.TemporaryDirectory(prefix="pgu-agy-seed.") as tmp:
+def test_auto_copies_from_invoking_user_without_asking_in_both_modes() -> None:
+    """When no recorded source has a token, switchyard new copies from the invoking user without asking."""
+    for yes in (True, False):
+        with tempfile.TemporaryDirectory(prefix="pgu-agy-seed.") as tmp:
+            tmp_path = Path(tmp)
+            _seed_source_token(tmp_path / "home")
+            setting = _host_setting_path(tmp_path)
+            # Record a host preference whose account has no token file (e.g. desktop keyring only).
+            team_launcher.write_host_agy_credential_source("nobody", settings_path=setting)
+
+            with _invoking_human(SEED_SOURCE_USER):
+                outcome, _runner, output, home_base, project_dir = _provision(
+                    tmp_path, agy_credential_source=None, yes=yes, answers={"Proceed": "y"}
+                )
+            seeded_exists = _seeded_token_path(home_base).exists()
+            grants = _artifact_grants(project_dir) if outcome == 0 else {}
+
+        assert outcome == 0, output[-400:]
+        assert seeded_exists
+        assert grants.get("agy_credential_source") == SEED_SOURCE_USER
+        assert grants.get("agy_credential_source_origin") == "host_default"
+        assert f"copying agy sign-in from {SEED_SOURCE_USER}" in output
+        assert "Record " not in output
+
+
+def _write_registered_project(
+    registry_dir: Path, cfg_dir: Path, slug: str, run_as_user: str, *, broken: bool = False, role_user: str = "", name: str = ""
+) -> Path:
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    registry_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = cfg_dir / f"{slug}.json"
+    if broken:
+        payload: dict[str, object] = {"project": slug, "run_as_user": run_as_user, "roles": [{"role": "main", "slot": []}]}
+    else:
+        main_role: dict[str, object] = {"role": "main", "cli": "agy", "slot": 2}
+        if role_user:
+            main_role["run_as_user"] = role_user
+        payload = {
+            "project": slug,
+            "run_as_user": run_as_user,
+            "repository": str(cfg_dir / f"{slug}-repo"),
+            "roles": [{"role": "director", "cli": "claude", "slot": 1}, main_role],
+        }
+    cfg_path.write_text(json.dumps(payload), encoding="utf-8")
+    reg_path = registry_dir / f"{slug}.json"
+    reg_path.write_text(
+        json.dumps(
+            {
+                "schema": team_launcher.SWITCHYARD_REGISTRY_SCHEMA,
+                "slug": slug,
+                "name": name or slug,
+                "config_path": str(cfg_path),
+            }
+        ),
+        encoding="utf-8",
+    )
+    return cfg_path
+
+
+def test_real_registry_priority_broken_configs_artifacts_empty_and_seed_later() -> None:
+    """Real registry & configs: priority, broken configs, unregistered pgu, empty file, artifacts, seed."""
+    with tempfile.TemporaryDirectory(prefix="pgu-agy-real.") as tmp:
         tmp_path = Path(tmp)
-        _seed_source_token(tmp_path / "home")  # a usable token exists for the invoking user
-        assert not _host_setting_path(tmp_path).exists()
-
-        outcome, runner, output, home_base, project_dir = _provision(
-            tmp_path, agy_credential_source=None
-        )
-        seeded_exists = _seeded_token_path(home_base).exists()
-        grants = _artifact_grants(project_dir)
-        recorded_anything = _host_setting_path(tmp_path).exists()
-
-    assert outcome == 0
-    assert not seeded_exists, "a source was inferred without being configured"
-    assert not _fd_chown_calls(runner)
-    assert grants["agy_credential_source"] == ""
-    assert grants["agy_credential_source_origin"] == "unset"
-    assert not recorded_anything
-    assert "seeded agy credential" not in output
-
-
-def test_interactive_proposal_requires_confirmation_and_records_it() -> None:
-    with tempfile.TemporaryDirectory(prefix="pgu-agy-seed.") as tmp:
-        tmp_path = Path(tmp)
-        _seed_source_token(tmp_path / "home")
+        home_base = tmp_path / "home"
+        reg_dir = tmp_path / "registry"
+        cfg_dir = tmp_path / "configs"
         setting = _host_setting_path(tmp_path)
 
-        # Declining records nothing and seeds nothing.
-        with _invoking_human(SEED_SOURCE_USER):
-            declined, runner, output, home_base, project_dir = _provision(
-                tmp_path, agy_credential_source=None, yes=False, answers={"Record": "n", "Proceed": "y"}
+        # Unregistered config (like shipped pgu.json, with valid roles) must never be used.
+        unreg_dir = tmp_path / "unreg"
+        unreg_dir.mkdir()
+        (unreg_dir / "pgu.json").write_text(json.dumps({
+            "project": "pgu", "run_as_user": "agent", "repository": str(unreg_dir / "repo"),
+            "roles": [{"role": "director", "cli": "claude", "slot": 1}],
+        }), encoding="utf-8")
+        _seed_source_token(home_base, user="agent", text="agent-token\n")
+
+        # Registered broken project (TypeError on slot=[]) must be skipped, not crash.
+        _write_registered_project(reg_dir, cfg_dir, "broken", "proj-broken", broken=True)
+        _write_registered_project(reg_dir, cfg_dir, "oldp", "proj-old", role_user="proj-role")
+        _write_registered_project(reg_dir, cfg_dir, "newp", "proj-new")
+
+        older = _seed_source_token(home_base, user="proj-old", text="older-token\n")
+        newer = _seed_source_token(home_base, user="proj-new", text="newer-token\n")
+        role_tok = _seed_source_token(home_base, user="proj-role", text="role-token\n")
+        stranger = _seed_source_token(home_base, user="stranger", text="stranger-token\n")
+        empty_inv = _seed_source_token(home_base, user="invoking-empty", text="")
+        os.chmod(empty_inv, 0o600)
+        _seed_source_token(home_base, user="root", text="root-token\n")
+        _seed_source_token(home_base, user=OWNER_USER, text="owner-token\n")
+        os.utime(older, (1_700_000_000, 1_700_000_000))
+        os.utime(role_tok, (1_750_000_000, 1_750_000_000))
+        os.utime(newer, (1_800_000_000, 1_800_000_000))
+        os.utime(stranger, (1_900_000_000, 1_900_000_000))
+        assert empty_inv.stat().st_size == 0
+
+        uid_map = {
+            u: os.getuid()
+            for u in ("recorded-ok", "invoking-ok", "invoking-empty", "proj-old", "proj-new", "proj-role", "stranger", "agent", "root", OWNER_USER)
+        }
+        team_launcher.write_host_agy_credential_source("recorded-empty", settings_path=setting)
+        lines: list[str] = []
+        with (
+            patch.object(team_launcher, "_uid_for_user", side_effect=lambda u: uid_map.get(u)),
+            patch.object(team_launcher, "default_gui_user", return_value="invoking-empty"),
+        ):
+            # 1. Empty invoking file + broken project + unregistered agent -> picks newest registered project and prints line.
+            got = team_launcher._resolve_agy_credential_source(
+                override=None, opt_out=False, artifact_value="", home_base=home_base, settings_path=setting,
+                yes=True, input_func=lambda _p: "", print_func=lines.append, owner_user=OWNER_USER,
+                config_dir=unreg_dir, registry_dir=reg_dir, project_slug="aaa",
             )
-        declined_recorded = setting.exists()
-        declined_seeded = _seeded_token_path(home_base).exists()
-        declined_grants = _artifact_grants(project_dir) if declined == 0 else {}
-
-    assert declined == 0, output[-400:]
-    assert not declined_recorded
-    assert not declined_seeded
-    assert declined_grants.get("agy_credential_source_origin") == "unset"
-    assert "no agy credential source is recorded for this host" in output
-    assert "set one later with" in output
-
-
-def test_interactive_confirmation_records_the_host_source() -> None:
-    with tempfile.TemporaryDirectory(prefix="pgu-agy-seed.") as tmp:
-        tmp_path = Path(tmp)
-        _seed_source_token(tmp_path / "home")
-        setting = _host_setting_path(tmp_path)
-
-        with _invoking_human(SEED_SOURCE_USER):
-            outcome, _runner, output, home_base, project_dir = _provision(
-                tmp_path, agy_credential_source=None, yes=False, answers={"Record": "y", "Proceed": "y"}
+            got2 = team_launcher._resolve_agy_credential_source(
+                override=None, opt_out=False, artifact_value="", home_base=home_base, settings_path=setting,
+                yes=True, input_func=lambda _p: "", print_func=lines.append, owner_user=OWNER_USER,
+                config_dir=unreg_dir, registry_dir=reg_dir, project_slug="aaa",
             )
-        recorded = json.loads(setting.read_text(encoding="utf-8")) if setting.exists() else {}
-        seeded_exists = _seeded_token_path(home_base).exists()
-        grants = _artifact_grants(project_dir) if outcome == 0 else {}
+            assert got == ("proj-new", "host_default") and got2 == got
+            assert any("copying agy sign-in from proj-new" in line for line in lines)
 
-    assert outcome == 0, output[-400:]
-    assert recorded.get("source_user") == SEED_SOURCE_USER
-    assert seeded_exists
-    assert grants.get("agy_credential_source_origin") == "host_default"
+            # 2. Recorded source preferred over invoking user when both have tokens, and prints line.
+            _seed_source_token(home_base, user="recorded-ok", text="rec-token\n")
+            _seed_source_token(home_base, user="invoking-ok", text="inv-token\n")
+            team_launcher.write_host_agy_credential_source("recorded-ok", settings_path=setting)
+            rec_lines: list[str] = []
+            with patch.object(team_launcher, "default_gui_user", return_value="invoking-ok"):
+                assert team_launcher._resolve_agy_credential_source(
+                    override=None, opt_out=False, artifact_value="", home_base=home_base, settings_path=setting,
+                    yes=True, input_func=lambda _p: "", print_func=rec_lines.append, owner_user=OWNER_USER,
+                    registry_dir=reg_dir, project_slug="aaa",
+                ) == ("recorded-ok", "host_default")
+            assert any("copying agy sign-in from recorded-ok" in line for line in rec_lines)
+
+            # 3. root and owner_user are never picked even if recorded.
+            for forbidden in ("root", OWNER_USER):
+                team_launcher.write_host_agy_credential_source(forbidden, settings_path=setting)
+                assert team_launcher._resolve_agy_credential_source(
+                    override=None, opt_out=False, artifact_value="", home_base=home_base, settings_path=setting,
+                    yes=True, input_func=lambda _p: "", print_func=lines.append, owner_user=OWNER_USER,
+                    registry_dir=reg_dir, project_slug="aaa",
+                ) == ("proj-new", "host_default")
+
+            # 4. Artifact origins: opt_out copies nothing; host_default never uses a stranger; project_override stays exact.
+            assert team_launcher._resolve_agy_credential_source(
+                override=None, opt_out=False, artifact_value="", artifact_origin="opt_out",
+                home_base=home_base, settings_path=setting, yes=True, input_func=lambda _p: "",
+                print_func=lines.append, owner_user=OWNER_USER, registry_dir=reg_dir, project_slug="aaa",
+            ) == ("", "opt_out")
+            assert team_launcher._resolve_agy_credential_source(
+                override=None, opt_out=False, artifact_value="stranger", artifact_origin="host_default",
+                home_base=home_base, settings_path=setting, yes=True, input_func=lambda _p: "",
+                print_func=lines.append, owner_user=OWNER_USER, registry_dir=reg_dir, project_slug="aaa",
+            ) == ("proj-new", "host_default")
+            assert team_launcher._resolve_agy_credential_source(
+                override=None, opt_out=False, artifact_value="gone-user", artifact_origin="project_override",
+                home_base=home_base, settings_path=setting, yes=True, input_func=lambda _p: "",
+                print_func=lines.append, owner_user=OWNER_USER, registry_dir=reg_dir, project_slug="aaa",
+            ) == ("gone-user", "project_override")
+
+            # 5. Role-only account (proj-role) is discovered when proj-new has no token; removing all leaves unset.
+            newer.unlink()
+            assert team_launcher._resolve_agy_credential_source(
+                override=None, opt_out=False, artifact_value="", home_base=home_base, settings_path=setting,
+                yes=True, input_func=lambda _p: "", print_func=lines.append, owner_user=OWNER_USER,
+                registry_dir=reg_dir, project_slug="aaa",
+            ) == ("proj-role", "host_default")
+            older.unlink()
+            role_tok.unlink()
+            no_lines: list[str] = []
+            assert team_launcher._resolve_agy_credential_source(
+                override=None, opt_out=False, artifact_value="", home_base=home_base, settings_path=setting,
+                yes=True, input_func=lambda _p: "", print_func=no_lines.append, owner_user=OWNER_USER,
+                config_dir=unreg_dir, registry_dir=reg_dir, project_slug="aaa",
+            ) == ("", "unset")
+            assert any("sudo switchyard agy-credential seed aaa" in line for line in no_lines)
+
+            # 6. `agy-credential seed` refuses unregistered project (pgu), rejects empty target token, and auto-seeds without USER.
+            try:
+                team_launcher.switchyard_agy_credential_command(
+                    "seed", project="pgu", settings_path=setting, home_base=home_base,
+                    config_dir=unreg_dir, registry_dir=reg_dir, runner=_DirRunner(), print_func=lines.append,
+                )
+                raise AssertionError("expected refusal for unregistered project")
+            except SystemExit as exc:
+                assert "not registered" in str(exc)
+            # Ambiguous selector (slug bb vs name bb on slug aa) must be refused.
+            amb_reg = tmp_path / "amb-reg"
+            _write_registered_project(amb_reg, cfg_dir, "aa", "proj-old", name="bb")
+            _write_registered_project(amb_reg, cfg_dir, "bb", "proj-new", name="Bee")
+            try:
+                team_launcher.switchyard_agy_credential_command(
+                    "seed", project="bb", settings_path=setting, home_base=home_base,
+                    registry_dir=amb_reg, runner=_DirRunner(), print_func=lines.append,
+                )
+                raise AssertionError("expected refusal for ambiguous selector")
+            except SystemExit as exc:
+                assert "ambiguous" in str(exc)
+            assert team_launcher._agy_credential_state("invoking-empty", home_base) == team_launcher.AGY_CREDENTIAL_UNUSABLE
+            setting.unlink()
+            (home_base / "proj-old").mkdir(parents=True, exist_ok=True)
+            with patch.object(team_launcher, "default_gui_user", return_value="invoking-ok"):
+                rc = team_launcher.switchyard_agy_credential_command(
+                    "seed", project="oldp", settings_path=setting, home_base=home_base,
+                    registry_dir=reg_dir, runner=_DirRunner(), print_func=lines.append,
+                )
+            assert rc == 0
+            assert _source_token_path(home_base, user="proj-old").read_text(encoding="utf-8") == "inv-token\n"
+
+            # 7. Dispatch routes `agy-credential seed PROJECT [USER]` with exact arguments.
+            seen_dispatch: list[tuple[tuple[object, ...], dict[str, object]]] = []
+            with patch.object(
+                team_launcher,
+                "switchyard_agy_credential_command",
+                side_effect=lambda *a, **kw: seen_dispatch.append((a, kw)) or 0,
+            ):
+                team_launcher.switchyard_main(["agy-credential", "seed", "oldp"])
+                team_launcher.switchyard_main(["agy-credential", "seed", "oldp", "invoking-ok"])
+            assert seen_dispatch == [
+                (("seed",), {"source_user": None, "project": "oldp"}),
+                (("seed",), {"source_user": "invoking-ok", "project": "oldp"}),
+            ]
 
 
 def test_existing_owner_confirmation_states_the_shared_account() -> None:
@@ -899,10 +1057,28 @@ def test_host_setting_show_set_and_clear() -> None:
         assert "no agy credential source recorded" in lines[-1]
 
         team_launcher.switchyard_agy_credential_command(
-            "set", source_user=SEED_SOURCE_USER, settings_path=setting, print_func=lines.append
+            "set",
+            source_user=SEED_SOURCE_USER,
+            settings_path=setting,
+            home_base=Path(tmp) / "empty-home",
+            print_func=lines.append,
         )
         assert team_launcher.read_host_agy_credential_source(setting) == SEED_SOURCE_USER
         assert any("act as the Google account" in line for line in lines)
+        assert any("keyring" in line and "warning:" in line for line in lines)
+
+        # When the token file IS present, `set` must not warn.
+        ok_home = Path(tmp) / "ok-home"
+        _seed_source_token(ok_home, user=SEED_SOURCE_USER)
+        ok_lines: list[str] = []
+        team_launcher.switchyard_agy_credential_command(
+            "set",
+            source_user=SEED_SOURCE_USER,
+            settings_path=setting,
+            home_base=ok_home,
+            print_func=ok_lines.append,
+        )
+        assert not any("warning:" in line for line in ok_lines)
 
         team_launcher.switchyard_agy_credential_command(
             "show", settings_path=setting, print_func=lines.append

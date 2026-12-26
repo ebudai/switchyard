@@ -92,12 +92,17 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         )
     if argv[0].casefold() == "agy-credential":
         parser = argparse.ArgumentParser(prog="switchyard agy-credential")
-        parser.add_argument("action", choices=("show", "set", "clear"))
-        parser.add_argument("user", nargs="?", help="Unix user to seed agy credentials from (set only)")
+        parser.add_argument("action", choices=("show", "set", "clear", "seed"))
+        parser.add_argument("user", nargs="?", help="Unix user (set) or registered project slug (seed)")
+        parser.add_argument("source_user", nargs="?", help="optional Unix user to seed from (seed only)")
         args = parser.parse_args(argv[1:])
         if args.action == "set" and not args.user:
             raise SystemExit("switchyard: agy-credential set requires a user name")
-        return launcher.switchyard_agy_credential_command(args.action, source_user=args.user)
+        return launcher.switchyard_agy_credential_command(
+            args.action,
+            source_user=args.user if args.action != "seed" else args.source_user,
+            **({"project": args.user} if args.action == "seed" else {}),
+        )
     if argv[0].casefold() == "seed-role-credentials":
         parser = argparse.ArgumentParser(prog="switchyard seed-role-credentials")
         parser.add_argument("project", help="registered project name or slug")

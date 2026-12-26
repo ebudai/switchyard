@@ -114,7 +114,7 @@ Commands:
   reconcile-role-models
                    keep the model each role chose, or its configured one, and restart only those
   restart-role     restart one role's pane cleanly, reconnect its display, and recover a failed start
-  agy-credential   show, set, or clear this host's agy credential source
+  agy-credential   show, set, clear, or seed a project's agy credential
   role-prompt      show, set, or clear a role's onboarding prompt
   design-stage     add a designer-owned design stage and the Director's design review
   router-role      turn on or off the Router role that picks Implementation owners

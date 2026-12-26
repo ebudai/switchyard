@@ -90,15 +90,14 @@ def _build_switchyard_new_parser() -> argparse.ArgumentParser:
         "--agy-credential-source",
         metavar="USER",
         help=(
-            "override this host's recorded agy credential source for this project; copies USER's "
-            "agy OAuth token into the owner user so the project's panes do not need their own "
-            "agy login, sharing that one Google account across every role"
+            "require copying the agy OAuth token from USER only (stopping if USER has no usable "
+            "token file), instead of automatic discovery from known accounts"
         ),
     )
     parser.add_argument(
         "--no-agy-credential",
         action="store_true",
-        help="do not seed any agy credential for this project, ignoring this host's recorded source",
+        help="do not seed any agy credential for this project, skipping automatic discovery",
     )
     parser.add_argument(
         "--layout",

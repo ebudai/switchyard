@@ -508,6 +508,9 @@ def test_the_design_artifact_path() -> None:
         got = run(world, inputs(tmp, from_artifact=tmp / "a.json", project_path=tmp / "over"))
         check(got.project_dir == tmp / "over" and ("path", tmp / "over") in world.log, "the caller's path over the artifact's")
         check(got.owner_shell == str(t.PROJECT_DESIGN_DEFAULT_CAPABILITY_GRANTS["shell"]), "the default shell when none granted")
+        w2 = World(tmp, artifact=artifact(tmp, capability_grants={"agy_credential_source": "", "agy_credential_source_origin": "opt_out"}))
+        run(w2, inputs(tmp, from_artifact=tmp / "a.json"))
+        check(next(e[1] for e in w2.log if e[0] == "agy")["artifact_origin"] == "opt_out", "artifact agy origin forwarded")
         check(next(e[1] for e in world.log if e[0] == "agy")["artifact_value"] == "", "and no agy source")
 
 
@@ -524,7 +527,10 @@ def test_the_credential_source_and_the_desktop_policy() -> None:
         got = run(world, values)
         agy = next(e[1] for e in world.log if e[0] == "agy")
         check(agy == dict(override="over", opt_out=True, artifact_value="", home_base=tmp / "homes", settings_path=tmp / "agy",
-                          yes=True, input_func=said.append, print_func=said.append), f"the agy source asked as before: {agy}")
+                          yes=True, input_func=said.append, print_func=said.append,
+                          owner_user=OWNER, config_dir=tmp / "config", registry_dir=tmp / "registry",
+                          artifact_origin="", project_slug="s369"),
+              f"the agy source asked as before: {agy}")
         check((got.resolved_agy_credential_source, got.agy_source_origin) == ("agy-src", "agy-origin"), "and kept")
         desk = next(e[1] for e in world.log if e[0] == "desktop")
         check(desk == dict(desktop_policy=tmp / "policy", headless=True, gui_user="", project="s369", tenant=OWNER, yes=True,

@@ -227,9 +227,13 @@ def _resolve_new_project_choices(
     if refusal:
         raise SystemExit(refusal)
     artifact_agy_source = ""
+    artifact_agy_origin = ""
     if from_artifact is not None:
         artifact_agy_source = str(
             artifact.capability_grants.get("agy_credential_source") or ""
+        ).strip()
+        artifact_agy_origin = str(
+            artifact.capability_grants.get("agy_credential_source_origin") or ""
         ).strip()
     resolved_agy_credential_source, agy_source_origin = launcher._resolve_agy_credential_source(
         override=agy_credential_source,
@@ -240,6 +244,11 @@ def _resolve_new_project_choices(
         yes=yes,
         input_func=input_func,
         print_func=print_func,
+        owner_user=owner_user,
+        config_dir=config_dir,
+        registry_dir=registry_dir,
+        artifact_origin=artifact_agy_origin,
+        project_slug=resolved_slug,
     )
     selected_desktop_policy, desktop_policy_origin = launcher._resolve_desktop_policy(
         desktop_policy=desktop_policy,
@@ -725,7 +734,7 @@ def _prepare_new_project_accounts(
         elif credential_state == launcher.AGY_CREDENTIAL_UNUSABLE:
             raise SystemExit(
                 f"switchyard: {home_base / owner_user / launcher.AGY_CREDENTIAL_DIR_NAME / launcher.AGY_CREDENTIAL_TOKEN_NAME} "
-                f"exists but is not a 0600 regular file owned by {owner_user}, so agy could not "
+                f"exists but is empty, or is not a 0600 regular file owned by {owner_user}, so agy could not "
                 "read it; remove it and rerun, or clear capability_grants.agy_credential_source"
             )
         else:

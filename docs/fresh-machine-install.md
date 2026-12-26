@@ -27,24 +27,36 @@ Authentication cannot be automated and is not attempted at install time. It
 happens once per detected CLI at project creation.
 
 For `agy` there is one exception, because its sign-in cannot be completed by a
-headless owner user: switchyard can copy an existing agy OAuth token into a new
-project's owner home so the project's panes start already signed in. Nothing is
-authenticated on your behalf — an existing token is reused.
+headless owner user: `switchyard new` automatically copies an existing agy OAuth
+token file (`~/.gemini/antigravity-cli/antigravity-oauth-token`) into a new
+project's owner home without asking, from the first of these accounts that has a
+usable token file:
 
-Name the account once per machine:
+1. the host's recorded preference (`switchyard agy-credential set USER`),
+2. the account running `switchyard new`,
+3. the accounts of this host's existing Switchyard projects (most recently
+   renewed token first).
+
+Only those accounts are checked, never any other user on the host, and
+switchyard never reads or exports a user's desktop keyring. When `agy` runs in a
+desktop session with an unlocked keyring, it keeps its sign-in in the keyring
+and only writes the token file as a fallback, so a desktop account may be signed
+in without having that file. If none of the known accounts has a usable token
+file, `switchyard new` continues without one and prints the command to add it
+later. Nothing is authenticated on your behalf — an existing token is reused.
+
+To record a preferred account on this host, or seed an existing project later:
 
 ```
-sudo switchyard agy-credential set USER     # record it
-sudo switchyard agy-credential show         # see what is recorded
-sudo switchyard agy-credential clear        # stop seeding new projects
+sudo switchyard agy-credential set USER         # record a preference (warns if no token file)
+sudo switchyard agy-credential show             # see what is recorded
+sudo switchyard agy-credential clear            # clear the preference
+sudo switchyard agy-credential seed PROJECT     # copy a token into an existing project
 ```
 
-New projects then seed from that account with no extra flags. Per project,
-`switchyard new --agy-credential-source USER` overrides the recorded account and
-`--no-agy-credential` skips seeding entirely. If nothing is recorded, an
-interactive `switchyard new` offers the account you are running as and stores it
-only if you confirm; a `--yes` run never infers one, so it seeds nothing unless
-you pass the flag.
+Per project, `switchyard new --agy-credential-source USER` uses that account
+only (and stops if it has no usable token file) and `--no-agy-credential` skips
+seeding entirely.
 
 Understand what this shares before recording it: every role pane of a seeded
 project can act as the one Google account that user signed in to agy with, and

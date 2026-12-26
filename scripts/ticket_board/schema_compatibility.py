@@ -330,6 +330,9 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1121_syrd1151_resume_names_not_started.sql": OlderCode(
         True, "replaces resume_work and work_pause_notice_is_current with the same signatures, adding one result key and "
         "one Director notice kind; an older listener does not know that kind, and judges its notice as any ticket update"),
+    "pgu1122_syrd1154_finding_with_waiters.sql": OlderCode(
+        True, "replaces the trigger function enforce_publisher_window, which now lets the board refresh the source_json of "
+        "the tickets a published finding releases. Older code never calls it, and its Publisher records such a finding too"),
 }
 
 

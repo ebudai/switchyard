@@ -1161,6 +1161,7 @@ ticket-board-write publish-finding PGU-123 --reason-file decision.md     # publi
 
 The Publisher publishes the findings commit as one fast-forward on main. Then
 the ticket is Done, with no Final Sign-Off: your acceptance was the decision.
+Tickets blocked on the finding are released then, as when you close a ticket.
 If main moved since the finding was built, the Publisher puts it on the new
 main itself. Only when it cannot, for example because main changed the same
 file, does it return the finding to the researcher to rebase and resubmit.

@@ -305,6 +305,13 @@ statement. So no pane, HTTP caller, relay, stalled-ticket recovery or delegated
 board-UI action can take a Publisher move. The Director's narrated override is
 not a Publisher move and is unaffected.
 
+One write to another ticket is let through (SYRD-1154, migration pgu1122). When a
+published ticket goes straight to Done, as a research finding does, the board
+releases the tickets that wait for it in the same transaction, and writes each
+one's `source_json` anew. The trigger admits that only on a ticket whose blocker
+the published one was, only as the board builds it from its own rows, and only
+when nothing else on that ticket changes.
+
 ## Evidence
 
 `tests/publisher_board_test.py` runs on real boards, with real git: a bare

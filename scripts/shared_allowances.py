@@ -47,8 +47,11 @@ SCHEMA = "switchyard.shared-allowances.v1"
 INSTALLED_SCRIPT = "/opt/switchyard/current/scripts/shared_allowances.py"
 BOARD_PATH = "/api/shared-allowance"
 ANSWER_LIMIT = 256 << 10
-#: A board whose roles can use a shared allowance is asked this often, any other one that often.
-BUSY_SECONDS, QUIET_SECONDS = 3.0, 60.0
+#: A board whose roles can use a shared allowance is asked this often; any other one often enough to answer a first ask inside ANSWER_SECONDS.
+BUSY_SECONDS, QUIET_SECONDS = 3.0, 15.0
+#: A board that did not answer, or predates this service, is left this long. One that hangs holds up every other one while it is
+#: waited for (board_identity.TIMEOUT_SECONDS), so it is asked seldom.
+RETRY_SECONDS = 60.0
 ACCOUNT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 PATHS = setup.Paths(config_dir=Path("/etc/switchyard/shared-allowances"), state_dir=Path("/var/lib/switchyard/shared-allowances"))
 
@@ -140,7 +143,7 @@ class Service:
         for project in projects:
             if not everyone and self.due.get(project, 0.0) > now:
                 continue
-            self.due[project] = now + QUIET_SECONDS
+            self.due[project] = now + RETRY_SECONDS  # stands unless the board answers and takes its answer
             try:
                 said = store.clean_report(self.reader(project), now=self.clock())
             except Exception as exc:  # noqa: BLE001 - one board's failure is its own
@@ -161,8 +164,7 @@ class Service:
                 self._failed(project, exc)
                 found[project] = "failed"
                 continue
-            if said["uses"] or said["read_age"] is None:
-                self.due[project] = now + BUSY_SECONDS
+            self.due[project] = now + (BUSY_SECONDS if said["uses"] or said["read_age"] is None else QUIET_SECONDS)
         return found
 
     def _failed(self, project: str, exc: Exception) -> None:

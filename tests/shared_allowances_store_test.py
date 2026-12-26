@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import shared_allowances as service, shared_allowances_store as store, user_notify_setup as setup  # noqa: E402
-from scripts.ticket_board import openrouter_free, openrouter_proxy  # noqa: E402
+from scripts.ticket_board import openrouter_free, openrouter_proxy, shared_allowance  # noqa: E402
 
 FREE, CREDITS = store.FREE, store.CREDITS
 CHECKS = 0
@@ -533,10 +533,67 @@ def requests_a_minute(folder: Path) -> None:
             check(proxy._take_turn(None) and slept == [], (value, age))
 
 
+def quiet_board_first_ask(folder: Path) -> None:
+    """SYRD-1165: a board that said it uses nothing, then makes an ask, gets its answer inside ANSWER_SECONDS."""
+    paths = setup.Paths(config_dir=folder / "q_etc", state_dir=folder / "q_state", registry_dir=folder / "q_projects",
+                        unit_dir=folder / "q_units", owner_uid=os.getuid(), anchor=folder)
+    paths.registry_dir.mkdir()
+    (paths.registry_dir / "east.json").write_text("{}")
+    boards, clock = Boards("east"), [NOW]
+    boards.projects["east"].reading = {"uses": []}
+    running = service.Service(paths, reader=boards.read, poster=boards.post, clock=lambda: clock[0], log=lambda **_: None)
+    check(running.pass_once() == {"east": "ok"})
+    clock[0] += 1.0
+    asked_at = clock[0]
+    boards.projects["east"].reading = {"uses": [CREDITS]}
+    ask = boards.projects["east"].ask(10.0, at=asked_at)
+    answered_at: float | None = None
+    while clock[0] - asked_at < shared_allowance.ANSWER_SECONDS:
+        clock[0] += 1.0
+        running.pass_once()
+        if ask in boards.said.get("east", {}).get("asks", {}):
+            answered_at = clock[0]
+            break
+    check(answered_at is not None and answered_at - asked_at < shared_allowance.ANSWER_SECONDS,
+          f"answer did not arrive inside {shared_allowance.ANSWER_SECONDS}s (answered_at={answered_at})")
+    check(boards.said["east"]["asks"][ask]["answer"] == "granted", boards.said["east"])
+    boards.asked.clear()
+    clock[0] += service.BUSY_SECONDS
+    running.pass_once()
+    check(boards.asked == ["east"], "once it uses a shared allowance, it is polled at BUSY_SECONDS")
+
+
+def a_failed_board_waits(folder: Path) -> None:
+    """SYRD-1165: a board that did not answer, or did not take its answer, is not asked as often as a quiet one: one that hangs holds
+    up everybody. The boards beside it keep their own times."""
+    paths = setup.Paths(config_dir=folder / "f_etc", state_dir=folder / "f_state", registry_dir=folder / "f_projects",
+                        unit_dir=folder / "f_units", owner_uid=os.getuid(), anchor=folder)
+    paths.registry_dir.mkdir()
+    for name in ("busy", "deaf", "down", "old", "quiet"):
+        (paths.registry_dir / f"{name}.json").write_text("{}")
+    boards, clock = Boards("busy", "deaf", "down", "quiet"), [NOW]
+    boards.projects["quiet"].reading = {"uses": []}
+    boards.down.add("down")
+
+    def post(name: str, body: dict[str, Any]) -> None:
+        if name == "deaf":
+            raise OSError("timed out")
+        boards.post(name, body)
+
+    running = service.Service(paths, reader=boards.read, poster=post, clock=lambda: clock[0], log=lambda **_: None)
+    check(running.pass_once() == {"busy": "ok", "deaf": "failed", "down": "failed", "old": "predates", "quiet": "ok"})
+    for after, due in ((service.BUSY_SECONDS, ["busy"]), (service.QUIET_SECONDS, ["busy", "quiet"]),
+                       (service.RETRY_SECONDS - 1, ["busy", "quiet"]), (service.RETRY_SECONDS, ["deaf", "down", "old"])):
+        boards.asked.clear()
+        clock[0] = NOW + after
+        running.pass_once()
+        check(boards.asked == due, (after, boards.asked))
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="syrd1104s-") as raw:
         folder = Path(raw)
-        for part in (the_last_part, used_and_given_back, gone, credits_left, requests_left, refusals, what_a_board_may_say, the_service, requests_a_minute):
+        for part in (the_last_part, used_and_given_back, gone, credits_left, requests_left, refusals, what_a_board_may_say, the_service, quiet_board_first_ask, a_failed_board_waits, requests_a_minute):
             part(folder)
     print(f"shared_allowances_store_test: ok ({CHECKS} checks)")
     return 0

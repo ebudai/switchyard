@@ -776,7 +776,7 @@ def test_clean_checkout_placed_beside_root_and_cleans_own_entry() -> None:
         orphan_tree = orphan_parent / "tree"
         _git(repo, "worktree", "add", "--detach", "-q", str(orphan_tree), base_sha)
         shutil.rmtree(orphan_tree)
-        sweep._remove_own_worktree_entry(repo, orphan_parent, orphan_tree)
+        sweep.sweep_scratch._remove_own_worktree_entry(repo, orphan_parent, orphan_tree)
         shutil.rmtree(orphan_parent, ignore_errors=True)
         wt_list = _git(repo, "worktree", "list", "--porcelain")
         check(str(sibling.resolve()) in wt_list and str(orphan_tree.resolve()) not in wt_list

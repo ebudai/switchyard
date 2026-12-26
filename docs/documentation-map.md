@@ -47,6 +47,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Run a role on GLM with `claude-glm` | [GLM through Claude Code](glm-coding-plan.md) | `/usr/local/lib/switchyard/<project>/claude-glm --check-auth`; `ticket-board-read holds` |
 | Run a role on a free OpenRouter model, and see the requests left today | [Free OpenRouter models through Hermes](openrouter-free-models.md) | `switchyard status`; `ticket-board-read holds` |
 | Share the monthly API credits and the free daily requests between projects | [Shared allowances](shared-allowances.md) | `switchyard-shared-allowances status`; `switchyard status` |
+| See what fills `/tmp`, and what Switchyard removes there | [What sessions and sweeps leave in /tmp](temporary-space.md) | `switchyard status` |
 | Diagnose an incident | [Fresh-machine incident settings](fresh-machine-install.md#host-settings-for-diagnosing-an-incident), then the affected service guide | `switchyard status --json`; `switchyard release-status`; service journals |
 | Upgrade, deploy or roll back your own tenant without a password prompt | [Privileged actions](privileged-actions.md), and [rolling one tenant back](privileged-actions.md#rolling-one-tenant-back) | `switchyard privileged-action --help`; `switchyard upgrade <project> --dry-run` |
 | Configure desktop, clipboard or screenshots | [Desktop access](desktop-access.md) | `switchyard approve-desktop --help`; `switchyard paste-image --help` |

@@ -653,7 +653,7 @@ def switchyard_status_command(
         switchyard_install_path=switchyard_install_path,
     )
     supervised = supervised_board_entries()
-    from scripts import project_commercial
+    from scripts import project_commercial, tmp_space
 
     # SYRD-1092: each project's commercial setting from root's record, and what breaks its rules.
     loaded = {config.project: config for config in configs}
@@ -700,6 +700,8 @@ def switchyard_status_command(
             payload["desktop_runtime_warnings"] = desktop_warnings
         if sudo_warnings:
             payload["sudo_warnings"] = sudo_warnings
+        if tmp_full := tmp_space.report():  # SYRD-1153: only while it is nearly full
+            payload["temporary_space"] = tmp_full
         print_func(json.dumps(payload, indent=2))
         return 0
     rows = [("NAME", "SLUG", "STATE", "PANES", "VIEWER")]
@@ -832,6 +834,10 @@ def switchyard_status_command(
     for warning in (*desktop_warnings, *sudo_warnings):
         print_func("")
         print_func(f"switchyard: WARNING: {warning}")
+    if tmp_lines := tmp_space.lines(tmp_space.report()):
+        print_func("")
+        for line in tmp_lines:
+            print_func(line)
     return 0
 
 

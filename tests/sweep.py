@@ -47,6 +47,9 @@ here, or a new suite is red. It never runs as root: guard-only suites (SYRD-808)
 what each passing suite opened for `--affected` to pick by (`--record` does so for any other run of a committed tree),
 and names the commit that broke each broken suite (`sweep_trace`, SYRD-1119).
 
+A sweep that is killed cannot remove the `/tmp/sweep.*` folders and base checkouts it made. The next sweep does, unless a
+process still uses them (`sweep_scratch`, SYRD-1153).
+
 The sweep tells the board how long its own guards let it run (SYRD-882): ceil(suites / jobs) x timeout, twice for a
 retry, plus one more timeout, declared for its session as `switchyard-bounded --expect` declares one, and withdrawn
 when it ends. So the Director hears only of a sweep that outlives its own guard -- a hang -- not of every long healthy
@@ -88,7 +91,9 @@ from sweep_failures import (  # noqa: E402
 )
 import sweep_pick  # noqa: E402
 import sweep_queue  # noqa: E402
+import sweep_scratch  # noqa: E402
 import sweep_trace  # noqa: E402
+from sweep_scratch import git_common_dir as _git_common_dir  # noqa: E402
 from sweep_queue import (  # noqa: E402
     TURN_LEASE_SECONDS, TURN_SUITES, Scheduler, choose_jobs, choose_turn_jobs, host_turn, load_times, save_times,
     turn_suites, write_atomically,
@@ -96,7 +101,8 @@ from sweep_queue import (  # noqa: E402
 from sweep_reads import ReadWatch, unread_change  # noqa: E402
 
 #: The tool's own files: a base result saved by another version of any of them is not trusted.
-TOOL_FILES = ("sweep.py", "sweep_failures.py", "sweep_pick.py", "sweep_queue.py", "sweep_reads.py", "sweep_trace.py")
+TOOL_FILES = ("sweep.py", "sweep_failures.py", "sweep_pick.py", "sweep_queue.py", "sweep_reads.py", "sweep_scratch.py",
+              "sweep_trace.py")
 
 PATH = "/usr/local/bin:/usr/bin:/bin"
 LIVE_PANE_STORES = ("TICKET_BOARD_PANE_SESSION_DIR", "TICKET_BOARD_PANE_STATE_DIR")
@@ -295,7 +301,7 @@ def plan(suite: str, *, sandbox: bool = True, bwrap: str | None = None,
 
 def _scratch() -> Path:
     """A fresh directory under the system temporary directory, traversable by other accounts, its own subdirs ours."""
-    root = Path(tempfile.mkdtemp(prefix="sweep.", dir="/tmp"))
+    root = sweep_scratch.make(sweep_scratch.SUITE, Path("/tmp"))
     root.chmod(0o711)
     for name in ("home", "config", "state", "run", "tmp"):
         (root / name).mkdir(mode=0o700)
@@ -333,31 +339,6 @@ def host_env(plan_: Plan, scratch: Path, root: Path, *, reqs: types.ModuleType |
 
 def command(plan_: Plan) -> list[str]:
     return ["bash", plan_.suite] if plan_.suite.endswith(".sh") else [sys.executable, "-B", plan_.suite]
-
-
-def _git_common_dir(root: Path) -> Path | None:
-    """Common `.git` directory for `root` (resolving linked worktree `.git` files), or None."""
-    dot_git = root / ".git"
-    if dot_git.is_dir():
-        return dot_git.resolve()
-    if not dot_git.is_file():
-        return None
-    try:
-        line = dot_git.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
-    except (OSError, IndexError):
-        return None
-    if not line.startswith("gitdir:"):
-        return None
-    raw = line.partition(":")[2].strip()
-    gitdir = Path(raw).resolve() if os.path.isabs(raw) else (root / raw).resolve()
-    commondir = gitdir / "commondir"
-    if commondir.is_file():
-        try:
-            rel = commondir.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
-            return gitdir
-        return Path(rel).resolve() if os.path.isabs(rel) else (gitdir / rel).resolve()
-    return gitdir
 
 
 def sandbox_argv(plan_: Plan, scratch: Path, root: Path, *, bwrap: str = "bwrap") -> list[str]:
@@ -452,7 +433,7 @@ def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
             return "INTERRUPTED"
         return "PASS" if proc.returncode == 0 else "FAIL"
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        sweep_scratch.discard(scratch)
 
 
 def run_suite(plan_: Plan, *, root: Path, out: Path, timeout: float,
@@ -505,26 +486,6 @@ def _resolve_commit(root: Path, ref: str) -> str:
     return done.stdout.strip()
 
 
-def _remove_own_worktree_entry(root: Path, parent: Path, checkout: Path) -> None:
-    """Remove only this checkout's worktree admin entry if `worktree remove` did not, never pruning others."""
-    common = _git_common_dir(root)
-    worktrees_dir = common / "worktrees" if common is not None else None
-    if worktrees_dir is None or not worktrees_dir.is_dir():
-        return
-    resolved_parent = parent.resolve()
-    resolved_dot_git = (checkout / ".git").resolve()
-    for entry in list(worktrees_dir.iterdir()):
-        gitdir_file = entry / "gitdir"
-        if not gitdir_file.is_file():
-            continue
-        try:
-            target = Path(gitdir_file.read_text(encoding="utf-8", errors="replace").strip()).resolve()
-        except OSError:
-            continue
-        if target == resolved_dot_git or target.is_relative_to(resolved_parent):
-            shutil.rmtree(entry, ignore_errors=True)
-
-
 def _stop_process_group(pgid: int, grace: float = 2.0, proc: subprocess.Popen | None = None) -> None:
     """Terminate a process group and wait until every member (e.g. git reset --hard) has exited."""
     try:
@@ -562,8 +523,7 @@ def _stop_process_group(pgid: int, grace: float = 2.0, proc: subprocess.Popen | 
 @contextlib.contextmanager
 def _clean_checkout(root: Path, commit: str) -> Iterator[Path]:
     """A detached git worktree of `commit` placed beside `root` when writable (else /tmp), always removed on exit."""
-    parent_base = root.parent if root.parent.is_dir() and os.access(root.parent, os.W_OK | os.X_OK) else Path("/tmp")
-    parent = Path(tempfile.mkdtemp(prefix=".sweep-against.", dir=str(parent_base)))
+    parent = sweep_scratch.make(sweep_scratch.CHECKOUT, sweep_scratch.checkout_base(root))
     parent.chmod(0o755)
     checkout = parent / "tree"
     try:
@@ -599,10 +559,8 @@ def _clean_checkout(root: Path, commit: str) -> Iterator[Path]:
         checkout.chmod(0o755)
         yield checkout
     finally:
-        subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(checkout)],
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        _remove_own_worktree_entry(root, parent, checkout)
-        shutil.rmtree(parent, ignore_errors=True)
+        sweep_scratch.unregister_checkout(root, parent)
+        sweep_scratch.discard(parent)
 
 
 def default_base_cache_dir() -> Path:
@@ -1146,6 +1104,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.list or not plans:
             return 0
 
+    sweep_scratch.clean_up(root)
     interrupted: list[int] = []
     prev_handlers: dict[int, object] = {}
     is_main = threading.current_thread() is threading.main_thread()

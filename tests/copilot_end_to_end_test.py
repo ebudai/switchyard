@@ -83,12 +83,14 @@ def check(condition: object, detail: object) -> None:
     CHECKS += 1
 
 
-def copilot_binary() -> str | None:
+def copilot_binary(home: Path) -> str | None:
+    """The standalone CLI, if it is installed. Copilot unpacks 233 MB of itself into the home it runs in, for `--version`
+    too, so it is asked in the home the suite then uses (SYRD-1153)."""
     found = os.environ.get("SWITCHYARD_COPILOT_BIN") or shutil.which("copilot")
     if not found:
         return None
     done = subprocess.run([found, "--version"], capture_output=True, text=True, timeout=60,
-                          env={"PATH": "/usr/bin:/bin", "HOME": tempfile.mkdtemp(prefix="copilot-version.")})
+                          env={"PATH": "/usr/bin:/bin", "HOME": str(home)})
     return found if done.stdout.startswith(copilot_runtime.VERSION_PREFIX) else None
 
 
@@ -333,8 +335,7 @@ def deliver_one_ticket(pane: "Pane", gate: PaneActivityGate) -> None:
             server.server_close()
 
 
-def run(binary: str) -> None:
-    root = Path(tempfile.mkdtemp(prefix="cp634.", dir="/tmp"))
+def run(binary: str, root: Path) -> None:
     pane = Pane(root, binary)
     try:
         # The owner's own Copilot hooks and settings, which installing must leave byte for byte.
@@ -530,11 +531,16 @@ def run(binary: str) -> None:
 
 
 def main() -> int:
-    binary = copilot_binary()
-    if binary is None or shutil.which("tmux") is None:
-        print("copilot_end_to_end_test: skipped, no standalone copilot (SWITCHYARD_COPILOT_BIN or PATH) or no tmux")
-        return 0
-    run(binary)
+    root = Path(tempfile.mkdtemp(prefix="cp634.", dir="/tmp"))
+    try:
+        (root / "home").mkdir()
+        binary = copilot_binary(root / "home")
+        if binary is None or shutil.which("tmux") is None:
+            print("copilot_end_to_end_test: skipped, no standalone copilot (SWITCHYARD_COPILOT_BIN or PATH) or no tmux")
+            return 0
+        run(binary, root)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
     print(f"copilot_end_to_end_test: {CHECKS} checks ok")
     return 0
 

@@ -345,6 +345,14 @@ handoff names you, and when a stall needs you. Wait for that. When you genuinely
 must check again, name what you are waiting for, set a deadline and a stop rule,
 check the one thing concerned, and stop.
 
+## Files another role must read
+
+Your CLI's scratchpad, and anything else under `/tmp`, is yours alone and does not
+last: a restart empties it, and a finished ticket's scratchpad is removed. Put what
+another role must read (a probe, a log, a screenshot, a script to rerun) in the
+ticket itself, in the commit, or in a folder of the ticket's own under your home
+directory, and name its full path on the ticket.
+
 ## Review sign-offs
 
 Review stages are gates, not implementation stages. A reviewer signs off or kicks

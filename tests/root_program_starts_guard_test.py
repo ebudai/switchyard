@@ -254,6 +254,7 @@ PROGRAMS = {
         ticket_board/notification_dispatch.py | submit | self.directorctl_bin
         ticket_board/provider_fallback.py | _start_switch | sys.executable
         ticket_board/role_session_loss.py | _start_next | sys.executable
+        ticket_board/session_scratchpads.py | _start | sys.executable
         warn_worktree_count.py | cleanup_command | shlex.split(explicit)
         warn_worktree_count.py | cleanup_command | sys.executable
     """,

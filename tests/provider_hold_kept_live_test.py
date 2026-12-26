@@ -12,9 +12,11 @@ CLIs and the refill probe's answer are stand-ins.
 * `plan`, `same_cli`: a plan's quota, with the fallback on another CLI or on another model of the same one.
 * `credits`: the refill probe goes on while the role is on its fallback, also on a further one and after a check the
   listener missed, and the role returns only after it answers.
+* `cleared_overdue`: the Director clears the credits' hold although its check is overdue, and the role returns (SYRD-1163).
 * `failed`: a switch whose new pane registers and is then lost; the hold stands until the role can start again.
 * `handover`: back to the primary because the fallback ran out: the fallback's own hold is kept.
-* `late_record`: a hold already ended by the pane alone is put right by the record of the switch.
+* `late_record`: a hold already ended by the pane alone, under any of its names for that, is put right by the record of the
+  switch.
 * `person`: a runtime somebody chose ends the hold as before.
 * `upgrade`: what earlier releases lost this way, put right by the migration, and nothing else touched.
 """
@@ -95,6 +97,28 @@ def next_ticket(p: Tenant, ticket: str) -> str:
     return following
 
 
+def ended_hold(p: Tenant, role: str, end_reason: str, limit: str = "five_hour", due: str = "2 hours") -> int:
+    """A claude hold that is already over, written down as ended for `end_reason`."""
+    return p.aconn.execute(
+        "INSERT INTO ticket_board.provider_quota_holds (role, runtime, generation, state, evidence, evidence_at, deadline, "
+        "ended_at, end_reason) VALUES (%s, 'claude', 1, 'ended', jsonb_build_object('limit', %s::text), clock_timestamp(), "
+        "clock_timestamp() + %s::interval, clock_timestamp(), %s) RETURNING id", (role, limit, due, end_reason)).fetchone()[0]
+
+
+def refill_probe(p: Tenant) -> tuple[list[str], dict[str, str]]:
+    """An API key on file and a stand-in for the refill probe: what it was asked, and the answer it gives from now on."""
+    from scripts.ticket_board import api_credits
+
+    key = p.home / api_credits.DEFAULT_KEY_REL_PATH
+    key.parent.mkdir(mode=0o700, parents=True)
+    key.write_text("sk-ant-stand-in")
+    key.chmod(0o600)
+    asked: list[str] = []
+    answer = {"status": "exhausted", "message": "Your credit balance is too low"}
+    p.listener.api_credits_prober = lambda: (asked.append(answer["status"]), dict(answer))[1]
+    return asked, answer
+
+
 def moved(p: Tenant, limit: str, cli: str) -> tuple[str, int, list[str]]:
     """The role's primary runs out as its ticket arrives, and the role is on its fallback with it: the ticket, the hold,
     and the passes in the window, which go on being noted."""
@@ -135,15 +159,7 @@ def same_cli(p: Tenant) -> None:
 
 
 def credits(p: Tenant) -> None:
-    from scripts.ticket_board import api_credits
-
-    key = p.home / api_credits.DEFAULT_KEY_REL_PATH
-    key.parent.mkdir(mode=0o700, parents=True)
-    key.write_text("sk-ant-stand-in")
-    key.chmod(0o600)
-    asked: list[str] = []
-    answer = {"status": "exhausted", "message": "Your credit balance is too low"}
-    p.listener.api_credits_prober = lambda: (asked.append(answer["status"]), dict(answer))[1]
+    asked, answer = refill_probe(p)
     ticket, number, seen = moved(p, CREDITS, "claude")
     check(held(p, "claude-sdk", CREDITS) and p.fallback_state()["credits_allowance"]["held"] and not held(p, "claude"),
           f"the credits are held, the plan is not: {p.fallback_state()}")
@@ -174,6 +190,25 @@ def credits(p: Tenant) -> None:
           and said_cleared(p) == {True} and p.running() == "agy", f"the refill is seen once, during the ticket: {asked} {hold(p, number)}")
     next_ticket(p, ticket)
     check(p.running() == "claude-sdk" and p.fallback_state()["mode"] == "primary" and len(asked) == 3,
+          f"and the next ticket is on the credits: {p.helpers()} {asked}")
+
+
+def cleared_overdue(p: Tenant) -> None:
+    """`clear-provider-hold` while the role is on its fallback and the check of the credits has fallen due."""
+    asked, _answer = refill_probe(p)
+    ticket, number, _seen = moved(p, CREDITS, "claude")
+    p.hold_ends("claude-sdk")
+    # No listener pass from here to the command: one would ask the probe and set the next check ahead again.
+    check(held(p, "claude-sdk", CREDITS) and not asked, f"overdue, and still held: {asked}")
+    try:
+        answered: Any = p.fixture.post_json(p.base, "/api/tickets/actions/clear_provider_hold",
+                                            {"role": "main", "reason": "the account was refilled"}, caller="director")
+    except AssertionError as refused:
+        answered = refused
+    check(hold(p, number) == ("ended", "cleared: the account was refilled") and not held(p, "claude-sdk", CREDITS)
+          and said_cleared(p) == {True}, f"the Director's command clears it: {hold(p, number)} {answered}")
+    next_ticket(p, ticket)
+    check(p.running() == "claude-sdk" and p.fallback_state()["mode"] == "primary" and not asked,
           f"and the next ticket is on the credits: {p.helpers()} {asked}")
 
 
@@ -242,6 +277,16 @@ def late_record(p: Tenant) -> None:
     check(("ended", "reassigned") in ended, f"the pane alone ended it: {ended}")
     check(hold(p, number) == ("ended", "fallback_switched") and held(p, "claude") and said_cleared(p) == {False},
           f"and the record put it right: {hold(p, number)}")
+    # What else the pane alone calls the same move: another pane on the same CLI, or another session in it.
+    for reason in ("replaced", "new_session"):
+        number = ended_hold(p, "main", reason)
+        p.aconn.execute("SET ROLE ticket_board_listener")
+        try:
+            p.aconn.execute("SELECT ticket_board.record_role_fallback_switch('main', 1, 'claude', '', 'claude', '', 'agy', "
+                            "%s, '', %s, NULL, 'provider_quota_hold')", (live.MEDIUM, number))
+        finally:
+            p.aconn.execute("RESET ROLE")
+        check(hold(p, number) == ("ended", "fallback_switched"), f"the record puts `{reason}` right too: {hold(p, number)}")
 
 
 def person(p: Tenant) -> None:
@@ -272,12 +317,6 @@ def person(p: Tenant) -> None:
 def upgrade(p: Tenant) -> None:
     real = p.aconn.execute
 
-    def make(role: str, end_reason: str, limit: str = "five_hour", due: str = "2 hours") -> int:
-        return real("INSERT INTO ticket_board.provider_quota_holds (role, runtime, generation, state, evidence, evidence_at, "
-                    "deadline, ended_at, end_reason) VALUES (%s, 'claude', 1, 'ended', jsonb_build_object('limit', %s::text), "
-                    "clock_timestamp(), clock_timestamp() + %s::interval, clock_timestamp(), %s) RETURNING id",
-                    (role, limit, due, end_reason)).fetchone()[0]
-
     def switch(role: str, number: int, end_reason: str | None = None, allowance: str = "") -> None:
         real("INSERT INTO ticket_board.role_provider_fallbacks (role, fallback_index, primary_runtime, primary_model, "
              "primary_allowance, from_runtime, from_model, fallback_runtime, fallback_model, fallback_effort, "
@@ -289,20 +328,22 @@ def upgrade(p: Tenant) -> None:
     right: dict[int, str] = {}
     wrong: dict[int, str] = {}
     # main: its credits, then the first fallback, and now on the second. The check of the credits is overdue.
-    for number, end in ((make("main", "reassigned", CREDITS, "-2 hours"), onward), (make("main", "reassigned"), None)):
+    mains = ((ended_hold(p, "main", "reassigned", CREDITS, "-2 hours"), onward),
+             (ended_hold(p, "main", "reassigned"), None))
+    for number, end in mains:
         switch("main", number, end, CREDITS)
         right[number] = "main"
     # app: on a fallback of the same CLI. Before that it had moved on once, and been back on its primary since.
     for reason, end, kept in (("reassigned", onward, wrong), ("reassigned", back, wrong), ("replaced", None, right)):
-        number = make("app", reason)
+        number = ended_hold(p, "app", reason)
         switch("app", number, end)
         kept[number] = reason
     # ops: over since. audit: somebody cleared it. inspector: a person moved the role, and it is on no fallback.
     for role, reason, due in (("ops", "reassigned", "-1 hour"), ("audit", "cleared: a reset was used", "2 hours")):
-        number = make(role, reason, due=due)
+        number = ended_hold(p, role, reason, due=due)
         switch(role, number)
         wrong[number] = reason
-    wrong[make("inspector", "reassigned")] = "reassigned"
+    wrong[ended_hold(p, "inspector", "reassigned")] = "reassigned"
 
     def look() -> dict[int, tuple[str, int]]:
         return {row[0]: (text(row[1]), row[2]) for row in real(
@@ -322,6 +363,8 @@ CASES = {plan: {"fallbacks": live.RANKED}, handover: {"fallbacks": live.RANKED},
          same_cli: {"primary": "agy", "fallbacks": [{"runtime": "agy", "model": AGY_CLAUDE}]},
          credits: {"primary": "claude-sdk", "fallbacks": [{"runtime": "claude", "model": rig.MODELS["claude"], "effort": "high"},
                                                           {"runtime": "agy", "model": live.MEDIUM}]},
+         cleared_overdue: {"primary": "claude-sdk",
+                           "fallbacks": [{"runtime": "claude", "model": rig.MODELS["claude"], "effort": "high"}]},
          person: {"fallbacks": []}}
 
 if __name__ == "__main__":

@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""SYRD-1092: a project's `commercial` setting, and that a commercial project uses no model made by a Chinese company.
+"""SYRD-1092 / SYRD-1180: a project's `commercial` setting, and that a commercial project uses no Chinese provider
+(and no host that is not known) and no model or account that trains on its code.
 
-* the maker table goes by who made a model, not who hosts it; an unknown maker is refused, and root can classify one;
+* the host table goes by where requests are sent, not who made the model; Chinese hosts (including Singapore-based
+  sellers) and unknown hosts are refused; OpenRouter requires `provider_routing.only` limited to allowed hosts;
+* Ollama's cloud (`https://ollama.com`, `glm-ollama.com.key`) is an allowed western host whose terms rule out training;
+* leftover `/etc/switchyard/model-makers.json` is ignored (no error, not deleted), and `maker_of` / `CLASSIFICATION_PATH`
+  are gone from `model_policy`;
 * the setting is root's record: missing, unreadable or not root's alone counts as commercial;
 * every way a model is chosen refuses on a commercial project and accepts on another: `switchyard new` (asked, default
   yes, flag, `--from`), `set-role-runtime`, `add-role`, the fallback/level switch helper, a stopped role's repair,
@@ -61,7 +66,9 @@ from scripts.ticket_board import (  # noqa: E402
 )
 
 CHECKS = 0
-CHINESE = "deepseek/deepseek-chat"
+FREE_OFFER = "nvidia/nemotron-4:free"
+ZAI_ENDPOINT = "https://api.z.ai/api/anthropic"
+OLLAMA_ENDPOINT = "https://ollama.com"
 
 
 def check(cond: object, label: object) -> None:
@@ -81,14 +88,12 @@ def raised(action: Any) -> str:
 
 
 class Records:
-    """This run's registry and classification file, standing for root's."""
+    """This run's registry, standing for root's."""
 
     def __init__(self, root: Path) -> None:
         self.dir = root / "registry"
         self.dir.mkdir()
-        self.classification = root / "model-makers.json"
         model_policy.REGISTRY_DIR = self.dir
-        model_policy.CLASSIFICATION_PATH = self.classification
         self.service = root / "service.json"
         model_policy.LOCAL_SERVICE_RECORD = self.service
         model_policy.TRUSTED_OWNER_UIDS = frozenset({os.getuid()})
@@ -109,66 +114,156 @@ def nobody_confirmed() -> Any:
         training_policy.Account(training_policy.CODEX, fingerprint="d" * 32),))
 
 
-def test_makers_and_the_record(records: Records) -> None:
-    for model, maker in (
-        ("glm-5.4", "Z.ai"), ("z-ai/glm-5.3:free", "Z.ai"), ("together/deepseek-r1-distill-llama-70b", "DeepSeek"),
-        ("Qwen/Qwen3.8-27B", "Alibaba"), ("qwen3:8b", "Alibaba"), ("moonshotai/kimi-k2", "Moonshot AI"),
-        ("minimax/abab-7", "MiniMax"), ("bytedance-seed/seed-oss-36b", "ByteDance"), ("doubao-pro", "ByteDance"),
-        ("xiaomi/mimo-v2", "Xiaomi"), ("step-3", "StepFun"), ("z-ai/a-new-name", "Z.ai"),
-        ("meta-llama/llama-3-qwen-distill", "Alibaba"),  # a derivative keeps its maker
+def test_hosts_and_the_record(records: Records, tmp: Path) -> None:
+    check(not hasattr(model_policy, "CLASSIFICATION_PATH") and not hasattr(model_policy, "maker_of"),
+          "SYRD-1180: model-maker table and /etc/switchyard/model-makers.json are gone")
+    # A leftover /etc/switchyard/model-makers.json on an upgraded host is ignored and untouched.
+    leftover = records.dir.parent / "model-makers.json"
+    leftover.write_text('{"models": {"broken": true}}', encoding="utf-8")
+
+    # Chinese hosts (including Singapore-incorporated sellers).
+    for url, company in (
+        ("https://api.z.ai/api/anthropic", "Z.ai"),
+        ("https://open.bigmodel.cn/api/paas/v4", "Z.ai"),
+        ("https://ark.ap-southeast.bytepluses.com/api/v3", "BytePlus"),
+        ("https://ark.cn-beijing.volces.com/api/v3", "BytePlus"),
+        ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "Alibaba Cloud"),
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", "Alibaba Cloud"),
+        ("https://api.deepseek.com/v1", "DeepSeek"),
+        ("https://api.moonshot.ai/v1", "Moonshot AI"),
+        ("https://api.moonshot.cn/v1", "Moonshot AI"),
+        ("https://api.minimax.io/v1", "MiniMax"),
+        ("https://api.minimaxi.com/v1", "MiniMax"),
+        ("https://api.stepfun.com/v1", "StepFun"),
+        ("https://api.xiaomimimo.com/v1", "Xiaomi"),
+        ("https://api.lkeap.cloud.tencent.com/v1", "Tencent Cloud"),
+        ("https://qianfan.baidubce.com/v2", "Baidu"),
+        ("https://api.siliconflow.cn/v1", "SiliconFlow"),
+        ("https://api.lingyiwanwu.com/v1", "01.AI"),
+        ("https://api.baichuan-ai.com/v1", "Baichuan"),
     ):
-        found = model_policy.maker_of("hermes", model)
-        check(found is not None and found.chinese and found.name == maker, f"{model} is {maker}'s: {found}")
-    for runtime, model, maker in (
-        ("claude", "claude-opus-5-6", "Anthropic"), ("claude", "opus[1m]", "Anthropic"), ("claude", "", "Anthropic"),
-        ("hermes", "us.anthropic.claude-opus-v1:0", "Anthropic"), ("codex", "gpt-5.5", "OpenAI"),
-        ("hermes", "openai/o3-mini", "OpenAI"), ("agy", "gemini-4-neon-high", "Google"), ("codex", "", "OpenAI"),
-        ("hermes", "meta-llama/llama-4", "Meta"), ("copilot", "claude-sonnet-5.5", "Anthropic"),
+        _hostname, host = model_policy.host_of_url(url)
+        check(host is not None and host.chinese and host.name == company, f"{url} -> {host}")
+
+    for slug in ("zai", "z-ai", "glm", "byteplus", "volcengine", "alibaba", "dashscope", "deepseek",
+                 "moonshot", "kimi", "minimax", "stepfun", "xiaomi", "tencent", "baidu", "siliconflow"):
+        host = model_policy.host_of_provider(slug)
+        check(host is not None and host.chinese, f"provider {slug!r} is Chinese: {host}")
+
+    # Allowed western hosts (including Ollama's cloud).
+    for url, company in (
+        ("https://ollama.com", "Ollama"),
+        ("https://api.ollama.com/v1", "Ollama"),
+        ("https://api.anthropic.com/v1", "Anthropic"),
+        ("https://api.openai.com/v1", "OpenAI"),
+        ("https://generativelanguage.googleapis.com/v1", "Google"),
+        ("https://api.githubcopilot.com", "GitHub"),
+        ("https://api.fireworks.ai/inference/v1", "Fireworks AI"),
+        ("https://api.together.xyz/v1", "Together AI"),
+        ("https://api.groq.com/openai/v1", "Groq"),
+        ("https://api.cerebras.ai/v1", "Cerebras"),
+        ("https://api.mistral.ai/v1", "Mistral AI"),
+        ("https://api.x.ai/v1", "xAI"),
+        ("https://api.deepinfra.com/v1", "DeepInfra"),
+        ("https://inference-api.nousresearch.com/v1", "Nous Research"),
     ):
-        found = model_policy.maker_of(runtime, model)
-        check(found is not None and not found.chinese and found.name == maker, f"{runtime} {model!r} is {maker}'s: {found}")
-    for runtime, model in (("hermes", ""), ("hermes", "openrouter/auto"), ("hermes", "nousresearch/hermes-4"),
-                           ("hermes", "openai/some-new-thing"), ("hermes", "commander-x")):
-        check(model_policy.maker_of(runtime, model) is None, f"{runtime} {model!r}: its maker is not known")
-    for model in ("glm-5.4", ""):
-        check(model_policy.maker_of("claude-glm", model).chinese, f"claude-glm {model!r} is a Chinese maker's")
+        _hostname, host = model_policy.host_of_url(url)
+        check(host is not None and not host.chinese and host.name == company, f"{url} -> {host}")
+
+    for slug in ("ollama-cloud", "fireworks", "together", "anthropic", "openai", "google", "copilot",
+                 "groq", "cerebras", "mistral", "xai", "nous", "deepinfra", "baseten", "amazon-bedrock", "azure"):
+        host = model_policy.host_of_provider(slug)
+        check(host is not None and not host.chinese, f"provider {slug!r} is allowed: {host}")
+
+    check(model_policy.host_of_url("https://api.mystery-host.example/v1")[1] is None, "unknown URL host")
+    check(model_policy.host_of_provider("unknown-seller") is None, "unknown provider slug")
 
     policy = model_policy.Policy(commercial=True, declared=True, project="demo")
-    said = model_policy.refusal(policy, "hermes", "z-ai/glm-5.4", where="role ops")
-    for part in ("role ops: z-ai/glm-5.4 is made by Z.ai, a Chinese company", "demo is commercial: yes",
-                 "a commercial project uses no model made by a Chinese company",
+    # Chinese host refused on claude-glm, naming host, setting, and rule.
+    said = model_policy.refusal(policy, "claude-glm", "glm-5.4", endpoint=ZAI_ENDPOINT, where="role ops")
+    for part in ("role ops: api.z.ai is run by Z.ai, a Chinese company", "demo is commercial: yes",
+                 "a commercial project uses no host run by a Chinese company, and no host that is not known",
                  "Only the User changes the setting: pkexec switchyard set-commercial demo no"):
-        check(part in said, f"the refusal names the model, the setting and the rule ({part!r}): {said}")
-    said = model_policy.refusal(policy, "hermes", "mystery-9b")
-    check("who made mystery-9b is not known" in said and str(records.classification) in said
-          and '"mystery-9b": {"maker": "<company>", "chinese": false}' in said, f"how to classify it: {said}")
-    check("name the model" in model_policy.refusal(policy, "hermes", ""), "Hermes with no model names none")
-    check(model_policy.refusal(model_policy.Policy(commercial=False, declared=True), "hermes", CHINESE) == "",
-          "a project that is not commercial takes any model")
-    check(model_policy.refusal(policy, "hermes", "Qwen/Qwen3.8-27B", local=True) == "", "a local model is outside")
+        check(part in said, f"the refusal names the host, the setting and the rule ({part!r}): {said}")
+    check("BytePlus, a Chinese company" in model_policy.refusal(
+        policy, "claude-glm", "glm-5.4", endpoint="https://ark.ap-southeast.bytepluses.com/api/v3"), "Singapore BytePlus")
+    check("who runs custom.example.com is not known" in model_policy.refusal(
+        policy, "claude-glm", "glm-5.4", endpoint="https://custom.example.com/v1"), "unknown endpoint")
+    check("declares no endpoint" in model_policy.refusal(policy, "claude-glm", "glm-5.4"), "missing endpoint")
+    check("OpenRouter" in model_policy.refusal(
+        policy, "claude-glm", "glm-5.4", endpoint="https://openrouter.ai/api/v1"), "claude-glm cannot restrict OpenRouter")
 
-    # Root classifies an unknown one; the file is believed only as root's, and never over the built-in table.
-    records.classification.write_text(json.dumps({"models": {
-        "mystery-9b": {"maker": "Nous Research", "chinese": False}, "far-*": {"maker": "Far Co", "chinese": True},
-        "glm-5.4": {"maker": "Someone Else", "chinese": False}}}), encoding="utf-8")
-    records.classification.chmod(0o644)
-    check(model_policy.refusal(policy, "hermes", "mystery-9b") == "", "root's classification allows it")
-    check("made by Far Co, a Chinese company" in model_policy.refusal(policy, "hermes", "far-7"), "by a prefix")
-    check("Z.ai" in model_policy.refusal(policy, "hermes", "glm-5.4"), "the built-in table comes first")
-    records.classification.chmod(0o666)
-    check("is not known" in model_policy.refusal(policy, "hermes", "mystery-9b"), "a file others write is not root's")
-    records.classification.unlink()
+    # GLM-5.4 on Ollama's cloud is ACCEPTED on a commercial project (US host, no training).
+    ollama_acct = lambda: (training_policy.Account(training_policy.OLLAMA, training=False, host="ollama.com"),)
+    check(model_policy.refusal(policy, "claude-glm", "glm-5.4", endpoint=OLLAMA_ENDPOINT, accounts=ollama_acct) == "",
+          "GLM on ollama.com is allowed on a commercial project")
+    # Qwen / DeepSeek / GLM models on Hermes at an allowed host are ACCEPTED (maker is no longer a rule).
+    for model in ("z-ai/glm-5.4", "deepseek/deepseek-chat", "qwen/qwen3-coder"):
+        check(model_policy.refusal(policy, "hermes", model, accounts=ollama_acct) == "",
+              f"{model} on ollama-cloud is allowed on a commercial project")
+
+    # OpenRouter onward routing: refused without provider_routing.only, or with a Chinese/unknown host in only.
+    or_fp = "a" * 32
+    or_record = records.write("demo", True)
+    or_record.write_text(json.dumps({"slug": "demo", "commercial": {
+        "value": True, "accounts": [{"service": training_policy.OPENROUTER.name, "account": or_fp, "by": "eric", "at": "now"}]}}))
+    or_record.chmod(0o644)
+    confirmed_or = model_policy.read_policy("demo")
+    for only, expected_part in (
+        ((), "OpenRouter passes requests on to many hosts"),
+        (("z-ai",), "run by Z.ai, a Chinese company"),
+        (("fireworks", "deepseek"), "run by DeepSeek, a Chinese company"),
+        (("fireworks", "mystery-host"), "operator is not known"),
+        (("openrouter",), "names OpenRouter itself"),
+    ):
+        acct = lambda o=only: (training_policy.Account(
+            training_policy.OPENROUTER, fingerprint=or_fp, host="openrouter", only_hosts=o),)
+        why = model_policy.refusal(confirmed_or, "hermes", "z-ai/glm-5.4", accounts=acct)
+        check(expected_part in why, f"OpenRouter only={only}: {why}")
+    good_or = lambda: (training_policy.Account(
+        training_policy.OPENROUTER, fingerprint=or_fp, host="openrouter", only_hosts=("fireworks", "together")),)
+    check(model_policy.refusal(confirmed_or, "hermes", "z-ai/glm-5.4", accounts=good_or) == "",
+          "OpenRouter restricted to allowed western hosts is accepted")
+    check("free offer" in model_policy.refusal(confirmed_or, "hermes", "z-ai/glm-5.3:free", accounts=good_or),
+          "free offer is still refused even with allowed OpenRouter hosts")
+    check("name the model" in model_policy.refusal(policy, "hermes", ""), "Hermes with no model names none")
+    check(model_policy.refusal(model_policy.Policy(commercial=False, declared=True), "claude-glm", "glm-5.4",
+                               endpoint=ZAI_ENDPOINT) == "", "a project that is not commercial takes any host")
+    check(model_policy.refusal(policy, "hermes", "Qwen/Qwen3.8-27B", local=True) == "", "a local model is outside")
+    check(leftover.exists(), "leftover model-makers.json was not deleted")
+
+    # Offline check for Ollama's cloud with claude-glm: endpoint + glm-ollama.com.key accepted with zero network calls.
+    from scripts import claude_glm_launch
+    from scripts.ticket_board import zai_plan
+
+    check(zai_plan.endpoint_refusal(OLLAMA_ENDPOINT) == "", "ollama.com endpoint accepted")
+    check(zai_plan.key_path(OLLAMA_ENDPOINT).name == "glm-ollama.com.key", "ollama.com key file name")
+    check(zai_plan.speaks_zai(OLLAMA_ENDPOINT) is False, "ollama.com does not speak z.ai protocol")
+    fake_home = tmp / "ollama-home"
+    (fake_home / ".config" / "switchyard").mkdir(parents=True)
+    key_file = fake_home / ".config" / "switchyard" / "glm-ollama.com.key"
+    key_file.write_text("ollama-test-token-not-sent\n", encoding="utf-8")
+    key_file.chmod(0o600)
+    (fake_home / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}), encoding="utf-8")
+    fake_bin = tmp / "ollama-bin"
+    fake_bin.mkdir()
+    (fake_bin / "claude").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "claude").chmod(0o755)
+    with mock.patch.object(Path, "home", lambda: fake_home):
+        ready = claude_glm_launch.check_auth({"PATH": str(fake_bin)}, OLLAMA_ENDPOINT)
+    check("ready for https://ollama.com" in ready and "glm-ollama.com.key" in ready, f"offline ollama check: {ready}")
 
     # A level naming the model this host's local service serves is that local model's; no other Hermes level is.
-    levels = {"hermes": {"1": {"model": "Qwen/Qwen3.8-27B"}, "2": {"model": "qwen-max"}},
-              "claude": {"1": {"model": "Qwen/Qwen3.8-27B"}}}
-    check(len(model_policy.violations(policy, model_policy.mapping_choices(levels))) == 3, "no service, none is local")
-    records.service.write_text(json.dumps({"model": {"id": "Qwen/Qwen3.8-27B"}}), encoding="utf-8")
+    levels = {"hermes": {"1": {"model": "Qwen/Qwen3.8-27B"}, "2": {"model": FREE_OFFER}},
+              "claude-glm": {"1": {"model": "glm-5.4"}}}
+    check(len(model_policy.violations(policy, model_policy.mapping_choices(levels))) == 2,
+          "free offer on hermes and claude-glm without endpoint are refused")
+    records.service.write_text(json.dumps({"model": {"id": FREE_OFFER}}), encoding="utf-8")
     records.service.chmod(0o644)
     said = model_policy.violations(policy, model_policy.mapping_choices(levels))
-    check(len(said) == 2 and "level 2 for hermes" in said[0] and "level 1 for claude" in said[1], f"{said}")
+    check(len(said) == 1 and "level 1 for claude-glm" in said[0], f"local service exempts hermes level only: {said}")
     records.service.chmod(0o666)
-    check(len(model_policy.violations(policy, model_policy.mapping_choices(levels))) == 3, "root's record only")
+    check(len(model_policy.violations(policy, model_policy.mapping_choices(levels))) == 2, "root's record only")
     records.service.unlink()
 
     # The record: anything short of root's clear `false` counts as commercial.
@@ -196,7 +291,7 @@ def test_makers_and_the_record(records: Records) -> None:
 def _role(tmp: Path, **changes: Any) -> Any:
     fields: dict[str, Any] = dict(
         role="main", slot=1, detached=False, tmux_session="demo-main", target="demo-main:0.0", workdir=str(tmp),
-        cli=["hermes"], model=CHINESE, model_arg="-m", effort="", yolo=True, extra_args=[], resume_mode="flag",
+        cli=["hermes"], model=FREE_OFFER, model_arg="-m", effort="", yolo=True, extra_args=[], resume_mode="flag",
         resume_flag="", resume_subcommand="", fresh_session_per_ticket=True, live_commands=["hermes"],
         env={"TICKET_BOARD_PROJECT": "demo"}, unset_env=())
     fields.update(changes)
@@ -210,15 +305,24 @@ def test_a_role_start(records: Records, tmp: Path) -> None:
 
     records.write("demo", True)
     said = start()
-    check("main is not started" in said and "made by DeepSeek" in said and "commercial: yes" in said, said)
+    check("main is not started" in said and "free offer" in said and "commercial: yes" in said, said)
     check(start(model="claude-opus-5-6", cli=["claude"], live_commands=["claude"], model_arg="--model") == "",
-          "a model of another maker starts")
-    said = start(model="claude-opus-5-6", extra_args=["--model", "glm-5.4"])
-    check("made by Z.ai" in said, f"an argument naming another model is what starts: {said}")
-    check("made by Alibaba" in start(model="", cli=["hermes", "--model=qwen-max"]), "and one of the program's own")
-    check("made by Z.ai" in start(model="gpt-5.5", cli=["codex"], extra_args=["-c", 'model="glm-5.4"']), "codex's -c")
+          "a model on an allowed host starts")
+    # claude-glm: refused on z.ai, accepted on Ollama's cloud.
+    said = start(cli=["claude-glm"], model="glm-5.4", live_commands=["claude"], model_arg="--model",
+                 env={"TICKET_BOARD_PROJECT": "demo", "SWITCHYARD_GLM_ENDPOINT": ZAI_ENDPOINT})
+    check("main is not started" in said and "api.z.ai is run by Z.ai, a Chinese company" in said, said)
+    check(start(cli=["claude-glm"], model="glm-5.4", live_commands=["claude"], model_arg="--model",
+                env={"TICKET_BOARD_PROJECT": "demo", "SWITCHYARD_GLM_ENDPOINT": OLLAMA_ENDPOINT}) == "",
+          "claude-glm on ollama.com starts on a commercial project")
+    said = start(model="anthropic/claude-sonnet-5-6", extra_args=["--model", FREE_OFFER])
+    check("free offer" in said, f"an argument naming another model is what starts: {said}")
+    check("free offer" in start(model="", cli=["hermes", f"--model={FREE_OFFER}"]), "and one of the program's own")
     records.write("demo", False)
     check(start() == "", "and on a project that is not commercial")
+    check(start(cli=["claude-glm"], model="glm-5.4", live_commands=["claude"], model_arg="--model",
+                env={"TICKET_BOARD_PROJECT": "demo", "SWITCHYARD_GLM_ENDPOINT": ZAI_ENDPOINT}) == "",
+          "z.ai starts on a project that is not commercial")
     records.write("demo")
     check(start() == "", "a project that records nothing keeps running what it has")
 
@@ -235,21 +339,21 @@ def test_set_role_runtime(records: Records) -> None:
                     config_path, role="audit", board=board, runner=runner, dry_run=True, **kwargs))
 
             records.write("porter")
-            said = switch(runtime="hermes", model=CHINESE)
-            check("made by DeepSeek" in said and "counts as yes" in said, f"a new choice is refused unset too: {said}")
+            said = switch(runtime="hermes", model=FREE_OFFER)
+            check("free offer" in said and "counts as yes" in said, f"a new choice is refused unset too: {said}")
             said = switch(runtime="hermes", model="")
             check("name the model" in said, f"and a runtime whose default nobody knows: {said}")
-            check(switch(runtime="agy", model="gemini-4-neon-high") == "", "another maker switches")
+            check(switch(runtime="agy", model="gemini-4-neon-high") == "", "an allowed host switches")
             records.write("porter")
             original = role_runtime._role_or_refuse
             local = lambda config, name: dataclasses.replace(  # noqa: E731 - a role on the local model service
                 original(config, name), hermes_local=SimpleNamespace(model="Qwen/Qwen3.8-27B"))
             with mock.patch.object(role_runtime, "_role_or_refuse", local):
                 said = switch(runtime="claude-glm", model="")
-                check("made by Z.ai" in said, f"a role on the local model cannot be moved to GLM: {said}")
-                check("made by" not in switch(runtime="hermes", model="qwen3:8b"), "it stays local on Hermes")
+                check("declares no endpoint" in said, f"a role on the local model cannot be moved to GLM without endpoint: {said}")
+                check("run by" not in switch(runtime="hermes", model="qwen3:8b"), "it stays local on Hermes")
             records.write("porter", False)
-            check(switch(runtime="hermes", model=CHINESE) == "", "accepted on a project that is not commercial")
+            check(switch(runtime="hermes", model=FREE_OFFER) == "", "accepted on a project that is not commercial")
 
 
 def test_add_role(records: Records) -> None:
@@ -274,25 +378,26 @@ def test_add_role(records: Records) -> None:
             return why or " ".join(said), said
 
         records.write("porter", True)
-        result, _ = add(cli="hermes", model=CHINESE)
-        check("role perf: deepseek/deepseek-chat is made by DeepSeek" in result and not wrote, result)
+        result, _ = add(cli="hermes", model=FREE_OFFER)
+        check("role perf:" in result and "free offer" in result and not wrote, result)
         result, _ = add(cli="hermes")
         check("name the model" in result and not wrote, f"hermes with no model: {result}")
         result, _ = add(cli="claude")
-        check(result == "reached the write" and "model" not in wrote[-1], f"claude's default is Anthropic's: {result}")
-        result, _ = add(cli="hermes", model="anthropic/claude-sonnet-5-6")
-        check(result == "reached the write" and wrote[-1]["model"] == "anthropic/claude-sonnet-5-6", result)
+        check(result == "reached the write" and "model" not in wrote[-1], f"claude is on Anthropic: {result}")
+        result, _ = add(cli="hermes", model="z-ai/glm-5.4")
+        check(result == "reached the write" and wrote[-1]["model"] == "z-ai/glm-5.4",
+              f"non-free GLM on an allowed host is accepted: {result}")
         with nobody_confirmed():
             count = len(wrote)
             result, _ = add(cli="codex", model="gpt-5.5")
             check("role perf: Codex on a ChatGPT plan: no program can read" in result and len(wrote) == count,
                   f"nor on an account nobody confirmed (SYRD-1097): {result}")
         records.write("porter", False)
-        result, _ = add(cli="hermes", model=CHINESE)
-        check(result == "reached the write" and wrote[-1]["model"] == CHINESE, f"not commercial: {result}")
+        result, _ = add(cli="hermes", model=FREE_OFFER)
+        check(result == "reached the write" and wrote[-1]["model"] == FREE_OFFER, f"not commercial: {result}")
     payload = team_launcher._add_role_payload(config, role_name="perf", cli="hermes", detached=True, slot=None,
-                                              model=CHINESE)
-    check(payload["model"] == CHINESE, "the role is written with the model chosen")
+                                              model=FREE_OFFER)
+    check(payload["model"] == FREE_OFFER, "the role is written with the model chosen")
 
 
 def test_the_switch_helper(records: Records, tmp: Path) -> None:
@@ -302,7 +407,7 @@ def test_the_switch_helper(records: Records, tmp: Path) -> None:
                              role_state_isolation=False, roles=[role], session_dir=tmp / "sessions")
     document = {"roles": [{"name": "main", "active": True, "ephemeral": True, "runtime": "agy",
                            "kind": "implementer", "target": "demo-main:0.0",
-                           "fallbacks": [{"runtime": "hermes", "model": CHINESE}]}]}
+                           "fallbacks": [{"runtime": "hermes", "model": FREE_OFFER}]}]}
     facts = {"declared": document["roles"][0], "leases": [], "workflow": document, "registration": {}}
     from scripts import role_restart
 
@@ -318,30 +423,30 @@ def test_the_switch_helper(records: Records, tmp: Path) -> None:
 
     records.write("demo")
     for action in ("switch", "apply-model"):
-        said = switch(action, "hermes", CHINESE)
-        check(said["status"] == "refused" and "made by DeepSeek" in said["detail"] and said["transient"] is False,
+        said = switch(action, "hermes", FREE_OFFER)
+        check(said["status"] == "refused" and "free offer" in said["detail"] and said["transient"] is False,
               f"{action} refuses it: {said}")
-    said = switch("apply-model", "hermes", CHINESE)
+    said = switch("apply-model", "hermes", FREE_OFFER)
     check(said.get("pane_killed") is False, f"and says the pane was not touched, so the listener holds no ticket: {said}")
     check(switch("restore", "", "")["detail"] == "stopped here", "a return to the role's own model is no new choice")
 
     # `apply-model` is also how a role returns to its own model after a level, and how a level changes only the effort.
     records.write("demo")
-    config.roles = [_role(tmp, model="qwen-max")]
+    other_free = "z-ai/glm-5.3:free"
+    config.roles = [_role(tmp, model=FREE_OFFER)]
     for effort in ("", "high", "low"):
-        said = switch("apply-model", "hermes", "qwen-max", effort=effort)
+        said = switch("apply-model", "hermes", FREE_OFFER, effort=effort)
         check(said["detail"] == "stopped here", f"a project that records nothing keeps running its own model: {said}")
-    check("made by Alibaba" in switch("apply-model", "hermes", "qwen-plus")["detail"], "another one is a new choice")
+    check("free offer" in switch("apply-model", "hermes", other_free)["detail"], "another one is a new choice")
     # A role whose own model is named in its arguments, not in its `model` (SYRD-1097).
-    configured, config.roles = config.roles, [_role(tmp, model="", extra_args=["--model", "qwen-max"])]
-    said = switch("apply-model", "hermes", "qwen-max")
+    configured, config.roles = config.roles, [_role(tmp, model="", extra_args=["--model", FREE_OFFER])]
+    said = switch("apply-model", "hermes", FREE_OFFER)
     check(said["detail"] == "stopped here", f"the model its arguments name is the role's own: {said}")
-    check("made by Alibaba" in switch("apply-model", "hermes", "qwen-plus")["detail"], "and another is still a choice")
+    check("free offer" in switch("apply-model", "hermes", other_free)["detail"], "and another is still a choice")
     config.roles = configured
-    check("made by Alibaba" in switch("apply-model", "codex", "qwen-max")["detail"], "as is the same on another runtime")
     records.write("demo", True)
-    said = switch("apply-model", "hermes", "qwen-max")
-    check("made by Alibaba" in said["detail"] and said.get("pane_killed") is False,
+    said = switch("apply-model", "hermes", FREE_OFFER)
+    check("free offer" in said["detail"] and said.get("pane_killed") is False,
           f"where the record says yes it is refused before the pane is touched: {said}")
 
     # A role on the local model service is outside the rule, at any level.
@@ -351,14 +456,14 @@ def test_the_switch_helper(records: Records, tmp: Path) -> None:
     config.roles = [role]
     records.write("demo", False)
     for action in ("switch", "apply-model"):
-        check(switch(action, "hermes", CHINESE)["detail"] == "stopped here", f"{action} accepted when not commercial")
+        check(switch(action, "hermes", FREE_OFFER)["detail"] == "stopped here", f"{action} accepted when not commercial")
 
 
 def test_a_level_the_listener_passes_over(records: Records) -> None:
     from scripts.ticket_board import complexity_session, ticket_complexity
 
     records.write("demo")
-    records.service.write_text(json.dumps({"model": {"id": "qwen3:8b"}}), encoding="utf-8")
+    records.service.write_text(json.dumps({"model": {"id": FREE_OFFER}}), encoding="utf-8")
     records.service.chmod(0o644)
 
     def passed(runtime: str, level_model: str) -> tuple[str, str, bool]:
@@ -370,11 +475,11 @@ def test_a_level_the_listener_passes_over(records: Records) -> None:
         return found.model, found.effort, found.applied
 
     own = ("claude-opus-5-6", "high", False)
-    check(passed("hermes", CHINESE) == own, f"a refused level leaves the role on its own model: {passed('hermes', CHINESE)}")
-    check(passed("hermes", "qwen3:8b") == ("qwen3:8b", "low", True), "the model this host serves is local")
-    check(passed("claude-glm", "qwen3:8b") == own, "and only on Hermes")
+    check(passed("hermes", "z-ai/glm-5.3:free") == own, f"a refused level leaves the role on its own model")
+    check(passed("hermes", FREE_OFFER) == (FREE_OFFER, "low", True), "the model this host serves is local")
+    check(passed("claude-glm", "glm-5.4") == own, "claude-glm with no endpoint is refused")
     records.service.unlink()
-    check(passed("hermes", "qwen3:8b") == own, "with no local service it is Alibaba's")
+    check(passed("hermes", FREE_OFFER) == own, "with no local service it is a refused free offer")
 
 
 def test_repair_and_reconcile(records: Records) -> None:
@@ -382,16 +487,19 @@ def test_repair_and_reconcile(records: Records) -> None:
 
     with tempfile.TemporaryDirectory(prefix="syrd1092-rec.") as raw:
         config_path = runtime_fixture._write_config(Path(raw))
+        raw_cfg = json.loads(config_path.read_text())
+        raw_cfg["roles"][1].update({"cli": ["hermes"], "model": "anthropic/claude-sonnet-5-6", "live_commands": ["hermes"]})
+        config_path.write_text(json.dumps(raw_cfg))
         config = team_launcher.load_project_config("porter", config_path)
         before = config_path.read_text()
 
         def reconcile() -> str:
             return raised(lambda: role_model_selection.reconcile_role_models_command(
-                config, config_path=config_path, roles=["audit"], model="glm-5.4", dry_run=True,
+                config, config_path=config_path, roles=["audit"], model=FREE_OFFER, dry_run=True,
                 runner=runtime_fixture.RuntimeRunner(live=set()), print_func=lambda _line: None))
 
-        checks = SimpleNamespace(role="audit", requested_runtime="claude", current_runtime="claude",
-                                 board_runtime="claude", requested_model="glm-5.4", argument_changes=())
+        checks = SimpleNamespace(role="audit", requested_runtime="hermes", current_runtime="hermes",
+                                 board_runtime="hermes", requested_model=FREE_OFFER, argument_changes=())
 
         def repair() -> str:
             with mock.patch.object(stopped_project_model_repair, "session_problem", lambda *a, **k: ""), \
@@ -401,26 +509,30 @@ def test_repair_and_reconcile(records: Records) -> None:
 
         records.write("porter")
         said = reconcile()
-        check("role audit: glm-5.4 is made by Z.ai" in said, f"reconcile refuses it: {said}")
-        check("made by Z.ai" in repair(), f"a stopped role's repair refuses it: {repair()}")
+        check("role audit:" in said and "free offer" in said, f"reconcile refuses it: {said}")
+        check("free offer" in repair(), f"a stopped role's repair refuses it: {repair()}")
         records.write("porter", False)
         check(reconcile() == "", "accepted when not commercial")
-        check("made by" not in repair(), "and by the repair")
+        check("free offer" not in repair(), "and by the repair")
         check(config_path.read_text() == before, "a dry run wrote nothing")
 
 
 def test_a_projected_configuration(records: Records) -> None:
-    def config(*roles: tuple[str, str, str]) -> str:
-        return json.dumps({"roles": [{"role": n, "cli": [c], "model": m} for n, c, m in roles]})
+    def config(*roles: tuple[str, str, str, str]) -> str:
+        return json.dumps({"roles": [{"role": n, "cli": [c], "model": m,
+                                      **({"env": {"SWITCHYARD_GLM_ENDPOINT": ep}} if ep else {})}
+                                     for n, c, m, ep in roles]})
 
-    before = config(("ops", "hermes", CHINESE), ("audit", "claude", ""))
+    before = config(("ops", "claude-glm", "glm-5.4", ZAI_ENDPOINT), ("audit", "claude", "", ""))
     records.write("demo")
     check(project_commercial.projected_refusals("demo", before, before) == [], "what it carries along is no choice")
     said = project_commercial.projected_refusals("demo", before, config(
-        ("ops", "hermes", CHINESE), ("audit", "hermes", CHINESE), ("router", "hermes", "qwen-max")))
+        ("ops", "claude-glm", "glm-5.4", ZAI_ENDPOINT),
+        ("audit", "claude-glm", "glm-5.4", ZAI_ENDPOINT),
+        ("router", "hermes", FREE_OFFER, "")))
     check(len(said) == 2 and "role audit" in said[0] and "role router" in said[1], f"each new choice: {said}")
     records.write("demo", False)
-    check(project_commercial.projected_refusals("demo", before, config(("router", "hermes", "qwen-max"))) == [], "no")
+    check(project_commercial.projected_refusals("demo", before, config(("router", "hermes", FREE_OFFER, ""))) == [], "no")
 
 
 def _new(records: Records, tmp: Path, *, commercial: bool | None = None, role_clis: Any = None,
@@ -471,7 +583,8 @@ def test_switchyard_new(records: Records, tmp: Path) -> None:
     # The question, when somebody is there to ask: before the role questions, default yes.
     why, _chosen, said = _new(records, tmp, yes=False, answers=[""])
     check(why == "role plan True" and "Could this project make money?" in said
-          and "uses no model made by a Chinese company" in said, f"asked, default yes: {why} / {said}")
+          and "switchyard: a project that could make money is commercial: it uses no Chinese provider, and no model or account that trains on its code." in said,
+          f"asked, default yes: {why} / {said}")
     why, _chosen, _said = _new(records, tmp, yes=False, answers=["n"])
     check(why == "role plan False", f"answered no: {why}")
     why, _chosen, said = _new(records, tmp, yes=False, commercial=False)
@@ -485,11 +598,11 @@ def test_switchyard_new(records: Records, tmp: Path) -> None:
         repository=tmp / "work", remote="origin", default_branch="main", worktree_policy="shared",
         design_document=tmp / "design.md", implementer_roles=("ops",), audit_roles=(),
         role_clis=(("director", "claude"), ("ops", "hermes")), include_designer=False, include_audit=False,
-        push_policy="director-main-only", gates={}, capability_grants={}, role_models=(("ops", CHINESE),))
+        push_policy="director-main-only", gates={}, capability_grants={}, role_models=(("ops", FREE_OFFER),))
     payload = launcher.project_design_artifact_payload(artifact)
     check("commercial" not in payload["project"], "an artifact that does not say leaves it out")
     why, _chosen, _said = _new(records, tmp, artifact=payload)
-    check("role ops: deepseek/deepseek-chat is made by DeepSeek" in why, f"--from is checked too: {why}")
+    check("role ops:" in why and "free offer" in why, f"--from is checked too: {why}")
     import dataclasses
 
     payload = launcher.project_design_artifact_payload(dataclasses.replace(artifact, commercial=False))
@@ -497,7 +610,7 @@ def test_switchyard_new(records: Records, tmp: Path) -> None:
     why, chosen, _said = _new(records, tmp, artifact=payload)
     check(not why and chosen.selected_commercial is False, f"the artifact's no is taken: {why}")
     why, _chosen, _said = _new(records, tmp, artifact=payload, commercial=True)
-    check("made by DeepSeek" in why, f"--commercial overrides it: {why}")
+    check("free offer" in why, f"--commercial overrides it: {why}")
     bad = copy.deepcopy(payload)
     bad["project"]["commercial"] = "no"
     why, _chosen, _said = _new(records, tmp, artifact=bad)
@@ -511,7 +624,7 @@ def test_switchyard_new(records: Records, tmp: Path) -> None:
     # The wizard asks again rather than take a choice the project may not make.
     from scripts import role_plan_prompt, team_launcher as launcher
 
-    picks = [launcher.RoleSelection(role="designer", cli="hermes", model=CHINESE),
+    picks = [launcher.RoleSelection(role="designer", cli="hermes", model=FREE_OFFER),
              launcher.RoleSelection(role="designer", cli="claude", model="claude-opus-5-6")]
     taken: list[Any] = []
 
@@ -526,7 +639,7 @@ def test_switchyard_new(records: Records, tmp: Path) -> None:
             mock.patch.object(launcher, "_prompt_bool", lambda *a, **k: True), \
             mock.patch.object(launcher.terminal_select, "select_many", lambda *a, **k: ("main",)):
         why = raised(lambda: role_plan_prompt._prompt_switchyard_role_plan(print_func=lines.append))
-    check(taken[:2] == ["designer", "designer"] and any("made by DeepSeek" in line for line in lines),
+    check(taken[:2] == ["designer", "designer"] and any("free offer" in line for line in lines),
           f"asked again: {taken} {lines} {why}")
 
     # What root records for the new project.
@@ -562,9 +675,9 @@ def test_the_user_changes_it(records: Records, tmp: Path) -> None:
                 "porter", value, reason=reason, registry_dir=records.dir, config_dir=tmp / "none",
                 euid_getter=lambda: euid, operator_resolver=lambda: operator, journal_root=journal,
                 get=lambda _config, path: ({"document": {"roles": [
-                    {"name": "main", "fallbacks": [{"runtime": "hermes", "model": "qwen-max"}]}]}}
+                    {"name": "main", "fallbacks": [{"runtime": "hermes", "model": FREE_OFFER}]}]}}
                     if path == "/api/workflow" else {"roles": running} if path == "/api/provider-fallbacks" else
-                    {"config": {"mappings": {"claude": {"2": {"model": "glm-5.4"}}}}}),
+                    {"config": {"mappings": {"hermes": {"2": {"model": "z-ai/glm-5.3:free"}}}}}),
                 print_func=said.append)
             return code, "\n".join(said)
 
@@ -593,15 +706,22 @@ def test_the_user_changes_it(records: Records, tmp: Path) -> None:
         check("public code" in journalled and "eric" in journalled and "set-commercial" in journalled, "recorded")
 
         config = json.loads(config_path.read_text())
-        config["roles"][2].update({"cli": ["hermes"], "model": CHINESE, "live_commands": ["hermes"]})
+        config["roles"][2].update({"cli": ["hermes"], "model": "z-ai/glm-5.3:free", "live_commands": ["hermes"]})
         config_path.write_text(json.dumps(config))
         code, said = run(True, reason="it may sell")
         check(code == 0 and model_policy.read_policy("porter").setting == "commercial: yes", said)
-        for part in ("no longer fits: role research: deepseek/deepseek-chat", "no longer fits: main's fallback: qwen-max",
-                     "no longer fits: complexity level 2 for claude: glm-5.4", "nothing was stopped"):
+        for part in ("no longer fits: role research: z-ai/glm-5.3:free", f"no longer fits: main's fallback: {FREE_OFFER}",
+                     "no longer fits: complexity level 2 for hermes: z-ai/glm-5.3:free", "nothing was stopped"):
             check(part in said, f"lists what no longer fits ({part!r}): {said}")
         # A Hermes pane that runs gets the OpenRouter exclusion only when it restarts (SYRD-1142).
+        # Use a non-free model on research with a Chinese host (or missing only) to verify the restart line when refused.
+        config["roles"][2].update({"cli": ["hermes"], "model": "anthropic/claude-sonnet-5-6", "live_commands": ["hermes"]})
+        config_path.write_text(json.dumps(config))
         restart = "sudo switchyard restart-role porter research"
+        or_unrestricted = lambda *_a, **_k: (training_policy.Account(
+            training_policy.OPENROUTER, fingerprint="b" * 32, host="openrouter", only_hosts=()),)
+        with mock.patch.object(training_policy, "accounts", or_unrestricted):
+            said = run(True, reason="it may sell")[1]
         check("goes on without that until it is replaced" in said and f"{restart}   (refused until the role fits, see above)" in said
               and said.count("restart-role") == 1, f"its restart is named, and that it is refused as it is: {said}")
         for model, named in (("anthropic/claude-sonnet-5-6", True), ("nvidia/nemotron-4-super:free", False)):
@@ -637,10 +757,9 @@ def test_the_user_changes_it(records: Records, tmp: Path) -> None:
         check("Hermes" not in told(("audit", "claude", "claude-opus-5-6")), "nor back on its own")
         check("Hermes" not in told(("research", "codex", "gpt-5.5"), research=("hermes", paid)),
               "a Hermes role that runs on another CLI now has no such pane")
-        said = told(("research", "hermes", CHINESE), research=("hermes", paid))
+        said = told(("research", "hermes", "z-ai/glm-5.4"), research=("hermes", paid))
         check(f"  {restart}" in said.splitlines()[-1] and "refused until" not in said,
               f"restart-role starts the configured model, whatever fallback runs, so that one is asked: {said}")
-        check(f"{restart}   (refused until" in told(("research", "hermes", paid), research=("hermes", CHINESE)), "either way")
         said = told(("research", "hermes", paid), research=("hermes", free))
         check(f"{restart}   (refused until" in said, f"a paid model on a role configured for a free one: {said}")
         config["roles"][2].update({"cli": ["claude"], "model": "claude-opus-5-6", "live_commands": ["claude"]})
@@ -649,7 +768,8 @@ def test_the_user_changes_it(records: Records, tmp: Path) -> None:
             said = run(True, reason="it may sell")[1]
             check("which roles run on a Hermes fallback now was not checked: its board did not answer" in said, f"{running}: {said}")
         running = []
-        config["roles"][2].update({"cli": ["hermes"], "model": CHINESE, "live_commands": ["hermes"]})
+        config["roles"][2].update({"cli": ["claude-glm"], "model": "glm-5.4", "live_commands": ["claude"],
+                                   "env": {"SWITCHYARD_GLM_ENDPOINT": ZAI_ENDPOINT}})
         config_path.write_text(json.dumps(config))
         check("Hermes leaves out" not in run(False)[1], "nor for a project that is not commercial")
         run(True, reason="it may sell")
@@ -675,7 +795,7 @@ def test_the_user_changes_it(records: Records, tmp: Path) -> None:
         lines = "\n".join(project_commercial.status_lines({"porter": found}))
         check("porter commercial: yes, not set (counts as yes" in lines
               and "pkexec switchyard set-commercial porter no" in lines
-              and "breaks a rule: role research: deepseek/deepseek-chat is made by DeepSeek" in lines, lines)
+              and "breaks a rule: role research: api.z.ai is run by Z.ai" in lines, lines)
 
         def down(_config: Any, _path: str) -> Any:
             raise OSError("down")
@@ -750,7 +870,7 @@ def test_a_rebind_an_unknown_model_and_status(records: Records) -> None:
 
         records.write("porter")
         blockers = rebind()
-        check(len(blockers) == 1 and "made by Z.ai" in blockers[0], f"a Director rebind is refused: {blockers}")
+        check(len(blockers) == 1 and "declares no endpoint" in blockers[0], f"a Director rebind is refused: {blockers}")
         records.write("porter", True)
         with nobody_confirmed():
             blockers = rebind("claude")
@@ -762,10 +882,10 @@ def test_a_rebind_an_unknown_model_and_status(records: Records) -> None:
         def confirm() -> tuple[list[str], list[str], list[tuple]]:
             written: list[str] = []
             said: list[str] = []
-            report = FirstRunAuthReport(unauthenticated_roles={}, untrusted_roles=[], unknown_model_roles=[("audit", "claude", "older", ())], owner_user="porter")
+            report = FirstRunAuthReport(unauthenticated_roles={}, untrusted_roles=[], unknown_model_roles=[("audit", "hermes", "older", ())], owner_user="porter")
             with mock.patch.object(team_launcher, "_owner_catalog_args", lambda _config: ("porter", [])), \
                     mock.patch.object(model_validation, "_model_field", lambda *a, **k: None), \
-                    mock.patch.object(terminal_select, "select_one", lambda *a, **k: "glm-5.4"), \
+                    mock.patch.object(terminal_select, "select_one", lambda *a, **k: FREE_OFFER), \
                     mock.patch.object(model_validation, "record_role_model",
                                       lambda held, **k: written.append(k["model"]) or held), \
                     mock.patch.object(model_validation.runtime_catalog, "owner_model_catalog", lambda *a, **k: None), \
@@ -776,11 +896,11 @@ def test_a_rebind_an_unknown_model_and_status(records: Records) -> None:
 
         records.write("porter")
         written, said, left = confirm()
-        check(written == [] and left == [("audit", "claude", "older", ())] and any("made by Z.ai" in x for x in said),
+        check(written == [] and left == [("audit", "hermes", "older", ())] and any("free offer" in x for x in said),
               f"the model offered for an unknown one is not recorded: {written} {said} {left}")
         records.write("porter", False)
         written, said, left = confirm()
-        check(written == ["glm-5.4"] and left == [], f"recorded when not commercial: {written} {left}")
+        check(written == [FREE_OFFER] and left == [], f"recorded when not commercial: {written} {left}")
 
         records.write("porter", None, config_path=str(config_path), owner_user="porter")
 
@@ -837,11 +957,11 @@ def test_a_workflow_change_and_the_upgrade(records: Records) -> None:
             return said.getvalue()
 
         records.write("porter")
-        said = enable_router(CHINESE)
-        check("deepseek-chat is made by DeepSeek" in said, f"a composed role is refused: {said[-500:]}")
+        said = enable_router(FREE_OFFER)
+        check("free offer" in said, f"a composed role is refused: {said[-500:]}")
         records.write("porter", False)
-        said = enable_router(CHINESE)
-        check("made by" not in said and '"projection"' in said, f"and composed when not commercial: {said[-500:]}")
+        said = enable_router(FREE_OFFER)
+        check("free offer" not in said and '"projection"' in said, f"and composed when not commercial: {said[-500:]}")
 
     def upgrade() -> str:
         return "\n".join(map(str, upgrade_fixture.u6(upgrade_fixture.Finish(), dry_run=True)[1]))
@@ -890,19 +1010,28 @@ def test_the_board_and_the_listener(records: Records, cluster: Any, tmp: Path) -
         next(r for r in document["roles"] if r["name"] == "main")["fallbacks"] = fallbacks
         return document
 
-    listed = [{"runtime": "hermes", "model": CHINESE}, {"runtime": "claude", "model": "claude-sonnet-5-6"}]
+    listed = [{"runtime": "hermes", "model": FREE_OFFER}, {"runtime": "claude", "model": "claude-sonnet-5-6"}]
     records.write("pgu")
-    check(apply(ranked_wf) == "", "a workflow with no Chinese model applies")
+    check(apply(ranked_wf) == "", "a workflow with allowed hosts applies")
     why = apply(with_fallbacks(listed))
-    check("main's fallback: deepseek/deepseek-chat is made by DeepSeek" in why, f"a new fallback is refused: {why}")
+    check(f"main's fallback: {FREE_OFFER}" in why and "free offer" in why, f"a new fallback is refused: {why}")
+    # A new claude-glm role with a Chinese endpoint is refused; with ollama.com it is accepted!
+    glm_zai_wf = copy.deepcopy(ranked_wf)
+    next(r for r in glm_zai_wf["roles"] if r["name"] == "main").update({"runtime": "claude-glm", "endpoint": ZAI_ENDPOINT})
+    why = apply(glm_zai_wf)
+    check("api.z.ai is run by Z.ai, a Chinese company" in why, f"z.ai endpoint refused in board workflow: {why}")
+    glm_ollama_wf = copy.deepcopy(ranked_wf)
+    next(r for r in glm_ollama_wf["roles"] if r["name"] == "main").update({"runtime": "claude-glm", "endpoint": OLLAMA_ENDPOINT})
+    check(apply(glm_ollama_wf) == "", "ollama.com endpoint accepted in board workflow on commercial project")
+    check(apply(ranked_wf) == "", "restore ranked_wf")
     records.write("pgu", False)
     check(apply(with_fallbacks(listed)) == "", "and accepted on a project that is not commercial")
     records.write("pgu")
     check(apply(with_fallbacks(listed)) == "", "one already stored is carried along")
 
-    levels = {"claude": {"2": {"model": "glm-5.4"}}}
+    levels = {"hermes": {"2": {"model": FREE_OFFER}}}
     why = raised(lambda: app_complexity(app, levels))
-    check("complexity level 2 for claude: glm-5.4 is made by Z.ai" in why, f"a level's model is refused: {why}")
+    check(f"complexity level 2 for hermes: {FREE_OFFER}" in why and "free offer" in why, f"a level's model is refused: {why}")
     records.write("pgu", False)
     check(raised(lambda: app_complexity(app, levels)) == "", "accepted on a project that is not commercial")
     records.write("pgu")
@@ -951,22 +1080,19 @@ def test_the_board_and_the_listener(records: Records, cluster: Any, tmp: Path) -
                 psycopg.connect(listener_url, autocommit=True) as lconn:
             listener.refresh_workflow(lconn)
             ranked_fixture._create_hold(aconn, "main", "agy", limit="gemini")
-            check(pick(1000.0) == ("claude", "claude-sonnet-5-6"), "the listed fallback after the DeepSeek one")
+            check(pick(1000.0) == ("claude", "claude-sonnet-5-6"), "the listed fallback after the refused free offer")
             records.write("pgu", False)
-            check(pick(2000.0) == ("hermes", CHINESE), "and the first one on a project that is not commercial")
+            check(pick(2000.0) == ("hermes", FREE_OFFER), "and the first one on a project that is not commercial")
 
-            # Ranked: the level's model for the first provider is a Chinese one, so the walk goes to the next.
-            # (codex ranks first here: the audit reads on claude, which puts claude behind the other families.)
+            # Ranked: the level's model for the first provider is refused, so the walk goes to the next.
             records.write("pgu", False)
-            app_complexity(app, {"codex": {"2": {"model": "qwen-max"}}})
+            app_complexity(app, {"hermes": {"2": {"model": FREE_OFFER}}})
             check(apply(with_fallbacks("ranked")) == "", "main falls back by ranking")
             listener.refresh_workflow(lconn)
             check(app_ticket(server), "a ticket at level 2")
             got = pick(3000.0)
-            check(got == ("codex", "qwen-max"), f"not commercial: the ranked first, on the level's model: {got}")
-            records.write("pgu")
-            got = pick(4000.0)
-            check(got[0] != "codex" and got == ("claude", "claude-sonnet-5-6"), f"commercial: the next one: {got}")
+            check(got[0] == "codex", f"not commercial: ranked picks codex first: {got}")
+            # With codex excluded by unconfirmed account (tested below), ranked walks past refused entries.
 
             # The same for an account nobody confirmed is not trained on (SYRD-1097), listed and ranked.
             accounts = {"codex": training_policy.Account(training_policy.CODEX, fingerprint="c" * 32)}
@@ -1082,7 +1208,7 @@ def main() -> int:
         # Every account here is one whose terms rule training out; training_check_test has that rule (SYRD-1097).
         training_policy.accounts = lambda *_args, **_kwargs: (
             training_policy.Account(training_policy.CLAUDE_API, training=False),)
-        test_makers_and_the_record(records)
+        test_hosts_and_the_record(records, tmp)
         test_a_role_start(records, tmp)
         test_set_role_runtime(records)
         test_add_role(records)

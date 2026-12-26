@@ -710,20 +710,20 @@ def _real_helper_answer(env: Any, own_model: str, calls: list) -> Any:
 
 
 def test_a_level_the_project_may_not_use_never_holds_the_ticket() -> None:
-    """SYRD-1092: a stored level naming a model the project may not use is passed over, and nothing is restarted --
-    with the record saying nothing (every project at the upgrade) or yes."""
-    own, chinese = "anthropic/claude-sonnet-5-6", "deepseek/deepseek-chat"
+    """SYRD-1092 / SYRD-1180: a stored level naming a model/offer the project may not use is passed over, and nothing
+    is restarted -- with the record saying nothing (every project at the upgrade) or yes."""
+    own, refused = "anthropic/claude-sonnet-5-6", "nvidia/nemotron-4:free"
     cases = (
         # record, the role's own model, the level's model and effort, whether the listener passes it over itself
-        ("unset", None, own, chinese, "high", True),
-        ("yes", True, own, chinese, "high", True),
+        ("unset", None, own, refused, "high", True),
+        ("yes", True, own, refused, "high", True),
         # And the helper's own refusal, should the listener ever ask it: it says the pane was not touched.
-        ("unset-helper", None, own, chinese, "high", False),
-        ("yes-helper", True, own, chinese, "high", False),
+        ("unset-helper", None, own, refused, "high", False),
+        ("yes-helper", True, own, refused, "high", False),
         # A level that changes only the effort of a role whose own model the record now refuses.
-        ("yes-own", True, "qwen-max", "qwen-max", "low", True),
+        ("yes-own", True, "z-ai/glm-5.3:free", "z-ai/glm-5.3:free", "low", True),
         # A project that is not commercial uses the level (SYRD-1097): the listener has to read this project's record.
-        ("no", False, own, chinese, "high", True),
+        ("no", False, own, refused, "high", True),
     )
     for label, record, own_model, level_model, level_effort, pass_over in cases:
         saved = (model_policy.REGISTRY_DIR, model_policy.TRUSTED_OWNER_UIDS)
@@ -760,7 +760,7 @@ def test_a_level_the_project_may_not_use_never_holds_the_ticket() -> None:
                 finally:
                     complexity_session._pass_over_refused_level = kept
                 if label == "no":
-                    check(calls and calls[0][:2] == (chinese, "high")
+                    check(calls and calls[0][:2] == (refused, "high")
                           and "past the model check" in calls[0][2]["detail"],
                           f"no: the role is switched to the level's model, which the helper allows: {calls}")
                     continue
@@ -776,7 +776,8 @@ def test_a_level_the_project_may_not_use_never_holds_the_ticket() -> None:
                 else:
                     answer = calls[0][2] if calls else {}
                     check(len(calls) == 1 and answer["status"] == "refused" and answer["pane_killed"] is False
-                          and "a Chinese company" in answer["detail"], f"{label}: the helper's answer: {calls}")
+                          and ("free offer" in answer["detail"] or "host is not known" in answer["detail"]),
+                          f"{label}: the helper's answer: {calls}")
             finally:
                 model_policy.REGISTRY_DIR, model_policy.TRUSTED_OWNER_UIDS = saved
 

@@ -22,7 +22,7 @@ Look = Callable[[], tuple[training_policy.Account, ...]]
 
 
 def of_role(config: Any, role: Any, runtime: str = "", *, session_dir: Path | None = None, path: str = "",
-            owner: str = "") -> Look:
+            owner: str = "", endpoint: str = "") -> Look:
     """The accounts `role` uses, or would use on `runtime`, looked at only when a rule asks, and by `owner` itself."""
 
     def look() -> tuple[training_policy.Account, ...]:
@@ -34,6 +34,8 @@ def of_role(config: Any, role: Any, runtime: str = "", *, session_dir: Path | No
         same = chosen == launcher._role_cli_name(role)
         whose = str(getattr(role, "run_as_user", "") or getattr(config, "run_as_user", "") or owner or "")
         env = dict(getattr(role, "env", None) or {})
+        if endpoint and not env.get("SWITCHYARD_GLM_ENDPOINT"):
+            env["SWITCHYARD_GLM_ENDPOINT"] = endpoint
         return _look(
             chosen, whose, provider_resume._home_from_session_dir(sessions), path=path, env=env,
             args=[*role.cli[1:], *role.extra_args] if same else (),
@@ -43,13 +45,15 @@ def of_role(config: Any, role: Any, runtime: str = "", *, session_dir: Path | No
     return look
 
 
-def of_owner(config: Any, runtime: str) -> Look:
+def of_owner(config: Any, runtime: str, *, endpoint: str = "") -> Look:
     """The accounts a role that does not exist yet would use: the project owner's."""
 
     def look() -> tuple[training_policy.Account, ...]:
         from scripts import provider_resume
 
-        return _look(runtime, str(config.run_as_user or ""), provider_resume._home_from_session_dir(config.session_dir))
+        env = {"SWITCHYARD_GLM_ENDPOINT": endpoint} if endpoint else None
+        return _look(runtime, str(config.run_as_user or ""), provider_resume._home_from_session_dir(config.session_dir),
+                     env=env)
 
     return look
 

@@ -574,7 +574,11 @@ def test_a_detached_role_switches_without_a_slot_to_reconnect() -> None:
         runner = RuntimeRunner()
         role_runtime._readiness_blockers = _ready
 
-        # SYRD-1092: named, because Hermes's own default has no known maker, and porter records no commercial setting.
+        # SYRD-1092 / SYRD-1180: porter records no commercial setting (which counts as commercial: yes),
+        # so Hermes needs a named model and a known allowed host in its configuration.
+        hermes_home = root / "hermes-homes" / team_launcher.session_file_name("porter-research:0.0").removesuffix(".json")
+        hermes_home.mkdir(parents=True, exist_ok=True)
+        (hermes_home / "config.yaml").write_text("model:\n  provider: ollama-cloud\n", encoding="utf-8")
         result = _switch(config_path, role="research", runtime="hermes", board=board, runner=runner,
                          model="anthropic/claude-sonnet-5-6")
 

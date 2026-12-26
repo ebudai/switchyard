@@ -38,7 +38,7 @@ def _build_switchyard_new_parser() -> argparse.ArgumentParser:
     commercial = parser.add_mutually_exclusive_group()
     commercial.add_argument(
         "--non-commercial", dest="commercial", action="store_false", default=None,
-        help="this project will not make money: it may use models made by Chinese companies (default: commercial)")
+        help="this project will not make money: it may use Chinese providers and offers that train on its code (default: commercial)")
     commercial.add_argument(
         "--commercial", dest="commercial", action="store_true", default=None,
         help="this project could make money, whatever the --from artifact says")

@@ -1,11 +1,14 @@
-"""Which models a project may use, and the one check every choice of a model goes through (SYRD-1092).
+"""Which hosts and accounts a project may use, and the one check every choice of a model goes through (SYRD-1092, SYRD-1180).
 
 A project says whether it is `commercial` -- could it make money -- in root's record of it
 (/etc/switchyard/projects/<slug>.json), which no role can write. A project that does not say counts as commercial.
-`RULES` holds what follows from the setting; the first is that a commercial project uses no model made by a Chinese
-company. It goes by who made a model, never by who hosts it, so GLM on an American host is still GLM, and a model
-whose maker is not known is refused. The second is that it uses no provider, plan or model that trains on the project's
-data (`training_policy`, SYRD-1097).
+`RULES` holds what follows from the setting:
+
+1. A commercial project uses no host run by a Chinese company, and no host that is not known (SYRD-1180). It goes by
+   where the requests are sent (a `claude-glm` role's endpoint, Hermes's provider), never by who made the model.
+   OpenRouter passes requests on to many hosts, Chinese ones too, so it is accepted only when the request itself is
+   limited to allowed hosts (`provider_routing.only`).
+2. A commercial project uses no provider, plan or model that trains on the project's data (`training_policy`, SYRD-1097).
 
 Callers: `refusal` for one choice, `violations` for several, `read_policy` for a project's setting. The launcher, the
 board service and the listener all import this module, so it imports nothing of theirs.
@@ -20,13 +23,12 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
+from urllib import parse as urllib_parse
 
 from . import training_policy
 
 #: Where root's records are. Fixed: `SWITCHYARD_PROJECT_REGISTRY_DIR` is a caller's to set, and is not believed here.
 REGISTRY_DIR = Path("/etc/switchyard/projects")
-#: Root's own additions to the maker table, for a model the built-in table does not know.
-CLASSIFICATION_PATH = Path("/etc/switchyard/model-makers.json")
 #: The host's local model service's record (SYRD-691), which names the one model it serves.
 LOCAL_SERVICE_RECORD = Path("/var/lib/switchyard/local-models/service.json")
 #: Who may own any of these files. Only a test, standing in its own records for root's, sets this.
@@ -35,7 +37,7 @@ SETTING_KEY = "commercial"
 
 
 @dataclass(frozen=True)
-class Maker:
+class Host:
     name: str
     chinese: bool = False
 
@@ -69,94 +71,201 @@ class Choice:
     #: Whose accounts it would use, looked at only when a rule asks; None where nobody can look, as in the board service.
     accounts: Callable[[], Sequence[training_policy.Account]] | None = None
     held: bool = False  # the role runs on those accounts already, so using them is no new choice
+    endpoint: str = ""  # declared endpoint URL (e.g. a `claude-glm` role's endpoint)
 
 
-ALIBABA = Maker("Alibaba", True)
-ZAI = Maker("Z.ai", True)
-MOONSHOT = Maker("Moonshot AI", True)
-DEEPSEEK = Maker("DeepSeek", True)
-MINIMAX = Maker("MiniMax", True)
-BYTEDANCE = Maker("ByteDance", True)
-XIAOMI = Maker("Xiaomi", True)
-STEPFUN = Maker("StepFun", True)
-BAIDU = Maker("Baidu", True)
-TENCENT = Maker("Tencent", True)
-ANT = Maker("Ant Group", True)
-ANTHROPIC = Maker("Anthropic")
-OPENAI = Maker("OpenAI")
-GOOGLE = Maker("Google")
-META = Maker("Meta")
-MISTRAL = Maker("Mistral AI")
+# -- host table (SYRD-1180) ----------------------------------------------------------------------------------------
 
-#: A model name's family and its maker, matched at the start of the name, up to a letter.
-FAMILIES: dict[str, Maker] = {
-    "qwen": ALIBABA, "qwq": ALIBABA, "qvq": ALIBABA,
-    "glm": ZAI, "chatglm": ZAI, "codegeex": ZAI,
-    "kimi": MOONSHOT, "moonshot": MOONSHOT,
-    "deepseek": DEEPSEEK,
-    "minimax": MINIMAX, "abab": MINIMAX,
-    "doubao": BYTEDANCE, "seed": BYTEDANCE,
-    "mimo": XIAOMI,
-    "step": STEPFUN,
-    "ernie": BAIDU,
-    "hunyuan": TENCENT,
-    "ling": ANT, "ring": ANT,
-    "yi": Maker("01.AI", True),
-    "baichuan": Maker("Baichuan", True),
-    "internlm": Maker("Shanghai AI Lab", True),
-    "longcat": Maker("Meituan", True),
-    "kat": Maker("Kuaishou", True),
-    "pangu": Maker("Huawei", True),
-    "claude": ANTHROPIC, "opus": ANTHROPIC, "sonnet": ANTHROPIC, "haiku": ANTHROPIC, "fable": ANTHROPIC,
-    "opusplan": ANTHROPIC,
-    "gpt": OPENAI, "chatgpt": OPENAI, "codex": OPENAI, "o1": OPENAI, "o3": OPENAI, "o4": OPENAI,
-    "gemini": GOOGLE, "gemma": GOOGLE,
-    "llama": META, "codellama": META, "muse": META,
-    "mistral": MISTRAL, "mixtral": MISTRAL, "codestral": MISTRAL, "devstral": MISTRAL, "magistral": MISTRAL,
-    "ministral": MISTRAL, "pixtral": MISTRAL,
-    "grok": Maker("xAI"),
-    "command": Maker("Cohere"),
-    "nemotron": Maker("NVIDIA"),
-    "phi": Maker("Microsoft"),
-    "granite": Maker("IBM"),
-    "nova": Maker("Amazon"),
-    "jamba": Maker("AI21 Labs"),
+# Chinese companies (including Singapore-incorporated subsidiaries).
+ZAI_HOST = Host("Z.ai", True)
+BYTEPLUS_HOST = Host("BytePlus", True)
+ALIBABA_HOST = Host("Alibaba Cloud", True)
+DEEPSEEK_HOST = Host("DeepSeek", True)
+MOONSHOT_HOST = Host("Moonshot AI", True)
+MINIMAX_HOST = Host("MiniMax", True)
+STEPFUN_HOST = Host("StepFun", True)
+XIAOMI_HOST = Host("Xiaomi", True)
+TENCENT_HOST = Host("Tencent Cloud", True)
+BAIDU_HOST = Host("Baidu", True)
+SILICONFLOW_HOST = Host("SiliconFlow", True)
+ZERO_ONE_HOST = Host("01.AI", True)
+BAICHUAN_HOST = Host("Baichuan", True)
+
+# Allowed (non-Chinese) hosts.
+ANTHROPIC_HOST = Host("Anthropic")
+OPENAI_HOST = Host("OpenAI")
+GOOGLE_HOST = Host("Google")
+GITHUB_HOST = Host("GitHub")
+OLLAMA_HOST = Host("Ollama")
+NOUS_HOST = Host("Nous Research")
+FIREWORKS_HOST = Host("Fireworks AI")
+TOGETHER_HOST = Host("Together AI")
+GROQ_HOST = Host("Groq")
+CEREBRAS_HOST = Host("Cerebras")
+BASETEN_HOST = Host("Baseten")
+DEEPINFRA_HOST = Host("DeepInfra")
+SAMBANOVA_HOST = Host("SambaNova")
+MISTRAL_HOST = Host("Mistral AI")
+XAI_HOST = Host("xAI")
+COHERE_HOST = Host("Cohere")
+NVIDIA_HOST = Host("NVIDIA")
+HUGGINGFACE_HOST = Host("Hugging Face")
+AMAZON_HOST = Host("Amazon Bedrock")
+AZURE_HOST = Host("Microsoft Azure")
+ARCEE_HOST = Host("Arcee AI")
+HYPERBOLIC_HOST = Host("Hyperbolic")
+NEBIUS_HOST = Host("Nebius")
+SCALEWAY_HOST = Host("Scaleway")
+OVH_HOST = Host("OVHcloud")
+VENICE_HOST = Host("Venice")
+CHUTES_HOST = Host("Chutes")
+LAMBDA_HOST = Host("Lambda")
+PERPLEXITY_HOST = Host("Perplexity")
+FRIENDLI_HOST = Host("FriendliAI")
+PARASAIL_HOST = Host("Parasail")
+CRUSOE_HOST = Host("Crusoe")
+AI21_HOST = Host("AI21 Labs")
+
+#: Runtimes that always send requests to one known host. `claude-glm` and `hermes` depend on endpoint/provider config.
+RUNTIME_HOSTS: dict[str, Host] = {
+    "claude": ANTHROPIC_HOST,
+    "claude-sdk": ANTHROPIC_HOST,
+    "codex": OPENAI_HOST,
+    "agy": GOOGLE_HOST,
+    "copilot": GITHUB_HOST,
 }
-#: Chinese families that are recognised anywhere in a name, so a derivative keeps its maker
-#: (`llama-3-deepseek-distill`). The short names above are matched at the start only.
-ANYWHERE = frozenset({"qwen", "qwq", "qvq", "deepseek", "glm", "chatglm", "codegeex", "kimi", "moonshot", "doubao",
-                      "hunyuan", "baichuan", "internlm", "minimax", "ernie"})
-#: A Chinese company's own namespace in a `vendor/model` id. A Western one says nothing: hosts and gateways use it too.
-NAMESPACES: dict[str, Maker] = {
-    "qwen": ALIBABA, "alibaba": ALIBABA, "tongyi": ALIBABA,
-    "z-ai": ZAI, "zai": ZAI, "zai-org": ZAI, "thudm": ZAI, "zhipu": ZAI, "zhipuai": ZAI,
-    "moonshot": MOONSHOT, "moonshotai": MOONSHOT,
-    "deepseek": DEEPSEEK, "deepseek-ai": DEEPSEEK,
-    "minimax": MINIMAX, "minimaxai": MINIMAX,
-    "bytedance": BYTEDANCE, "bytedance-seed": BYTEDANCE,
-    "xiaomi": XIAOMI, "xiaomimimo": XIAOMI,
-    "stepfun": STEPFUN, "stepfun-ai": STEPFUN,
-    "baidu": BAIDU, "tencent": TENCENT, "inclusionai": ANT,
-    "01-ai": FAMILIES["yi"], "baichuan-inc": FAMILIES["baichuan"], "internlm": FAMILIES["internlm"],
-    "meituan": FAMILIES["longcat"], "meituan-longcat": FAMILIES["longcat"], "kwaipilot": FAMILIES["kat"],
-    "openbmb": Maker("ModelBest", True), "opengvlab": Maker("Shanghai AI Lab", True),
-}
-#: A runtime with no model named runs its own default. Hermes runs whatever its owner's configuration names, so it
-#: is absent: its maker is not known.
-RUNTIME_DEFAULTS: dict[str, Maker] = {
-    "claude": ANTHROPIC, "claude-sdk": ANTHROPIC, "codex": OPENAI, "agy": GOOGLE,
-    "copilot": Maker("GitHub's default"), "claude-glm": ZAI,
-}
-#: Bedrock and similar ids spell region and vendor with dots: `us.anthropic.claude-...`.
-_DOTTED_PREFIX = re.compile(r"^(?:(?:us|eu|apac|global)\.)?(?:(?:anthropic|meta|amazon|mistral|cohere)\.)?")
 
+#: Host domains (matched by exact host or `.domain` suffix).
+HOST_DOMAINS: dict[str, Host] = {
+    # Chinese providers
+    "z.ai": ZAI_HOST, "bigmodel.cn": ZAI_HOST, "zhipuai.cn": ZAI_HOST,
+    "byteplus.com": BYTEPLUS_HOST, "bytepluses.com": BYTEPLUS_HOST,
+    "volces.com": BYTEPLUS_HOST, "volcengine.com": BYTEPLUS_HOST, "bytedance.com": BYTEPLUS_HOST,
+    "alibabacloud.com": ALIBABA_HOST, "aliyuncs.com": ALIBABA_HOST, "modelscope.cn": ALIBABA_HOST,
+    "deepseek.com": DEEPSEEK_HOST,
+    "moonshot.ai": MOONSHOT_HOST, "moonshot.cn": MOONSHOT_HOST,
+    "minimax.io": MINIMAX_HOST, "minimaxi.com": MINIMAX_HOST, "minimax.chat": MINIMAX_HOST,
+    "stepfun.com": STEPFUN_HOST, "stepfun.ai": STEPFUN_HOST,
+    "xiaomimimo.com": XIAOMI_HOST, "xiaomi.com": XIAOMI_HOST,
+    "tencent.com": TENCENT_HOST, "tencentcloudapi.com": TENCENT_HOST,
+    "baidu.com": BAIDU_HOST, "baidubce.com": BAIDU_HOST,
+    "siliconflow.cn": SILICONFLOW_HOST, "siliconflow.com": SILICONFLOW_HOST,
+    "01.ai": ZERO_ONE_HOST, "lingyiwanwu.com": ZERO_ONE_HOST,
+    "baichuan-ai.com": BAICHUAN_HOST,
+    # Allowed hosts
+    "ollama.com": OLLAMA_HOST,
+    "anthropic.com": ANTHROPIC_HOST,
+    "openai.com": OPENAI_HOST,
+    "googleapis.com": GOOGLE_HOST, "google.com": GOOGLE_HOST,
+    "github.com": GITHUB_HOST, "githubcopilot.com": GITHUB_HOST,
+    "nousresearch.com": NOUS_HOST,
+    "fireworks.ai": FIREWORKS_HOST,
+    "together.xyz": TOGETHER_HOST, "together.ai": TOGETHER_HOST,
+    "groq.com": GROQ_HOST,
+    "cerebras.ai": CEREBRAS_HOST,
+    "baseten.co": BASETEN_HOST,
+    "deepinfra.com": DEEPINFRA_HOST,
+    "sambanova.ai": SAMBANOVA_HOST,
+    "mistral.ai": MISTRAL_HOST,
+    "x.ai": XAI_HOST,
+    "cohere.com": COHERE_HOST, "cohere.ai": COHERE_HOST,
+    "nvidia.com": NVIDIA_HOST,
+    "huggingface.co": HUGGINGFACE_HOST,
+    "amazonaws.com": AMAZON_HOST,
+    "azure.com": AZURE_HOST,
+    "arcee.ai": ARCEE_HOST,
+    "hyperbolic.xyz": HYPERBOLIC_HOST,
+    "nebius.com": NEBIUS_HOST, "nebius.ai": NEBIUS_HOST,
+    "scaleway.com": SCALEWAY_HOST, "scw.cloud": SCALEWAY_HOST,
+    "ovh.net": OVH_HOST, "ovh.com": OVH_HOST, "ovhcloud.com": OVH_HOST,
+    "venice.ai": VENICE_HOST,
+    "chutes.ai": CHUTES_HOST,
+    "lambda.ai": LAMBDA_HOST, "lambdalabs.com": LAMBDA_HOST,
+    "perplexity.ai": PERPLEXITY_HOST,
+    "friendli.ai": FRIENDLI_HOST,
+    "parasail.io": PARASAIL_HOST,
+    "crusoe.ai": CRUSOE_HOST,
+    "ai21.com": AI21_HOST,
+}
 
-def _family(token: str) -> str:
-    """The family a name starts with: `qwen3` is `qwen`, `o3` is `o3`, `commander` is nothing."""
-    if token[:2] in {"o1", "o3", "o4"} and not token[2:3].isalnum():
-        return token[:2]
-    letters = re.match(r"[a-z]*", token).group(0)
-    return letters if letters in FAMILIES else ""
+#: Hermes provider names and OpenRouter `provider.only` slugs (normalized lowercase, hyphens).
+PROVIDER_HOSTS: dict[str, Host] = {
+    # Chinese providers
+    "glm": ZAI_HOST, "z-ai": ZAI_HOST, "z.ai": ZAI_HOST, "zai": ZAI_HOST, "zhipu": ZAI_HOST, "zhipuai": ZAI_HOST,
+    "byteplus": BYTEPLUS_HOST, "bytedance": BYTEPLUS_HOST, "volcengine": BYTEPLUS_HOST,
+    "alibaba": ALIBABA_HOST, "alibaba-cloud": ALIBABA_HOST, "dashscope": ALIBABA_HOST,
+    "qwen-dashscope": ALIBABA_HOST, "alibaba-coding": ALIBABA_HOST, "alibaba-coding-plan": ALIBABA_HOST,
+    "dashscope-coding": ALIBABA_HOST, "qwen": ALIBABA_HOST, "qwen-cli": ALIBABA_HOST,
+    "qwen-oauth": ALIBABA_HOST, "qwen-portal": ALIBABA_HOST,
+    "deepseek": DEEPSEEK_HOST, "deepseek-chat": DEEPSEEK_HOST,
+    "kimi": MOONSHOT_HOST, "kimi-coding": MOONSHOT_HOST, "kimi-for-coding": MOONSHOT_HOST,
+    "moonshot": MOONSHOT_HOST, "moonshotai": MOONSHOT_HOST, "kimi-cn": MOONSHOT_HOST,
+    "kimi-coding-cn": MOONSHOT_HOST, "moonshot-cn": MOONSHOT_HOST,
+    "minimax": MINIMAX_HOST, "mini-max": MINIMAX_HOST, "minimax-china": MINIMAX_HOST, "minimax-cn": MINIMAX_HOST,
+    "minimax-global": MINIMAX_HOST, "minimax-oauth": MINIMAX_HOST, "minimax-oauth-io": MINIMAX_HOST,
+    "minimax-portal": MINIMAX_HOST,
+    "step": STEPFUN_HOST, "stepfun": STEPFUN_HOST, "stepfun-coding-plan": STEPFUN_HOST,
+    "mimo": XIAOMI_HOST, "xiaomi": XIAOMI_HOST, "xiaomi-mimo": XIAOMI_HOST,
+    "tencent": TENCENT_HOST, "tencent-cloud": TENCENT_HOST, "tencent-tokenhub": TENCENT_HOST,
+    "tencentmaas": TENCENT_HOST, "tokenhub": TENCENT_HOST,
+    "baidu": BAIDU_HOST, "qianfan": BAIDU_HOST,
+    "siliconflow": SILICONFLOW_HOST,
+    # Allowed hosts
+    "anthropic": ANTHROPIC_HOST, "claude": ANTHROPIC_HOST, "claude-code": ANTHROPIC_HOST, "claude-oauth": ANTHROPIC_HOST,
+    "openai": OPENAI_HOST, "openai-api": OPENAI_HOST, "codex": OPENAI_HOST, "openai-codex": OPENAI_HOST,
+    "google": GOOGLE_HOST, "gemini": GOOGLE_HOST, "google-ai-studio": GOOGLE_HOST, "google-gemini": GOOGLE_HOST,
+    "gemini-cli": GOOGLE_HOST, "gemini-oauth": GOOGLE_HOST, "google-gemini-cli": GOOGLE_HOST,
+    "google-vertex": GOOGLE_HOST, "vertex": GOOGLE_HOST,
+    "copilot": GITHUB_HOST, "github": GITHUB_HOST, "github-copilot": GITHUB_HOST,
+    "github-model": GITHUB_HOST, "github-models": GITHUB_HOST, "copilot-acp": GITHUB_HOST,
+    "copilot-acp-agent": GITHUB_HOST, "github-copilot-acp": GITHUB_HOST,
+    "ollama-cloud": OLLAMA_HOST,
+    "nous": NOUS_HOST, "nous-portal": NOUS_HOST, "nousresearch": NOUS_HOST,
+    "fireworks": FIREWORKS_HOST, "fireworks-ai": FIREWORKS_HOST,
+    "together": TOGETHER_HOST, "together-ai": TOGETHER_HOST,
+    "groq": GROQ_HOST,
+    "cerebras": CEREBRAS_HOST,
+    "baseten": BASETEN_HOST,
+    "deepinfra": DEEPINFRA_HOST,
+    "sambanova": SAMBANOVA_HOST,
+    "mistral": MISTRAL_HOST, "mistral-ai": MISTRAL_HOST,
+    "grok": XAI_HOST, "x-ai": XAI_HOST, "x.ai": XAI_HOST, "xai": XAI_HOST,
+    "grok-oauth": XAI_HOST, "x-ai-oauth": XAI_HOST, "xai-grok-oauth": XAI_HOST, "xai-oauth": XAI_HOST,
+    "cohere": COHERE_HOST,
+    "nvidia": NVIDIA_HOST, "nvidia-nim": NVIDIA_HOST,
+    "hf": HUGGINGFACE_HOST, "hugging-face": HUGGINGFACE_HOST, "huggingface": HUGGINGFACE_HOST,
+    "huggingface-hub": HUGGINGFACE_HOST,
+    "amazon": AMAZON_HOST, "amazon-bedrock": AMAZON_HOST, "aws": AMAZON_HOST, "aws-bedrock": AMAZON_HOST,
+    "bedrock": AMAZON_HOST,
+    "azure": AZURE_HOST, "azure-ai": AZURE_HOST, "azure-ai-foundry": AZURE_HOST, "azure-foundry": AZURE_HOST,
+    "arcee": ARCEE_HOST, "arcee-ai": ARCEE_HOST, "arceeai": ARCEE_HOST,
+    "hyperbolic": HYPERBOLIC_HOST,
+    "nebius": NEBIUS_HOST, "nebius-ai": NEBIUS_HOST,
+    "scaleway": SCALEWAY_HOST,
+    "ovhcloud": OVH_HOST, "ovh": OVH_HOST,
+    "venice": VENICE_HOST,
+    "chutes": CHUTES_HOST,
+    "lambda": LAMBDA_HOST,
+    "perplexity": PERPLEXITY_HOST,
+    "friendli": FRIENDLI_HOST,
+    "parasail": PARASAIL_HOST,
+    "crusoe": CRUSOE_HOST,
+    "ai21": AI21_HOST,
+}
+
+#: Known training_policy.Service names mapped to their host (for accounts that do not set `account.host`).
+_SERVICE_HOSTS: dict[str, Host | str] = {
+    training_policy.CLAUDE.name: ANTHROPIC_HOST,
+    training_policy.CLAUDE_API.name: ANTHROPIC_HOST,
+    training_policy.CODEX.name: OPENAI_HOST,
+    training_policy.CODEX_API.name: OPENAI_HOST,
+    training_policy.AGY.name: GOOGLE_HOST,
+    training_policy.COPILOT.name: GITHUB_HOST,
+    training_policy.OLLAMA.name: OLLAMA_HOST,
+    training_policy.GLM.name: ZAI_HOST,
+    training_policy.NOUS.name: NOUS_HOST,
+    training_policy.OPENROUTER.name: "openrouter",
+}
 
 
 def _trusted_json(path: Path) -> tuple[Any, str]:
@@ -179,60 +288,165 @@ def _trusted_json(path: Path) -> tuple[Any, str]:
         os.close(fd)
 
 
-def classified(model: str) -> Maker | None:
-    """The maker root's classification file gives `model`, by its exact id or a prefix ending in `*`."""
-    document, _problem = _trusted_json(CLASSIFICATION_PATH)
-    models = document.get("models") if isinstance(document, Mapping) else None
-    if not isinstance(models, Mapping):
+def host_of_domain(hostname: str) -> Host | None:
+    """Who runs `hostname`, by exact domain or parent domain, or None when not known."""
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host:
         return None
-    wanted = model.strip().lower()
-    for key, value in models.items():
-        key = str(key).strip().lower()
-        matches = wanted.startswith(key[:-1]) if key.endswith("*") and len(key) > 1 else wanted == key
-        if matches and isinstance(value, Mapping) and isinstance(value.get("chinese"), bool) and value.get("maker"):
-            return Maker(str(value["maker"]), value["chinese"])
+    parts = host.split(".")
+    for index in range(len(parts)):
+        candidate = ".".join(parts[index:])
+        if candidate in HOST_DOMAINS:
+            return HOST_DOMAINS[candidate]
     return None
 
 
-def maker_of(runtime: str, model: str = "") -> Maker | None:
-    """Who made `model` on `runtime`, or None when that is not known."""
-    wanted = (model or "").strip().lower()
-    if not wanted:
-        return RUNTIME_DEFAULTS.get((runtime or "").strip().lower())
-    *namespaces, name = wanted.split("/")
-    name = _DOTTED_PREFIX.sub("", name.split("[")[0].split(":")[0])
-    tokens = [token for token in re.split(r"[-_.]", name) if token]
-    # In order: a Chinese family anywhere in the name (a derivative keeps its maker), the family the name starts
-    # with, then a Chinese company's namespace.
-    for token in tokens:
-        if _family(token) in ANYWHERE:
-            return FAMILIES[_family(token)]
-    if tokens and _family(tokens[0]):
-        return FAMILIES[_family(tokens[0])]
-    for space in namespaces:
-        if space in NAMESPACES:
-            return NAMESPACES[space]
-    return classified(wanted)
+def host_of_url(url: str) -> tuple[str, Host | None]:
+    """`(hostname, Host | None)` for an endpoint URL."""
+    text = (url or "").strip()
+    if not text:
+        return "", None
+    try:
+        hostname = (urllib_parse.urlparse(text if "://" in text else f"https://{text}").hostname or "").lower()
+    except ValueError:
+        return "", None
+    return hostname, host_of_domain(hostname)
 
 
-def _no_chinese_maker(_policy: Policy, choice: Choice, maker: Maker | None) -> str:
-    named = choice.model or f"{choice.runtime}'s own default model"
-    if maker is None:
-        if not choice.model:
-            return (f"{choice.runtime} with no model named runs whatever its own configuration names, so its maker is "
-                    "not known; name the model")
-        return (f"who made {named} is not known, and a commercial project uses only a model whose maker is known. The "
-                f"User classifies it in {CLASSIFICATION_PATH}, root's file: "
-                f'{{"models": {{"{choice.model}": {{"maker": "<company>", "chinese": false}}}}}}')
-    if maker.chinese:
-        return f"{named} is made by {maker.name}, a Chinese company"
+#: Valid OpenRouter `provider_routing.only` entry: provider slug with optional `/variant` suffix.
+_OPENROUTER_ONLY_SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)?$", re.I)
+
+
+def host_of_provider(name: str) -> Host | None:
+    """Who runs a Hermes provider name, OpenRouter provider slug, or hostname; None when not known."""
+    raw = (name or "").strip().lower()
+    if not raw:
+        return None
+    if "://" in raw:
+        return host_of_url(raw)[1]
+    if not _OPENROUTER_ONLY_SLUG.fullmatch(raw):
+        return None
+    # OpenRouter provider slugs may carry a quantization/variant suffix (`deepinfra/fp8`, `together/bf16`).
+    slug = raw.split("/", 1)[0]
+    normalized = slug.replace("_", "-")
+    if normalized in PROVIDER_HOSTS:
+        return PROVIDER_HOSTS[normalized]
+    if "." in slug:
+        return host_of_domain(slug)
+    return None
+
+
+def is_openrouter_host(value: str) -> bool:
+    raw = (value or "").strip().lower()
+    if raw in {"openrouter", "or"}:
+        return True
+    hostname, _ = host_of_url(raw)
+    return hostname == "openrouter.ai" or hostname.endswith(".openrouter.ai")
+
+
+def openrouter_only_refusal(only_hosts: Sequence[str]) -> str:
+    """Why OpenRouter's onward routing (`provider_routing.only`) is refused on a commercial project, or ''."""
+    cleaned = [str(item).strip() for item in only_hosts if str(item).strip()]
+    if not cleaned:
+        return ("OpenRouter passes requests on to many hosts, Chinese ones too; limit provider_routing.only in "
+                "Hermes's config.yaml to allowed hosts")
+    for slug in cleaned:
+        if not _OPENROUTER_ONLY_SLUG.fullmatch(slug):
+            return f"OpenRouter's provider_routing.only names {slug!r}, which is not a valid provider slug"
+        if is_openrouter_host(slug):
+            return ("OpenRouter's provider_routing.only names OpenRouter itself rather than an allowed host")
+        host = host_of_provider(slug)
+        if host is None:
+            return (f"OpenRouter's provider_routing.only names {slug}, whose operator is not known, and a commercial "
+                    "project uses only a host whose operator is known")
+        if host.chinese:
+            return f"OpenRouter's provider_routing.only names {slug}, which is run by {host.name}, a Chinese company"
     return ""
 
 
-def _no_training(policy: Policy, choice: Choice, _maker: Maker | None) -> str:
-    """An offer known to allow training is refused everywhere. An account is held to its answer only where root's
-    record says yes: a project that records nothing keeps the accounts it runs on, as does a role of one whose record is
-    older than the question, and `switchyard status` lists them."""
+def _host_refusal(label: str, host: Host | None) -> str:
+    if host is None:
+        return (f"who runs {label} is not known, and a commercial project uses only a host whose operator is known")
+    if host.chinese:
+        return f"{label} is run by {host.name}, a Chinese company"
+    return ""
+
+
+def _no_chinese_host(_policy: Policy, choice: Choice) -> str:
+    """Rule 1 (SYRD-1180): no host run by a Chinese company, and no host that is not known."""
+    if choice.runtime in RUNTIME_HOSTS:
+        return ""
+    if choice.runtime == "claude-glm":
+        endpoint = choice.endpoint.strip()
+        if not endpoint and choice.accounts is not None:
+            for account in choice.accounts():
+                if account.host:
+                    endpoint = account.host
+                    break
+        if not endpoint:
+            return "claude-glm declares no endpoint, so its host is not known"
+        hostname, host = host_of_url(endpoint)
+        if not hostname:
+            return f"claude-glm endpoint {endpoint!r} has no valid host"
+        if is_openrouter_host(hostname):
+            return ("OpenRouter passes requests on to many hosts, Chinese ones too, and claude-glm cannot restrict "
+                    "OpenRouter's onward routing")
+        return _host_refusal(hostname, host)
+    if choice.runtime == "hermes":
+        if not choice.model:
+            return "hermes with no model named cannot be checked on a commercial project; name the model"
+        if choice.endpoint:
+            hostname, host = host_of_url(choice.endpoint)
+            if is_openrouter_host(hostname or choice.endpoint):
+                return openrouter_only_refusal(())
+            return _host_refusal(hostname or choice.endpoint, host)
+        if choice.accounts is None:
+            return ""  # board service / pre-account plan: cannot read Hermes's config.yaml here
+        found = choice.accounts()
+        if not found:
+            return ""
+        for account in found:
+            if account.unseen:
+                continue
+            target = account.host.strip()
+            if not target:
+                fallback = _SERVICE_HOSTS.get(account.service.name)
+                if fallback == "openrouter":
+                    why = openrouter_only_refusal(account.only_hosts)
+                    if why:
+                        return why
+                    continue
+                if isinstance(fallback, Host):
+                    why = _host_refusal(account.service.name, fallback)
+                    if why:
+                        return why
+                    continue
+                detail = f": {account.problem}" if account.problem else ""
+                return f"Hermes's host is not known{detail}"
+            if is_openrouter_host(target):
+                why = openrouter_only_refusal(account.only_hosts)
+                if why:
+                    return why
+                continue
+            label = host_of_url(target)[0] if "://" in target else target
+            why = _host_refusal(label, host_of_provider(target))
+            if why:
+                return why
+        return ""
+    return _host_refusal(choice.runtime or "this runtime", None)
+
+
+def _no_training(policy: Policy, choice: Choice) -> str:
+    """Rule 2 (SYRD-1097): no provider, plan or model that trains on the project's data.
+
+    An offer known to allow training (or Hermes with no model named, which may take a free offer) is refused everywhere.
+    An account is held to its answer only where root's record says yes: a project that records nothing keeps the
+    accounts it runs on, as does a role of one whose record is older than the question, and `switchyard status` lists
+    them.
+    """
+    if choice.runtime == "hermes" and not choice.model:
+        return ("hermes with no model named runs whatever its own configuration names, which may be a free offer "
+                "or another model that trains on the project's data; name the model")
     why = training_policy.offer(choice.model)
     if why or not policy.declared or choice.accounts is None or (choice.held and not policy.accounts_asked):
         return why
@@ -243,15 +457,17 @@ def _no_training(policy: Policy, choice: Choice, _maker: Maker | None) -> str:
 
 @dataclass(frozen=True)
 class Rule:
-    """One thing that follows from a commercial project: `why(policy, choice, maker)` is '' when the choice keeps it."""
+    """One thing that follows from a commercial project: `why(policy, choice)` is '' when the choice keeps it."""
 
     text: str
-    why: Callable[[Policy, Choice, Maker | None], str]
+    why: Callable[[Policy, Choice], str]
 
 
 #: What a commercial project may not do. A further rule is one more entry here; every caller then applies it.
-RULES: tuple[Rule, ...] = (Rule("a commercial project uses no model made by a Chinese company", _no_chinese_maker),
-                           Rule(training_policy.RULE, _no_training))
+RULES: tuple[Rule, ...] = (
+    Rule("a commercial project uses no host run by a Chinese company, and no host that is not known", _no_chinese_host),
+    Rule(training_policy.RULE, _no_training),
+)
 
 
 def change_command(project: str, value: str = "no") -> str:
@@ -259,15 +475,15 @@ def change_command(project: str, value: str = "no") -> str:
 
 
 def refusal(policy: Policy, runtime: str, model: str = "", *, local: bool = False, where: str = "",
-            accounts: Callable[[], Sequence[training_policy.Account]] | None = None, held: bool = False) -> str:
+            accounts: Callable[[], Sequence[training_policy.Account]] | None = None, held: bool = False,
+            endpoint: str = "") -> str:
     """Why this choice is refused on this project, naming the setting and the rule, or "" when it is allowed."""
     if not policy.commercial or local:  # a local model is outside the rules until the User decides otherwise
         return ""
     choice = Choice(runtime=(runtime or "").strip().lower(), model=(model or "").strip(), where=where, local=local,
-                    accounts=accounts, held=held)
-    maker = maker_of(choice.runtime, choice.model)
+                    accounts=accounts, held=held, endpoint=(endpoint or "").strip())
     for rule in RULES:
-        why = rule.why(policy, choice, maker)
+        why = rule.why(policy, choice)
         if why:
             setting = policy.setting + ("" if policy.declared else ", which counts as yes")
             return (f"{where + ': ' if where else ''}{why}. {policy.project or 'This project'} is {setting}, and "
@@ -277,7 +493,8 @@ def refusal(policy: Policy, runtime: str, model: str = "", *, local: bool = Fals
 
 def violations(policy: Policy, choices: Iterable[Choice]) -> list[str]:
     """A refusal for each choice this project's rules do not allow."""
-    found = (refusal(policy, c.runtime, c.model, local=c.local, where=c.where, accounts=c.accounts) for c in choices)
+    found = (refusal(policy, c.runtime, c.model, local=c.local, where=c.where, accounts=c.accounts,
+                     endpoint=c.endpoint) for c in choices)
     return [why for why in found if why]
 
 
@@ -304,9 +521,11 @@ def confirmed_accounts(*, registry_dir: Path | None = None) -> set[tuple[str, st
 
 
 def project_refusal(project: str, runtime: str, model: str = "", *, local: bool = False, where: str = "",
-                    accounts: Callable[[], Sequence[training_policy.Account]] | None = None, held: bool = False) -> str:
+                    accounts: Callable[[], Sequence[training_policy.Account]] | None = None, held: bool = False,
+                    endpoint: str = "") -> str:
     """`refusal` for a new choice on a project, by the setting root's record holds now."""
-    return refusal(read_policy(project), runtime, model, local=local, where=where, accounts=accounts, held=held)
+    return refusal(read_policy(project), runtime, model, local=local, where=where, accounts=accounts, held=held,
+                   endpoint=endpoint)
 
 
 def refuse_introduced(project: str, new: Iterable[Choice], existing: Iterable[Choice]) -> None:
@@ -323,21 +542,23 @@ def setting_block(value: bool, *, reason: str, by: str, at: str) -> dict[str, An
 
 
 def workflow_choices(document: Mapping[str, Any] | None) -> list[Choice]:
-    """The models a workflow document chooses: each role's declared fallbacks, and a role put on a runtime that is
-    one maker's by itself (`claude-glm`). A role's own model is in the launcher's configuration, not here."""
+    """The models and endpoints a workflow document chooses: each `claude-glm` role's endpoint, and each role's
+    declared fallbacks. A role's own model is in the launcher's configuration, not here."""
     out: list[Choice] = []
     for role in (document or {}).get("roles") or []:
         if not isinstance(role, Mapping):
             continue
         name = str(role.get("name") or "")
+        endpoint = str(role.get("endpoint") or "").strip()
         if role.get("runtime") == "claude-glm":
-            out.append(Choice("claude-glm", where=f"{name}'s runtime"))
+            out.append(Choice("claude-glm", where=f"{name}'s runtime", endpoint=endpoint))
         fallbacks = role.get("fallbacks")
         entries = fallbacks.get("entries") if isinstance(fallbacks, Mapping) else fallbacks
         for entry in entries if isinstance(entries, list) else []:
             if isinstance(entry, Mapping):
-                out.append(Choice(str(entry.get("runtime") or ""), str(entry.get("model") or ""),
-                                  where=f"{name}'s fallback"))
+                rt = str(entry.get("runtime") or "")
+                out.append(Choice(rt, str(entry.get("model") or ""), where=f"{name}'s fallback",
+                                  endpoint=endpoint if rt == "claude-glm" else ""))
     return out
 
 
@@ -348,7 +569,7 @@ def served_local_model() -> str:
     return str(model.get("id") or "") if isinstance(model, Mapping) else ""
 
 
-def mapping_choices(mappings: Mapping[str, Any] | None) -> list[Choice]:
+def mapping_choices(mappings: Mapping[str, Any] | None, *, endpoints: Mapping[str, str] | None = None) -> list[Choice]:
     """The models a project's complexity levels choose. A Hermes level naming the model this host serves is local:
     it is what a role on the local model service takes, and any other role is checked again when a level is applied."""
     served = served_local_model()
@@ -358,12 +579,13 @@ def mapping_choices(mappings: Mapping[str, Any] | None) -> list[Choice]:
             model = str(spec.get("model") or "").strip() if isinstance(spec, Mapping) else ""
             if model:
                 runtime = str(key).split(":")[0]
+                endpoint = str((endpoints or {}).get(runtime) or "")
                 out.append(Choice(runtime, model, where=f"complexity level {level} for {key}",
-                                  local=runtime == "hermes" and model == served))
+                                  local=runtime == "hermes" and model == served, endpoint=endpoint))
     return out
 
 
 def introduced(new: Iterable[Choice], existing: Iterable[Choice]) -> list[Choice]:
     """The choices `new` makes that `existing` had not: what a change chooses, as against what it carries along."""
-    held = {(c.where, c.runtime, c.model) for c in existing}
-    return [c for c in new if (c.where, c.runtime, c.model) not in held]
+    held = {(c.where, c.runtime, c.model, c.endpoint) for c in existing}
+    return [c for c in new if (c.where, c.runtime, c.model, c.endpoint) not in held]

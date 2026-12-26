@@ -1,5 +1,7 @@
 # The commercial setting, and the models a commercial project may use
 
+> **Note (SYRD-1180):** The model-maker rule below was replaced by the host/provider rule: a commercial project uses no Chinese provider (and no unknown host), rather than going by who made the model.
+
 Every project records whether it could make money: `commercial: yes` or `commercial: no`. Rules about which models a
 project may use follow from that answer. There are two rules:
 

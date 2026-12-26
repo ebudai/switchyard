@@ -50,7 +50,7 @@ from scripts.runtime_handover import (
     prove_worker,
     slot_binding_problem,
 )
-from scripts import training_accounts
+from scripts import project_commercial, training_accounts
 from scripts.ticket_board import model_policy, runtime_catalog
 from scripts.tmux_session_argv import tmux_current_command_args
 from scripts.ticket_board.write_client import DEFAULT_BOARD_URL, TicketBoardWriteClient
@@ -499,12 +499,12 @@ def preflight(
     )
     retired_refusal = runtime_catalog.retired_model_refusal(runtime, model) if model else ""
     blockers: list[str] = [retired_refusal] if retired_refusal else []
-    # SYRD-1092: a new runtime or model is a new choice, checked as the role would then run.
-    chosen_model = current_model if model is None else model
+    # SYRD-1092, SYRD-1180: a new runtime or model is a new choice, checked as the role would then run.
+    chosen_model, ep = (current_model if model is None else model), project_commercial.role_endpoint(role, document, role_name)
     if current != runtime or chosen_model != current_model or unfinished:
         refused = model_policy.project_refusal(
-            config.project, runtime, chosen_model, accounts=training_accounts.of_role(config, role, runtime),
-            held=current == runtime, local=runtime == "hermes" and getattr(role, "hermes_local", None) is not None)
+            config.project, runtime, chosen_model, accounts=training_accounts.of_role(config, role, runtime, endpoint=ep),
+            held=current == runtime, local=runtime == "hermes" and getattr(role, "hermes_local", None) is not None, endpoint=ep)
         if refused:
             blockers.append(refused)
     if changing:

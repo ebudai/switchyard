@@ -134,13 +134,17 @@ def check_repair(
             problem = session_problem(config, role, runner=runner) if role is not None else ""
             if problem and problem not in problems:
                 problems.append(problem)
-    if not problems:  # SYRD-1092: also for '' , the runtime's own default
+    if not problems:  # SYRD-1092, SYRD-1180: also for '', the runtime's own default
+        from scripts import training_accounts
         from scripts.ticket_board import model_policy
 
         entry = launcher._role_by_name(config, role_name)
+        entry_ep = str((getattr(entry, "env", None) or {}).get("SWITCHYARD_GLM_ENDPOINT") or "")
         refused = model_policy.project_refusal(
             config.project, runtime, model,
-            local=runtime == "hermes" and getattr(entry, "hermes_local", None) is not None)
+            local=runtime == "hermes" and getattr(entry, "hermes_local", None) is not None,
+            accounts=training_accounts.of_role(config, entry, runtime, endpoint=entry_ep) if entry is not None else None,
+            endpoint=entry_ep)
         if refused:
             problems.append(refused)
     if not problems and model:

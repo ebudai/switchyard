@@ -1862,7 +1862,7 @@ sudo switchyard new
 ```
 
 `new` also asks **Could this project make money?** (default yes; `--non-commercial` answers no). A commercial project
-uses no model made by a Chinese company, and only the User changes the setting afterwards, with
+uses no Chinese provider, and only the User changes the setting afterwards, with
 `pkexec switchyard set-commercial <project> yes|no --reason "..."`
 ([the commercial setting](syrd-1092-commercial-setting.md)). For one, `new` also asks, once per account and after the
 sign-ins, whether training is off there ([the training check](syrd-1097-training-check.md)).
@@ -2105,7 +2105,7 @@ default, `claude-opus-5-6`, the model `switchyard new` offers first (SYRD-1042;
 in `switchyard new`, agy roles default to `gemini-4-neon-medium`). Choose
 another later with `switchyard set-role-runtime <project> <role> --cli claude
 --model <model>`. Any other runtime is left to choose its own model in `add-role`; `--model` names one there, and a
-commercial project needs it for Hermes, whose own default has no known maker. By default the command creates a visible role and starts
+commercial project needs it for Hermes, whose own default is not known. By default the command creates a visible role and starts
 only that role's tmux session. If the project's layout template is a recognised
 generated layout, the command regenerates it for the new visible count. If the
 layout is hand-maintained or otherwise unrecognised, the command does not

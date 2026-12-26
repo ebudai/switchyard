@@ -211,22 +211,20 @@ def allowed(runtime: str, choices: Sequence[Choice]) -> tuple[tuple[Choice, ...]
     if policy is None:
         return tuple(choices), ""
     kept: list[Choice] = []
-    chinese = unknown = free = 0
+    free = other = 0
     for choice in choices:
-        if not model_policy.refusal(policy, runtime, choice.value):
+        why = model_policy.refusal(policy, runtime, choice.value)
+        if not why:
             kept.append(choice)
-        elif (maker := model_policy.maker_of(runtime, choice.value)) is None:
-            unknown += 1
-        elif maker.chinese:
-            chinese += 1
-        else:  # the other rule: what is left of it here is an offer, since a list looks at no account
+        elif "free offer" in why:
             free += 1
+        else:
+            other += 1
     left_out = len(choices) - len(kept)
     if not left_out:
         return tuple(kept), ""
-    reasons = [text for count, text in ((chinese, f"{chinese} made by Chinese companies"),
-                                        (unknown, f"{unknown} of unknown maker"),
-                                        (free, f"{free} free with terms that allow training")) if count]
+    reasons = [text for count, text in ((free, f"{free} free with terms that allow training"),
+                                        (other, f"{other} refused by project policy")) if count]
     return tuple(kept), (f"{left_out} model{'s' if left_out != 1 else ''} not shown, because "
                          f"{policy.project or 'this project'} is commercial: {', '.join(reasons)}")
 
@@ -246,13 +244,38 @@ def recommended_model(role: str, runtime: str) -> str:
             or (recorded[0].value if recorded and runtime == "claude-sdk" else ""))
 
 
+#: Display-only vendor headings for non-slashed model names in the menu (not policy).
+_DISPLAY_FAMILIES: dict[str, str] = {
+    "claude": "Anthropic", "opus": "Anthropic", "sonnet": "Anthropic", "haiku": "Anthropic", "fable": "Anthropic",
+    "opusplan": "Anthropic",
+    "gpt": "OpenAI", "chatgpt": "OpenAI", "codex": "OpenAI", "o1": "OpenAI", "o3": "OpenAI", "o4": "OpenAI",
+    "gemini": "Google", "gemma": "Google",
+    "glm": "Z.ai", "chatglm": "Z.ai",
+    "qwen": "Alibaba", "qwq": "Alibaba",
+    "kimi": "Moonshot AI", "moonshot": "Moonshot AI",
+    "deepseek": "DeepSeek",
+    "llama": "Meta", "codellama": "Meta",
+    "mistral": "Mistral AI", "mixtral": "Mistral AI", "codestral": "Mistral AI", "devstral": "Mistral AI",
+    "grok": "xAI", "command": "Cohere", "nemotron": "NVIDIA", "phi": "Microsoft",
+}
+_DISPLAY_RUNTIMES: dict[str, str] = {
+    "claude": "Anthropic", "claude-sdk": "Anthropic", "codex": "OpenAI", "agy": "Google",
+    "copilot": "GitHub", "claude-glm": "Z.ai",
+}
+
+
 def maker_name(runtime: str, model: str) -> str:
-    """The heading `model` is listed under: the vendor an id names (`z-ai/glm-5.4`), else who made it. One rule per
-    shape of id, so one vendor's models never split under two headings."""
+    """The heading `model` is listed under: the vendor an id names (`z-ai/glm-5.4`), else a display heading."""
     if "/" in model:
         return model.split("/")[0]
-    maker = model_policy.maker_of(runtime, model)
-    return maker.name if maker is not None else "Other"
+    wanted = (model or "").strip().lower()
+    if not wanted:
+        return _DISPLAY_RUNTIMES.get((runtime or "").strip().lower(), "Other")
+    token = re.split(r"[-_.]", wanted.split("[")[0].split(":")[0])[0]
+    if token[:2] in {"o1", "o3", "o4"} and not token[2:3].isalnum():
+        return _DISPLAY_FAMILIES[token[:2]]
+    letters = re.match(r"[a-z]*", token).group(0)
+    return _DISPLAY_FAMILIES.get(letters, "Other")
 
 
 def grouped(runtime: str, choices: Sequence[Choice], *, first: str = "") -> tuple[Choice, ...]:

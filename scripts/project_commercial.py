@@ -26,8 +26,8 @@ from scripts.ticket_board import model_policy
 
 SERVICE_USER = "boardsvc"
 QUESTION = "Could this project make money?"
-FOLLOWS = ("switchyard: a project that could make money is commercial: it uses no model made by a Chinese company, and "
-           "nothing that trains on its code.")
+FOLLOWS = ("switchyard: a project that could make money is commercial: it uses no Chinese provider, and no model or "
+           "account that trains on its code.")
 BOARD_TIMEOUT_SECONDS = 5.0
 
 
@@ -44,6 +44,18 @@ def chosen_for_new(flag: bool | None, from_artifact: bool | None, *, ask: bool,
         return True
     print_func(FOLLOWS)
     return launcher._prompt_bool(QUESTION, default=True, input_func=input_func)
+
+
+def role_endpoint(role: Any, document: Mapping[str, Any] | None = None, role_name: str = "") -> str:
+    """The GLM/custom endpoint declared for `role` in its env or workflow document, or ''."""
+    endpoint = str((getattr(role, "env", None) or {}).get("SWITCHYARD_GLM_ENDPOINT") or "").strip()
+    if endpoint or not isinstance(document, Mapping):
+        return endpoint
+    wanted = role_name or str(getattr(role, "role", "") or "")
+    for entry in document.get("roles") or []:
+        if isinstance(entry, Mapping) and entry.get("name") == wanted and entry.get("endpoint"):
+            return str(entry["endpoint"]).strip()
+    return ""
 
 
 def new_policy(slug: str, commercial: bool) -> model_policy.Policy:
@@ -128,7 +140,8 @@ def configured_choices(config: Any) -> list[model_policy.Choice]:
 
     return [model_policy.Choice(launcher._role_cli_name(role), role_command.started_model(role),
                                 where=f"role {role.role}", local=getattr(role, "hermes_local", None) is not None,
-                                accounts=training_accounts.of_role(config, role))
+                                accounts=training_accounts.of_role(config, role),
+                                endpoint=str((getattr(role, "env", None) or {}).get("SWITCHYARD_GLM_ENDPOINT") or ""))
             for role in config.roles]
 
 
@@ -142,8 +155,10 @@ def _entry_choices(text: str) -> list[model_policy.Choice]:
     for entry in roles if isinstance(roles, list) else []:
         cli = entry.get("cli") if isinstance(entry, dict) else None
         if isinstance(cli, list) and cli:
+            env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
             out.append(model_policy.Choice(Path(str(cli[0])).name, str(entry.get("model") or ""),
-                                           where=f"role {entry.get('role')}", local=bool(entry.get("hermes_local"))))
+                                           where=f"role {entry.get('role')}", local=bool(entry.get("hermes_local")),
+                                           endpoint=str(env.get("SWITCHYARD_GLM_ENDPOINT") or "")))
     return out
 
 
@@ -181,10 +196,13 @@ def board_choices(config: Any, *, get: Callable[[Any, str], Any] = _board_get) -
         from scripts import training_accounts
 
         document = (get(config, "/api/workflow") or {}).get("document")
-        found = [training_accounts.with_accounts(choice, training_accounts.of_owner(config, choice.runtime))
-                 for choice in model_policy.workflow_choices(document)]
+        wf_choices = model_policy.workflow_choices(document)
+        found = [training_accounts.with_accounts(choice, training_accounts.of_owner(config, choice.runtime, endpoint=choice.endpoint))
+                 for choice in wf_choices]
+        glm_endpoint = next((c.endpoint for c in wf_choices if c.runtime == "claude-glm" and c.endpoint), "")
         report = get(config, "/api/complexity-report") or {}
-        found += model_policy.mapping_choices((report.get("config") or {}).get("mappings"))
+        found += model_policy.mapping_choices((report.get("config") or {}).get("mappings"),
+                                              endpoints={"claude-glm": glm_endpoint} if glm_endpoint else None)
     except Exception as exc:  # noqa: BLE001 - a board that cannot answer is said, never fatal
         return [], f"its board did not answer ({type(exc).__name__})"
     return found, ""
@@ -211,8 +229,8 @@ def project_report(slug: str, config: Any | None, *, registry_dir: Path | None =
         if why:
             found["unchecked"].append(f"fallbacks and complexity levels were not checked: {why}")
         choices = [*choices, *declared]
+        choices, missed = training_accounts.unseen(choices)
         if policy.declared:  # only then does the rule about accounts apply
-            choices, missed = training_accounts.unseen(choices)
             found["unchecked"] += [
                 f"not checked for {', '.join(dict.fromkeys(where))}: whether {name} trains on the project's data. Its sign-in "
                 f"could not be looked at from this account; `sudo switchyard status {slug}` can" for name, where in missed.items()]
@@ -246,8 +264,7 @@ def upgrade_advice(slug: str, *, registry_dir: Path | None = None) -> list[str]:
     if policy.declared or not (Path(registry_dir or model_policy.REGISTRY_DIR) / f"{slug}.json").is_file():
         return []  # set already, or not registered: there is no record the User could set
     return [f"switchyard: {slug} records no commercial setting, so every new choice of model treats it as commercial "
-            "(no model made by a Chinese company, no free offer that trains on its code). Running roles are left as they "
-            "are.",
+            "(no Chinese provider, no free offer that trains on its code). Running roles are left as they are.",
             f"switchyard:   the User sets it: {model_policy.change_command(slug, 'yes')}   (or no)"]
 
 
@@ -428,8 +445,8 @@ def hermes_restarts(slug: str, config: Any, policy: model_policy.Policy, *,
 def parser() -> argparse.ArgumentParser:
     built = argparse.ArgumentParser(
         prog="switchyard set-commercial",
-        description="Say whether a project could make money. A commercial project uses no model made by a Chinese "
-                    "company, and nothing that trains on its code. The User's decision, through pkexec, with a "
+        description="Say whether a project could make money. A commercial project uses no Chinese provider, and no "
+                    "model or account that trains on its code. The User's decision, through pkexec, with a "
                     "reason that is recorded.")
     built.add_argument("project", help="project name or slug")
     built.add_argument("value", choices=("yes", "no"), nargs="?")

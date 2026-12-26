@@ -29,8 +29,9 @@ def not_commercial(*slugs: str) -> None:
         (_records / f"{slug}.json").write_text(json.dumps({"slug": slug, "commercial": {"value": False}}))
         (_records / f"{slug}.json").chmod(0o644)
     model_policy.REGISTRY_DIR = _records
-    # Nor a model classified, nor a local model served, by this host (SYRD-1129).
-    model_policy.CLASSIFICATION_PATH = _records / "none" / "model-makers.json"
+    # Nor a local model served by this host (SYRD-1129).
+    if hasattr(model_policy, "CLASSIFICATION_PATH"):
+        model_policy.CLASSIFICATION_PATH = _records / "none" / "model-makers.json"
     model_policy.LOCAL_SERVICE_RECORD = _records / "none" / "local-model-service.json"
     model_policy.TRUSTED_OWNER_UIDS = frozenset({0, os.getuid()})
 

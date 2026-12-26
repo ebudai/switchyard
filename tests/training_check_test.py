@@ -101,7 +101,17 @@ def test_whose_account_each_cli_is_on(tmp: Path) -> None:
     (tmp / "other").mkdir()
     check(claude("claude_max", "u-3", tmp / "other").fingerprint not in {"", first.fingerprint}, "a role's own directory")
     check(one("claude-sdk").training is False, "an API key is ruled out by its terms")
-    check(one("claude-glm").training is None and "do not say" in one("claude-glm").problem, "z.ai's plan: not stated")
+    check(one("claude-glm").training is None and "declares no endpoint" in one("claude-glm").problem,
+          "claude-glm with no endpoint: unknown")
+    glm_zai = one("claude-glm", env={"SWITCHYARD_GLM_ENDPOINT": "https://api.z.ai/api/anthropic"})
+    check(glm_zai.training is None and "do not say" in glm_zai.problem and glm_zai.host == "api.z.ai",
+          f"z.ai's plan: not stated: {glm_zai}")
+    glm_ollama = one("claude-glm", env={"SWITCHYARD_GLM_ENDPOINT": "https://ollama.com"})
+    check(glm_ollama.service == tp.OLLAMA and glm_ollama.training is False and glm_ollama.host == "ollama.com",
+          f"ollama.com: ruled out by its terms: {glm_ollama}")
+    glm_custom = one("claude-glm", env={"SWITCHYARD_GLM_ENDPOINT": "https://glm.example.com/v1"})
+    check(glm_custom.training is None and "nothing is known" in glm_custom.problem and glm_custom.host == "glm.example.com",
+          f"custom endpoint: unknown terms: {glm_custom}")
 
     logs = home / ".gemini" / "antigravity-cli" / "log"
     logs.mkdir(parents=True)
@@ -178,6 +188,33 @@ for line in sys.stdin:
     check(all(a.problem for a in many[1:]), "one with no key of its own is not known")
     check([a.service for a in hermes("model:\n  provider: openrouter\n", "", ("--provider", "nous"))] == [tp.NOUS], "an argument")
     check("names no provider" in hermes("model:\n  provider: auto\n")[0].problem, "auto takes whatever it finds")
+    # Explicit base_url overrides provider defaults, and distinct fallback URLs under one provider name are kept.
+    ol_default = hermes("model:\n  provider: ollama-cloud\n")
+    check(len(ol_default) == 1 and ol_default[0].service == tp.OLLAMA and ol_default[0].training is False
+          and ol_default[0].host == "ollama.com", f"ollama-cloud default: {ol_default}")
+    ol_same = hermes("model:\n  provider: ollama-cloud\n  base_url: https://ollama.com/v1\n")
+    check(len(ol_same) == 1 and ol_same[0].service == tp.OLLAMA and ol_same[0].training is False
+          and ol_same[0].host == "ollama.com", f"ollama-cloud explicit ollama.com: {ol_same}")
+    ol_zai = hermes("model:\n  provider: ollama-cloud\n  base_url: https://api.z.ai/v1\n")
+    check(len(ol_zai) == 1 and ol_zai[0].service == tp.GLM and ol_zai[0].training is None
+          and ol_zai[0].host == "api.z.ai" and ol_zai[0].problem, f"ollama-cloud pointed at z.ai: {ol_zai}")
+    ol_unknown = hermes("model:\n  provider: ollama-cloud\n  base_url: https://unknown.example/v1\n")
+    check(len(ol_unknown) == 1 and ol_unknown[0].service != tp.OLLAMA and ol_unknown[0].training is None
+          and ol_unknown[0].host == "unknown.example" and ol_unknown[0].problem, f"ollama-cloud unknown url: {ol_unknown}")
+    or_zai = hermes("model:\n  provider: openrouter\n  base_url: https://api.z.ai/v1\n", f"OPENROUTER_API_KEY={KEY}\n")
+    check(len(or_zai) == 1 and or_zai[0].service == tp.GLM and or_zai[0].training is None
+          and or_zai[0].host == "api.z.ai", f"openrouter pointed at z.ai: {or_zai}")
+    or_unknown = hermes("model:\n  provider: openrouter\n  base_url: https://unknown.example/v1\n", f"OPENROUTER_API_KEY={KEY}\n")
+    check(len(or_unknown) == 1 and or_unknown[0].service != tp.OPENROUTER and or_unknown[0].training is None
+          and or_unknown[0].host == "unknown.example" and or_unknown[0].problem, f"openrouter unknown url: {or_unknown}")
+    dup_fallbacks = hermes(
+        "model:\n  provider: ollama-cloud\n  base_url: https://ollama.com/v1\n"
+        "fallback_providers:\n"
+        "  - provider: ollama-cloud\n    base_url: https://api.z.ai/v1\n"
+        "  - provider: auto\n    base_url: https://unknown.example/v1\n"
+    )
+    check([a.host for a in dup_fallbacks] == ["ollama.com", "api.z.ai", "unknown.example"],
+          f"distinct fallback URLs preserved: {dup_fallbacks}")
     check("nothing is known" in READ("newcli", home=home)[0].problem, "a runtime nobody wrote down")
 
     said = repr([first, old, new, plus, found, one("copilot")]) + "".join(
@@ -678,7 +715,9 @@ def test_accounts_this_caller_may_not_look_at(records: Records, tmp: Path) -> No
     refuses.chmod(0o755)
     account = READ("claude", home=home)[0]
     roles = [_role(tmp, role=name, cli=["claude"], model=model, live_commands=["claude"], model_arg="--model")
-             for name, model in (("main", "claude-opus-5-6"), ("ops", "claude-opus-5-6"), ("app", "deepseek/deepseek-chat"))]
+             for name, model in (("main", "claude-opus-5-6"), ("ops", "claude-opus-5-6"))] + [
+        _role(tmp, role="app", cli=["claude-glm"], model="glm-5.4", live_commands=["claude"], model_arg="--model",
+              env={"TICKET_BOARD_PROJECT": "demo", "SWITCHYARD_GLM_ENDPOINT": "https://api.z.ai/api/anthropic"})]
 
     def status(caller: int, owner: str = me) -> str:
         config = SimpleNamespace(project="demo", run_as_user=owner, role_state_isolation=False, roles=roles,
@@ -697,9 +736,9 @@ def test_accounts_this_caller_may_not_look_at(records: Records, tmp: Path) -> No
         for owner in (me, ""):  # through the owner's own process, and where the configuration names no account
             said = status(uid + 1, owner)
             check("training: Claude Code on a Claude plan: could not be looked at from this account" in said, f"{owner!r}: {said}")
-            check("not checked for role main, role ops, role app, main's fallback: whether Claude Code on a Claude plan trains on "
+            check("not checked for role main, role ops, main's fallback: whether Claude Code on a Claude plan trains on "
                   "the project's data" in said and "`sudo switchyard status demo` can" in said, f"{owner!r}: {said}")
-            check(said.count("breaks a rule") == 1 and "role app: deepseek/deepseek-chat is made by DeepSeek" in said,
+            check(said.count("breaks a rule") == 1 and "role app: api.z.ai is run by Z.ai" in said,
                   f"{owner!r}: no rule is said to be broken over it, and every other one counts: {said}")
         said = status(uid + 1)
         check("nobody can say" not in said, said)
@@ -725,8 +764,8 @@ def test_the_model_list_counts_free_offers() -> None:
     models = [Listed(name, "") for name in ("nvidia/nemotron-4:free", "nvidia/nemotron-4", "z-ai/glm-5.3:free", "who/knows")]
     with model_menu.project_policy(model_policy.Policy(commercial=True, declared=True, project="demo")):
         kept, line = model_menu.allowed("hermes", models)
-    check([c.value for c in kept] == ["nvidia/nemotron-4"] and line == "3 models not shown, because demo is commercial: "
-          "1 made by Chinese companies, 1 of unknown maker, 1 free with terms that allow training", f"{line}")
+    check([c.value for c in kept] == ["nvidia/nemotron-4", "who/knows"] and line == "2 models not shown, because demo is commercial: "
+          "2 free with terms that allow training", f"{line}")
 
 
 # -- Hermes's requests ----------------------------------------------------------------------------------------------
@@ -740,18 +779,25 @@ class Request:
 
 
 def test_what_a_request_carries() -> None:
-    def sent(body: Any, *, url: str = "https://openrouter.ai/api/v1/chat/completions", method: str = "POST") -> Any:
+    def sent(body: Any, *, url: str = "https://openrouter.ai/api/v1/chat/completions", method: str = "POST",
+             only: tuple[str, ...] = ("fireworks", "anthropic")) -> Any:
         content = json.dumps(body).encode() if not isinstance(body, bytes) else body
         first = Request(method, url, headers=[("Authorization", "k"), ("Content-Length", "9")], content=content, extensions={"t": 1})
-        return first, hermes_data_policy.carried(first, Request)
+        return first, hermes_data_policy.carried(first, Request, only=only)
 
     _first, after = sent({"model": "x/y", "messages": [1]})
     body = json.loads(after.content)
-    check(body == {"model": "x/y", "messages": [1], "provider": {"data_collection": "deny"}}, f"{body}")
+    check(body == {"model": "x/y", "messages": [1], "provider": {"data_collection": "deny", "only": ["fireworks", "anthropic"]}}, f"{body}")
     check(after.headers.multi_items() == [("Authorization", "k")] and after.extensions == {"t": 1}, "the length is made anew")
-    body = json.loads(sent({"models": ["a"], "provider": {"data_collection": "allow", "only": ["z"]}})[1].content)
-    check(body["provider"] == {"data_collection": "deny", "only": ["z"]}, f"a looser one is overridden, the rest kept: {body}")
+    body = json.loads(sent({"models": ["a"], "provider": {"data_collection": "allow", "only": ["z-ai"], "sort": "price"}})[1].content)
+    check(body["provider"] == {"data_collection": "deny", "only": ["fireworks", "anthropic"], "sort": "price"},
+          f"a looser one is overridden, the rest kept: {body}")
     check("provider" in json.loads(sent({"model": "x"}, url="https://eu.openrouter.ai/api/v1/responses")[1].content), "its other hosts")
+    try:
+        sent({"model": "x/y"}, only=())
+        check(False, "a request without allowed OpenRouter hosts was sent")
+    except hermes_data_policy.Refusal as exc:
+        check("was not sent" in str(exc) and "allowed hosts" in str(exc), exc)
     for label, kwargs in (("another provider", {"url": "https://api.example.com/v1/chat/completions"}),
                           ("a name that only ends alike", {"url": "https://notopenrouter.ai/v1/chat/completions"}),
                           ("no model asked for", {"method": "GET"})):
@@ -844,10 +890,10 @@ def test_a_commercial_projects_hermes(records: Records, tmp: Path) -> None:
     (bin_dir / "hermes").write_text(f'#!/usr/bin/env bash\nunset PYTHONPATH\nexec {script} "$@"\n')
     (bin_dir / "hermes").chmod(0o755)
     env = {"HOME": str(tmp), "PATH": f"{bin_dir}:/usr/bin:/bin", "RECORD": str(tmp / "record")}
-    deny = {"data_collection": "deny"}
+    deny = {"data_collection": "deny", "only": ["fireworks"]}
     done, plain = _run_hermes(["hermes", "chat"], env)
     check(done.returncode == 0 and [r["provider"] for r in plain] == [None] * 3, f"without it nothing is excluded: {done}")
-    argv = hermes_data_policy.pane_command("main", ["hermes", "chat", "--relaunch"], python=sys.executable)
+    argv = hermes_data_policy.pane_command("main", ["hermes", "chat", "--relaunch"], only=("fireworks",), python=sys.executable)
     done, carried = _run_hermes(argv, env)
     check(done.returncode == 0 and [(r["host"], r["provider"]) for r in carried] == [
         ("openrouter.ai", deny), ("openrouter.ai", deny), ("api.example.com", None)] * 2,
@@ -859,7 +905,7 @@ def test_a_commercial_projects_hermes(records: Records, tmp: Path) -> None:
         ("the TUI", {}, ["--tui"], "Hermes's TUI"), ("the TUI by environment", {"HERMES_TUI": "1"}, [], "Hermes's TUI"),
         ("no Hermes", {"PATH": "/usr/bin:/bin" if not os.path.exists("/usr/bin/hermes") else "/none"}, [], "which Python"),
     ):
-        done, sent = _run_hermes(hermes_data_policy.pane_command("main", ["hermes", *args], python=sys.executable), {**env, **change})
+        done, sent = _run_hermes(hermes_data_policy.pane_command("main", ["hermes", *args], only=("fireworks",), python=sys.executable), {**env, **change})
         check(done.returncode == 1 and part in done.stderr and "main will not start Hermes" in done.stderr and not sent,
               f"{label}: refused, never started without it: {done}")
     (bin_dir / "hermes").write_text(f'#!/bin/bash\nif true; then {script} "$@"; fi\n')
@@ -901,12 +947,185 @@ def test_the_installed_hermes(tmp: Path) -> None:
     without = {r["kind"] for r in plain if (r["provider"] or {}).get("data_collection") != "deny"}
     check("main" not in without and {"helper", "mixture"} <= without,
           f"Hermes's own setting reaches its main conversation and not its helpers, which is why this is needed: {without}")
-    rows, said = asked(hermes_data_policy.pane_command("main", ["hermes", "--relaunch"], python=sys.executable))
+    rows, said = asked(hermes_data_policy.pane_command("main", ["hermes", "--relaunch"], only=("fireworks",), python=sys.executable))
     for row in rows:
-        check((row["provider"] or {}).get("data_collection") == "deny" and row["length"], f"{row}")
+        check((row["provider"] or {}).get("data_collection") == "deny"
+              and (row["provider"] or {}).get("only") == ["fireworks"] and row["length"], f"{row}")
         check(row["authorized"] or row["kind"] == "relaunched", f"still signed: {row}")
     check('"comm": "hermes"' in said, f"by its own name: {said[-300:]}")
     print(f"training_check_test: the installed Hermes: {len(rows)} requests; without this, not excluded: {sorted(without)}")
+
+    # Compare Switchyard's .env endpoint check against installed Hermes's own env_loader + runtime_provider (offline).
+    probe = (
+        "import os; from hermes_cli import env_loader, runtime_provider; "
+        "env_loader.load_hermes_dotenv(hermes_home=os.environ['HERMES_HOME']); "
+        "print(runtime_provider.resolve_runtime_provider(requested='ollama-cloud', explicit_api_key='dummy')['base_url'])"
+    )
+    policy = model_policy.Policy(commercial=True, declared=True, accounts_asked=True)
+    for label, dotenv_text, expect_url, expect_refused in (
+        ("plain ollama.com", "OLLAMA_BASE_URL=https://ollama.com/v1\nOLLAMA_API_KEY=dummy\n", "https://ollama.com/v1", False),
+        ("single-quoted key", "'OLLAMA_BASE_URL'=https://api.z.ai/v1\nOLLAMA_API_KEY=dummy\n", "https://api.z.ai/v1", True),
+        ("tab after export", "export\tOLLAMA_BASE_URL=https://api.z.ai/v1\nOLLAMA_API_KEY=dummy\n", "https://api.z.ai/v1", True),
+        ("dotenv interpolation", "H=https://api.z.ai/v1\nOLLAMA_BASE_URL=${H}\nOLLAMA_API_KEY=dummy\n", "https://api.z.ai/v1", True),
+    ):
+        case_home = tmp / "dotenv-probe" / label.replace(" ", "_")
+        case_home.mkdir(parents=True)
+        (case_home / "config.yaml").write_text("model:\n  provider: ollama-cloud\n")
+        (case_home / ".env").write_text(dotenv_text)
+        out = subprocess.run([python, "-c", probe], capture_output=True, text=True, check=True,
+                             env={"HOME": str(case_home), "HERMES_HOME": str(case_home), "PATH": "/usr/bin:/bin"})
+        check(out.stdout.strip() == expect_url, f"installed Hermes {label}: {out.stdout!r} != {expect_url!r}")
+        accs = READ("hermes", home=case_home, hermes_home=case_home, env={"OLLAMA_API_KEY": "dummy"})
+        why = model_policy.refusal(policy, "hermes", "qwen/qwen3", accounts=lambda: accs)
+        check(bool(why) == expect_refused, f"Switchyard vs installed Hermes ({label}): refused={bool(why)} why={why!r}")
+
+
+def test_hermes_yaml_host_and_only_enforcement(records: Records, tmp: Path) -> None:
+    """End-to-end YAML -> accounts -> refusal -> launch -> offline httpx POST checks for SYRD-1180."""
+    home = tmp / "home"
+    hermes_home = home / ".hermes"
+    hermes_home.mkdir(parents=True)
+    (hermes_home / ".env").write_text(f"OPENROUTER_API_KEY={KEY}\n")
+
+    def read_yaml(yaml_text: str, *, dotenv: str | None = None, env: dict[str, str] | None = None) -> tuple[tp.Account, ...]:
+        (hermes_home / "config.yaml").write_text(yaml_text)
+        (hermes_home / ".env").write_text(f"OPENROUTER_API_KEY={KEY}\n" if dotenv is None else dotenv)
+        return READ("hermes", home=home, hermes_home=hermes_home, env=env)
+
+    # Confirm the OpenRouter key fingerprint so only host / provider_routing.only rules can refuse it.
+    or_account = read_yaml("model:\n  provider: openrouter\nprovider_routing:\n  only:\n    - fireworks\n")[0]
+    commercial(records, "demo", answered(or_account))
+    policy = model_policy.read_policy("demo")
+
+    def check_refusal(yaml_text: str, *, dotenv: str | None = None, env: dict[str, str] | None = None) -> str:
+        accs = read_yaml(yaml_text, dotenv=dotenv, env=env)
+        return model_policy.refusal(policy, "hermes", "qwen/qwen3-coder", accounts=lambda: accs)
+
+    check(check_refusal("model:\n  provider: ollama-cloud\n") == "", "ollama-cloud default allowed")
+    check(check_refusal("model:\n  provider: ollama-cloud\n  base_url: https://ollama.com/v1\n") == "",
+          "ollama-cloud explicit ollama.com allowed")
+    check(check_refusal("model:\n  provider: ollama-cloud\n", env={"OLLAMA_BASE_URL": "https://ollama.com/v1"}) == "",
+          "ollama-cloud env ollama.com allowed")
+    check(check_refusal("model:\n  provider: ollama-cloud\n",
+                        env={"OLLAMA_BASE_URL": "https://ollama.com/v1"},
+                        dotenv="# OLLAMA_BASE_URL=https://api.z.ai/v1\nOLLAMA_BASE_URL=https://ollama.com/v1\n") == "",
+          "ollama-cloud matching env and .env (with commented z.ai) allowed")
+    for label, yaml_text, needle in (
+        ("ollama-cloud -> z.ai", "model:\n  provider: ollama-cloud\n  base_url: https://api.z.ai/v1\n", "Z.ai"),
+        ("ollama-cloud -> unknown", "model:\n  provider: ollama-cloud\n  base_url: https://unknown.example/v1\n", "not known"),
+        ("openrouter -> z.ai", "model:\n  provider: openrouter\n  base_url: https://api.z.ai/v1\n"
+                               "provider_routing:\n  only:\n    - fireworks\n", "Z.ai"),
+        ("openrouter -> unknown", "model:\n  provider: openrouter\n  base_url: https://unknown.example/v1\n"
+                                  "provider_routing:\n  only:\n    - fireworks\n", "not known"),
+        ("duplicate fallback provider -> z.ai",
+         "model:\n  provider: ollama-cloud\n  base_url: https://ollama.com/v1\n"
+         "fallback_providers:\n  - provider: ollama-cloud\n    base_url: https://api.z.ai/v1\n", "Z.ai"),
+        ("auto fallback with unknown url",
+         "model:\n  provider: ollama-cloud\n"
+         "fallback_providers:\n  - provider: auto\n    base_url: https://unknown.example/v1\n", "not known"),
+        ("fallback_model list second entry -> z.ai",
+         "model:\n  provider: ollama-cloud\n"
+         "fallback_model:\n"
+         "  - provider: ollama-cloud\n    model: qwen/qwen3\n    base_url: https://ollama.com/v1\n"
+         "  - provider: zai\n    model: glm-5.4\n    base_url: https://api.z.ai/v1\n", "Z.ai"),
+        ("fallback_providers mapping -> z.ai",
+         "model:\n  provider: ollama-cloud\n"
+         "fallback_providers:\n  provider: zai\n  model: glm-5.4\n  base_url: https://api.z.ai/v1\n", "Z.ai"),
+        ("fallback_model mapping -> unknown",
+         "model:\n  provider: ollama-cloud\n"
+         "fallback_model:\n  provider: custom\n  model: glm-5.4\n  base_url: https://unknown.example/v1\n", "not known"),
+    ):
+        why = check_refusal(yaml_text)
+        check(why and needle in why, f"{label} must be refused ({needle!r}): {why!r}")
+
+    # Environment and .env base_url overrides (OLLAMA_BASE_URL, OPENROUTER_BASE_URL) cannot redirect to Chinese/unknown hosts.
+    for label, yaml_text, env_override, dotenv_override, needle in (
+        ("ollama-cloud role env -> z.ai", "model:\n  provider: ollama-cloud\n",
+         {"OLLAMA_BASE_URL": "https://api.z.ai/v1", "OLLAMA_API_KEY": "dummy"}, None, "Z.ai"),
+        ("ollama-cloud role env -> unknown", "model:\n  provider: ollama-cloud\n",
+         {"OLLAMA_BASE_URL": "https://unknown.example/v1", "OLLAMA_API_KEY": "dummy"}, None, "not known"),
+        ("ollama-cloud .env -> z.ai", "model:\n  provider: ollama-cloud\n",
+         None, "OLLAMA_BASE_URL=https://api.z.ai/v1\nOLLAMA_API_KEY=dummy\n", "Z.ai"),
+        ("ollama-cloud .env -> unknown", "model:\n  provider: ollama-cloud\n",
+         None, "OLLAMA_BASE_URL=https://unknown.example/v1\nOLLAMA_API_KEY=dummy\n", "not known"),
+        ("openrouter role env -> z.ai", "model:\n  provider: openrouter\nprovider_routing:\n  only:\n    - fireworks\n",
+         {"OPENROUTER_BASE_URL": "https://api.z.ai/v1"}, None, "Z.ai"),
+        ("openrouter .env -> unknown", "model:\n  provider: openrouter\nprovider_routing:\n  only:\n    - fireworks\n",
+         None, f"OPENROUTER_API_KEY={KEY}\nOPENROUTER_BASE_URL=https://unknown.example/v1\n", "not known"),
+        ("competing role env ollama + .env z.ai", "model:\n  provider: ollama-cloud\n",
+         {"OLLAMA_BASE_URL": "https://ollama.com/v1"},
+         "OLLAMA_BASE_URL=https://api.z.ai/v1\nOLLAMA_API_KEY=dummy\n", "Z.ai"),
+        ("successive .env assignments ollama then z.ai", "model:\n  provider: ollama-cloud\n",
+         None, "OLLAMA_BASE_URL=https://ollama.com/v1\nOLLAMA_BASE_URL=https://api.z.ai/v1\nOLLAMA_API_KEY=dummy\n", "Z.ai"),
+        ("successive .env assignments ollama then unknown", "model:\n  provider: ollama-cloud\n",
+         None, "OLLAMA_BASE_URL=https://ollama.com/v1\nOLLAMA_BASE_URL=https://unknown.example/v1\n", "not known"),
+        ("single-quoted .env key -> z.ai", "model:\n  provider: ollama-cloud\n",
+         None, "'OLLAMA_BASE_URL'=https://api.z.ai/v1\nOLLAMA_API_KEY=dummy\n", "Z.ai"),
+        ("tab after export in .env -> z.ai", "model:\n  provider: ollama-cloud\n",
+         None, "export\tOLLAMA_BASE_URL=https://api.z.ai/v1\nOLLAMA_API_KEY=dummy\n", "Z.ai"),
+        ("dotenv variable interpolation fails closed", "model:\n  provider: ollama-cloud\n",
+         None, "H=https://api.z.ai/v1\nOLLAMA_BASE_URL=${H}\n", "not known"),
+        ("multiline/unclosed quote in .env fails closed", "model:\n  provider: ollama-cloud\n",
+         None, 'OLLAMA_BASE_URL="https://api.z.ai/v1\n"\n', "not known"),
+    ):
+        why = check_refusal(yaml_text, dotenv=dotenv_override, env=env_override)
+        check(why and needle in why, f"{label} must be refused ({needle!r}): {why!r}")
+
+    # Comma / character injection in provider_routing.only is refused at policy, command-build, wrapper, and HTTP layers.
+    for bad in ("deepinfra/fp8,z-ai", "fireworks, z-ai", "fireworks;z-ai", "deepinfra/fp8/extra"):
+        why = check_refusal(f"model:\n  provider: openrouter\nprovider_routing:\n  only:\n    - {bad!r}\n")
+        check("not a valid provider slug" in why, f"bad slug {bad!r} refused by policy: {why!r}")
+        for fn in (lambda b=bad: hermes_data_policy.pane_command("main", ["hermes"], only=(b,)),
+                   lambda b=bad: hermes_data_policy.carried(
+                       Request("POST", "https://openrouter.ai/api/v1/chat/completions", content=b'{"model":"x"}'),
+                       Request, only=(b,))):
+            try:
+                fn()
+                check(False, f"bad slug {bad!r} should raise Refusal")
+            except hermes_data_policy.Refusal as exc:
+                check("not a valid provider slug" in str(exc), exc)
+
+    # Multi-entry provider_routing.only: accepted by policy, emitted as repeatable --only flags, enforced on httpx POST.
+    valid_yaml = "model:\n  provider: openrouter\nprovider_routing:\n  only:\n    - deepinfra/fp8\n    - fireworks\n"
+    check(check_refusal(valid_yaml) == "", "multi-entry western only list allowed")
+    sessions = home / ".local/state/demo/sessions"
+    role = _role(tmp, model="qwen/qwen3-coder")
+    private = team_launcher.hermes_home_for_role(role, session_dir=sessions)
+    private.mkdir(parents=True)
+    (private / "config.yaml").write_text(valid_yaml)
+    (private / ".env").write_text(f"OPENROUTER_API_KEY={KEY}\n")
+    commercial(records, "demo", answered(or_account))
+    cmd = role_command.cli_command_for_role(role, session_dir=sessions)
+    only_pairs = [(cmd[i], cmd[i + 1]) for i in range(len(cmd) - 1) if cmd[i] == "--only"]
+    check(only_pairs == [("--only", "deepinfra/fp8"), ("--only", "fireworks")],
+          f"repeatable --only flags without comma-joining: {cmd}")
+
+    lib, bin_dir = tmp / "lib", tmp / "bin"
+    lib.mkdir()
+    bin_dir.mkdir()
+    (lib / "httpx.py").write_text(FAKE_HTTPX)
+    script = lib / "hermes"
+    script.write_text(FAKE_HERMES % sys.executable)
+    script.chmod(0o755)
+    (bin_dir / "hermes").write_text(f'#!/usr/bin/env bash\nunset PYTHONPATH\nexec {script} "$@"\n')
+    (bin_dir / "hermes").chmod(0o755)
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "RECORD": str(tmp / "record")}
+
+    # Direct wrapper invocation with comma-injected --only is refused before Hermes runs.
+    raw_bad = [sys.executable, "-I", str(Path(hermes_data_policy.__file__).resolve()),
+               "check", "--role", "main", "--only", "deepinfra/fp8,z-ai", "--", "hermes"]
+    done, sent = _run_hermes(raw_bad, env)
+    check(done.returncode == 1 and "not a valid provider slug" in done.stderr and not sent,
+          f"comma-injected --only refused by wrapper: {done}")
+
+    # Valid repeatable --only enforces exact list on every OpenRouter POST (including after relaunch).
+    argv = hermes_data_policy.pane_command("main", ["hermes", "--relaunch"],
+                                           only=("deepinfra/fp8", "fireworks"), python=sys.executable)
+    done, sent = _run_hermes(argv, env)
+    want = {"data_collection": "deny", "only": ["deepinfra/fp8", "fireworks"]}
+    check(done.returncode == 0 and [(r["host"], r["provider"]) for r in sent] == [
+        ("openrouter.ai", want), ("openrouter.ai", want), ("api.example.com", None)] * 2,
+          f"repeatable --only enforced across relaunch: {sent} {done.stderr}")
 
 
 def main() -> int:
@@ -920,7 +1139,9 @@ def main() -> int:
                            (test_the_other_starts_say_whose_account_it_is, (records,)),
                            (test_accounts_this_caller_may_not_look_at, (records,)),
                            (test_a_change_of_role_and_a_switch, (records,)), (test_the_user_is_asked, (records,)),
-                           (test_a_commercial_projects_hermes, (records,)), (test_the_installed_hermes, ())):
+                           (test_a_commercial_projects_hermes, (records,)),
+                           (test_hermes_yaml_host_and_only_enforcement, (records,)),
+                           (test_the_installed_hermes, ())):
             place = tmp / test.__name__
             place.mkdir()
             test(*args, place)

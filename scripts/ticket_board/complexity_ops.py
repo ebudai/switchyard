@@ -74,9 +74,19 @@ def perform(
         if raw_mappings is not None:
             # Fable check is enforced again by Postgres with role identity; pre-validate structure here.
             tc.validate_mappings(raw_mappings, allow_fable=bool(raw_fable))
-            # SYRD-1092: a level's model the project may not use is refused; one already stored is carried along.
-            model_policy.refuse_introduced(app.project, model_policy.mapping_choices(raw_mappings),
-                                           model_policy.mapping_choices(report(app)["config"].get("mappings")))
+            # SYRD-1092, SYRD-1180: a level's model/host the project may not use is refused; one already stored is carried along.
+            endpoints: dict[str, str] = {}
+            if hasattr(app, "workflow_configuration"):
+                try:
+                    wf_doc = app.workflow_configuration()
+                except Exception:  # noqa: BLE001
+                    wf_doc = None
+                for role in (wf_doc or {}).get("roles") or [] if isinstance(wf_doc, dict) else []:
+                    if isinstance(role, dict) and role.get("runtime") == "claude-glm" and role.get("endpoint"):
+                        endpoints.setdefault("claude-glm", str(role["endpoint"]).strip())
+            model_policy.refuse_introduced(
+                app.project, model_policy.mapping_choices(raw_mappings, endpoints=endpoints),
+                model_policy.mapping_choices(report(app)["config"].get("mappings"), endpoints=endpoints))
         with app._pg_connect() as conn:
             with conn.transaction():
                 app._pg_set_caller_role(conn, caller_role)

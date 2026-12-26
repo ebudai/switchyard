@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import api_credits, complexity_recovery as _rec, demand_start, listener_health, model_policy, model_tries, provider_fallback, role_kinds, role_session_loss, session_context, switch_outcome, ticket_complexity as tc
+from . import api_credits, complexity_recovery as _rec, demand_start, listener_health, model_policy, model_tries, provider_fallback, role_kinds, role_session_loss, session_context, switch_outcome, ticket_complexity as tc, training_policy
 
 SWITCH_SCRIPT = Path(__file__).resolve().parents[1] / "provider_fallback_switch.py"
 USAGE_INTERVAL_SECONDS = 15.0
@@ -317,15 +317,18 @@ def _baseline_for_role(
 
 def _pass_over_refused_level(
     session_clear: Any, res: tc.ComplexityResolution, *, runtime: str, base_model: str, base_effort: str,
+    endpoint: str = "",
 ) -> tc.ComplexityResolution:
-    """A level naming a model the project may not use is passed over (SYRD-1092): the ticket goes to the role on its
-    own model. A level that names that model itself chooses nothing."""
+    """A level naming a model or host the project may not use is passed over (SYRD-1092, SYRD-1180): the ticket goes
+    to the role on its own model. A level that names that model itself chooses nothing."""
     if not res.model or res.model == base_model:
         return res
+    env = {"SWITCHYARD_GLM_ENDPOINT": endpoint} if endpoint else None
     refused = model_policy.refusal(
         model_policy.read_policy(_rec.project_name(session_clear)), runtime, res.model,
         local=runtime == "hermes" and res.model == model_policy.served_local_model(),
         where=f"complexity level {res.complexity}",
+        accounts=training_policy.own_accounts(runtime, env=env), held=True, endpoint=endpoint,
     )
     if not refused:
         return res
@@ -424,7 +427,10 @@ def _resolve_plan(
             project_fable_enabled=bool(proj_fable),
             available_models=pool,
         )
-        res = _pass_over_refused_level(session_clear, res, runtime=base_rt, base_model=base_model, base_effort=base_effort)
+        res = _pass_over_refused_level(
+            session_clear, res, runtime=base_rt, base_model=base_model, base_effort=base_effort,
+            endpoint=str((role_def or {}).get("endpoint") or "") if base_rt == "claude-glm" else "",
+        )
         normal = res
         if started.get("enabled"):
             res = model_tries.choose(

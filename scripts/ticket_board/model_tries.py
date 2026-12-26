@@ -107,8 +107,11 @@ class Offers:
     def allowed(self, setting: Setting, own_runtime: str) -> bool:
         key = setting.runtime, setting.model
         if key not in self._refused:
+            endpoint = str(self.role_def.get("endpoint") or "") if setting.runtime == "claude-glm" else ""
+            env = {"SWITCHYARD_GLM_ENDPOINT": endpoint} if endpoint else None
             self._refused[key] = bool(model_policy.refusal(
-                self.policy, *key, accounts=training_policy.own_accounts(setting.runtime), held=setting.runtime == own_runtime))
+                self.policy, *key, accounts=training_policy.own_accounts(setting.runtime, env=env),
+                held=setting.runtime == own_runtime, endpoint=endpoint))
         return not self._refused[key]
 
     def of(self, way: str, level: int, *, from_normal: bool, own: Setting | None = None) -> Offer | None:

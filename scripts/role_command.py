@@ -360,15 +360,22 @@ def cli_command_for_role(
     # SYRD-1092: a start is refused only on a project root records as commercial; one that records nothing keeps
     # running what it was configured with, and `switchyard status` names it.
     policy = model_policy.read_policy(str(env.get("TICKET_BOARD_PROJECT") or ""))
+    hermes_only: tuple[str, ...] = ()
     if policy.declared:
         from scripts import training_accounts
 
         own_path = pane_path(role, bin_user, launcher.default_pane_base_path(bin_user))
+        role_accounts = training_accounts.of_role(None, role, session_dir=session_dir, path=own_path, owner=bin_user)
         refused = model_policy.refusal(
             policy, cli_name, started_model(role), local=getattr(role, "hermes_local", None) is not None,
-            accounts=training_accounts.of_role(None, role, session_dir=session_dir, path=own_path, owner=bin_user), held=True)
+            accounts=role_accounts, held=True, endpoint=str(env.get("SWITCHYARD_GLM_ENDPOINT") or ""))
         if refused:
             raise SystemExit(f"switchyard: {role.role} is not started: {refused}")
+        if cli_name == "hermes" and policy.commercial and getattr(role, "hermes_local", None) is None:
+            for account in role_accounts():
+                if account.only_hosts:
+                    hermes_only = account.only_hosts
+                    break
     role_billing = str(role.env.get(api_credits.ROLE_BILLING_ENV) or "").strip().lower()
     if cli_name in ("claude", "claude-sdk"):
         refuse_zai_settings(role, session_dir)
@@ -433,10 +440,11 @@ def cli_command_for_role(
         # SYRD-1091: Hermes starts beside the proxy that holds the key and forwards only this free model.
         command = hermes_openrouter.pane_command(role.role, started_model(role).strip(), command)
     elif cli_name == "hermes" and policy.declared and policy.commercial:
-        # SYRD-1097: every OpenRouter request of a commercial project excludes providers that collect data.
+        # SYRD-1097, SYRD-1180: every OpenRouter request of a commercial project excludes providers that collect data
+        # and limits onward routing to allowed hosts.
         from scripts import hermes_data_policy
 
-        command = hermes_data_policy.pane_command(role.role, command)
+        command = hermes_data_policy.pane_command(role.role, command, only=hermes_only)
     elif api_credits.is_api_credits_role(cli_name, role_billing):
         # SYRD-1032: Load ANTHROPIC_API_KEY from the tenant-uid-only key file at process start so it
         # reaches only this API-billed role's process and never appears in argv, tmux commands, or logs.

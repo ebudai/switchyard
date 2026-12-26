@@ -388,9 +388,11 @@ def switch_role(
             # A level changes only the effort, or hands the role back its own model: on a project that records
             # nothing that is no new choice, and the role keeps running it.
             own = (chosen, target_role.model) == (launcher._command_name(role.cli[0]), role_command.started_model(role))
+            target_endpoint = str((getattr(target_role, "env", None) or {}).get("SWITCHYARD_GLM_ENDPOINT") or "")
             refused = "" if own and not policy.declared else model_policy.refusal(
-                policy, chosen, target_role.model, accounts=training_accounts.of_role(config, target_role, chosen),
-                held=chosen == launcher._command_name(role.cli[0]))
+                policy, chosen, target_role.model,
+                accounts=training_accounts.of_role(config, target_role, chosen, endpoint=target_endpoint),
+                held=chosen == launcher._command_name(role.cli[0]), endpoint=target_endpoint)
             if refused and target_role.hermes_local is None:
                 # The pane was not touched, said so: otherwise the listener holds the ticket for a restart.
                 return {"status": "refused", "role": role.role, "transient": False, "pane_killed": False,

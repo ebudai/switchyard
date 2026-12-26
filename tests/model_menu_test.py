@@ -309,7 +309,8 @@ def test_every_place_that_asks_applies_the_projects_setting() -> None:
         check(any(hidden in line for line in shown) is expected,
               f"new, commercial={commercial}: {[line for line in shown if 'shown' in line]}")
     # `set-role-runtime`: porter has no root record, which counts as commercial.
-    code, after, _asked, lines, _ = set_role(["cancel"], runtime="copilot")
+    with OpenRouter(openrouter()):
+        code, after, _asked, lines, _ = set_role(["cancel"], runtime="hermes")
     check(code == 1 and after == "claude-sonnet-5-6" and any(hidden in line and "porter is commercial" in line for line in lines),
           f"set-role-runtime: {code} {after} {[line for line in lines if 'shown' in line]}")
 
@@ -318,16 +319,17 @@ def test_the_question_after_the_account_exists_goes_back_or_keeps_to_the_setting
     from scripts import model_validation
 
     with tempfile.TemporaryDirectory(prefix="syrd1096-late.") as tmp:
-        config_path = _write_tenant(Path(tmp), model="copilot-gone", cli="copilot")
+        config_path = _write_tenant(Path(tmp), model="hermes-gone", cli="hermes")
         config = team_launcher.load_project_config("porter", config_path)
         report = team_launcher.FirstRunAuthReport(
-            {}, [], [], {}, [("audit", "copilot", "copilot-gone", ("claude-sonnet-9",))], owner_user=OWNER)
+            {}, [], [], {}, [("audit", "hermes", "hermes-gone", ("anthropic/claude-sonnet-9",))], owner_user=OWNER)
         shown: list[str] = []
-        _updated, after = model_validation.confirm_unknown_models_with_owner(
-            config, report, config_path=config_path, runner=Tenant(), interactive=True,
-            input_func=lambda _p: "b", print_func=shown.append)
+        with OpenRouter(openrouter()):
+            _updated, after = model_validation.confirm_unknown_models_with_owner(
+                config, report, config_path=config_path, runner=Tenant(), interactive=True,
+                input_func=lambda _p: "b", print_func=shown.append)
         model = _model_in(config_path)
-    check(model == "copilot-gone" and len(after.unknown_model_roles) == 1
+    check(model == "hermes-gone" and len(after.unknown_model_roles) == 1
           and any("Go back (leave it as it is)" in line for line in shown),
           f"going back leaves the role for the launch gate: {model} {after.unknown_model_roles}")
     check(any("porter is commercial" in line for line in shown), f"and the list keeps to the setting: {shown[:6]}")
@@ -355,9 +357,9 @@ def test_models_the_project_may_not_use_are_left_out_and_counted() -> None:
     with model_menu.project_policy(model_policy.Policy(commercial=True, declared=True, project="porter")):
         _chosen, _asked, shown = plan("hermes")
     text = "\n".join(shown)
-    check("z-ai/glm" not in text and "poolside" not in text and "anthropic/claude-sonnet-9" in text,
-          f"Chinese and unknown makers are left out: {text}")
-    check("  (2 models not shown, because porter is commercial: 1 made by Chinese companies, 1 of unknown maker)" in shown,
+    check("z-ai/glm-5.3:free" not in text and "poolside" in text and "anthropic/claude-sonnet-9" in text,
+          f"free offers are left out; model maker is no longer a rule: {text}")
+    check("  (1 model not shown, because porter is commercial: 1 free with terms that allow training)" in shown,
           f"with one line saying how many and why: {shown[:3]}")
     with model_menu.project_policy(model_policy.Policy(commercial=False, declared=True, project="porter")):
         _chosen, _asked, shown = plan("hermes")

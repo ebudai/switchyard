@@ -618,6 +618,10 @@ def test_end_to_end_ranked_fallbacks(cluster: Any, tmp: Path) -> None:
                 check(sw_e["fallback_level"] is None and sw_e["fallback_level_source"] == "", f"unrated entries have no level: {sw_e}")
 
                 # 8. Ranked role's `entries` preserve `billing: "api_credits"` in record_role_fallback_switch & status (Audit #3)
+                # SYRD-1180: Hermes on a commercial project needs a known allowed host in its configuration.
+                hermes_cfg = tmp / ".hermes"
+                hermes_cfg.mkdir(parents=True, exist_ok=True)
+                (hermes_cfg / "config.yaml").write_text("model:\n  provider: ollama-cloud\n", encoding="utf-8")
                 wf_credits = copy.deepcopy(wf_doc)
                 for r in wf_credits["roles"]:
                     if r["name"] == "main":
@@ -632,7 +636,15 @@ def test_end_to_end_ranked_fallbacks(cluster: Any, tmp: Path) -> None:
                 lconn.execute("SELECT ticket_board.end_role_fallback('main', 'test_reset', false)")
                 reg("main", "agy", 45501)
                 _create_hold(aconn, "main", "agy", limit="gemini")
-                n_cred = provider_fallback.run(listener, lconn, environ=env, clock=lambda: 9500.0)
+                prev_home = os.environ.get("HOME")
+                os.environ["HOME"] = str(tmp)
+                try:
+                    n_cred = provider_fallback.run(listener, lconn, environ=env, clock=lambda: 9500.0)
+                finally:
+                    if prev_home is None:
+                        os.environ.pop("HOME", None)
+                    else:
+                        os.environ["HOME"] = prev_home
                 check(n_cred == 1, f"unrated api_credits entry switch expected, got {n_cred}")
                 st_cred = _get_json(f"{base_url}/api/provider-fallbacks")
                 main_cred = next(r for r in st_cred["roles"] if r["role"] == "main")

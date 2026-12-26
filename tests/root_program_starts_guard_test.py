@@ -165,9 +165,15 @@ ENVIRONMENTS = {
         role_command.py | model_args_for_role | role.cli[0] | {'PATH': path or os.environ.get('PATH', '')}
         ticket-board-shell-guard | <module> | - | {'-u', '-C', '-S', '--unset', '--chdir', '--split-string'}
         ticket_board/background_hold.py | prompt_alert_after_seconds | environ | PROMPT_ALERT_AFTER_ENV
+        ticket_board/complexity_session.py | _pass_over_refused_level | runtime | env
+        ticket_board/model_tries.py | allowed | setting.runtime | env
+        ticket_board/provider_fallback.py | run | ent_rt | {'SWITCHYARD_GLM_ENDPOINT': ent_ep} if ent_ep else None
+        ticket_board/provider_fallback.py | run | fb_rt | {'SWITCHYARD_GLM_ENDPOINT': fb_ep} if fb_ep else None
         ticket_board/training_policy.py | accounts | - | {str(k): str(v) for k, v in dict(env or {}).items()}
+        ticket_board/training_policy.py | own_accounts | runtime | env
         training_accounts.py | _look | runtime | env
         training_accounts.py | look | chosen | env
+        training_accounts.py | look | runtime | env
     """,
 }
 

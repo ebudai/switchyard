@@ -986,7 +986,7 @@ def run(
         health_models = _health_models(conn)
         backoff = _backoff_seconds(environ)
         last_attempt: dict[str, float] = listener.__dict__.setdefault("_provider_fallback_attempt_at", {})
-        # SYRD-1092: a fallback is a new choice of model, so a maker the project may not use is passed over.
+        # SYRD-1092, SYRD-1180: a fallback is a new choice, so a host or account the project may not use is passed over.
         policy = model_policy.read_policy(str(getattr(listener, "project", "") or ""))
 
         for role_def in workflow.get("roles") or []:
@@ -1109,9 +1109,15 @@ def run(
                                 agy_models_reader=_nonblocking_agy_reader,
                                 model_family_fn=model_family,
                             )
-                            if entry is None or model_policy.refusal(
-                                    policy, entry["runtime"], entry["model"],
-                                    accounts=training_policy.own_accounts(entry["runtime"]), held=entry["runtime"] == cur_runtime):
+                            if entry is None:
+                                continue
+                            ent_rt = str(entry["runtime"])
+                            ent_ep = str(role_def.get("endpoint") or "") if ent_rt == "claude-glm" else ""
+                            if model_policy.refusal(
+                                    policy, ent_rt, entry["model"],
+                                    accounts=training_policy.own_accounts(
+                                        ent_rt, env={"SWITCHYARD_GLM_ENDPOINT": ent_ep} if ent_ep else None),
+                                    held=ent_rt == cur_runtime, endpoint=ent_ep):
                                 continue
                             valid_idx += 1
                             chosen = (valid_idx, entry)
@@ -1148,8 +1154,12 @@ def run(
                         fb_rt = str(entry["runtime"])
                         fb_model = str(entry["model"])
                         fb_billing = str(entry.get("billing") or "")
-                        if (model_policy.refusal(policy, fb_rt, fb_model, accounts=training_policy.own_accounts(fb_rt),
-                                                 held=fb_rt == cur_runtime)
+                        fb_ep = str(role_def.get("endpoint") or "") if fb_rt == "claude-glm" else ""
+                        if (model_policy.refusal(
+                                policy, fb_rt, fb_model,
+                                accounts=training_policy.own_accounts(
+                                    fb_rt, env={"SWITCHYARD_GLM_ENDPOINT": fb_ep} if fb_ep else None),
+                                held=fb_rt == cur_runtime, endpoint=fb_ep)
                                 or limits.refuse(entry.get("max_size"), f"{fb_rt} / {fb_model}")):
                             continue
                         fb_al = provider_allowance(fb_rt, fb_model, fb_billing)

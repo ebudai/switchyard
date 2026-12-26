@@ -6,12 +6,16 @@ on one plan never holds the other, and a GLM implementer counts as another model
 
 `switchyard new` does not offer it. A role is moved to it with `switchyard set-role-runtime`.
 
-GLM is made by a Chinese company, so it is only for a project that is not commercial. The User sets that first, or every
-step below is refused ([the commercial setting](syrd-1092-commercial-setting.md)):
+A commercial project uses no Chinese provider and no provider whose terms allow training (or are not known). z.ai is a
+Chinese provider, so using `https://api.z.ai/api/anthropic` is only for a project that is not commercial — the User sets
+that first, or every step below is refused ([the commercial setting](syrd-1092-commercial-setting.md)):
 
 ```bash
 pkexec switchyard set-commercial syrd no --reason "the code is public"
 ```
+
+On a commercial project, `claude-glm` is allowed with a non-Chinese host whose terms rule out training — for example
+Ollama's cloud (`https://ollama.com`, key file `~/.config/switchyard/glm-ollama.com.key`).
 
 ## The endpoint and the model
 

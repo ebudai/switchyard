@@ -764,7 +764,15 @@ def confirm_unknown_models_with_owner(
             print_func(f"switchyard: {role}'s model was left as {model!r}.")
             unresolved.append((role, cli, model, available))
             continue
-        refused = model_policy.project_refusal(config.project, cli, chosen, where=f"role {role}")
+        from scripts import training_accounts
+
+        role_cfg = launcher._role_by_name(config, role)
+        role_ep = str((getattr(role_cfg, "env", None) or {}).get("SWITCHYARD_GLM_ENDPOINT") or "")
+        refused = model_policy.project_refusal(
+            config.project, cli, chosen, where=f"role {role}",
+            accounts=training_accounts.of_role(config, role_cfg, cli, endpoint=role_ep) if role_cfg is not None
+            else training_accounts.of_owner(config, cli, endpoint=role_ep),
+            endpoint=role_ep)
         if refused:  # SYRD-1092: left for the launch gate, as a choice it cannot make
             print_func(f"switchyard: {refused}. {role}'s model was left as {model!r}.")
             unresolved.append((role, cli, model, available))

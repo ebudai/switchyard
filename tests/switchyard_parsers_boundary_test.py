@@ -513,10 +513,10 @@ def with_the_ephemeral_benches(out: dict) -> dict:
     return out
 
 
-#: SYRD-1092: `new` gains --non-commercial and --commercial right after --from, and `add-role` gains --model right
+#: SYRD-1092 / SYRD-1180: `new` gains --non-commercial and --commercial right after --from, and `add-role` gains --model right
 #: after --audit, added by the same rule.
-COMMERCIAL_HELP = {"--non-commercial": "this project will not make money: it may use models made by Chinese "
-                                       "companies (default: commercial)",
+COMMERCIAL_HELP = {"--non-commercial": "this project will not make money: it may use Chinese providers and offers "
+                                       "that train on its code (default: commercial)",
                    "--commercial": "this project could make money, whatever the --from artifact says"}
 ADD_ROLE_MODEL_HELP = "the role's model (default: the runtime's own)"
 

@@ -96,7 +96,7 @@ from scripts import conversation_adoption_record as _adoption_record  # noqa: E4
 _adoption_record.ROOT = TEST_HOST_RECORDS / "conversation-adoptions"
 
 # Root's record of a project says whether it is commercial, and every role's start, switch and new choice of a model
-# asks it (SYRD-1092): here no project has a record, no model is classified and no local model is served, unless a
+# asks it (SYRD-1092 / SYRD-1180): here no project has a record and no local model is served, unless a
 # case or `model_policy_fixture` says so (SYRD-1129). An older release's tree has no such module to ask.
 try:
     from scripts.ticket_board import model_policy as _model_policy  # noqa: E402
@@ -105,7 +105,8 @@ except ImportError:
 else:
     if _model_policy.REGISTRY_DIR == Path("/etc/switchyard/projects"):  # not where a suite has declared its own
         _model_policy.REGISTRY_DIR = TEST_HOST_RECORDS / "projects"
-    _model_policy.CLASSIFICATION_PATH = TEST_HOST_RECORDS / "model-makers.json"
+    if hasattr(_model_policy, "CLASSIFICATION_PATH"):
+        _model_policy.CLASSIFICATION_PATH = TEST_HOST_RECORDS / "model-makers.json"
     _model_policy.LOCAL_SERVICE_RECORD = TEST_HOST_RECORDS / "local-model-service.json"
 
 # And every launch's report looks, among all of the host's processes, for a window root opened for the project:

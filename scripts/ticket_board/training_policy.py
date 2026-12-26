@@ -32,6 +32,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
+from urllib import parse as urllib_parse
 
 RULE = "a commercial project uses no provider, plan or model that uses the project's data for training"
 #: How long Codex may take to say whose account it is signed in to (0.9 s, measured on 0.180.0).
@@ -59,6 +60,7 @@ AGY = Service("agy (Google Antigravity)", 'agy\'s own /config, "Enable Telemetry
 COPILOT = Service("GitHub Copilot", 'https://github.com/settings/copilot/features '
                                     '("Allow GitHub to use my data for AI model training")')
 GLM = Service("z.ai's GLM Coding Plan", "https://docs.z.ai/legal-agreement/privacy-policy")
+OLLAMA = Service("Ollama", "https://ollama.com/privacy")
 OPENROUTER = Service("OpenRouter", 'https://openrouter.ai/workspaces/default/settings '
                                    '("OpenRouter Use of Inputs/Outputs")')
 NOUS = Service("Nous Portal", "https://portal.nousresearch.com (Account Settings, Privacy Mode)")
@@ -79,12 +81,16 @@ class Account:
     fingerprint: str = ""  # which account, without naming it
     problem: str = ""  # why the account could not be told
     unseen: bool = False  # this process may not look at it, which says nothing about the account (SYRD-1142)
+    host: str = ""  # where requests are sent (endpoint host or Hermes provider), for the host rule (SYRD-1180)
+    only_hosts: tuple[str, ...] = ()  # OpenRouter provider_routing.only hosts, when configured in Hermes (SYRD-1180)
 
 
-def _account(service: Service, identity: str, problem: str) -> Account:
+def _account(service: Service, identity: str, problem: str, *, host: str = "",
+             only_hosts: tuple[str, ...] = ()) -> Account:
     if not identity.strip(":"):
-        return Account(service, problem=problem)
-    return Account(service, fingerprint=hashlib.sha256(f"{service.name}\0{identity}".encode()).hexdigest()[:32])
+        return Account(service, problem=problem, host=host, only_hosts=only_hosts)
+    return Account(service, fingerprint=hashlib.sha256(f"{service.name}\0{identity}".encode()).hexdigest()[:32],
+                   host=host, only_hosts=only_hosts)
 
 
 class Unreadable(Exception):
@@ -225,13 +231,193 @@ def _codex(home: Path, env: Mapping[str, str], path: str) -> Account:
                     "it did not answer which account it is signed in to")
 
 
-def _hermes_provider_account(provider: str, home: Path, hermes_home: Path, env: Mapping[str, str]) -> Account:
+_HERMES_OWN_ADDRESS = frozenset("custom local ollama vllm llamacpp llama.cpp llama-cpp".split())
+_HERMES_ZAI_NAMES = frozenset({"glm", "z-ai", "z.ai", "zai", "zhipu", "zhipuai"})
+_HERMES_OLLAMA_CLOUD_NAMES = frozenset({"ollama-cloud", "ollama_cloud"})
+_HERMES_ADDRESS_KEYS = ("base_url", "baseUrl", "url", "api")
+#: Environment variables Hermes reads as provider endpoint overrides (in `hermes_cli.auth.PROVIDER_REGISTRY` and `runtime_provider`).
+_HERMES_PROVIDER_BASE_URL_ENVS: dict[str, tuple[str, ...]] = {
+    "ollama-cloud": ("OLLAMA_BASE_URL",),
+    "ollama_cloud": ("OLLAMA_BASE_URL",),
+    "ollama": ("OLLAMA_BASE_URL", "OPENAI_BASE_URL"),
+    "openrouter": ("OPENROUTER_BASE_URL",),
+    "or": ("OPENROUTER_BASE_URL",),
+    "openai": ("OPENAI_BASE_URL",),
+    "openai-api": ("OPENAI_BASE_URL",),
+    "openai-codex": ("HERMES_CODEX_BASE_URL",),
+    "codex": ("HERMES_CODEX_BASE_URL",),
+    "anthropic": ("ANTHROPIC_BASE_URL",),
+    "claude": ("ANTHROPIC_BASE_URL",),
+    "gemini": ("GEMINI_BASE_URL",),
+    "google": ("GEMINI_BASE_URL",),
+    "copilot": ("COPILOT_API_BASE_URL", "COPILOT_BASE_URL"),
+    "github-copilot": ("COPILOT_API_BASE_URL", "COPILOT_BASE_URL"),
+    "copilot-acp": ("COPILOT_ACP_BASE_URL",),
+    "nous": ("NOUS_INFERENCE_BASE_URL", "NOUS_PORTAL_BASE_URL", "NOUS_BASE_URL", "HERMES_PORTAL_BASE_URL"),
+    "nous-portal": ("NOUS_INFERENCE_BASE_URL", "NOUS_PORTAL_BASE_URL", "NOUS_BASE_URL", "HERMES_PORTAL_BASE_URL"),
+    "arcee": ("ARCEE_BASE_URL",),
+    "azure-foundry": ("AZURE_FOUNDRY_BASE_URL",),
+    "azure": ("AZURE_FOUNDRY_BASE_URL",),
+    "bedrock": ("BEDROCK_BASE_URL",),
+    "amazon-bedrock": ("BEDROCK_BASE_URL",),
+    "huggingface": ("HF_BASE_URL",),
+    "hf": ("HF_BASE_URL",),
+    "nvidia": ("NVIDIA_BASE_URL",),
+    "nvidia-nim": ("NVIDIA_BASE_URL",),
+    "xai": ("XAI_BASE_URL", "HERMES_XAI_BASE_URL"),
+    "x-ai": ("XAI_BASE_URL", "HERMES_XAI_BASE_URL"),
+    "grok": ("XAI_BASE_URL", "HERMES_XAI_BASE_URL"),
+    "lmstudio": ("LM_BASE_URL",),
+    "custom": ("CUSTOM_BASE_URL", "OPENAI_BASE_URL"),
+    "local": ("CUSTOM_BASE_URL", "OPENAI_BASE_URL"),
+    "vllm": ("CUSTOM_BASE_URL", "OPENAI_BASE_URL"),
+    "llamacpp": ("CUSTOM_BASE_URL", "OPENAI_BASE_URL"),
+    "llama.cpp": ("CUSTOM_BASE_URL", "OPENAI_BASE_URL"),
+    "llama-cpp": ("CUSTOM_BASE_URL", "OPENAI_BASE_URL"),
+}
+
+
+_DOTENV_ASSIGN = re.compile(
+    r"""^\s*(?:export[^\S\r\n]+)?(?:(?:'([^']+)'|"([^"]+)"|([^=\s#'"]+)))[^\S\r\n]*=[^\S\r\n]*(.*)$"""
+)
+
+
+def _parse_dotenv_value(raw: str) -> tuple[str, bool]:
+    """Parse one single-line .env value; returns `(value, ok)`. Unclosed quotes or `$` interpolation fail closed."""
+    if not raw:
+        return "", True
+    if raw[0] in ("'", '"'):
+        quote = raw[0]
+        out: list[str] = []
+        idx = 1
+        while idx < len(raw):
+            ch = raw[idx]
+            if ch == "\\" and idx + 1 < len(raw):
+                nxt = raw[idx + 1]
+                if quote == '"' or nxt in ("\\", "'"):
+                    out.append(nxt)
+                    idx += 2
+                    continue
+            if ch == quote:
+                rest = raw[idx + 1:].strip()
+                if rest and not rest.startswith("#"):
+                    return "", False
+                val = "".join(out)
+                if quote == '"' and "$" in val:
+                    return "", False
+                return val, True
+            out.append(ch)
+            idx += 1
+        return "", False
+    val = re.split(r"\s+#", raw, maxsplit=1)[0].strip()
+    if "$" in val or raw.endswith("\\"):
+        return "", False
+    return val, True
+
+
+def _hermes_env_base_urls(provider: str, home: Path, hermes_home: Path, env: Mapping[str, str]) -> tuple[str, ...]:
+    """Every non-empty provider base_url override in `env` or Hermes's `.env` files, deduplicated.
+
+    Hermes's `env_loader` loads `.env` via python-dotenv with `override=True` and last-assignment-wins semantics;
+    collecting every configured value across `env` and `.env` (and failing closed on unsupported syntax or `$`
+    interpolation mentioning a target key) ensures no competing, repeated, or exotic assignment hides a forbidden host.
+    """
+    ordered = list(_HERMES_PROVIDER_BASE_URL_ENVS.get(provider, ()))
+    generic = f"{re.sub('[^A-Z0-9]', '_', provider.upper())}_BASE_URL"
+    if generic not in ordered:
+        ordered.append(generic)
+    names = set(ordered)
+    mention = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in ordered) + r")\b")
+    urls: list[str] = []
+
+    def add(val: str) -> None:
+        cleaned = val.strip()
+        if cleaned and cleaned not in urls:
+            urls.append(cleaned)
+
+    for key in ordered:
+        if key in env:
+            add(str(env[key]))
+    for path in (hermes_home / ".env", home / ".hermes" / ".env"):
+        for line in _text(path).splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            matched = _DOTENV_ASSIGN.match(line)
+            if matched:
+                key = (matched.group(1) or matched.group(2) or matched.group(3) or "").strip()
+                if key in names:
+                    val, ok = _parse_dotenv_value(matched.group(4).strip())
+                    add(val if ok else "${unparsed_dotenv}")
+                continue
+            if mention.search(stripped):
+                add("${unparsed_dotenv}")
+    return tuple(urls)
+
+
+def _url_host(url: str) -> str:
+    text = (url or "").strip()
+    if not text:
+        return ""
+    try:
+        return (urllib_parse.urlparse(text if "://" in text else f"https://{text}").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _is_ollama_host(host: str) -> bool:
+    return host == "ollama.com" or host.endswith(".ollama.com")
+
+
+def _is_zai_host(host: str) -> bool:
+    return host == "z.ai" or host.endswith((".z.ai", ".bigmodel.cn", ".zhipuai.cn"))
+
+
+def _is_openrouter_url(url: str) -> bool:
+    host = _url_host(url)
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
+
+
+def _claude_glm(env: Mapping[str, str]) -> Account:
+    """What `claude-glm`'s declared endpoint says about training and host (SYRD-1180)."""
+    url = str(env.get("SWITCHYARD_GLM_ENDPOINT") or "").strip()
+    host = _url_host(url)
+    if not host:
+        return Account(Service("claude-glm", "its endpoint's own data settings"),
+                       problem="the role declares no endpoint, so nothing is known of its terms")
+    if _is_ollama_host(host):
+        return Account(OLLAMA, training=False, host=host)
+    if _is_zai_host(host):
+        return Account(GLM, problem="its terms do not say whether the plan is trained on", host=host)
+    return Account(Service(f"claude-glm at {host}", "that provider's own data settings"),
+                   problem="nothing is known of its terms", host=host)
+
+
+def _hermes_provider_account(provider: str, home: Path, hermes_home: Path, env: Mapping[str, str], *,
+                             host: str = "", explicit_host: bool = False,
+                             only_hosts: tuple[str, ...] = ()) -> Account:
     """The account one of Hermes's providers bills. Where a key is the account, its fingerprint is; never the key."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9._:/-]{0,60}", provider):
         return Account(Service("Hermes", "its config.yaml"), problem="its configuration names a provider that is no name")
-    known = {"openrouter": OPENROUTER, "nous": NOUS}
+    resolved_host = host or provider
+    if explicit_host:
+        if _is_ollama_host(resolved_host):
+            return Account(OLLAMA, training=False, host=resolved_host)
+        if _is_zai_host(resolved_host):
+            return Account(GLM, problem="its terms do not say whether the plan is trained on", host=resolved_host)
+        if provider in _HERMES_OLLAMA_CLOUD_NAMES or provider in {"openrouter", "or"}:
+            return Account(Service(f"Hermes's provider {provider} at {resolved_host}",
+                                   "that provider's own data settings"),
+                           problem="nothing is known of its terms", host=resolved_host)
+    else:
+        if provider in _HERMES_OLLAMA_CLOUD_NAMES or _is_ollama_host(_url_host(resolved_host)):
+            return Account(OLLAMA, training=False, host="ollama.com")
+        if provider in _HERMES_ZAI_NAMES or _is_zai_host(_url_host(resolved_host)):
+            return Account(GLM, problem="its terms do not say whether the plan is trained on", host=resolved_host)
+    known = {"openrouter": OPENROUTER, "or": OPENROUTER, "nous": NOUS}
     service = known.get(provider) or Service(f"Hermes's provider {provider}", "that provider's own data settings")
-    names = {f"{re.sub('[^A-Z0-9]', '_', provider.upper())}_API_KEY"}
+    key_prefix = "OPENROUTER" if provider == "or" else re.sub("[^A-Z0-9]", "_", provider.upper())
+    names = {f"{key_prefix}_API_KEY"}
     if provider in {"gemini", "google"}:
         names = {"GEMINI_API_KEY", "GOOGLE_API_KEY"}
     held = {name: value for name, value in env.items() if name in names and value.strip()}
@@ -242,7 +428,8 @@ def _hermes_provider_account(provider: str, home: Path, hermes_home: Path, env: 
             if name.strip() in names and value:
                 held[name.strip()] = value
     return _account(service, ":".join(held[name] for name in sorted(held)),
-                    "Switchyard cannot tell which account it uses: it has no API key of its own in Hermes's .env")
+                    "Switchyard cannot tell which account it uses: it has no API key of its own in Hermes's .env",
+                    host=resolved_host, only_hosts=only_hosts)
 
 
 def _hermes_config(text: str) -> Mapping[str, Any]:
@@ -255,21 +442,57 @@ def _hermes_config(text: str) -> Mapping[str, Any]:
     return document if isinstance(document, Mapping) else {}
 
 
+def _hermes_only_hosts(document: Mapping[str, Any]) -> tuple[str, ...]:
+    routing = document.get("provider_routing")
+    only = routing.get("only") if isinstance(routing, Mapping) else None
+    if not isinstance(only, list):
+        return ()
+    return tuple(str(item).strip() for item in only if isinstance(item, str) and item.strip())
+
+
+def _hermes_custom_address(document: Mapping[str, Any], provider: str) -> str:
+    """The configured address for a named custom provider in Hermes's config.yaml, or ''."""
+    name = provider.removeprefix("custom:").strip().lower().replace(" ", "-")
+    keyed, listed = document.get("providers"), document.get("custom_providers")
+    entries = [(str(k), v) for k, v in keyed.items()] if isinstance(keyed, Mapping) else []
+    entries += [("", v) for v in listed] if isinstance(listed, list) else []
+    for key, entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        names = {str(n).strip().lower().replace(" ", "-")
+                 for n in (key, entry.get("name") or "", entry.get("provider_key") or "") if str(n).strip()}
+        if name in names:
+            for addr_key in _HERMES_ADDRESS_KEYS:
+                val = str(entry.get(addr_key) or "").strip()
+                if val:
+                    return val
+    return ""
+
+
 def _hermes(home: Path, hermes_home: Path, env: Mapping[str, str], args: Sequence[str], free: bool) -> tuple[Account, ...]:
     """Every provider the role's Hermes configuration names: its model's, its fallbacks', its subagents' and helpers'."""
     def named(block: Any, key: str = "provider") -> str:
         value = block.get(key) if isinstance(block, Mapping) else ""
         return value.strip().lower() if isinstance(value, str) else ""
 
+    def named_url(block: Any) -> str:
+        for addr_key in _HERMES_ADDRESS_KEYS:
+            val = named(block, addr_key)
+            if val:
+                return val
+        return ""
+
     shared = _hermes_config(_text(home / ".hermes" / "config.yaml"))
     if free and (named(shared.get("model")) in {"", "auto", "openrouter", "or"}
-                 or "openrouter.ai" in named(shared.get("model"), "base_url")):
+                 or "openrouter.ai" in named_url(shared.get("model"))):
         # On a free model its own configuration names the proxy beside it (SYRD-1091, `hermes_openrouter.is_free_role`),
         # which uses the project's OpenRouter key.
         args, hermes_home = [*args, "--provider", "openrouter"], home / ".hermes"
     own = _text(hermes_home / "config.yaml")
     document = _hermes_config(own) if own else shared
-    main = named(document.get("model"))
+    only_hosts = _hermes_only_hosts(document)
+    main = named(document.get("model")) or named(document)
+    base_url = named_url(document.get("model")) or named_url(document)
     for index, word in enumerate(args):
         if word == "--provider" and index + 1 < len(args):
             main = args[index + 1].strip().lower()
@@ -278,14 +501,68 @@ def _hermes(home: Path, hermes_home: Path, env: Mapping[str, str], args: Sequenc
     if main in {"", "auto"}:
         return (Account(Service("Hermes", "its config.yaml"), problem="its configuration names no provider, so it "
                         "takes whichever it finds; name one as model.provider (`hermes model`)"),)
-    others: list[Any] = [document.get("delegation"), document.get("fallback_model")]
-    fallbacks = document.get("fallback_providers")
-    others += fallbacks if isinstance(fallbacks, list) else []
+    def _blocks(raw: Any) -> list[Any]:
+        if isinstance(raw, Mapping):
+            return [raw]
+        if isinstance(raw, list):
+            return list(raw)
+        return []
+
+    others: list[Any] = [document.get("delegation")]
+    others += _blocks(document.get("fallback_providers"))
+    others += _blocks(document.get("fallback_model"))
     auxiliary = document.get("auxiliary")
     others += list(auxiliary.values()) if isinstance(auxiliary, Mapping) else []
-    providers = dict.fromkeys([main, *(named(block) for block in others)])
-    return tuple(_hermes_provider_account(provider, home, hermes_home, env)
-                 for provider in providers if provider not in {"", "auto", "main"})
+
+    def resolve_url(provider: str, url: str) -> Account:
+        if "${" in provider or "${" in url:
+            return Account(Service("Hermes", "its config.yaml"),
+                           problem="its configuration uses an environment variable for the provider or endpoint, "
+                                   "so its host is not known")
+        host = _url_host(url)
+        if not host:
+            return Account(Service(f"Hermes's provider {provider}", "that provider's own data settings"),
+                           problem="its endpoint URL has no host")
+        if _is_openrouter_url(url):
+            return _hermes_provider_account("openrouter", home, hermes_home, env, host="openrouter",
+                                            only_hosts=only_hosts)
+        return _hermes_provider_account(provider, home, hermes_home, env, host=host, explicit_host=True)
+
+    def resolve_one(provider: str, block_url: str = "") -> tuple[Account, ...]:
+        cfg_url = block_url or (_hermes_custom_address(document, provider) if provider != "custom" else "")
+        if not cfg_url and provider in _HERMES_OWN_ADDRESS:
+            cfg_url = base_url
+        urls: list[str] = []
+        for candidate in (cfg_url, *_hermes_env_base_urls(provider, home, hermes_home, env)):
+            if candidate and candidate not in urls:
+                urls.append(candidate)
+        if urls:
+            return tuple(resolve_url(provider, url) for url in urls)
+        if "${" in provider:
+            return (Account(Service("Hermes", "its config.yaml"),
+                            problem="its configuration uses an environment variable for the provider or endpoint, "
+                                    "so its host is not known"),)
+        if provider in {"openrouter", "or"} or provider in _HERMES_OWN_ADDRESS:
+            # OpenRouter, or an own-address provider with no base_url (Hermes falls back to OpenRouter).
+            return (_hermes_provider_account("openrouter", home, hermes_home, env, host="openrouter",
+                                             only_hosts=only_hosts),)
+        return (_hermes_provider_account(provider, home, hermes_home, env, host=provider),)
+
+    seen_targets: list[tuple[str, str]] = [(main, base_url)]
+    for block in others:
+        prov = named(block)
+        block_url = named_url(block)
+        if prov in {"", "auto", "main"}:
+            if not block_url:
+                continue
+            prov = "custom"
+        target = (prov, block_url)
+        if target not in seen_targets:
+            seen_targets.append(target)
+    resolved: list[Account] = []
+    for provider, url in seen_targets:
+        resolved.extend(resolve_one(provider, url))
+    return tuple(resolved)
 
 
 def accounts(runtime: str, *, home: Path, env: Mapping[str, str] | None = None, args: Sequence[str] = (),
@@ -387,16 +664,21 @@ def _answered(answer: bytes) -> tuple[Account, ...]:
     def text(value: Any) -> bool:
         return isinstance(value, str) and len(value) <= 400 and (value.isprintable() or not value)
 
-    known = {service.name: service for service in (CLAUDE, CLAUDE_API, CODEX, CODEX_API, AGY, COPILOT, GLM, OPENROUTER, NOUS)}
+    known = {service.name: service for service in (CLAUDE, CLAUDE_API, CODEX, CODEX_API, AGY, COPILOT, GLM, OLLAMA, OPENROUTER, NOUS)}
     found = []
     try:
         for row in json.loads(answer):
             service, training = row["service"], row["training"]
+            host = row.get("host", "")
+            only_raw = row.get("only_hosts", [])
             if not (text(service["name"]) and text(service["page"]) and text(row["problem"]) and training in (None, True, False)
-                    and re.fullmatch(r"([0-9a-f]{32})?", row["fingerprint"])):
+                    and re.fullmatch(r"([0-9a-f]{32})?", row["fingerprint"])
+                    and isinstance(host, str) and len(host) <= 255 and (host.isprintable() or not host)
+                    and isinstance(only_raw, list) and len(only_raw) <= 64
+                    and all(isinstance(item, str) and 0 < len(item) <= 100 and item.isprintable() for item in only_raw)):
                 return ()
             found.append(Account(known.get(service["name"]) or Service(service["name"], service["page"]), training,
-                                 row["fingerprint"], row["problem"]))
+                                 row["fingerprint"], row["problem"], host=host, only_hosts=tuple(only_raw)))
     except (ValueError, KeyError, TypeError, RecursionError):
         return ()
     return tuple(found)
@@ -417,13 +699,13 @@ def _accounts(runtime: str, home: Path, env: Mapping[str, str], args: Sequence[s
     if runtime == "hermes":
         return _hermes(home, hermes_home, env, args, free)
     if runtime == "claude-glm":
-        return (Account(GLM, problem="its terms do not say whether the plan is trained on"),)
+        return (_claude_glm(env),)
     return (Account(Service(runtime, "its provider's own data settings"), problem="nothing is known of its terms"),)
 
 
-def own_accounts(runtime: str) -> Callable[[], tuple[Account, ...]]:
+def own_accounts(runtime: str, *, env: Mapping[str, str] | None = None) -> Callable[[], tuple[Account, ...]]:
     """`accounts` for this process's own account, looked at only when asked: what the listener's fallbacks use."""
-    return lambda: accounts(runtime, home=Path.home())
+    return lambda: accounts(runtime, home=Path.home(), env=env)
 
 
 # -- the User's answers ---------------------------------------------------------------------------------------------

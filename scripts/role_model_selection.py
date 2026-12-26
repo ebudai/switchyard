@@ -1128,12 +1128,16 @@ def reconcile_role_models_command(
         selections = {
             drift.role: drift.running_selection() if keep == KEEP_RUNNING else (None, None) for drift in drifts
         }
-    # SYRD-1092: what it records is a choice, the running model's included.
+    # SYRD-1092, SYRD-1180: what it records is a choice, the running model's included.
+    from scripts import training_accounts
     from scripts.ticket_board import model_policy
 
     refused = model_policy.violations(model_policy.read_policy(config.project), [
-        model_policy.Choice(launcher._role_cli_name(known[name]), chosen_model, where=f"role {name}",
-                            local=getattr(known[name], "hermes_local", None) is not None)
+        model_policy.Choice(
+            launcher._role_cli_name(known[name]), chosen_model, where=f"role {name}",
+            local=getattr(known[name], "hermes_local", None) is not None,
+            accounts=training_accounts.of_role(config, known[name]),
+            endpoint=str((getattr(known[name], "env", None) or {}).get("SWITCHYARD_GLM_ENDPOINT") or ""))
         for name, (chosen_model, _effort) in selections.items() if chosen_model
     ])
     if refused:

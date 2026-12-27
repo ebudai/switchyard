@@ -82,14 +82,14 @@ class Api(real.Api):
 
 
 @contextmanager
-def real_cli() -> Iterator[SimpleNamespace]:
+def real_cli(api_class: type[real.Api] | None = None) -> Iterator[SimpleNamespace]:
     """Claude Code at its first prompt, with the pane hooks a role's account has, and the API it talks to."""
     with tempfile.TemporaryDirectory(prefix="s1169.", dir="/tmp", ignore_cleanup_errors=True) as raw:  # it writes while it exits
         scratch = Path(raw)
         home, work, state, sessions, files = (scratch / n for n in ("home", "work", "state", "sessions", "files"))
         for made in (home / ".claude", work, state, sessions, files):
             made.mkdir(parents=True)
-        api = Api(scratch / "task", files)
+        api = (api_class or Api)(scratch / "task", files)
         (home / ".claude.json").write_text(json.dumps({
             "hasCompletedOnboarding": True, "numStartups": 5, "bypassPermissionsModeAccepted": True,
             "customApiKeyResponses": {"approved": [KEY[-20:]], "rejected": []},

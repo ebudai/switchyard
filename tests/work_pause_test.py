@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 

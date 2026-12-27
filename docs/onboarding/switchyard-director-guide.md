@@ -1818,7 +1818,10 @@ while paused the board, the listener, every pane and every conversation stay up,
 - **Drain** (`ticket-board-write pause-work --mode drain --reason-file PATH`). Nothing is typed into any role pane
   but yours: no transition notice, nudge, reminder, stall or idle escalation to an owner, capacity retry, held-notice
   release, context restore, claim, route or worker start. A pane already in a turn finishes it, then stays idle.
-  Panes are not interrupted, and a role mid-turn may still comment, submit or transition.
+  Running turns are not interrupted, and a role mid-turn may still comment, submit or transition. One kind of turn is
+  a new start and is interrupted: a role's own scheduled prompt (`CronCreate`, `ScheduleWakeup`, `/loop`) that fires
+  during the drain in a `claude`, `claude-glm` or `claude-sdk` pane. Claude Code's transcript marks such a turn; one
+  whose mark cannot be read counts as typed and runs on. Nothing is typed into the pane, and your own pane is exempt.
 - **Stop now** (`--mode stop`). Everything drain does, and each role pane busy with a turn that was running when you
   set it has that turn interrupted with its runtime's own interrupt: Esc for Claude Code, Codex and agy, Esc Esc for
   Copilot, Ctrl-C for `claude-sdk`, and for Hermes the pause notice itself, typed into the running turn (Hermes's own
@@ -1826,9 +1829,10 @@ while paused the board, the listener, every pane and every conversation stay up,
   after you set it was begun by a person typing, and is left alone. Claude Code (`claude`, `claude-glm` and
   `claude-sdk`) also begins turns itself, when a background command, sub-agent or Monitor ends, and the pane says which
   those are; a `claude-sdk` pane says too which answer a prompt that was already waiting when its turn was
-  interrupted. All of these are interrupted as well, whenever they begin. Two turns are not known from a typed one in a
-  `claude` or `claude-glm` pane, and run on: a prompt the role scheduled for itself (`CronCreate`, `ScheduleWakeup`),
-  and a prompt that was typed during a turn, before you set the stop, and waited behind it. Once a pane's
+  interrupted. All of these are interrupted as well, whenever they begin, and so is a prompt the role scheduled for
+  itself, which its transcript marks (one whose mark cannot be read counts as typed). One turn is not known from a
+  typed one in a `claude` or `claude-glm` pane, and runs on: a prompt that was typed during a turn, before you set the
+  stop, and waited behind it. Once a pane's
   interrupted turn is over it is told once that work is paused, to record where it is on its ticket, and to start
   nothing new until told work has resumed. A pane waiting on its provider's own question is left alone, since an Esc
   would answer it. Background commands under a pane are reported to you with pid and ticket, and nothing is killed:
@@ -1883,8 +1887,10 @@ See it in `ticket-board-read pause` (mode, set by, reason, since, what each role
 each pane), at the top of `ticket-board-read director`, in a banner on the board page, and in `switchyard status`.
 
 Two things to know after a stop:
-- When Claude Code is interrupted before it has said anything, it puts the prompt back in its composer. The board
-  types nothing over it (`prompt_returned` in the read); that pane gets no pause notice, and its resume notice waits
+- When Claude Code is interrupted before it has said anything, it can put the prompt back in its composer: a typed
+  one, or a command. A scheduled command (`/loop ...`, `/foo`) put back there -- in a stop or a drain -- is cleared by
+  the board with Claude Code's own Esc Esc, so later notices reach the pane. A person's prompt is theirs: the board
+  types nothing over it (`prompt_returned` in the read), that pane gets no pause notice, and its resume notice waits
   behind the text. Attach and submit or clear it.
 - Hermes keeps the pause notice in the running conversation, but its saved conversation does not: after a restart
   it resumes with the interrupted prompt and the reply, not the notice.

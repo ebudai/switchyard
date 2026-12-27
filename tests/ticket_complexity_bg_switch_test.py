@@ -689,7 +689,7 @@ def _real_helper_answer(env: Any, own_model: str, calls: list) -> Any:
         cli=["hermes"], model=own_model, model_arg="-m", effort="high", yolo=True, extra_args=[], resume_mode="flag",
         resume_flag="", resume_subcommand="", fresh_session_per_ticket=True, live_commands=["hermes"],
         env={"TICKET_BOARD_PROJECT": "pgu"}, unset_env=())
-    config = SimpleNamespace(project="pgu", board_url=env.base, run_as_user="nobody-here", role_state_isolation=False,
+    config = SimpleNamespace(project="pgu", board_url=env.base, run_as_user="", role_state_isolation=False,
                              roles=[role], session_dir=env.tmp / "sessions")
     declared = {"name": AUTHOR, "active": True, "ephemeral": True, "runtime": "hermes", "kind": "implementer"}
     facts = {"declared": declared, "leases": [], "workflow": {"roles": [declared]}, "registration": {}}
@@ -740,6 +740,13 @@ def test_a_level_the_project_may_not_use_never_holds_the_ticket() -> None:
 
             model_policy.REGISTRY_DIR = Path(raw)
             model_policy.TRUSTED_OWNER_UIDS = frozenset({os.getuid()})
+            # SYRD-1200: isolate HOME and configure an allowed Hermes host (as SYRD-1198 did in
+            # provider_api_credits_test) so these cases prove the free offer rule, not missing config.
+            hermes_dir = Path(raw) / ".hermes"
+            hermes_dir.mkdir(parents=True, exist_ok=True)
+            (hermes_dir / "config.yaml").write_text("model:\n  provider: ollama-cloud\n", encoding="utf-8")
+            prev_home = os.environ.get("HOME")
+            os.environ["HOME"] = raw
             try:
                 write(False)  # stored while the project could take it
                 env.director.set_complexity_config(
@@ -773,12 +780,18 @@ def test_a_level_the_project_may_not_use_never_holds_the_ticket() -> None:
                       f"{label}: recorded as run on the role's own model: {applied}")
                 if label in ("unset", "yes"):
                     check(calls == [], f"{label}: the level is passed over, so nothing is switched: {calls}")
+                    check("free offer" in (applied.get("ignored_reason") or ""),
+                          f"{label}: passed over for the free offer rule: {applied}")
                 else:
                     answer = calls[0][2] if calls else {}
                     check(len(calls) == 1 and answer["status"] == "refused" and answer["pane_killed"] is False
-                          and ("free offer" in answer["detail"] or "host is not known" in answer["detail"]),
+                          and "free offer" in answer["detail"],
                           f"{label}: the helper's answer: {calls}")
             finally:
+                if prev_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = prev_home
                 model_policy.REGISTRY_DIR, model_policy.TRUSTED_OWNER_UIDS = saved
 
 

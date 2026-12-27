@@ -171,9 +171,11 @@ def declare(directory: Path, session: int, leader_ticks: int, *, deadline: float
             label: str = "", run: str = "") -> Path:
     """Write the declaration for a session: its deadline, whether it is enforced, and what runs."""
     path = directory / (session_name(session, leader_ticks) + ".json")
+    pid = os.getpid()
     _write_json(path, {"session": session, "leader_ticks": leader_ticks, "deadline": float(deadline),
                        "source": "hard" if hard else "declared", "hard": bool(hard), "command": command,
-                       "label": label, "run": run, "declared_at": time.time(), "wrapper_pid": os.getpid()})
+                       "label": label, "run": run, "declared_at": time.time(), "wrapper_pid": pid,
+                       "wrapper_ticks": start_ticks(pid)})
     return path
 
 
@@ -192,7 +194,8 @@ def declaration(directory: Path, session: int, leader_ticks: int, *, now: float,
     hard = record.get("hard") is True
     return {"deadline": min(deadline, declared_at + cap), "source": "hard" if hard else "declared", "hard": hard,
             "declared_at": declared_at, "command": str(record.get("command") or "")[:COMMAND_CHARS],
-            "label": str(record.get("label") or "")[:120], "run": str(record.get("run") or "")[:120]}
+            "label": str(record.get("label") or "")[:120], "run": str(record.get("run") or "")[:120],
+            "wrapper_pid": record.get("wrapper_pid"), "wrapper_ticks": record.get("wrapper_ticks")}
 
 
 def capped(budget: float, environ: dict[str, str] | None = None) -> tuple[float, float]:

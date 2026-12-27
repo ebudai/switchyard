@@ -244,8 +244,11 @@ guarded nothing (SYRD-806).
 
 `tests/vm_kit/` boots a throwaway KVM VM and uses a candidate the way production
 does: the real `./install`, a tenant from `switchyard new` (offline, on a stand-in
-Codex that runs only in the kit's VMs), the real board and listener. Reviewers run
-it for a change to served board or listener code, or to install and deploy tooling:
+Codex that runs only in the kit's VMs), the real board and listener. Audit, and
+the Director at Final Sign-Off, run it for a change to installation, upgrades,
+project provisioning or a database migration (Audit also does for a risk it names
+that only an installed host would show). Other work is installed once per batch
+of tickets, on main (the Director guide's "Testing in batches"):
 
 ```
 tests/vm_kit/vm_kit.py check --commit <candidate> --keep-logs <dir>

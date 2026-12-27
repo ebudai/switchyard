@@ -27,6 +27,7 @@ The limit is the project's, in its listener env file:
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from . import execution_lease as lease
@@ -79,11 +80,32 @@ def _present(listener: Any, conn: Any) -> bool:
     return present
 
 
-def record(listener: Any, conn: Any, lease_id: int, declared: dict[str, Any]) -> bool:
+def _declared_alive(declared: dict[str, Any], proc_root: Path) -> bool:
+    """Whether the process that declared this run is still alive (not gone, zombie, or a reused pid)."""
+    pid = declared.get("wrapper_pid")
+    if pid is None:
+        return True
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        stat = (proc_root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+        state = stat[stat.rfind(")") + 2:stat.rfind(")") + 3]
+    except OSError:
+        return False
+    if state in ("Z", "X"):
+        return False
+    ticks = declared.get("wrapper_ticks")
+    return not (isinstance(ticks, int) and not isinstance(ticks, bool) and ticks > 0) or (
+        lease.start_ticks(pid, proc_root) == ticks)
+
+
+def record(listener: Any, conn: Any, lease_id: int, declared: dict[str, Any], *,
+           proc_root: Path = Path("/proc")) -> bool:
     """Record one look at a declared run; tell the Director the first time its ticket passes the limit. Never fatal:
     the lease watch goes on."""
     try:
-        if declared.get("label") == lease.TURN_WAIT_LABEL or not _present(listener, conn):
+        if (declared.get("label") == lease.TURN_WAIT_LABEL or not _declared_alive(declared, proc_root)
+                or not _present(listener, conn)):
             return False
         seen = _value(conn, "SELECT ticket_board.record_ticket_test_run(%s, to_timestamp(%s), %s, %s)",
                       (lease_id, declared.get("declared_at"), _plain(declared.get("command"), lease.COMMAND_CHARS),

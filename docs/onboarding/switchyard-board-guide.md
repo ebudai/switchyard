@@ -438,7 +438,11 @@ independent judgment, not a duplicate computation. Each role's default:
 
 **The implementer runs the suites the ticket touches and records them
 exactly**, on the ticket, so that a later role can tell whether the result still
-applies. No ticket runs the whole suite, unless the Director asked for `full` on it
+applies. Use the project's own picker where it has one (in Switchyard's checkout,
+`python3 tests/sweep.py --affected --against HEAD^`); only without one, choose by
+hand: the suites you changed, those that name or import a changed file, the direct
+callers' suites and the guards that scan the whole tree. No ticket runs the whole
+suite, unless the Director asked for `full` on it
 (below): the Director runs it on main once per batch of tickets (`switchyard-director-guide.md`, "Testing
 in batches"). Record:
 - the candidate commit and its tree (`git rev-parse <commit>^{tree}`), and the base it

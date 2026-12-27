@@ -391,6 +391,11 @@ DECLARED: dict[str, OlderCode] = {
         "replaces note_work_pause_interrupt, work_pause_notice_text, work_pause_notice_is_current and resume_work with "
         "the same signatures and results: older callers never write role_last_handin or interrupt post-hand-in drain "
         "turns, and an older listener judges a drain-interrupt Director notice as any ticket update"),
+    "pgu1138_syrd1221_test_batches.sql": OlderCode(
+        True, "adds the test batch tables, functions only the new board and listener call, and a trigger on "
+        "workflow_configuration that writes only their state, and replaces provisioned_workflow with the same signature; "
+        "the workflow validator accepts batch_testing, which older code refuses when it reads the workflow",
+        "NOT coalesce(ticket_board.declared_workflow() ? 'batch_testing', false)", "the workflow declares no batch_testing"),
 }
 
 

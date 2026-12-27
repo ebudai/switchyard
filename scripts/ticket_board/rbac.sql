@@ -1193,4 +1193,36 @@ REVOKE ALL ON FUNCTION
     ticket_board.cross_model_notice_is_current(jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.cross_model_notice_is_current(jsonb) TO ticket_board_listener;
 
+-- SYRD-1221 (pgu1138): test batches: the board service writes and shows the record, the listener asks whether one is due.
+REVOKE ALL ON ticket_board.test_batch_state, ticket_board.test_batches, ticket_board.test_batch_tickets,
+    ticket_board.test_batch_failures FROM PUBLIC;
+REVOKE ALL ON SEQUENCE ticket_board.test_batches_id_seq FROM PUBLIC;
+REVOKE ALL ON FUNCTION
+    ticket_board.test_batch_every(jsonb),
+    ticket_board.note_batch_testing_declared(),
+    ticket_board.test_batch_pending(text),
+    ticket_board.last_passed_test_batch(),
+    ticket_board.test_batch_writer(text),
+    ticket_board.open_test_batch(bigint),
+    ticket_board.start_test_batch(text, text, text[]),
+    ticket_board.record_test_batch_failure(bigint, text, jsonb, boolean, text, text),
+    ticket_board.judge_test_batch_failure(bigint, text, text, text, boolean, text, text),
+    ticket_board.finish_test_batch(bigint, text, text, text),
+    ticket_board.note_test_batch_due(),
+    ticket_board.test_batch_notice_is_current(jsonb),
+    ticket_board.test_batch_facts(ticket_board.test_batches),
+    ticket_board.test_batch(bigint),
+    ticket_board.test_batch_status() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.test_batch_pending(text),
+    ticket_board.test_batch_status(),
+    ticket_board.test_batch(bigint),
+    ticket_board.start_test_batch(text, text, text[]),
+    ticket_board.record_test_batch_failure(bigint, text, jsonb, boolean, text, text),
+    ticket_board.judge_test_batch_failure(bigint, text, text, text, boolean, text, text),
+    ticket_board.finish_test_batch(bigint, text, text, text) TO ticket_board_service;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.note_test_batch_due(),
+    ticket_board.test_batch_notice_is_current(jsonb) TO ticket_board_listener;
+
 COMMIT;

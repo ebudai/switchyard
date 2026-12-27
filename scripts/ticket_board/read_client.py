@@ -429,6 +429,16 @@ def _work_pause(client: Any) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+def _test_batch_line(client: Any) -> str:
+    """A due, running, unjudged or failed test batch in one line; "" for none, or from an older board (SYRD-1221)."""
+    from . import batch_testing_ops
+
+    try:
+        return batch_testing_ops.line(client._get_json(client.root_url + batch_testing_ops.PATH))
+    except Exception:  # an older board has no such route; the queue is still worth showing
+        return ""
+
+
 def _autonomous_mode(client: Any) -> dict[str, Any]:
     """Autonomous mode state, or empty from an older board (SYRD-1038)."""
     try:
@@ -516,6 +526,9 @@ def _build_parser() -> argparse.ArgumentParser:
     cohorts.add_argument("--json", action="store_true", help="print JSON")
     stall = subparsers.add_parser("stall", help="show why the board stall alert has or has not fired (SYRD-637)")
     stall.add_argument("--json", action="store_true", help="print the stall state JSON")
+    batches = subparsers.add_parser("batches", help="show the test batches: the open one, the last that passed, what is Done since, "
+                                    "earlier ones, and suites known to fail now and then (SYRD-1221)")
+    batches.add_argument("--json", action="store_true", help="print JSON")
     notices = subparsers.add_parser("user-notices", help="show recorded Director notify-user notices and their Pushover delivery status (SYRD-1018)")
     notices.add_argument("--limit", type=int, default=20, help="maximum notices to show (1-50; default 20)")
     notices.add_argument("--json", action="store_true", help="print JSON")
@@ -665,6 +678,9 @@ def main(argv: list[str] | None = None) -> int:
                     from .autonomous_mode_ops import describe as describe_autonomous
 
                     print(describe_autonomous(autonomous) + "\n")
+                batch_line = _test_batch_line(client)
+                if batch_line:
+                    print(batch_line + "\n")
                 try:  # SYRD-1036: recent complexity pattern & anti-anchoring warning
                     from . import ticket_complexity as tc
 
@@ -710,6 +726,11 @@ def main(argv: list[str] | None = None) -> int:
 
             payload = client._get_json(client.root_url + "/api/board-stall")
             print_json(payload) if command_wants_json(args) else print(describe(payload))
+        elif command == "batches":
+            from . import batch_testing_ops as bt
+
+            payload = client._get_json(client.root_url + bt.PATH)
+            print_json(payload) if command_wants_json(args) else print(bt.describe(payload))
         elif command == "user-notices":
             from . import user_events as ue
 

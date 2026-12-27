@@ -246,8 +246,8 @@ test run in their place.
   database migration still gets its own VM install, at Audit and at Final Sign-Off, where
   Audit's run of the same commit counts.
 
-**Per batch**, after about five tickets and before every release. Run all of it on one commit
-of main, from a checkout of that commit:
+**Per batch**, when the board says one is due, and before every release. Run all of it on one
+commit of main, from a checkout of that commit:
 
 1. the full sweep, compared with the last batch that passed (`python3 tests/sweep.py --since
    <that commit>`, which also names the commit that broke each broken suite);
@@ -270,10 +270,41 @@ of main, from a checkout of that commit:
 - After a fix, rerun what failed and what the fix touches, or the whole batch if other tickets
   have landed since.
 
-**The record.** Write down the batch's commit, its tickets and the result where the next
-Director finds it: your handoff notes, the ones a new session reads first, unless your project
-names another place. The last batch that passed is the base of the next batch; a batch that
-failed is not, until it passes.
+**When one is due.** A project tests in batches when its workflow document declares
+`"batch_testing": {"every": 5}`: the number of tickets is 5 unless you give another, and
+without the declaration the board counts nothing. The board tells you once, when that many
+tickets are Done with a commit since the last batch was started, which tickets they are and
+which commit to compare with. While work is paused it waits for the resume.
+
+**The record** is the board's, and you write it. `ticket-board-read batches` shows the open
+batch, the last one that passed, what the next one covers, earlier ones, and the suites known
+to fail now and then. The last batch that passed is the base of the next one, and the version to
+offer until another passes.
+
+```bash
+ticket-board-write batch-start --commit <commit> [--reason release]
+ticket-board-write batch-failure <suite> --run red@<commit> --run green@<parent> --blamed <commit> --log <path>
+ticket-board-write batch-judge <suite> --fault product --commit same --ticket <id>
+ticket-board-write batch-result passed        # or to-judge, or failed; --note and --log say more
+```
+
+- `batch-start` covers every ticket Done since the last batch that passed, so the ones of a
+  failed batch too. It leaves out, and names, a ticket whose commit comes after the tested
+  one. It replaces a batch that is still open.
+- `batch-failure` records what is left over after the reruns, one suite at a time. Record a suite
+  that passed on a rerun too when its own check had failed: red and green on one commit marks it
+  as failing now and then, and it is listed. Recording a judged suite
+  again means it must be judged again; the earlier judgment stays as text.
+- `batch-judge` says what is at fault (`product`, `test` or `surroundings`), whether the blamed
+  commit is right (`same`, the right one, or `none`), and the ticket filed for it, which can
+  follow in a later call.
+- `batch-result passed` is refused while a failure is not judged, and when the product is at
+  fault, or a test that does not just fail now and then. A failed batch never becomes a passed
+  one: after the fix, start another on the commit that has it, and record the rerun there.
+- Record a complete run that passed before the board kept the record in the same way, with
+  `batch-start` and `batch-result passed` on its commit. It is then the base.
+- The base is the commit of the passed batch that was started last, even when that commit is an
+  older one. Do not record a rerun of an old commit as a batch.
 
 **Test time.** When the runs of one ticket, the implementer's and Audit's over all its rounds,
 have taken more than 30 minutes of clock time, the board tells you once: the ticket, the total

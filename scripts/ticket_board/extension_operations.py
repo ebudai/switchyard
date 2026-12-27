@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import (audit_return, autonomous_mode_ops, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, complexity_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, model_results, model_tries_ops, pull_queue, reminder_snooze, shared_allowance_ops,
+from . import (audit_return, autonomous_mode_ops, batch_testing_ops, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, complexity_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, model_results, model_tries_ops, pull_queue, reminder_snooze, shared_allowance_ops,
                plan_candidate, plan_view, project_completion, recovery_packet, reopen_restore, report_intake, research_finding, review_answers, review_trials, router_role, size_review, ticket_size, uat_instructions, ui_delegation,
                user_events, user_wait, work_pause_ops)
 
@@ -19,7 +19,8 @@ OPERATIONS = (reminder_snooze.OPERATIONS | size_review.OPERATIONS | report_intak
               | blocker_explanation.OPERATIONS | blocker_review.OPERATIONS | reopen_restore.OPERATIONS
               | work_pause_ops.OPERATIONS | autonomous_mode_ops.OPERATIONS | research_finding.OPERATIONS
               | plan_candidate.OPERATIONS | project_completion.OPERATIONS | complexity_ops.OPERATIONS | ticket_size.OPERATIONS
-              | review_trials.OPERATIONS | model_results.OPERATIONS | model_tries_ops.OPERATIONS)
+              | review_trials.OPERATIONS | model_results.OPERATIONS | model_tries_ops.OPERATIONS
+              | batch_testing_ops.OPERATIONS)
 
 #: What a verdict carries besides the move: Audit's complexity calibration, and the review measurements (SYRD-1082).
 Verdict = tuple[dict[str, Any] | None, dict[str, Any] | None]
@@ -82,6 +83,8 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
         return model_results.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     if operation in model_tries_ops.OPERATIONS:  # SYRD-1102: the Director's alone
         return model_tries_ops.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
+    if operation in batch_testing_ops.OPERATIONS:  # SYRD-1221: the record of test batches
+        return batch_testing_ops.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     if operation in review_trials.OPERATIONS:  # SYRD-1082: the Director's alone
         return review_trials.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     return size_review.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
@@ -232,6 +235,7 @@ READ_ROUTES = {
     plan_view.PATH: plan_view.status,  # SYRD-850: the plan gate's plan, read-only; none without the gate
     board_diagnostics.PATH: board_diagnostics.serve,  # SYRD-904: roles, listener, pending deliveries; nothing secret
     project_completion.PATH: project_completion.status,  # SYRD-924: the completed flag and the empty spell, read-only
+    batch_testing_ops.PATH: batch_testing_ops.status,  # SYRD-1221: the record of test batches, read-only
     complexity_ops.PATH: complexity_ops.report,  # SYRD-1036: per-level complexity & token usage report, read-only
     complexity_ops.CATALOG_PATH: complexity_ops.catalog,  # SYRD-1037: searchable complexity catalog, read-only
     shared_allowance_ops.PATH: shared_allowance_ops.status,  # SYRD-1104: shares of the account's allowances, read-only

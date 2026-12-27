@@ -794,15 +794,20 @@ def reprovision_checks(got: dict) -> None:
 
 def mirrored() -> None:
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
-    body = MIGRATION.read_text().split("BEGIN;\n\n", 1)[1].rsplit("\nCOMMIT;", 1)[0]
-    # The last definition of each function is the migration's, byte for byte; a later ticket's may follow (SYRD-725).
-    # SYRD-756 (pgu1038) changed note_board_stall since, and SYRD-793 (pgu1043) after it, so its last copy is that
-    # migration's.
-    heads = [f"CREATE OR REPLACE FUNCTION ticket_board.{name}(" for name in (
-        "declared_board_stall_seconds", "board_stall_status", "provisioned_workflow")]
-    at = schema.rfind(body)
-    check(at >= 0 and all(at <= schema.rfind(h) < at + len(body) for h in heads),
-          "schema.sql's last copies are the migration's, byte for byte")
+    # The last definition of each function is that of the migration that owns it, byte for byte; a later ticket's may
+    # follow (SYRD-725). SYRD-756 (pgu1038) changed note_board_stall since, and SYRD-793 (pgu1043) after it, so its last
+    # copy is that migration's. SYRD-1221 (pgu1138) replaced provisioned_workflow in place: it keeps batch_testing too.
+    owners = {"declared_board_stall_seconds": MIGRATION, "board_stall_status": MIGRATION,
+              "provisioned_workflow": ROOT / "scripts/ticket_board/migrations/pgu1138_syrd1221_test_batches.sql"}
+
+    def last_copy(text: str, name: str) -> str:
+        at = text.rfind(f"CREATE OR REPLACE FUNCTION ticket_board.{name}(")
+        return text[at:text.index("$$;", at) + 3] if at >= 0 else ""
+
+    for name, owner in owners.items():
+        copy = last_copy(schema, name)
+        check(copy and copy == last_copy(owner.read_text(), name), f"schema.sql's last {name} is {owner.name}'s, byte for byte")
+    at = schema.rfind("CREATE OR REPLACE FUNCTION ticket_board.declared_board_stall_seconds(")
     later = (ROOT / "scripts/ticket_board/migrations/pgu1043_syrd793_idle_board_director.sql").read_text()
     head = "CREATE OR REPLACE FUNCTION ticket_board.note_board_stall("
     last = schema[schema.rfind(head):schema.index("$$;", schema.rfind(head)) + 3]

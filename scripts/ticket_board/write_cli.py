@@ -469,7 +469,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_free_text_argument(workflow_flags, "--patch-json", required=True, help="the flags to set, a JSON object")
     test_tier.add_parser(subparsers, add_free_text_argument)  # SYRD-836
     stage_cli.add_research_parsers(subparsers, add_free_text_argument)  # SYRD-842
-    stage_cli.add_plan_parsers(subparsers, add_free_text_argument); stage_cli.add_director_parsers(subparsers)  # SYRD-843, SYRD-1082, SYRD-1102
+    stage_cli.add_plan_parsers(subparsers, add_free_text_argument); stage_cli.add_director_parsers(subparsers, add_free_text_argument)  # SYRD-843, SYRD-1082, SYRD-1102
     autonomous_mode_ops.add_write_parsers(subparsers, add_free_text_argument)  # SYRD-1038
 
     create = subparsers.add_parser("create-ticket")

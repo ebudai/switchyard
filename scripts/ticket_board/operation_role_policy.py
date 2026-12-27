@@ -135,6 +135,7 @@ DEFAULT_OPERATION_ALLOWED_ROLES = {
     "review_trial": {"director"},  # SYRD-1082
     "model_results": {"director"},  # SYRD-1101
     "model_tries": {"director"},  # SYRD-1102
+    "test_batch": {"director"},  # SYRD-1221
 }
 
 #: The two operations that exist to move a ticket the declared workflow will
@@ -240,6 +241,7 @@ COMPOSED_OPERATION_CAPABILITIES = {
     "review_trial": frozenset({"set_manually_controlled", "merge"}),
     "model_results": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1101
     "model_tries": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1102
+    "test_batch": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1221
 }
 
 #: SYRD-93: publication is admitted by declared capability, never by role name.

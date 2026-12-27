@@ -1,0 +1,290 @@
+"""The record of test batches: the Director's commands, and what everybody can read of it (SYRD-1221).
+
+* `batch-start`, `batch-failure`, `batch-judge` and `batch-result` on `ticket-board-write` write the record. The
+  database admits the Director, and each write is of one part: the run (a batch, its failures, its result) or the
+  judgment of a failure (`ticket_board.test_batch_writer`), so that a program that runs batches and a role that judges
+  them can each be given their own part later.
+* `ticket-board-read batches`, from `GET /api/test-batches`, shows it. `line` is the one line `ticket-board-read
+  director` begins with while a batch is due, running, to be judged or failed.
+
+A batch covers the finished tickets no passed batch covers. One whose commit comes after the batch's own commit was not
+in what is tested, so it is left out, named in the answer, and counts for the next batch. The board service can tell
+from its copy of the repository; a ticket it cannot tell of is covered.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+try:
+    from . import review_trials
+except ImportError:  # pragma: no cover - `python write_cli.py` runs outside the package
+    import review_trials  # type: ignore[no-redef]
+
+OPERATION = "test_batch"
+OPERATIONS = frozenset({OPERATION})
+PATH = "/api/test-batches"
+#: The write command, as argparse gives it -> what it asks for, and the fields it takes.
+COMMANDS = {"batch_start": "start", "batch_failure": "failure", "batch_judge": "judge", "batch_result": "result"}
+FIELDS = {"start": ("commit", "reason"), "failure": ("batch", "suite", "runs", "by_chance", "blamed", "log"),
+          "judge": ("batch", "suite", "fault", "commit", "by_chance", "ticket", "note"),
+          "result": ("batch", "state", "note", "log")}
+REASONS = ("due", "release", "by-hand")
+OUTCOMES = ("red", "green", "none")
+FAULTS = ("product", "test", "surroundings")
+RESULTS = ("passed", "to-judge", "failed")
+COMMIT = re.compile(r"[0-9A-Fa-f]{7,40}")
+TICKET = re.compile(r"[A-Za-z][A-Za-z0-9]*-[0-9]+")
+
+
+def _result(row: Any) -> Any:
+    value = next(iter(row.values())) if isinstance(row, dict) else row[0]
+    return json.loads(value) if isinstance(value, (str, bytes, bytearray)) else value
+
+
+def _commit(app: Any, value: Any, what: str, *also: str) -> str | None:
+    """The whole commit where the board's copy of the repository knows it, so that one commit always reads the same."""
+    if value in (None, "") or value in also:
+        return value or None
+    if not isinstance(value, str) or not COMMIT.fullmatch(value):
+        raise ValueError(f"{what} is a 7-40 character hex commit" + (f", {' or '.join(also)}" if also else ""))
+    return (app._resolve_known_commit(value)[0] or value).lower()
+
+
+def _choice(value: Any, what: str, choices: tuple[str, ...]) -> str | None:
+    if value in (None, ""):
+        return None
+    if value not in choices:
+        raise ValueError(f"{what} is {', '.join(choices[:-1])} or {choices[-1]}")
+    return value.replace("-", "_")
+
+
+def _text(payload: dict[str, Any], key: str) -> str:
+    value = payload.get(key)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{key} is text")
+    return (value or "").strip()
+
+
+def _comes_after(app: Any, batch: str, ticket: str) -> bool:
+    """Whether the board's own copy of the repository shows the ticket's commit built on the batch's: later work."""
+    from . import commit_cache_reader, file_size_policy
+
+    if ticket.startswith(batch) or batch.startswith(ticket):
+        return False
+    for git_dir in getattr(app, "commit_git_dirs", ()) or ():
+        try:
+            return file_size_policy.merge_base(commit_cache_reader.cache_reader(Path(git_dir)), batch, ticket) == batch
+        except (OSError, ValueError, file_size_policy.ScanError):
+            continue  # this repository does not have one of them; ask the next
+    return False
+
+
+def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: str,
+            ticket_id: str | None = None) -> dict[str, Any]:
+    action = payload.get("do")
+    if ticket_id is not None or action not in FIELDS:
+        raise ValueError(f"{operation} is the project's, and does one of {', '.join(FIELDS)}")
+    unknown = set(payload) - {"do", *FIELDS[action]}
+    if unknown:
+        raise ValueError(f"{operation} {action} does not take {', '.join(sorted(unknown))}")
+    batch, by_chance = payload.get("batch"), payload.get("by_chance")
+    if batch is not None and type(batch) is not int:
+        raise ValueError("batch is a batch's number")
+    if by_chance is not None and type(by_chance) is not bool:
+        raise ValueError("by_chance is true or false")
+    left_out: list[str] = []
+    if action == "start":
+        reason = _choice(payload.get("reason"), "reason", REASONS)
+        if not _text(payload, "commit"):
+            raise ValueError("a batch is started on a commit")
+        commit = app._validate_commit_hash(payload["commit"]).lower()  # before the transaction: it may ask the listener
+    elif action == "failure":
+        runs = payload.get("runs") or []
+        if not isinstance(runs, list) or any(not isinstance(run, dict) or set(run) != {"commit", "outcome"}
+                                             or run["outcome"] not in OUTCOMES or not run["commit"] for run in runs):
+            raise ValueError("a run is a commit and its outcome: red, green, or none when it came to no result")
+        runs = [{"commit": _commit(app, run["commit"], "a run's commit"), "outcome": run["outcome"]} for run in runs]
+        call = ("record_test_batch_failure(%s, %s, %s::jsonb, %s, %s, %s)", (
+            batch, _suite(payload), json.dumps(runs), by_chance, _commit(app, payload.get("blamed"), "the blamed commit"),
+            _text(payload, "log")))
+    elif action == "judge":
+        ticket = _text(payload, "ticket")
+        if ticket and not TICKET.fullmatch(ticket):
+            raise ValueError(f"{ticket} is no ticket id")
+        call = ("judge_test_batch_failure(%s, %s, %s, %s, %s, %s, %s)", (
+            batch, _suite(payload), _choice(payload.get("fault"), "fault", FAULTS),
+            _commit(app, payload.get("commit"), "commit", "same", "none"), by_chance, ticket, _text(payload, "note")))
+    else:
+        call = ("finish_test_batch(%s, %s, %s, %s)", (
+            batch, _choice(payload.get("state"), "a batch's result", RESULTS), _text(payload, "note"), _text(payload, "log")))
+    with app._pg_connect() as conn:
+        with conn.transaction():
+            app._pg_set_caller_role(conn, caller_role)
+            if action == "start":
+                before = _result(conn.execute("SELECT ticket_board.test_batch_status()").fetchone())
+                rows = conn.execute("SELECT ticket_id, commit_hash FROM ticket_board.test_batch_pending('passed')").fetchall()
+                pending = [tuple(row.values()) if isinstance(row, dict) else tuple(row) for row in rows]
+                left_out = [ticket for ticket, at in pending if _comes_after(app, commit, at)]
+                call = ("start_test_batch(%s, %s, %s)", (commit, reason, [t for t, _ in pending if t not in left_out]))
+            number = _result(conn.execute(f"SELECT ticket_board.{call[0]}", call[1]).fetchone())
+            answer = {"test_batch": _result(conn.execute("SELECT ticket_board.test_batch(%s)", (number,)).fetchone())}
+    if action == "start":
+        answer.update(replaced=(before["open"] or {}).get("id"), left_out=left_out)
+    return answer
+
+
+def _suite(payload: dict[str, Any]) -> str:
+    suite = _text(payload, "suite")
+    if not suite or len(suite) > 300:
+        raise ValueError("a failure names its suite, in at most 300 characters")
+    return suite
+
+
+def status(app: Any, _query: Any = None) -> dict[str, Any]:
+    """The record, read-only; "not available" on a board older than it."""
+    with app._pg_connect() as conn:
+        if not _result(conn.execute("SELECT to_regprocedure('ticket_board.test_batch_status()') IS NOT NULL AS present").fetchone()):
+            return {"available": False}
+        return {"available": True, **_result(conn.execute("SELECT ticket_board.test_batch_status() AS status").fetchone())}
+
+
+def _count(number: int, noun: str, plural: str = "") -> str:
+    return f"{number} {noun if number == 1 else plural or noun + 's'}"
+
+
+def _when(value: str) -> str:
+    return datetime.fromisoformat(value).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+
+
+def _unjudged(batch: dict[str, Any]) -> int:
+    return sum(1 for failure in batch["failures"] if not failure["fault"])
+
+
+def _state(batch: dict[str, Any]) -> str:
+    if batch["state"] == "to_judge":
+        left = _unjudged(batch)
+        return f"to be judged ({left} of {_count(len(batch['failures']), 'failure')} left)" if left \
+            else "judged, its result not recorded yet"
+    return f"replaced by batch {batch['replaced_by']}" if batch["state"] == "replaced" else batch["state"]
+
+
+def line(payload: dict[str, Any]) -> str:
+    """The Director's one line while a batch is due, running, to be judged or failed; "" when there is nothing to say."""
+    if not payload.get("available"):
+        return ""
+    parts, latest = [], payload["open"] or next((b for b in payload["batches"] if b["state"] != "replaced"), None)
+    if payload["due"]:
+        parts.append(f"due ({_count(len(payload['since_started']), 'ticket')} Done since the last was started)")
+    if latest and latest["state"] != "passed":
+        parts.append(f"batch {latest['id']} on {latest['commit'][:12]} {_state(latest)}")
+    if not parts:
+        return ""
+    passed = payload["last_passed"]
+    return (f"Test batch: {'; '.join(parts)}. Last passed: {passed['commit'][:12] if passed else 'none yet'} "
+            "(ticket-board-read batches)")
+
+
+def _failure_lines(failure: dict[str, Any]) -> list[str]:
+    runs = ", ".join(f"{run['outcome']}@{run['commit'][:12]}" for run in failure["runs"])
+    lines = [f"    {failure['suite']}" + (" (fails now and then)" if failure["by_chance"] else "")
+             + (f": blamed {failure['blamed'][:12]}" if failure["blamed"] else ": no commit blamed")]
+    if runs:
+        lines.append(f"      runs: {runs}")
+    if failure["log"]:
+        lines.append(f"      log: {failure['log']}")
+    if failure["fault"]:
+        commit = {"confirmed": "the blamed commit is right", "none": "no commit"}.get(
+            failure["commit_verdict"], f"the commit is {(failure['commit'] or '')[:12]}")
+        lines.append(f"      judged by {failure['judged_by']}: {failure['fault']} at fault, {commit}, ticket "
+                     f"{failure['ticket'] or 'none'}" + (f" -- {failure['judgment']}" if failure["judgment"] else ""))
+    else:
+        lines.append("      not judged" + (f" -- {failure['judgment']}" if failure["judgment"] else ""))
+    return lines
+
+
+def _batch_lines(batch: dict[str, Any], *, whole: bool = True) -> list[str]:
+    tickets = ", ".join(ticket["id"] for ticket in batch["tickets"]) or "no ticket"
+    lines = [f"  batch {batch['id']} on {batch['commit'][:12]}: {_state(batch)}; started {_when(batch['started_at'])} by "
+             f"{batch['started_by']} ({batch['reason'].replace('_', ' ')}), compared with "
+             f"{batch['base'][:12] if batch['base'] else 'nothing'}; covers {tickets}"]
+    lines += [f"    {key}: {batch[key]}" for key in ("note", "log") if batch[key]]
+    return lines + ([text for failure in batch["failures"] for text in _failure_lines(failure)] if whole else [])
+
+
+def describe(payload: dict[str, Any]) -> str:
+    """`ticket-board-read batches`."""
+    if not payload.get("available"):
+        return "This board keeps no record of test batches yet."
+    every, passed, current = payload["every"], payload["last_passed"], payload["open"]
+    lines = [f"Batch testing: on, every {_count(every, 'ticket')}" if every else
+             "Batch testing: off (the workflow declares no batch_testing); a batch can still be recorded"]
+    if every:
+        lines.append(f"Done since the last batch was started: {len(payload['since_started'])} of {every}"
+                     + (" -- a batch is DUE" if payload["due"] else ""))
+    lines.append("The next batch covers, Done since the last one that passed: " + (", ".join(payload["since_passed"]) or "nothing"))
+    lines.append(f"Compare it with, and offer until it passes: {passed['commit']}" if passed else
+                 "No batch has passed yet, so there is no base: the first complete run that passes becomes it")
+    lines += ["", "Open batch:", *(_batch_lines(current) if current else ["  none"])]
+    if passed:
+        lines += ["", "Last one that passed:", *_batch_lines(passed)]
+    earlier = [b for b in payload["batches"] if b["id"] not in {(current or {}).get("id"), (passed or {}).get("id")}]
+    if earlier:
+        lines += ["", "Other batches, the latest first:", *(text for b in earlier for text in _batch_lines(b))]
+    if payload["by_chance"]:
+        lines += ["", "Suites known to fail now and then:"]
+        lines += [f"  {c['suite']}: {_count(c['times'], 'batch', 'batches')}, last in "
+                  f"batch {c['batch']}; {(c['fault'] + ' at fault') if c['fault'] else 'not judged'}; ticket "
+                  + (f"{c['ticket']} ({c['ticket_state']})" if c["ticket"] else "none") for c in payload["by_chance"]]
+    return "\n".join(lines)
+
+
+def _run(value: str) -> dict[str, str]:
+    outcome, _, commit = value.partition("@")
+    if outcome not in OUTCOMES or not COMMIT.fullmatch(commit):
+        raise argparse.ArgumentTypeError(f"{value!r} is not red@<commit>, green@<commit> or none@<commit>")
+    return {"commit": commit.lower(), "outcome": outcome}
+
+
+def add_write_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
+    if not review_trials.offered():
+        return
+    start = subparsers.add_parser("batch-start", help="record that a test batch runs on a commit of main; an open one is replaced")
+    start.add_argument("--commit", required=True, help="the commit that is tested")
+    start.add_argument("--reason", choices=REASONS, default=None, help="why now; default: due when the board said so, else by-hand")
+    failure = subparsers.add_parser("batch-failure", help="record one failure the open batch left over; the same suite again "
+                                                          "adds runs, and is to be judged again")
+    judge = subparsers.add_parser("batch-judge", help="record whose fault a failure is, whether the blamed commit is right, and "
+                                                      "the ticket filed for it")
+    result = subparsers.add_parser("batch-result", help="record the open batch's result; passed is refused while a failure is not "
+                                                        "judged, or is the fault of the product, or of a test that does "
+                                                        "not just fail now and then")
+    for parser in (failure, judge):
+        parser.add_argument("suite", help="the suite, as the test run names it")
+    result.add_argument("state", choices=RESULTS)
+    for parser in (failure, judge, result):
+        parser.add_argument("--batch", type=int, default=None, metavar="N", help="the batch's number; default: the current one")
+    failure.add_argument("--run", dest="runs", action="append", type=_run, metavar="OUTCOME@COMMIT",
+                         help="one run behind it: red@, green@ or none@ (no result) and its commit; repeat it for each run")
+    failure.add_argument("--blamed", default="", metavar="COMMIT", help="the commit the test run says broke it")
+    judge.add_argument("--fault", choices=FAULTS, default=None, help="what is at fault")
+    judge.add_argument("--commit", default="", metavar="COMMIT", help="same when the blamed commit is right, else the right one, or none")
+    judge.add_argument("--ticket", default="", help="the ticket filed for it; can follow in a later call")
+    for parser in (failure, judge):
+        parser.add_argument("--by-chance", action="store_const", const=True, default=None,
+                            help="it fails now and then; red and green runs of one commit say so by themselves")
+    for parser in (failure, result):
+        parser.add_argument("--log", default="", metavar="PATH", help="where the logs are")
+    for parser in (judge, result):
+        free_text(parser, "--note", default="", help="one or two sentences")
+
+
+def run_write(client: Any, args: argparse.Namespace, command: str) -> dict[str, Any]:
+    action = COMMANDS[command]
+    asked = {field: getattr(args, field) for field in FIELDS[action] if getattr(args, field) not in (None, "")}
+    return client._post(f"/actions/{OPERATION}", {"do": action, **asked})

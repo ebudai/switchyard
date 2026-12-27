@@ -57,6 +57,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Any
+from . import batch_testing
 from .claude_sdk_turns import KEPT_SOURCE, SELF_STARTED_SOURCE
 from .tmux_target import exact_tmux_target
 
@@ -152,12 +153,13 @@ def paused_seconds(conn: Any, since: float) -> float:
 def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int, kind: str, target_role: str,
                   ticket_id: str, payload: Any, phase: str) -> bool:
     """True when the pause takes this notice: requeued as `work_paused`, to be asked again, never sent now."""
-    if target_role == "director":
+    if target_role == "director" and kind != batch_testing.NOTICE_KIND:
         return False
     try:
         if not _present(listener, conn):
             return False
-        paused = role_paused(conn, target_role)
+        # SYRD-1221: a batch is work to start, so its notice alone waits for the Director's own resume too.
+        paused = role_paused(conn, target_role) if target_role != "director" else (current(conn) or {}).get("id")
     except Exception as exc:
         why = f"{HOLD_ERROR}: the pause could not be checked ({type(exc).__name__})"
     else:

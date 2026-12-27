@@ -265,6 +265,10 @@ def main() -> int:
             "reservations": lambda: {"reservations": {}},
             "execution-leases": lambda: {"leases": []},
             "provider-holds": lambda: {"holds": []},
+            # A pane on another CLI than the role's own is one on a fallback, and the board records it (SYRD-1184).
+            "provider-fallbacks": lambda: {"roles": [
+                {"role": case.role, "mode": "fallback", "active_runtime": case.cli, "active_model": ""}
+                for case in todo if case.cli != case.configured]},
         }[url.split("/api/", 1)[1]]()
         return io.BytesIO(json.dumps(body).encode())
 

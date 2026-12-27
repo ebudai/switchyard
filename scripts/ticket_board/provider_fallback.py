@@ -392,8 +392,12 @@ def status(app: Any, _query: Any = None) -> dict[str, Any]:
         if not _has_fn(conn, "ticket_board.provider_fallback_status(timestamptz)"):
             return {"roles": [], "active": [], "history": []}
         row = conn.execute("SELECT ticket_board.provider_fallback_status(clock_timestamp()) AS status").fetchone()
+        recorded = _active_fallback_map(conn)
     raw = row["status"] if isinstance(row, dict) else (row[0] if row else None)
-    return _plain(_json(raw) or {"roles": [], "active": [], "history": []})
+    answer = _plain(_json(raw) or {"roles": [], "active": [], "history": []})
+    for item in answer.get("roles") or []:  # SYRD-1184: the effort its switch started it with, for a pane now gone
+        item["active_effort"] = (recorded.get(item.get("role")) or {}).get("fallback_effort") or ""
+    return answer
 
 
 def active_fallbacks(conn: Any) -> list[dict[str, Any]]:

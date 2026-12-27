@@ -15,14 +15,12 @@ out. An agy or Codex role on a Claude fallback was refused as "not a claude role
 | program | `active_runtime` of the role in `GET /api/provider-fallbacks` |
 | model, effort | the command line of the registered pane, which is what the board's listener health records |
 | model, when there is no pane to read | the fallback's recorded model |
+| effort, when there is no pane to read | `active_effort`: what the switch recorded it started with (SYRD-1184) |
 | billing | `active_billing` of the same record |
 
 The pane's command line is read only when the board registered that process on that same program. A role on its own
 program and setting is started from its entry, as before. So a level's model or effort is kept too, not only a
 fallback's.
-
-The effort of a fallback is in the board's table but not in that public answer. It is not needed there: the background
-recovery always has a live pane to read, and `agy` takes no effort (its model id carries it).
 
 The recovery writes nothing about the fallback, so the listener returns the role to its own program as it would have.
 
@@ -35,7 +33,8 @@ The recovery writes nothing about the fallback, so the listener returns the role
   a fallback takes a fresh session per ticket, so a conversation the board cannot name would otherwise be found only
   after the pane had ended.
 
-`switchyard restart-role` still refuses a role on a fallback of another runtime; that is a separate ticket.
+`switchyard restart-role` builds its replacement the same way for a role on a fallback
+([details](syrd-1184-restart-role-on-fallback.md)).
 
 ## Tests
 

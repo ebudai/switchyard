@@ -395,11 +395,12 @@ def command(slug: str, value: bool | None, *, reason: str = "", registry_dir: Pa
     return 0
 
 
-def _running(config: Any, get: Callable[[Any, str], Any]) -> tuple[dict[str, tuple[str, str]], str]:
-    """(what the board records each role as running, by runtime and model; '' or why it could not say)."""
+def _running(config: Any, get: Callable[[Any, str], Any]) -> tuple[dict[str, tuple[str, str, str]], str]:
+    """(what the board records each role as running, by runtime, model and mode; '' or why it could not say)."""
     try:
         rows = get(config, "/api/provider-fallbacks")["roles"]
-        return {str(row["role"]): (str(row.get("active_runtime") or ""), str(row.get("active_model") or "")) for row in rows}, ""
+        return {str(row["role"]): (str(row.get("active_runtime") or ""), str(row.get("active_model") or ""),
+                                   str(row.get("mode") or "")) for row in rows}, ""
     except Exception as exc:  # noqa: BLE001 - a board that cannot answer is said, never fatal
         return {}, f"its board did not answer ({type(exc).__name__})"
 
@@ -409,15 +410,16 @@ def hermes_restarts(slug: str, config: Any, policy: model_policy.Policy, *,
     """What `set-commercial <project> yes` says about the Hermes panes that run already: `role_command` starts them
     through `hermes_data_policy`, and nothing gives it to one that runs (SYRD-1142).
 
-    A fallback, or a level's model, is in the board's record and never in the configuration. `restart-role` starts what
-    the configuration says, so that is what its refusal is judged by, and it refuses a pane on another CLI than that."""
+    A fallback, or a level's model, is in the board's record and never in the configuration. `restart-role` starts a
+    role on the fallback recorded for it, so its refusal is judged by the fallback's model; for any other role it starts
+    what the configuration says, and it refuses a pane on another CLI than that."""
     from scripts import hermes_openrouter, provider_fallback_switch, provider_resume, role_command, team_launcher as launcher
-    from scripts import vm_placement
+    from scripts import training_accounts, vm_placement
 
     recorded, unknown = _running(config, get)
     lines = []
     for role, choice in zip(config.roles, configured_choices(config)):
-        runtime, model = recorded.get(role.role, ("", ""))
+        runtime, model, mode = recorded.get(role.role, ("", "", ""))
         runs = role
         if runtime and (runtime, model or choice.model) != (choice.runtime, choice.model):
             runs = provider_fallback_switch.override_role_config(role, runtime=runtime, model=model)
@@ -425,12 +427,17 @@ def hermes_restarts(slug: str, config: Any, policy: model_policy.Policy, *,
                 or hermes_openrouter.is_free_role(runs, provider_resume.hermes_shared_home_for_session_dir(
                     launcher.role_session_dir(config, role))):
             continue
-        if choice.runtime != "hermes":
+        if choice.runtime != "hermes" and mode != "fallback":
             lines.append(f"  {role.role} runs on Hermes in place of its own CLI, and `restart-role` refuses it there. Its pane is "
                          f"replaced when it goes back, or now, with every other pane, by: switchyard restart {slug}"
                          + vm_placement.on_the_host(slug))
             continue
-        refused = model_policy.violations(policy, [choice])
+        started = choice
+        if mode == "fallback":
+            started = model_policy.Choice(
+                launcher._role_cli_name(runs), runs.model, where=f"role {role.role}",
+                accounts=training_accounts.of_role(config, runs, launcher._role_cli_name(runs)))
+        refused = model_policy.violations(policy, [started])
         lines.append(f"  {vm_placement.operator_restart_command(slug, role.role)}"
                      + ("   (refused until the role fits, see above)" if refused else ""))
     if lines:

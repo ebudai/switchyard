@@ -203,6 +203,7 @@ class Live:
                 "reservations": {"reservations": {"app": None}},
                 "execution-leases": {"leases": []},
                 "provider-holds": {"holds": []},
+                "provider-fallbacks": {"roles": []},
             }[url.split("/api/", 1)[1]]
             return io.BytesIO(json.dumps(body).encode())
 

@@ -1,19 +1,23 @@
 """Which suites a change touches (SYRD-1119), for `tests/sweep.py --affected`.
 
-Part of `tests/sweep.py`. A suite is taken when it is changed or new, when it imports or names a changed file, when it finds files by
-listing the checkout, or when it reaches a changed file. The last is read from what a recorded full sweep saw it open
-(`sweep_trace`), or, for a suite with no usable record, from everything its imports and names lead to, its test
-helpers' among them, and from any changed file an unusable record of it saw it open. In doubt, a suite is taken.
+Part of `tests/sweep.py`. A suite is taken when it is changed or new, when it imports or names a changed file, itself or
+through its own test helpers (another suite it borrows a rig from is not one), or when it finds files by listing the
+checkout, itself or with a lint suite's scan (a guard).
 
-The program is one connected group, so a change to a part of it can take most suites. There is no shorter list by
-function used: which functions a suite reaches through the commands it starts cannot be read from names.
+A suite that only opens or reaches a changed file is counted and left to the next full sweep; `--wide` takes it too
+(SYRD-1233). That is read from what a recorded full sweep saw it open (`sweep_trace`), or, for a suite with no usable
+record, from everything its imports and names lead to, its test helpers' among them, and from any changed file an
+unusable record of it saw it open. In doubt, it is counted.
+
+A changed file that only guards name, or nothing does, takes a few of the suites that open it: those that open the
+fewest other files of its kind, so the ones most about it.
 """
 
 from __future__ import annotations
 
 import ast
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import subprocess
@@ -39,6 +43,9 @@ _COPIES_CHECKOUT = re.compile(r"[\"']clone[\"'][^)\]]*?\b(?:ROOT|REPO|REPO_ROOT|
 _INSTALLERS = {"install", "scripts/install-switchyard"}
 _NO_EDGES = (".md", ".json", ".sql", ".txt", ".png", ".jpg", ".html", ".css")
 SUITE_RE = re.compile(r"tests/[^/]+_test\.(?:py|sh)")
+#: For a changed file that no suite but a guard names, how many of the suites that open it are taken, and how many
+#: that is over all such files of one change.
+OPENERS_A_FILE, OPENERS_IN_ALL = 20, 40
 
 
 def _git(root: Path, *args: str) -> str:
@@ -88,6 +95,7 @@ class Tree:
             if not any(path.endswith(".py") for path in inside):
                 self.data_folders.setdefault(folder.rsplit("/", 1)[-1], []).extend(inside)
         self._sources: dict[str, _Source] = {}
+        self._users: tuple[dict[str, list[str]], dict[str, set[str]]] | None = None
 
     def text(self, path: str) -> str:
         try:
@@ -242,20 +250,15 @@ class Tree:
 
     def reaching(self, targets: Iterable[str], *, through_program: bool) -> dict[str, str]:
         """Every file that leads to one of `targets`, each with the next file on its way there. Without
-        `through_program`, only a step a test helper takes is followed further."""
-        users: dict[str, list[str]] = {}
-        importers: dict[str, set[str]] = {}
-        for path in self.files:
-            source = self.source(path)
-            for used in source.imports | source.names:
-                users.setdefault(used, []).append(path)
-            for used in source.imports:
-                importers.setdefault(used, set()).add(path)
+        `through_program`, only a step a test helper takes is followed further, and another suite is no helper: what
+        borrows its rig does not run its tests."""
+        users, importers = self.users()
         found: dict[str, str] = {target: "" for target in targets}
         waiting = sorted(found)
         first = set(waiting)
         for used in waiting:  # grows as it is read
-            if not through_program and used not in first and not used.startswith("tests/"):
+            if not through_program and used not in first \
+                    and (not used.startswith("tests/") or SUITE_RE.fullmatch(used)):
                 continue
             # A suite that only names another (a list of suites) does not run it; one that imports it does.
             named = through_program or used in first or not SUITE_RE.fullmatch(used)
@@ -264,6 +267,20 @@ class Tree:
                     found[user] = used
                     waiting.append(user)
         return found
+
+    def users(self) -> tuple[dict[str, list[str]], dict[str, set[str]]]:
+        """For each file, who imports or names it, and who imports it."""
+        if self._users is None:
+            users: dict[str, list[str]] = {}
+            importers: dict[str, set[str]] = {}
+            for path in self.files:
+                source = self.source(path)
+                for used in source.imports | source.names:
+                    users.setdefault(used, []).append(path)
+                for used in source.imports:
+                    importers.setdefault(used, set()).add(path)
+            self._users = users, importers
+        return self._users
 
     def own(self, suite: str) -> list[str]:
         """`suite` and the test helpers it leads to, a suite it imports among them."""
@@ -391,6 +408,9 @@ class Pick:
     changed: dict[str, str]
     recorded: int  # suites judged by a record
     static: int  # suites judged by everything they reach, for want of one
+    wide: bool = False
+    left: int = 0  # suites that only open or reach a changed file, and are not taken
+    unnamed: dict[str, int] = field(default_factory=dict)  # a changed file only guards name -> openers taken for it
 
 
 def _short(path: str) -> str:
@@ -409,15 +429,54 @@ def _way(found: dict[str, str], suite: str) -> str:
     return f"{_short(steps[-1])} (from {_short(steps[0])}{', ' + str(len(steps) - 2) + ' steps' if len(steps) > 2 else ''})"
 
 
-def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | None = None) -> Pick:
-    """The suites of `suites` that the change from `base` to the working tree of `root` touches, each with why."""
+def _guard(tree: Tree, suite: str, own: list[str]) -> str:
+    """Why `suite` guards the whole checkout, or ''."""
+    lists = tree.source(suite).lists
+    if lists or suite.endswith("_lint_test.py"):
+        return f"a guard: {lists or 'lint'}"
+    helper = next((path for path in own if path != suite and tree.source(path).lists_program), "")
+    if helper:
+        return f"a guard: {tree.source(helper).lists_program} (in {helper})"
+    lint = next((path for path in sorted(tree.source(suite).imports) if path.endswith("_lint_test.py")), "")
+    return f"a guard: scans with {lint}" if lint else ""
+
+
+def _same_kind(path: str, other: str) -> bool:
+    return path != other and Path(path).parent == Path(other).parent and Path(path).suffix == Path(other).suffix
+
+
+def _openers(tree: Tree, path: str, suites: list[str], records: dict[str, dict], beside: set[str]) -> list[str]:
+    """The suites of `suites` that open or reach `path`, the most about it first: by the fewest other files of its kind
+    a record saw them open, then, without a record that saw it, by the fewest steps to it."""
+    reached = tree.reaching([path], through_program=True)
+    near = {other for other in beside if _same_kind(path, other)}
+    ranked = []
+    for suite in suites:
+        seen = set(records.get(suite, {}).get("files", ()))
+        if path in seen or seen & near:
+            ranked.append((0, sum(_same_kind(path, other) for other in seen), suite))
+        elif suite in reached:
+            steps, at = 0, reached[suite]
+            while at:
+                steps, at = steps + 1, reached[at]
+            ranked.append((1, steps, suite))
+    return [suite for *_, suite in sorted(ranked)]
+
+
+def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | None = None, *,
+         wide: bool = False) -> Pick:
+    """The suites of `suites` that the change from `base` to the working tree of `root` touches, each with why. With
+    `wide`, those that only open or reach a changed file too."""
     changed = changes(root, base)
     tree = Tree(root, changed)
     targets = set(changed)
+    records = records or {}
     direct = tree.reaching(targets, through_program=False)
     whole: dict[str, str] | None = None
     since: dict[str, _Since | None] = {}
     taken: dict[str, str] = {}
+    opening: dict[str, str] = {}  # what only opens or reaches a changed file
+    guards: set[str] = set()
     recorded = static = 0
     # A data file new to a folder is found by whoever reads the ones beside it.
     beside = {path for new, status in changed.items() if status == "A" and not new.endswith((".py", ".sh"))
@@ -426,6 +485,10 @@ def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | No
     for suite in suites:
         if not changed:
             break
+        own = tree.own(suite)
+        guard = _guard(tree, suite, own)
+        if guard:
+            guards.add(suite)
         if suite in changed:
             taken[suite] = "new" if changed[suite] == "A" else "changed"
             continue
@@ -433,16 +496,13 @@ def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | No
         if named:
             taken[suite] = f"imports or names {_short(min(named))}"
             continue
-        own = tree.own(suite)
-        lists = tree.source(suite).lists
-        if lists or suite.endswith("_lint_test.py"):
-            taken[suite] = f"a guard: {lists or 'lint'}"
+        if guard:
+            taken[suite] = guard
             continue
-        helper = next((path for path in own if path != suite and tree.source(path).lists_program), "")
-        if helper:
-            taken[suite] = f"a guard: {tree.source(helper).lists_program} (in {helper})"
+        if suite in direct:
+            taken[suite] = f"imports or names {_way(direct, suite)}"
             continue
-        record = (records or {}).get(suite)
+        record = records.get(suite)
         seen = set(record.get("files", ())) if record else set()
         known = None
         if record and not (record.get("git") and (_INSTALLERS & seen
@@ -456,7 +516,7 @@ def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | No
             recorded += 1
             opened = seen & (known.affected | beside)
             if opened:
-                taken[suite] = f"opened {_short(min(opened))} when swept at {commit[:8]}"
+                opening[suite] = f"opened {_short(min(opened))} when swept at {commit[:8]}"
                 continue
             steps = {(path, step) for path in seen & set(known.gained) for step in known.gained[path] - seen}
             if steps:
@@ -465,16 +525,29 @@ def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | No
                 leading = sorted((path, step) for path, step in steps if step in whole)
                 if leading:
                     path, step = leading[0]
-                    taken[suite] = f"opened {_short(path)}, which has since come to use {_short(step)}"
+                    opening[suite] = f"opened {_short(path)}, which has since come to use {_short(step)}"
             continue
         static += 1
-        if suite in direct:
-            taken[suite] = f"imports or names {_way(direct, suite)}"
-            continue
         if whole is None:
             whole = tree.reaching(targets, through_program=True)
         if suite in whole:
-            taken[suite] = f"reaches {_way(whole, suite)}"
+            opening[suite] = f"reaches {_way(whole, suite)}"
         elif seen & (targets | beside):
-            taken[suite] = f"opened {_short(min(seen & (targets | beside)))} in an earlier sweep"
-    return Pick(taken, len(suites), changed, recorded, static)
+            opening[suite] = f"opened {_short(min(seen & (targets | beside)))} in an earlier sweep"
+
+    # A changed file that only guards name, or nothing does, would otherwise go by with no suite of what it does.
+    unnamed: dict[str, list[str]] = {}
+    for path in [] if wide else sorted(targets):
+        # (not a document: no suite tests prose it does not name)
+        if not path.startswith(("tests/", "docs/")) and not set(tree.reaching([path], through_program=False)) & set(suites) - guards:
+            unnamed[path] = _openers(tree, path, list(opening), records, beside)
+    added = dict.fromkeys(unnamed, 0)
+    fallback: dict[str, str] = {}
+    for turn in range(OPENERS_A_FILE):  # one each in turn, so no file takes the whole number
+        for path, openers in unnamed.items():
+            if turn < len(openers) and len(fallback) < OPENERS_IN_ALL and openers[turn] not in fallback:
+                fallback[openers[turn]] = f"opens {_short(path)}, which only guards name, if any"
+                added[path] += 1
+    every = {**(opening if wide else fallback), **taken}
+    return Pick({suite: every[suite] for suite in suites if suite in every}, len(suites), changed, recorded, static,
+                wide, len(set(opening) - set(every)), added)

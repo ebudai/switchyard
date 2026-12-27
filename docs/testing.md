@@ -24,7 +24,7 @@ and the functions of its own that they call, in the order they run.
 
 ## A cold sweep
 
-A ticket runs the suites its change touches (the whole suite only when its test tier is `full`):
+A ticket runs the suites that name what it changed (the whole suite only when its test tier is `full`):
 
 ```
 python3 tests/sweep.py --affected --against HEAD^
@@ -46,35 +46,55 @@ python3 tests/sweep.py [--root TREE] [--out DIR] [--jobs N] [--against COMMIT] [
 ### Only what a change touches
 
 `--affected --against COMMIT` compares the working tree, uncommitted and new
-files included, with `COMMIT`, picks the suites that change touches, prints why
-it took each, how many of all they are and about how long they need, and runs
-them as `--against` does. `--list` stops after the pick. A suite is taken when:
+files included, with `COMMIT`, picks the suites that name what changed, prints
+why it took each, how many of all they are and about how long they need, and
+runs them as `--against` does. `--list` stops after the pick. A suite is taken
+when:
 
 - it is changed or new;
-- it imports or names a changed file: as a module (also in code it hands to a
-  Python of its own, by a name it passes to a loader, or as the package of a
-  module it imports), as a path, as the last part of a path it builds, as a line
-  of a shell script (a path below a variable included), by a folder that holds
-  only data (migrations, fixtures, skills), or by copying a folder of the
-  program;
-- it is a guard: it finds files of the checkout by listing them, or a test
-  helper of its own lists the program (`scripts/` or the root) or asks git for
-  the files (both read from the source), or it is a `*_lint_test`;
-- the last recorded full sweep saw it open a changed file;
-- or, where there is no record for it, anything it or a test helper of its own
-  imports or names leads to a changed file, through the helpers or the program,
-  or a record that cannot be used saw it open one.
+- it imports or names a changed file, itself or through a test helper of its
+  own: as a module (also in code it hands to a Python of its own, by a name it
+  passes to a loader, or as the package of a module it imports), as a path, as
+  the last part of a path it builds, as a line of a shell script (a path below a
+  variable included), by a folder that holds only data (migrations, fixtures,
+  skills), or by copying a folder of the program. Another suite it borrows a rig
+  from is not a helper of its own: what only that suite names does not count;
+- it is a guard: it finds files of the checkout by listing them, a test helper
+  of its own lists the program (`scripts/` or the root) or asks git for the
+  files (both read from the source), it scans with a `*_lint_test`'s scan, or it
+  is a `*_lint_test`.
 
-In doubt a suite is taken. Records are what make the pick small. The program is
-one connected group, so without them a change to any part of it takes nearly
-every suite. `--since`, and `--record` with any other run, keep what each
-passing suite opened (watched by inotify, each suite in a checkout of its own),
-in `~/.cache/switchyard/sweep-reads.json`; they need a committed tree. A failing
+**A suite that only opens or reaches a changed file is left to the next batch**
+(SYRD-1233). One line counts them: "N more suites only open these files; the
+next batch runs them". `--wide` takes them too. They are:
+
+- what the last recorded full sweep saw open a changed file;
+- or, where there is no record for a suite, anything it or a test helper of its
+  own imports or names leads to a changed file, through the helpers or the
+  program, or a record that cannot be used saw it open one.
+
+Nearly every suite starts the board or the launcher, which open most of the
+program whatever the suite checks, so `--wide` is usually most of the suites. So
+a suite the short pick leaves out can still be broken by the change: the batch
+finds it, and it comes back as a new ticket.
+
+**A changed file that no suite but a guard imports or names** (documents under
+`docs/` aside) would leave nothing that runs what it does. Of the suites that
+open or reach it, `--affected` then takes those that open the fewest other files
+of its kind (same folder and suffix), up to 20 for a file and 40 in all, and
+says so.
+
+The short pick is still long for a file that very many suites name, such as
+`schema.sql` or `notify_listener.py`.
+
+Records serve `--wide`, and the file nothing names. `--since`, and `--record`
+with any other run, keep what each passing suite opened (watched by inotify,
+each suite in a checkout of its own), in
+`~/.cache/switchyard/sweep-reads.json`; they need a committed tree. A failing
 run keeps nothing, so the suite's earlier record stands.
 
 A record says what a suite did at its commit, so it counts for less as that
-commit ages, and one many tickets old picks nearly everything. It cannot clear a
-suite, though it can still take one:
+commit ages. It cannot clear a suite, though it can still take one:
 
 - for a suite that has changed since, or one of whose test helpers has;
 - for a suite that clones the checkout or runs the installer: those run a copy
@@ -85,12 +105,9 @@ A usable record also does not clear a suite that opened a program file which has
 changed to import or name a changed file, or has since come to use a file the
 suite did not open that leads to one.
 
-The pick can still be most of the suites, for a file most of them open, and the
-tool says so. It offers no shorter list by function used: which functions a
-suite reaches through the commands it starts cannot be read from names.
-
 `--affected` does not replace the full sweep: what a suite does with a changed
-file is only found by running it.
+file is only found by running it. A ticket whose test tier is `full` runs
+everything (`--all --against`).
 
 ### Who broke it
 

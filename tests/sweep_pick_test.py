@@ -104,10 +104,10 @@ def stems(taken: dict[str, str]) -> set[str]:
     return {Path(suite).stem for suite in taken}
 
 
-def picked(repo: Path, base: str, records: dict | None = None) -> sweep_pick.Pick:
+def picked(repo: Path, base: str, records: dict | None = None, *, wide: bool = True) -> sweep_pick.Pick:
     suites = sorted(f"tests/{p.name}" for p in (repo / "tests").iterdir() if p.name.endswith(("_test.py", "_test.sh")))
     try:
-        return sweep_pick.pick(repo, base, suites, records)
+        return sweep_pick.pick(repo, base, suites, records, wide=wide)
     except Exception as error:
         check(False, f"the pick failed: {type(error).__name__}: {error}")
 
@@ -128,8 +128,8 @@ def test_each_way_of_reaching_a_changed_file_is_followed() -> None:
               got.taken["tests/helped_test.py"])
         check(got.taken["tests/far_test.py"] == "reaches core.py (from middle.py)", got.taken["tests/far_test.py"])
         check(got.total == 17 and got.static and not got.recorded, f"{got.total} {got.static} {got.recorded}")
-        check(got.taken["tests/borrows_test.py"] == "imports or names core.py (from tests/direct_test.py)",
-              f"a suite that imports another runs what that one imports: {got.taken['tests/borrows_test.py']}")
+        check(got.taken["tests/borrows_test.py"] == "reaches core.py (from tests/direct_test.py)",
+              f"another suite is no helper: borrowing its rig only reaches: {got.taken['tests/borrows_test.py']}")
         check(got.taken["tests/lists_suites_test.py"].startswith("reaches"),
               f"naming another suite is not running it: {got.taken['tests/lists_suites_test.py']}")
         git(repo, "checkout", "-q", "--", "scripts/core.py")
@@ -163,6 +163,116 @@ def test_changed_new_and_removed_files() -> None:
               f"whoever still names a removed file is taken: {sorted(got)}")
 
 
+def test_the_short_pick_takes_what_names_a_changed_file_and_counts_what_only_opens_it() -> None:
+    with stand_in(PROGRAM) as (repo, base):
+        (repo / "scripts/core.py").write_text("VALUE = 2\n")
+        (repo / "tests/apart_test.py").write_text("from scripts import other  # changed\n")
+        got = picked(repo, base, wide=False)
+        want = {"apart_test", "direct_test", "helped_test", "string_test"} | ALWAYS
+        check(stems(got.taken) == want, f"changed, naming, through its own helper, and guards: {sorted(stems(got.taken))}")
+        # borrows (another suite's rig), far and runs (through the program), lists_suites
+        check(got.left == 4 and not got.unnamed, f"{got.left} {got.unnamed}")
+        wide = picked(repo, base)
+        check(stems(wide.taken) == want | {"borrows_test", "far_test", "runs_test", "lists_suites_test"} and not wide.left,
+              f"--wide takes them too: {sorted(stems(wide.taken))} {wide.left}")
+        said = sweep_trace.describe(got, seconds={}, jobs=1, untimed=60.0)
+        check("sweep: 4 more suites only open these files; the next batch runs them (--wide takes them now)" in said,
+              f"counted in one line: {said}")
+        check(not any("far_test" in line for line in said), f"and not listed: {said}")
+        check(not any("more suites only open" in line for line in
+                      sweep_trace.describe(wide, seconds={}, jobs=1, untimed=60.0)), "nothing left to count with --wide")
+
+        opened = records_of(base, far_test=["scripts/middle.py", "scripts/core.py"], runs_test=["scripts/runs.py"])
+        got = picked(repo, base, opened, wide=False)
+        check("tests/far_test.py" not in got.taken and "tests/runs_test.py" not in got.taken and got.left == 3,
+              f"a recorded run that opened it does not take it, and one that did not is not counted: {got.left}")
+
+
+def test_a_suite_that_scans_with_a_lint_suites_scan_is_a_guard() -> None:
+    top = "from pathlib import Path\nHERE = Path(__file__).resolve().parent\n"
+    files = {**PROGRAM, "tests/files_lint_test.py": top + 'def paths():\n    return list(HERE.glob("*.py"))\n',
+             "tests/borrows_scan_test.py": "from files_lint_test import paths\n"}
+    with stand_in(files) as (repo, base):
+        (repo / "tests/apart_test.py").write_text("pass\n")
+        got = picked(repo, base, wide=False).taken
+        check(got.get("tests/borrows_scan_test.py") == "a guard: scans with tests/files_lint_test.py", f"{got}")
+
+
+def test_a_document_nothing_names_takes_no_openers() -> None:
+    with stand_in({**PROGRAM, "docs/other.md": "a\n"}) as (repo, base):
+        (repo / "docs/other.md").write_text("b\n")
+        got = picked(repo, base, records_of(base, far_test=["docs/other.md"]), wide=False)
+        check(got.unnamed == {} and stems(got.taken) == ALWAYS and got.left == 1, f"{got.unnamed} {got.taken} {got.left}")
+
+
+def test_a_file_that_only_guards_name_takes_the_suites_most_about_it() -> None:
+    with stand_in(PROGRAM) as (repo, base):
+        (repo / "scripts/middle.py").write_text("def use():\n    return 2\n")
+        (repo / "scripts/runs.py").write_text("COMMAND = []\n")
+        got = picked(repo, base, wide=False)
+        check({"far_test", "mentions_test"} & stems(got.taken) == {"far_test"}, f"{sorted(stems(got.taken))}")
+        check(got.taken["tests/far_test.py"] == "imports or names middle.py", got.taken["tests/far_test.py"])
+
+        git(repo, "checkout", "-q", "--", "scripts")
+        (repo / "scripts/core.py").write_text("VALUE = 2\n")
+        for name in ("tests/direct_test.py", "tests/helpers.py", "tests/string_test.py"):
+            (repo / name).unlink()
+        git(repo, "add", "-A")
+        base = commit(repo, {}, "nothing names core")
+        (repo / "scripts/core.py").write_text("VALUE = 3\n")
+        many = ["scripts/core.py", "scripts/other.py", "scripts/middle.py", "scripts/mentions.py"]
+        records = records_of(base, far_test=many, apart_test=["scripts/core.py"], mentions_test=["scripts/mentions.py"])
+        with mock.patch.object(sweep_pick, "OPENERS_A_FILE", 1):
+            got = picked(repo, base, records, wide=False)
+        check(got.unnamed == {"scripts/core.py": 1} and stems(got.taken) == {"apart_test"} | ALWAYS,
+              f"the one that opened the fewest other files of its kind: {got.unnamed} {sorted(stems(got.taken))}")
+        check(got.taken["tests/apart_test.py"] == "opens core.py, which only guards name, if any",
+              got.taken["tests/apart_test.py"])
+        said = sweep_trace.describe(got, seconds={}, jobs=1, untimed=60.0)
+        check("sweep: no suite but a guard imports or names scripts/core.py: takes 1 that open it and the fewest other "
+              "files of its kind" in said, f"it says so: {said}")
+
+        got = picked(repo, base, records, wide=False)
+        check({"apart_test", "far_test", "runs_test"} <= stems(got.taken) and "mentions_test" not in got.taken,
+              f"up to the number: those recorded, then those that reach it, and no other: {sorted(stems(got.taken))}")
+        check(got.unnamed["scripts/core.py"] == len(stems(got.taken) - ALWAYS) and got.left == 0,
+              f"{got.unnamed} {got.left}")
+
+
+def test_the_number_taken_for_unnamed_files_is_shared_among_them() -> None:
+    files = {"scripts/a.py": "A = 1\n", "scripts/b.py": "B = 1\n",
+             **{f"tests/{name}{n}_test.py": "pass\n" for name in "ab" for n in range(4)}}
+    with stand_in(files) as (repo, base):
+        (repo / "scripts/a.py").write_text("A = 2\n")
+        (repo / "scripts/b.py").write_text("B = 2\n")
+        records = records_of(base, **{f"{name}{n}_test": [f"scripts/{name}.py"] for name in "ab" for n in range(4)})
+        with mock.patch.object(sweep_pick, "OPENERS_IN_ALL", 4):
+            got = picked(repo, base, records, wide=False)
+        check(got.unnamed == {"scripts/a.py": 2, "scripts/b.py": 2} and len(got.taken) == 4 and got.left == 4,
+              f"one each in turn: {got.unnamed} {got.left}")
+
+
+def test_a_guard_that_names_a_file_does_not_name_it_for_the_fallback() -> None:
+    guard = PROGRAM["tests/guard_test.py"] + "from scripts import core\n"
+    files = {"scripts/__init__.py": "", "scripts/core.py": "A = 1\n", "tests/guard_test.py": guard,
+             "tests/far_test.py": "pass\n"}
+    with stand_in(files) as (repo, base):
+        (repo / "scripts/core.py").write_text("A = 2\n")
+        got = picked(repo, base, records_of(base, far_test=["scripts/core.py"]), wide=False)
+        check(got.unnamed == {"scripts/core.py": 1} and "tests/far_test.py" in got.taken,
+              f"only a guard names it: {got.unnamed} {got.taken}")
+
+
+def test_a_file_that_nothing_names_or_opens_is_said() -> None:
+    with stand_in(PROGRAM) as (repo, base):
+        (repo / "scripts/brand_new.py").write_text("pass\n")
+        got = picked(repo, base, wide=False)
+        check(got.unnamed == {"scripts/brand_new.py": 0} and stems(got.taken) == ALWAYS, f"{got.unnamed}")
+        said = sweep_trace.describe(got, seconds={}, jobs=1, untimed=60.0)
+        check(any(line.startswith("sweep: no suite but a guard imports or names scripts/brand_new.py: no suite that "
+                                  "opens it was added") for line in said), f"never in silence: {said}")
+
+
 def test_a_record_of_what_a_suite_opened_is_used() -> None:
     with stand_in(PROGRAM) as (repo, base):
         (repo / "scripts/core.py").write_text("VALUE = 2\n")
@@ -172,9 +282,9 @@ def test_a_record_of_what_a_suite_opened_is_used() -> None:
         check("tests/far_test.py" not in got.taken, f"it never opened the file, so it is not taken: {got.taken}")
         check(got.taken["tests/runs_test.py"] == f"opened core.py when swept at {base[:8]}", got.taken["tests/runs_test.py"])
         check(got.taken.get("tests/direct_test.py", "").startswith("imports"), "what a suite names itself needs no record")
-        check("tests/helped_test.py" not in got.taken,
-              f"its record settles what a helper names: it never opened the file: {got.taken}")
-        check(got.recorded == 3 and got.static, f"{got.recorded} {got.static}")
+        check(got.taken.get("tests/helped_test.py", "") == "imports or names core.py (from tests/helpers.py)",
+              f"nor does what its own helper names: {got.taken}")
+        check(got.recorded == 2 and got.static, f"{got.recorded} {got.static}")
         unknown = records_of("0" * 40, far_test=["scripts/middle.py"])
         check("tests/far_test.py" in picked(repo, base, unknown).taken, "a record of a commit git lost says nothing")
 
@@ -528,6 +638,19 @@ def test_since_names_the_breaking_commit_and_records_for_affected() -> None:
             done = sweep(repo, cache, "--affected", "--against", "HEAD", "--out", str(cache / "out2"))
             check(done.returncode == 0 and "value_test PASS" in done.stdout and "quiet_test PASS" not in done.stdout,
                   f"the pick is what runs: {done.stdout}{done.stderr}")
+            done = sweep(repo, cache, "--wide", "value_test")
+            check(done.returncode == 2 and "--wide goes with --affected" in done.stderr, done.stderr)
+            commit(repo, {"scripts/middle.py": "from scripts import core\n",
+                          "tests/reach_test.py": "from scripts import middle\n"}, "reach_test only reaches core")
+            (repo / "scripts/core.py").write_text("VALUE = 3\n")
+            done = sweep(repo, cache, "--affected", "--against", "HEAD", "--list")
+            check("takes value_test" in done.stdout and "takes reach_test" not in done.stdout
+                  and "1 more suites only open these files" in done.stdout, f"{done.stdout}{done.stderr}")
+            done = sweep(repo, cache, "--affected", "--against", "HEAD", "--list", "--wide")
+            check("takes reach_test: reaches core.py (from middle.py)" in done.stdout
+                  and "more suites only open" not in done.stdout, f"--wide is passed on: {done.stdout}{done.stderr}")
+            git(repo, "reset", "-q", "--hard", "HEAD~1")
+            (repo / "scripts/core.py").write_text("VALUE = 1\n")
             done = sweep(repo, cache, "--since", base)
             check(done.returncode != 0 and "committed tree" in done.stderr, f"a dirty tree is not recorded: {done.stderr}")
             git(repo, "checkout", "-q", "--", "scripts/core.py")

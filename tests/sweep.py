@@ -3,7 +3,7 @@
 
     python3 tests/sweep.py [--root TREE] [--out DIR] [--jobs N] [--timeout SECONDS] [--no-sandbox]
                            [--against COMMIT] [--no-base-cache] [--record] (--all | SUITE...)
-    python3 tests/sweep.py --affected --against COMMIT [--list]    # the suites the change since COMMIT touches
+    python3 tests/sweep.py --affected --against COMMIT [--list] [--wide]    # the suites that name what changed
     python3 tests/sweep.py --since COMMIT                          # everything, and who broke what since COMMIT
 
 A SUITE is `tests/<name>.py`, `<name>.py`, `<name>.sh` or `<name>`. `--all` runs every `tests/*_test.py` and
@@ -45,7 +45,8 @@ listed there without being run or counted red, and the sweep ends with the comma
 status is non-zero only when something is broken here, or a new suite is red. It never runs as root: guard-only suites
 (SYRD-808) are not for a sweep that does.
 
-`--affected` picks the suites a change touches and says why (`sweep_pick`). `--since COMMIT` sweeps everything, keeps
+`--affected` picks the suites that are changed, name a changed file or guard the checkout, and says why; those that
+only open one are left to the next full sweep unless `--wide` (`sweep_pick`). `--since COMMIT` sweeps everything, keeps
 what each passing suite opened for `--affected` to pick by (`--record` does so for any other run of a committed tree),
 and names the commit that broke each broken suite (`sweep_trace`, SYRD-1119).
 
@@ -1064,6 +1065,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--affected", action="store_true",
                         help="pick the suites the change since --against touches, and say why")
     parser.add_argument("--list", action="store_true", help="with --affected: print the pick and stop")
+    parser.add_argument("--wide", action="store_true",
+                        help="with --affected: take the suites that only open or reach a changed file too")
     parser.add_argument("--since", metavar="COMMIT", default=None,
                         help="--all --against COMMIT, and name the commit that broke each broken suite")
     parser.add_argument("--record", action="store_true",
@@ -1087,7 +1090,8 @@ def main(argv: list[str] | None = None) -> int:
     picked = None
     if args.affected:
         everything, excluded = discover_all(root, reqs=reqs)
-        picked = sweep_pick.pick(root, base_commit, everything, sweep_trace.load_records(records_path))
+        picked = sweep_pick.pick(root, base_commit, everything, sweep_trace.load_records(records_path),
+                                 wide=args.wide)
         suite_names = list(picked.taken)
     elif args.all:
         suite_names, excluded = discover_all(root, reqs=reqs)

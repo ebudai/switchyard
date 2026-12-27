@@ -58,6 +58,8 @@ def check_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -
         parser.error("--affected picks the suites: it takes --against COMMIT, and neither --all nor suites")
     if args.list and not args.affected:
         parser.error("--list goes with --affected")
+    if args.wide and not args.affected:
+        parser.error("--wide goes with --affected")
     if args.all and args.suites:
         parser.error("--all cannot be combined with named suites")
     if not args.all and not args.suites and not args.affected:
@@ -156,10 +158,17 @@ def describe(pick: object, *, seconds: dict[str, float], jobs: int, untimed: flo
     unknown = sum(suite not in seconds for suite in pick.taken)
     lines.append(f"sweep: {len(pick.changed)} changed files touch {taken} of {pick.total} suites; about "
                  f"{expected / 60:.0f} min at {jobs} jobs" + (f" ({unknown} never timed)" if unknown else ""))
-    if pick.static:
+    for path, count in pick.unnamed.items():
+        lines.append(f"sweep: no suite but a guard imports or names {path}: " + (
+            f"takes {count} that open it and the fewest other files of its kind" if count else
+            "no suite that opens it was added, and only a guard or the next batch can test it"))
+    if pick.left:
+        lines.append(f"sweep: {pick.left} more suites only open these files; the next batch runs them "
+                     "(--wide takes them now)")
+    if pick.wide and pick.static:
         lines.append(f"sweep: {pick.static} suites had no record of what they open and were judged by everything "
                      "their imports reach; a full sweep with --since or --record makes the pick smaller")
-    if taken * 2 > pick.total:
+    if pick.wide and taken * 2 > pick.total:
         lines.append("sweep: this change touches most suites. There is no shorter list by function used: which "
                      "functions a suite reaches through the commands it starts cannot be read from names")
     return lines

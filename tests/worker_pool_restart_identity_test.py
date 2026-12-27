@@ -38,7 +38,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
-from scripts import role_pane_entry, team_launcher  # noqa: E402
+from scripts import provider_fallback_switch, role_pane_entry, team_launcher  # noqa: E402
 from scripts.session_records import session_file_name  # noqa: E402
 
 import worker_pool_restart_status_test as restart  # noqa: E402
@@ -207,8 +207,9 @@ def a_forced_restart_goes_past_the_blocker(tmp: Path) -> None:
         for path in host.home.rglob("SKILL.md"):
             path.unlink()
         said: list[str] = []
-        original = team_launcher._owner_home_for_auth
+        original = team_launcher._owner_home_for_auth, provider_fallback_switch.board_reader
         team_launcher._owner_home_for_auth = lambda _owner: host.home
+        provider_fallback_switch.board_reader = lambda _config: lambda: ({}, {})  # no fallback recorded
         try:
             code = team_launcher.switchyard_worker_pool_command(
                 PROJECT, action="restart", member="impl-1", force=True,
@@ -216,7 +217,7 @@ def a_forced_restart_goes_past_the_blocker(tmp: Path) -> None:
                 board_reader=lambda _config: {"document": host.document},
                 board_snapshot_reader=lambda _config: host.board, runner=host, print_func=said.append)
         finally:
-            team_launcher._owner_home_for_auth = original
+            team_launcher._owner_home_for_auth, provider_fallback_switch.board_reader = original
         text = "\n".join(said)
         check(code == 0 and "impl-1 stopped" in text and "impl-1 started" in text and "forced past its blockers" in text
               and host.pid(SESSION) != before and host.resumes == [WORKER_SESSION],

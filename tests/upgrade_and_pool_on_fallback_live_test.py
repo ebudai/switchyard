@@ -16,8 +16,7 @@ role here is an ephemeral one with a fallback of another runtime, put there by t
 
 from __future__ import annotations
 
-import contextlib
-import dataclasses
+import os
 import subprocess
 import sys
 import tempfile
@@ -28,8 +27,9 @@ from unittest import mock
 
 import provider_fallback_live_start_test as rig
 from provider_fallback_live_start_test import ROOT, check
-from restart_role_on_fallback_live_test import pane, to_fallback
-from start_on_fallback_live_test import Started, a_ticket_branch_and_a_newer_main, look, refuse_connections
+from restart_role_on_fallback_live_test import after, pane, recorded, remember, settled, to_fallback
+from start_on_fallback_live_test import (Started, a_ticket_branch_and_a_newer_main, look, record_left_behind,
+                                        refuse_connections)
 
 
 # -- the worker pool -----------------------------------------------------------------------------------------------
@@ -113,6 +113,145 @@ def worker_stopped(p: Started) -> None:
     check(observe(p)[0] == "stopped", f"no session: {observe(p)}")
 
 
+def worker_restart(p: Started, **kwargs: Any) -> list[Any]:
+    """`worker-pool restart`, for a member with nothing in the way of starting it."""
+    from scripts import worker_pool
+
+    ready = mock.Mock(role="main", blockers=())
+    return worker_pool.restart_worker(p.config, mock.Mock(), "main", readiness=[ready], config_path=p.config_path,
+                                      script_path=ROOT / "scripts" / "team-launcher", pane_state_dir=p.tmp / "panes",
+                                      **kwargs)
+
+
+def worker_restarted(p: Started) -> None:
+    """A worker on its fallback restarts on it (SYRD-1217)."""
+    to_fallback(p)
+    remember(p)  # its first turn's record, without which `restart-role` refuses too: the ticket is its active one
+    old, record = pane(p)[0], recorded(p)
+    # Run from another role's pane, as the Director does: its identity starts nothing (SYRD-752).
+    theirs = "11111111-2222-4333-8444-555555555555"
+    with mock.patch.dict(os.environ, {"PGU_PANE_SESSION_ID": theirs, "TICKET_BOARD_PANE_SESSION_ID": theirs}):
+        done = worker_restart(p)
+    check([a.action for a in done] == ["stopped", "started"], f"stopped and started: {done}")
+    pid, words = pane(p)
+    check(pid and pid != old, f"a new process: {pid} was {old}")
+    check(p.running() == p.fallback and after(words, "--model") == rig.MODELS[p.fallback],
+          f"running its fallback: {p.running()} {words}")
+    check(recorded(p) == record and record[0] == "fallback", f"the board still records it: {recorded(p)} was {record}")
+
+
+def worker_restart_keeps_the_panes_model(p: Started) -> None:
+    """The model the fallback pane was started with, not the switch's record, as `restart-role` takes it."""
+    from scripts import launch_environment, provider_fallback_switch as fallbacks
+
+    to_fallback(p)
+    remember(p)
+    lower = "gemini-4-neon-low"
+    p.tmux("kill-session", "-t", "=pgu-main")
+    other = fallbacks.override_role_config(p.role, runtime=p.fallback, model=lower)
+    with launch_environment.applied():  # this suite's own pane identity, if any, starts nothing
+        p.launcher.ensure_visible_role_session_for_viewer(
+            other, mode="attach-or-start", session_dir=p.launcher.role_session_dir(p.config, other),
+            pane_state_dir=p.tmp / "panes", bin_user="", runner=subprocess.run)
+    settled(p, p.fallback)
+    p.register()
+    old = pane(p)[0]
+    check(after(pane(p)[1], "--model") == lower and recorded(p)[2] == rig.MODELS[p.fallback],
+          f"the pane runs one model and the record names another: {pane(p)} {recorded(p)}")
+    done = worker_restart(p)
+    pid, words = pane(p)
+    check([a.action for a in done] == ["stopped", "started"] and pid != old
+          and after(words, "--model") == lower, f"the pane's model again: {done} {words}")
+
+
+def worker_restart_unstartable(p: Started) -> None:
+    """A fallback that could not start: its ticket is active and no conversation of it is recorded."""
+    to_fallback(p)
+    before = (pane(p)[0], p.running())
+    done = worker_restart(p)
+    check([a.action for a in done] == ["not restarted"] and "that could not start" in done[0].detail
+          and "no session is recorded" in done[0].detail, f"says why: {done}")
+    check((pane(p)[0], p.running()) == before, f"same pane: {pane(p)} was {before}")
+
+
+def worker_restart_board_silent(p: Started) -> None:
+    to_fallback(p)
+    before = (pane(p)[0], p.running())
+    refuse_connections(p)
+    done = worker_restart(p)
+    check([a.action for a in done] == ["not restarted"] and "the board did not say what it runs" in done[0].detail
+          and "nothing was stopped" in done[0].detail, f"says why: {done}")
+    check((pane(p)[0], p.running()) == before, f"same pane: {pane(p)} was {before}")
+
+
+def worker_restart_own_program(p: Started) -> None:
+    """The launcher entry's own `pane` command, as before; its start is made here, where the stand-ins are."""
+    p.start_primary()
+    restarts_its_own_program(p)
+
+
+def worker_restart_record_left_behind(p: Started) -> None:
+    """The board still records the fallback, but the pane has registered its own program since: that is restarted."""
+    record_left_behind(p)
+    check(recorded(p)[0] == "fallback", f"still recorded: {recorded(p)}")
+    restarts_its_own_program(p)
+
+
+def restarts_its_own_program(p: Started) -> None:
+    old = pane(p)[0]
+    asked: list[list[str]] = []
+
+    def pane_command(args: list[str], **kwargs: Any) -> Any:
+        if "attach-or-start" not in args:
+            return subprocess.run(args, **kwargs)
+        asked.append(args)
+        p.start_primary()
+        return subprocess.CompletedProcess(args, 0)
+
+    done = worker_restart(p, runner=pane_command)
+    check([a.action for a in done] == ["stopped", "started"], f"as before: {done}")
+    check(len(asked) == 1 and asked[0][1:5] == ["pgu", "pane", "attach-or-start", "main"], f"{asked}")
+    check(pane(p)[0] not in (0, old) and p.running() == p.primary, f"its own program, anew: {pane(p)} was {old}")
+
+
+def worker_status_question(p: Started) -> None:
+    """`worker-pool status` on a question the fallback's screen is stopped at names the program that asks it."""
+    from scripts import worker_pool, worker_screen
+    from scripts.ticket_board import provider_prompt
+
+    to_fallback(p)
+    question = provider_prompt.ProviderPrompt("menu", ("yes", "no"))
+    document = {"roles": [{"name": "main", "runtime": p.primary, "active": True}]}
+    with mock.patch.object(worker_screen, "open_prompt", lambda *_a: question):
+        state = worker_pool.worker_readiness(p.config, mock.Mock(runtime=p.primary), document=document,
+                                             members=["main"], owner_home=p.home)[0]
+    check(state.stopped_at.startswith(f"{p.fallback} is stopped at"), f"the fallback asks: {state.stopped_at!r}")
+    check("running, blocked:" in state.describe(), state.describe())
+
+
+def worker_other_account(p: Started) -> None:
+    """Another account runs the command: the pane is asked for on the worker's own tmux server, not the caller's."""
+    from scripts import worker_pool
+
+    to_fallback(p)
+
+    def caller(args: list[str], **kwargs: Any) -> Any:
+        if args[:4] == ["sudo", "-u", "tenant", "-H"]:
+            return subprocess.run(args[4:], **kwargs)
+        if args[0] == "tmux":  # the caller's own server holds none of the tenant's sessions
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        return subprocess.run(args, **kwargs)
+
+    with mock.patch.object(p.launcher, "role_run_as_user", lambda *_a: "tenant"):
+        state, seen = worker_pool.observe_worker(p.config, "main", runner=caller)
+        check(state == "running", f"seen on the worker's own tmux server: {state}: {seen}")
+        before = pane(p)[0]
+        done = worker_pool.restart_worker(p.config, mock.Mock(), "main", runner=caller, config_path=p.config_path,
+                                          readiness=[mock.Mock(role="main", blockers=())], pane_state_dir=p.tmp / "panes")
+    check([a.action for a in done] == ["not restarted"] and "run this as tenant" in done[0].detail
+          and pane(p)[0] == before, f"a fallback is the owner's to start, and nothing was stopped: {done}")
+
+
 # -- switchyard upgrade --------------------------------------------------------------------------------------------
 
 def interrupted_state(p: Started, *, dry_run: bool) -> tuple[bool, list[str]]:
@@ -167,10 +306,14 @@ def upgrade_identities(p: Started) -> None:
 
 SCENARIOS: tuple[Callable[[Started], None], ...] = (
     worker_observed, worker_own_program, worker_neither, worker_board_silent, worker_stopped,
+    worker_restarted, worker_restart_board_silent, worker_restart_own_program, worker_status_question,
+    worker_other_account, worker_restart_unstartable, worker_restart_keeps_the_panes_model,
+    worker_restart_record_left_behind,
     upgrade_record, upgrade_record_own, upgrade_identities,
 )
 PAIRS = {"claude": ("claude", "agy"), "claude-sdk": ("claude-sdk", "claude")}
-CASES = [("claude", scenario.__name__) for scenario in SCENARIOS] + [("claude-sdk", "worker_observed")]
+CASES = [("claude", scenario.__name__) for scenario in SCENARIOS] + [
+    ("claude-sdk", "worker_observed"), ("claude-sdk", "worker_restarted")]
 
 
 def run_case(name: str) -> None:

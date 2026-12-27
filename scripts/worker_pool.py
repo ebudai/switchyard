@@ -681,7 +681,7 @@ def worker_readiness(
     """
     import subprocess
 
-    from scripts import team_launcher as launcher, worker_screen
+    from scripts import provider_fallback_switch as fallbacks, team_launcher as launcher, worker_screen
     from scripts.ticket_board import board_skill
 
     runner = runner or subprocess.run
@@ -710,6 +710,7 @@ def worker_readiness(
     from scripts.ticket_board.workflow_config import pull_claimant_pool
     claimants = set(pull_claimant_pool(document)) if isinstance(document.get("scheduling"), dict) else None
 
+    said = fallbacks.board_reader(config)  # names the program a question is read on (SYRD-1217)
     queues = {}
     if board is not None:
         from scripts.ticket_board.read_client import queue_payload
@@ -748,7 +749,9 @@ def worker_readiness(
                     runtime, owner_home=home, workdir=Path(workdir), **launcher._trust_kwargs(runtime, configured)
                 ),
                 session=session_alive,
-                stopped_at=worker_screen.live_question(configured, role_runner) if session_alive else "",
+                stopped_at=worker_screen.live_question(
+                    configured, role_runner, runs=lambda: fallbacks.running_as(config, configured, said, role_runner)
+                ) if session_alive else "",
                 holding=tuple(str(ticket.get("id") or "") for ticket in queues.get(name, [])),
                 claimant=None if claimants is None else name in claimants,
                 **_reservation_of(name, reservations, board),
@@ -1068,8 +1071,6 @@ def prepare_role_command(config_path: Path | str, member: str) -> str:
     runtime is not signed in. Named by this release's own path, because the
     bare name is on a role pane's PATH and not on an operator's (SYRD-278).
     """
-    import shlex
-
     program = Path(__file__).resolve().with_name("ticket-board-workflow")
     return shlex.join([str(program), "prepare-role", "--config", str(config_path), "--role", member])
 
@@ -1139,6 +1140,7 @@ def start_worker(
     pane_state_dir: Path | None = None,
     force: bool = False,
     runner=None,
+    runs=None,
 ) -> WorkerAction:
     """Bring one worker up, refusing while anything it needs is missing.
 
@@ -1166,19 +1168,17 @@ def start_worker(
         return WorkerAction(member, "not started", f"{seen}. {_way_back(config, member, before)}")
     role = launcher._role_by_name(config, member)
     pane_user = launcher.role_run_as_user(config, role)
-    args = launcher.pane_command_args(
-        config.project,
-        role,
-        config_path=config_path,
-        mode="attach-or-start",
-        script_path=script_path or config.pane_launcher or Path(launcher.__file__).with_name(launcher.TEAM_LAUNCHER_NAME),
-        pane_state_dir=pane_state_dir or launcher.default_pane_state_dir_for_user(pane_user, project=config.project),
-        skip_launcher_check=True,
-        no_attach=True,
-        run_as_user=pane_user,
-    )
-    # The worker is another role in its own session: the caller's pane identity stays here (SYRD-635).
-    result = runner(args, env=role_pane_entry.without_ambient_pane_session())
+    state_dir = pane_state_dir or launcher.default_pane_state_dir_for_user(pane_user, project=config.project)
+    if runs is not None:  # a restart's fallback: no `pane` command can name it (SYRD-1217)
+        result = worker_start_gate.start_on(config, runs, pane_state_dir=state_dir, runner=runner)
+    else:
+        args = launcher.pane_command_args(
+            config.project, role, config_path=config_path, mode="attach-or-start",
+            script_path=script_path or config.pane_launcher or Path(launcher.__file__).with_name(launcher.TEAM_LAUNCHER_NAME),
+            pane_state_dir=state_dir, skip_launcher_check=True, no_attach=True, run_as_user=pane_user,
+        )
+        # The worker is another role in its own session: the caller's pane identity stays here (SYRD-635).
+        result = runner(args, env=role_pane_entry.without_ambient_pane_session())
     # The pane command's exit status is not a worker: a resume it could not
     # verify in time exits 0, and so does a runtime that exits straight after.
     # Only what is running now answers "started".
@@ -1228,12 +1228,12 @@ def restart_worker(config, pool, member: str, **kwargs) -> list[WorkerAction]:
     """Stop and start one worker, which is how a stuck runtime is recovered.
 
     Two recorded actions: a stopped worker whose start failed is not "restarted".
-    What start would refuse is asked before anything is stopped (SYRD-635).
+    What start would refuse is asked before anything is stopped (SYRD-635), and so
+    is what it starts on: the fallback the board records, or its own program (SYRD-1217).
     """
     runner = kwargs.get("runner")
-    from scripts.worker_start_gate import start_refusal
-    _state, refused = start_refusal(pool, member, readiness=kwargs["readiness"], config_path=kwargs["config_path"],
-                                    force=kwargs.get("force", False))
+    from scripts.worker_start_gate import restart_on
+    runs, refused = restart_on(config, pool, member, **kwargs)
     if refused:
         state, seen = observe_worker(config, member, runner=runner)
         return [WorkerAction(member, "not restarted", f"{refused}; nothing was stopped: {_as_now(state, seen)}")]
@@ -1246,5 +1246,5 @@ def restart_worker(config, pool, member: str, **kwargs) -> list[WorkerAction]:
             member, "not restarted",
             f"its stop failed, so nothing was started; {_as_now(state, seen)}. {_way_back(config, member, state)}",
         )]
-    started = start_worker(config, pool, member, **kwargs)
+    started = start_worker(config, pool, member, runs=runs, **kwargs)
     return [stopped, started]

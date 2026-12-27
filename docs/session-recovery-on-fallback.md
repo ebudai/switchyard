@@ -54,8 +54,13 @@ does not answer.
 The worker pool observes a worker by the same rule (SYRD-1209), so `worker-pool start` and `switchyard ephemeral` find a
 worker on its fallback running. When the board does not answer and the pane does not run the worker's own program, the
 worker is `unknown` and nothing is started over it. Until SYRD-1209 it read "not running" its own program and the advice
-was `worker-pool restart`. `restart` itself still starts a worker on its own program: for a role on a fallback use
-`switchyard restart-role`.
+was `worker-pool restart`.
+
+`worker-pool restart` starts a worker again as `restart-role` does (SYRD-1217): on the fallback the board records, or on
+its own program. The board's record of the fallback stays. When the board does not say, or the fallback could not
+start, nothing is stopped and the output says why. A fallback is started only by the project owner's account.
+`worker-pool start` of a stopped worker still starts its own program. `worker-pool status` names a waiting question
+with the program the pane runs; when the board does not answer it names the launcher entry's.
 
 `switchyard upgrade` still matches a pane against the launcher entry alone, and does no harm by it. A role on a fallback
 is left out of the provider-state record the upgrade finishes, which `start` does not need for it, and the identity probe

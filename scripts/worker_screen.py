@@ -95,14 +95,16 @@ def blocked_detail(cli: str, prompt: provider_prompt.ProviderPrompt) -> str:
             f"it by itself. To unblock it, {prompt.remedy}")
 
 
-def live_question(role: Any, runner: Callable[..., Any], *, watch: bool = False) -> str:
+def live_question(role: Any, runner: Callable[..., Any], *, watch: bool = False,
+                  runs: Callable[[], Any] | None = None) -> str:
     """What a live worker's pane is stopped at, said with what answers it; "" when it is not.
 
     One look for status; `watch` for a worker just started, until its screen
-    settles (`startup_prompt`).
+    settles (`startup_prompt`). `runs` answers what the pane runs when that may not be `role`'s program, a
+    fallback's; it is asked only when there is a question to name (SYRD-1217).
     """
     prompt = startup_prompt(role.target, runner) if watch else open_prompt(role.target, runner)
-    return "" if prompt is None else blocked_detail(_cli(role), prompt)
+    return "" if prompt is None else blocked_detail(_cli((runs() if runs else None) or role), prompt)
 
 
 def _cli(role: Any) -> str:

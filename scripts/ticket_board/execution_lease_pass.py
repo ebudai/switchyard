@@ -408,7 +408,7 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
             row = observed if isinstance(observed, dict) else row
             seen_at[f"{role}:{key}"] = now
             if declared is not None and row is not None:
-                ticket_test_time.record(listener, conn, int(row["id"]), declared)  # SYRD-1127
+                ticket_test_time.record(listener, conn, int(row["id"]), declared, proc_root=proc_root)  # SYRD-1127
         if row is None:
             continue
         told += _decide(conn, row, holder, role, turn, terminal, directory, table, proc_root, now, first_look=first_look)

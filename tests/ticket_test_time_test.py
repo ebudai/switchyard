@@ -79,7 +79,8 @@ def main() -> int:
     import ticket_board_write_api_test as fixture
     from assigned_implementation_queue_test import build_board, workflow
     from temporary_cluster import temporary_cluster
-    from scripts.ticket_board import execution_lease_pass as lp, notify_listener as nl, ticket_test_time as tt
+    from scripts.ticket_board import (execution_lease as lease_mod, execution_lease_pass as lp, notify_listener as nl,
+                                      ticket_test_time as tt)
     from scripts.ticket_board.notification_eligibility import NotificationEligibility
     from scripts.ticket_board.pane_activity_gate import read_process_table
     from scripts.ticket_board.read_client import format_ticket
@@ -100,7 +101,8 @@ def main() -> int:
         def sql(statement: str) -> str:
             return fixture.psql(admin, statement).strip()
 
-        for ticket, assignee in (("PGU-1", "main"), ("PGU-2", "main"), ("PGU-3", "app"), ("PGU-4", "ops")):
+        for ticket, assignee in (("PGU-1", "main"), ("PGU-2", "main"), ("PGU-3", "app"), ("PGU-4", "ops"),
+                                 ("PGU-5", "main")):
             fixture.seed_postgres_ticket(admin, ticket, title=ticket, state="in_progress", assignee=assignee,
                                          commit_exempt=True)
         listener_url = fixture.conninfo(cluster.socket_dir, cluster.port, "board", "ticket_board_listener")
@@ -276,6 +278,91 @@ def main() -> int:
         newest = [n["payload"]["message"] for n in notices("PGU-3")]
         check(len(newest) == 1 and "`python3 one_test.py` (one)" in newest[0], f"and the notice says so: {newest}")
         check(tt._plain("a\nb\x1b[2J\u00e9" + "x" * 300, 12) == "a b [2J?xxxx", "a role's own text is one bounded line")
+
+        # ---- more than three runs: the notice names the three longest, never the shortest ---------------------------
+        durations = (("run 1", 1, 100), ("run 2", 9, 80), ("run 3", 3, 60), ("run 4", 12, 40), ("run 5", 7, 0))
+        told = []
+        for index, (label, mins, back) in enumerate(durations, start=1):
+            run = lease("main", "PGU-5", f"l{index}@1", mins)
+            told.append(look(run, mins, label=label))
+            if back:
+                move_back(run, back)
+        check(told == [False, False, False, False, True], f"only the fifth run passes 30 min: {told}")
+        found = notices("PGU-5")
+        check(len(found) == 1, f"one notice for five runs: {found}")
+        message = found[0]["payload"]["message"]
+        check("(run 4)" in message and "(run 2)" in message and "(run 5)" in message
+              and "(run 1)" not in message and "(run 3)" not in message,
+              f"the notice names the three longest, not the shortest: {message}")
+        check(message.index("(run 4)") < message.index("(run 2)") < message.index("(run 5)"),
+              f"ordered longest first: {message}")
+        longest = app.get_ticket("PGU-5")["test_time"]["longest"]
+        check([item["label"] for item in longest] == ["run 4", "run 2", "run 5"],
+              f"ticket read carries the three longest: {longest}")
+
+        # ---- command and label text is cleaned where it is stored, not only in the helper ---------------------------
+        dirty_cmd = "cmd\nline\x1b[2J\u00e9" + "c" * (lease_mod.COMMAND_CHARS + 50)
+        dirty_label = "lbl\nline\x1b[31m\u00e9" + "l" * 200
+        dirty_run = lease("ops", "PGU-4", "clean@1", 1)
+        tt.record(listener, conn, dirty_run, {"declared_at": time.time() - 30, "command": dirty_cmd,
+                                              "label": dirty_label})
+        stored = json.loads(sql(f"SELECT json_build_object('command', command, 'label', label)::text "
+                                f"FROM ticket_board.ticket_test_runs WHERE lease_id = {dirty_run};"))
+        check(stored["command"] == tt._plain(dirty_cmd, lease_mod.COMMAND_CHARS)
+              and len(stored["command"]) == lease_mod.COMMAND_CHARS
+              and "\n" not in stored["command"] and "\x1b" not in stored["command"] and "\u00e9" not in stored["command"],
+              f"stored command is cleaned and bounded: {stored!r}")
+        check(stored["label"] == tt._plain(dirty_label, 120)
+              and len(stored["label"]) == 120
+              and "\n" not in stored["label"] and "\x1b" not in stored["label"] and "\u00e9" not in stored["label"],
+              f"stored label is cleaned and bounded: {stored!r}")
+
+        # ---- a switchyard-bounded killed with SIGKILL stops counting while its shell lives --------------------------
+        child_pid_file = tmp_path / "killed_child.pid"
+        killed_script = ('"$0" --expect 5m --label killed -- bash -c \'echo $$ > "$1"; exec sleep 30\' _ "$1"; sleep 30')
+        proc = subprocess.Popen(["bash", "-c", killed_script, bounded, str(child_pid_file)],
+                                start_new_session=True, cwd=str(tmp_path), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        jobs.append(proc)
+        child_pid = 0
+        try:
+            deadline = time.time() + 30
+            lease_files: list[Path] = []
+            while (not lease_files or not child_pid_file.is_file()) and time.time() < deadline:
+                lease_files = list((state_dir / "leases").glob(f"{proc.pid}-*.json"))
+                time.sleep(0.1)
+            check(len(lease_files) == 1 and child_pid_file.is_file(), "the bounded run declared itself and started")
+            child_pid = int(child_pid_file.read_text().strip())
+            wrapper_pid = int(json.loads(lease_files[0].read_text())["wrapper_pid"])
+            time.sleep(1.0)
+            lp.run(real, conn)
+            rows = json.loads(sql("SELECT coalesce(json_agg(json_build_object('span', "
+                                  "extract(epoch FROM seen_at - started_at))), '[]')::text "
+                                  "FROM ticket_board.ticket_test_runs WHERE label = 'killed';"))
+            check(len(rows) == 1 and rows[0]["span"] >= 0.8, f"the running bounded command is counted: {rows}")
+            first_span = rows[0]["span"]
+            os.kill(wrapper_pid, signal.SIGKILL)
+            time.sleep(1.5)
+            check(proc.poll() is None and lease_files[0].is_file(),
+                  "the shell still lives and the declaration file was left behind after SIGKILL")
+            lp.run(real, conn)
+            rows = json.loads(sql("SELECT coalesce(json_agg(json_build_object('span', "
+                                  "extract(epoch FROM seen_at - started_at))), '[]')::text "
+                                  "FROM ticket_board.ticket_test_runs WHERE label = 'killed';"))
+            check(len(rows) == 1 and rows[0]["span"] == first_span,
+                  f"after SIGKILL the run stops counting even while its shell lives: {first_span} {rows}")
+        finally:
+            if child_pid > 0:
+                try:
+                    os.kill(child_pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            if proc.poll() is None:
+                proc.wait(timeout=30)
 
         check(warnings == [], f"nothing was logged as failed: {warnings}")
         conn.close()

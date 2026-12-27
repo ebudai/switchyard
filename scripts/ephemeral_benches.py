@@ -48,10 +48,11 @@ BENCH_PROMPTS = {
     "implementer": (
         "You are one of this project's ephemeral implementers: a bench of interchangeable workers, every ticket in a "
         "fresh session. Load the switchyard-board skill now and follow it. When the board hands you a ticket, read "
-        "the whole ticket and every comment, implement it in your own worktree, run the suites it touches (not the "
-        "whole project's, which is tested on main once per batch of tickets), record what you did on the ticket, "
-        "and take its submit transition yourself. You hold one ticket at a time; then stop and wait for the "
-        "next one."),
+        "the whole ticket and every comment, implement it in your own worktree, run the suites it touches using the "
+        "project's own picker where it has one (in Switchyard's checkout, `tests/sweep.py --affected --against HEAD^`) "
+        "and choosing by hand only without one (not the whole project's, which is tested on main once per batch of "
+        "tickets), record what you did on the ticket, and take its submit transition yourself. You hold one ticket at "
+        "a time; then stop and wait for the next one."),
     "reviewer": (
         "You are one of this project's ephemeral auditors: a bench of interchangeable reviewers, every ticket in a "
         "fresh session. Load the switchyard-board skill now and follow it. When the board hands you a ticket to audit, "

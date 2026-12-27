@@ -206,7 +206,7 @@ def run_unit_checks() -> None:
         1,
     )
     check(m_main != pq_src, "SYRD-1026 mutant target present in agy_quota")
-    ns_main: dict[str, object] = {}
+    ns_main: dict[str, object] = {"__name__": provider_quota.__name__, "__package__": provider_quota.__package__}
     exec(compile(m_main, "provider_quota_lstrip_mutant", "exec"), ns_main)
     check(ns_main["agy_quota"](indented_code_quote, icq_row, observed=t0) is not None,
           "restoring lstrip() in agy_quota would falsely flag the indented quote (mutant killed)")
@@ -217,7 +217,7 @@ def run_unit_checks() -> None:
         1,
     )
     check(m_count != pq_src, "SYRD-1026 mutant target present in _count_agy_quota_blocks")
-    ns_count: dict[str, object] = {}
+    ns_count: dict[str, object] = {"__name__": provider_quota.__name__, "__package__": provider_quota.__package__}
     exec(compile(m_count, "provider_quota_count_lstrip_mutant", "exec"), ns_count)
     mut_mixed = ns_count["agy_quota"](mixed_count_lines, mc_row, observed=t0)
     check(mut_mixed is not None and mut_mixed["count"] == 2,

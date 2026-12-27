@@ -136,11 +136,8 @@ def _redact_and_cut(text: str) -> str:
     """Collapse whitespace, redact known secrets, and then bound to `MESSAGE_CHARS`."""
     try:
         from . import api_credits
-    except (ImportError, KeyError):
-        try:
-            import api_credits  # type: ignore[no-redef]
-        except ImportError:
-            from scripts.ticket_board import api_credits  # type: ignore[no-redef]
+    except ImportError:
+        import api_credits  # type: ignore[no-redef]
 
     return api_credits.redact_secrets(" ".join(str(text or "").split()))[:MESSAGE_CHARS]
 

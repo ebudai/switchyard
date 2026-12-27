@@ -1984,7 +1984,7 @@ def _layout_leaves(node: Any) -> list[dict[str, Any]]:
 
 def _running_project_roles(
     config: ProjectConfig,
-    *, runner: Callable[..., subprocess.CompletedProcess[Any]], unidentified: list[str] | None = None,
+    *, runner: Callable[..., subprocess.CompletedProcess[Any]], unheard: dict[str, bool] | None = None,
 ) -> list[RoleConfig]:
     """Which roles have a live session, asked of each role's own tmux server: the project owner's server cannot see a
     role that runs as its own account (SYRD-39). A role running its fallback is returned as that (SYRD-1203)."""
@@ -1994,7 +1994,7 @@ def _running_project_roles(
     for role in config.roles:
         role_runner = role_process_runner_for(config, role, runner=runner)
         result = role_runner(tmux_has_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if result.returncode == 0 and (runs := fallbacks.running_as(config, role, board, role_runner, unidentified)):
+        if result.returncode == 0 and (runs := fallbacks.running_as(config, role, board, role_runner, unheard)):
             running_roles.append(runs)
     return running_roles
 

@@ -1092,9 +1092,9 @@ def observe_worker(config, member: str, *, runner=None, watch: bool = False) -> 
         )
         if probe.returncode != 0:
             return "stopped", f"it has no live session {role.tmux_session}"
-        unsaid: list[str] = []
+        unsaid: dict[str, bool] = {}
         if (runs := fallbacks.running_as(config, role, fallbacks.board_reader(config), role_runner, unsaid)):
-            if unsaid:
+            if unsaid.get(role.role) is False:  # on its own program it is judged below
                 return "unknown", f"its session at {role.target} is live and the board did not say what it runs"
             if (detail := worker_screen.live_question(runs, role_runner, watch=watch)):
                 return "blocked", f"its session at {role.target} is live and {detail}"  # not ready (SYRD-566)

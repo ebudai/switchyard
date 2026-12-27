@@ -68,6 +68,8 @@ def text(value: Any) -> str:
 class Project:
     """One tenant: a private tmux server, stand-in providers, a board, and a listener."""
 
+    quota_limit = "seven_day"  # the allowance `out_of_quota` reports spent
+
     def __init__(self, tmp: Path, cluster: Any, fallback: str, *, primary: str = "claude",
                  models: dict[str, str] | None = None, effort: str = "") -> None:
         import psycopg
@@ -224,7 +226,7 @@ class Project:
         noted = self.conn.execute("SELECT ticket_board.note_provider_quota('main', %s::jsonb)", (json.dumps({
             "runtime": self.primary, "generation": row[0], "pid": row[1], "start_time": row[2], "session": "s-1",
             "target": self.role.target, "source": "claude.StopFailure", "observed_at": now.isoformat(),
-            "turn": f"stopfailure:{now.timestamp()}", "message": "You've hit your weekly limit", "limit": "seven_day",
+            "turn": f"stopfailure:{now.timestamp()}", "message": "You've hit your weekly limit", "limit": self.quota_limit,
             "account": ACCOUNT, "reset_at": (now + timedelta(days=3)).isoformat()}),)).fetchone()[0]
         noted = json.loads(text(noted)) if not isinstance(noted, dict) else noted
         check(noted.get("began"), f"the hold began: {noted}")

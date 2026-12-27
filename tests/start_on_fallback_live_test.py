@@ -13,6 +13,10 @@ command is `launch_project` in `start` mode, the launcher's own.
 * A role on a fallback of another runtime, its own ticket branch checked out and main moved on: the same pane, branch and
   files, the board still on the fallback, and no provider-state restart. The stopped role is prepared and started.
 * A role on its own program is left as before; a pane running neither program is counted stopped as before.
+* SYRD-1215. With a board that does not answer, or that answers the registrations and fails the fallback record, a pane
+  over older provider state is left alone even when it runs its role's own program: a fallback of that program (another
+  model; a claude-sdk one with a `claude` below it) looks the same. With a board that answers, a role on its own setting
+  is still restarted over older provider state.
 * SYRD-1208. A board that refuses the connection cannot say what a pane on another program is: that pane and its
   worktree are left alone and named, no provider-state restart ends it, and `restart-role` refuses. A stopped role is
   still prepared and started. A dead pane is not a live one. A board that accepts and never answers costs one time limit
@@ -22,6 +26,7 @@ command is `launch_project` in `start` mode, the launcher's own.
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 import os
 import socket
@@ -30,7 +35,10 @@ import sys
 import tempfile
 import threading
 import time
+import types
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -74,6 +82,12 @@ class Started(Project):
                         control_repository=str(tmp / ".local/state/switchyard/projects/pgu/control.git"))
         entry = document["roles"][0]
         entry["workdir"] = str(self.workdir)
+        if fallback == self.primary:  # a fallback of the same program: the role's own setting is another model
+            entry["model"] = rig.MODELS[fallback]
+            self.quota_limit = "gemini"  # agy's two allowances: its Claude models stay open
+        if fallback == "claude-sdk":  # as the real one: a `claude` of its own below it
+            self.program("claude-sdk", f"#!{sys.executable}\nimport subprocess, sys\n"
+                         f"sys.exit(subprocess.call([{str(self.bindir / 'claude')!r}]))\n")
         document["roles"].append({**{k: v for k, v in entry.items() if k != "slot"}, "role": "app", "target": "pgu-app:0.0", "tmux_session": "pgu-app",
                                   "workdir": str(tmp / "worktrees" / "app"), "detached": True, "ephemeral": False,
                                   "cli": ["claude"], "live_commands": ["claude"], "model": rig.MODELS["claude"]})
@@ -205,9 +219,9 @@ def board_silent(p: Started) -> None:
     """The board does not answer: a pane on its own program is counted running by its launcher entry, as before."""
     p.start_primary()
     refuse_connections(p)
-    unidentified: list[str] = []
-    found = p.launcher._running_project_roles(p.config, runner=subprocess.run, unidentified=unidentified)
-    check(found == [p.role] and unidentified == [], f"its own program: {found} {unidentified}")
+    unheard: dict[str, bool] = {}
+    found = p.launcher._running_project_roles(p.config, runner=subprocess.run, unheard=unheard)
+    check(found == [p.role] and unheard == {"main": True}, f"its own program: {found} {unheard}")
 
 
 def board_refused(p: Started) -> None:
@@ -246,9 +260,9 @@ def dead_pane(p: Started) -> None:
         check(time.monotonic() < end, "the pane died")
         time.sleep(0.1)
     refuse_connections(p)
-    unidentified: list[str] = []
-    found = p.launcher._running_project_roles(p.config, runner=subprocess.run, unidentified=unidentified)
-    check(found == [] and unidentified == [], f"not running: {found} {unidentified}")
+    unheard: dict[str, bool] = {}
+    found = p.launcher._running_project_roles(p.config, runner=subprocess.run, unheard=unheard)
+    check(found == [] and unheard == {}, f"not running: {found} {unheard}")
 
 
 def board_hangs(p: Started) -> None:
@@ -273,23 +287,167 @@ def board_hangs(p: Started) -> None:
     for role in roles:
         p.tmux("new-session", "-d", "-s", role.tmux_session, "sleep 600")
     config = dataclasses.replace(p.config, roles=roles, board_url=f"http://127.0.0.1:{listening.getsockname()[1]}")
-    unidentified: list[str] = []
+    unheard: dict[str, bool] = {}
     began = time.monotonic()
     try:
-        found = p.launcher._running_project_roles(config, runner=subprocess.run, unidentified=unidentified)
+        found = p.launcher._running_project_roles(config, runner=subprocess.run, unheard=unheard)
         took = time.monotonic() - began
     finally:
         listening.close()
     check(len(held) == 1, f"the board is asked once for all roles: {len(held)} requests")
     check(took < 2 * role_restart.BOARD_TIMEOUT_SECONDS, f"one time limit, not eight: {took:.1f}s")
-    check([role.role for role in found] == names and unidentified == names, f"all left alone: {unidentified}")
+    check([role.role for role in found] == names and unheard == dict.fromkeys(names, False), f"all left alone: {unheard}")
+
+
+def left_on_stale_state(p: Started, silence: Any) -> None:
+    """SYRD-1215: the role is on a fallback, an older provider state is recorded and the board does not say. The pane
+    is left as it is, even one that runs the role's own program, and `start` names the role."""
+    to_fallback(p)
+    a_ticket_branch_and_a_newer_main(p)
+    launcher = p.launcher
+    launcher.record_provider_state_generation(p.config, p.role, "older")
+    before = tree(p)
+    silence(p)
+    code, said = p.start()
+    check(tree(p) == before, f"same pane, same worktree: {tree(p)} was {before}\n{said}")
+    check(code == 0, f"the start succeeds: {code}\n{said}")
+    named = [line for line in said.splitlines() if "did not say what main runs" in line]
+    check(len(named) == 1 and "left as they are" in named[0] and "switchyard restart-role pgu main" in named[0],
+          f"named, with what to do: {said}")
+    # The reason is the true one: a fallback of the role's own program (the claude-sdk one has a `claude` below it)
+    # is over older state; a pane on another program is not one this command can identify.
+    why = (f"it is running against older {p.primary} state" if p.fallback in (p.primary, "claude-sdk")
+           else f"its pane does not run main's own program ({p.primary})")
+    check(why in named[0], f"why: {why!r} in {named[0]}")
+    check("did not say what app runs" not in said, f"only the pane that is up: {said}")
+    check(launcher.recorded_provider_state_generation(p.config, p.role) == "older",
+          "nothing was started against the current provider state, so the next launch looks again")
+    app = p.app_pane()
+    check(app[0] > 0 and "claude" in app[1], f"the stopped role is started: {app}\n{said}")
+
+
+def silent_current(p: Started) -> None:
+    """A board that does not answer and a provider state that is current: nothing was withheld, so nothing is named."""
+    p.start_primary()
+    a_ticket_branch_and_a_newer_main(p)
+    launcher = p.launcher
+    current = launcher.provider_state_generation(p.primary, owner_home=p.home)
+    launcher.record_provider_state_generation(p.config, p.role, current)
+    before = tree(p)
+    refuse_connections(p)
+    code, said = p.start()
+    check(code == 0 and tree(p) == before and "attached to running pane for main" in said,
+          f"left as it is: {code} {tree(p)} was {before}\n{said}")
+    check("did not say what main runs" not in said, f"not named: {said}")
+    check(launcher.recorded_provider_state_generation(p.config, p.role) == current, "its record stays current")
+
+
+def silent_two_roles(p: Started) -> None:
+    """Every live role over older provider state is left alone and named, not only the first."""
+    p.start_primary()
+    code, said = p.start()  # starts app
+    check(code == 0 and p.app_pane()[0] > 0, f"set up: {code}\n{said}")
+    launcher = p.launcher
+    for role in p.config.roles:
+        launcher.record_provider_state_generation(p.config, role, "older")
+    before = pane(p)[0], p.app_pane()[0]
+    refuse_connections(p)
+    code, said = p.start()
+    check(code == 0 and (pane(p)[0], p.app_pane()[0]) == before,
+          f"both panes kept: {pane(p)[0]} {p.app_pane()[0]} were {before}\n{said}")
+    for role in p.config.roles:
+        check(f"did not say what {role.role} runs" in said, f"{role.role} is named: {said}")
+        check(launcher.recorded_provider_state_generation(p.config, role) == "older", f"{role.role}: record kept")
+
+
+def silent_own_pane(p: Started) -> None:
+    """The caller's own pane, on a fallback of its own program, is left alone too: the successor armed for it before
+    the board was asked is cancelled, not released to end it. Which pane this process runs in, and the successor
+    process, are stand-ins."""
+    from scripts import role_self_restart
+
+    to_fallback(p)
+    a_ticket_branch_and_a_newer_main(p)
+    launcher = p.launcher
+    launcher.record_provider_state_generation(p.config, p.role, "older")
+    before = tree(p)
+    refuse_connections(p)
+    told: list[bytes] = []
+
+    class Pipe(io.BytesIO):
+        def close(self) -> None:
+            told.append(self.getvalue())
+            super().close()
+
+    def arm(config: Any, role: Any, **_kwargs: Any) -> str:
+        role_self_restart._ARMED[(config.project, role.role)] = role_self_restart.Successor(
+            role.role, "t1", types.SimpleNamespace(stdin=Pipe()), p.tmp / "log", p.tmp / "record")
+        return ""
+
+    with mock.patch.object(role_self_restart, "own_pane_role",
+                           lambda _c, roles, **_k: next((r for r in roles if r.role == "main"), None)), \
+            mock.patch.object(role_self_restart, "caller_pane_root", lambda *_a, **_k: (1, 1)), \
+            mock.patch.object(role_self_restart, "arm_successor", arm):
+        code, said = p.start()
+    check(told == [b"cancel t1\n"], f"the armed successor is cancelled: {told}\n{said}")
+    check(code == 0 and tree(p) == before, f"same pane, same worktree: {code} {tree(p)} was {before}\n{said}")
+    check("did not say what main runs" in said and "handed to successor" not in said, f"named: {said}")
+    check(launcher.recorded_provider_state_generation(p.config, p.role) == "older", "its record is kept")
+
+
+def fail_the_fallback_record(p: Started) -> None:
+    """A board that answers the registrations and fails the fallback record."""
+    upstream = p.base
+
+    class Half(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path != "/api/runtime-assignments":
+                self.send_error(500)
+                return
+            with urllib.request.urlopen(upstream + self.path, timeout=10) as answer:
+                body = answer.read()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Half)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    p.config = dataclasses.replace(p.config, board_url=f"http://127.0.0.1:{server.server_port}")
+
+
+def silent_stale(p: Started) -> None:
+    left_on_stale_state(p, refuse_connections)
+
+
+def half_answer(p: Started) -> None:
+    left_on_stale_state(p, fail_the_fallback_record)
+
+
+def stale_restarted(p: Started) -> None:
+    """With a board that answers, a role on its own setting is still restarted over an older provider state."""
+    p.start_primary()
+    a_ticket_branch_and_a_newer_main(p)
+    p.launcher.record_provider_state_generation(p.config, p.role, "older")
+    before = pane(p)[0]
+    code, said = p.start()
+    check(code == 0 and pane(p)[0] not in (0, before), f"a new pane: {code} {pane(p)[0]} was {before}\n{said}")
+    check("restarting main: their runtimes started against older provider state" in said, f"said so: {said}")
+    check("did not say" not in said, f"the board said: {said}")
 
 
 CASES = [("claude-to-agy", "left_alone"), ("claude-sdk-to-claude", "left_alone"), ("agy-to-claude", "left_alone"),
          ("claude-to-agy", "own_program_unchanged"), ("claude-to-agy", "neither"), ("claude-to-agy", "board_silent"),
          ("claude-sdk-to-claude", "both_match"), ("claude-sdk-to-claude", "record_left_behind"),
          ("claude-to-agy", "board_refused"), ("agy-to-claude", "board_refused"), ("claude-sdk-to-claude", "board_refused"),
-         ("claude-to-agy", "dead_pane"), ("claude-to-agy", "board_hangs")]
+         ("claude-to-agy", "dead_pane"), ("claude-to-agy", "board_hangs"),
+         ("agy-to-agy", "silent_stale"), ("claude-to-claude-sdk", "silent_stale"),
+         ("agy-to-agy", "half_answer"), ("claude-to-agy", "half_answer"),
+         ("claude-to-agy", "stale_restarted"), ("claude-to-agy", "silent_current"),
+         ("claude-to-agy", "silent_two_roles"), ("agy-to-agy", "silent_own_pane")]
 
 
 def run_case(name: str) -> None:
@@ -302,7 +460,9 @@ def run_case(name: str) -> None:
     os.environ.pop(api_credits.KEY_FILE_ENV, None)
     pair, scenario = name.split(":")
     primary, _, fallback = pair.partition("-to-")
-    models = {"claude-sdk": "claude-opus-5-5", fallback: rig.MODELS[fallback]}
+    models = {"claude-sdk": "claude-opus-5-5", fallback: rig.MODELS.get(fallback, "claude-opus-5-5")}
+    if fallback == primary:
+        models[fallback] = "claude-opus-5-5-high"
     with temporary_cluster(prefix="s1203", shutdown="immediate") as cluster, \
             tempfile.TemporaryDirectory(prefix="s1203.") as raw:
         tmp = Path(raw)

@@ -462,7 +462,7 @@ def main() -> int:
     with seams(tmp, panes, config, calls) as runner, \
             mock.patch.object(rsr, "own_pane_role", lambda cfg, roles, runner=None, **kw: director), \
             mock.patch.multiple(launcher, ensure_launcher_checkout_current=lambda *a, **k: None,
-                                _running_project_roles=lambda cfg, runner=None, unidentified=None: list(stale),
+                                _running_project_roles=lambda cfg, runner=None, unheard=None: list(stale),
                                 roles_with_stale_provider_runtime=lambda cfg, roles, owner_home: list(roles),
                                 _drop_roles_with_stale_provider_runtime=lambda *a, **k: dropped.append(a) or ([], set())):
         try:

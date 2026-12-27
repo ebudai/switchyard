@@ -198,13 +198,14 @@ def board_reader(
 
 def running_as(
     config: Any, role: Any, board: Callable[[], tuple[dict, dict] | None], runner: Callable[..., Any],
-    unidentified: list[str] | None = None,
+    unheard: dict[str, bool] | None = None,
 ) -> Any:
     """`role` as its live pane runs it, or None when it is not running (SYRD-1203). The pane runs one of the two
     `restart-role` accepts, in its order: the fallback the board records (`board_reader`), then the role's own
     program; a role on no fallback, or whose pane registered its own program since, has only the second. A silent board
-    cannot say what a live pane that runs another program is, so it counts as running and is named in `unidentified`,
-    to be left alone (SYRD-1208).
+    cannot say what a live pane that runs another program is, so it counts as running (SYRD-1208). Every role counted
+    while the board is silent is entered in `unheard`: True when its pane runs the role's own program, which may still
+    be a fallback of that program (SYRD-1215).
     """
     from scripts import team_launcher as launcher
     from scripts.ticket_board.tmux_target import exact_tmux_target
@@ -216,6 +217,8 @@ def running_as(
                                 recorded=recorded)
     for candidate in [role] if fallback is role else [fallback, role]:
         if launcher.live_command_matches_role(candidate, runner=runner):
+            if said is None and unheard is not None:
+                unheard[role.role] = True
             return candidate
     if said is not None:
         return None
@@ -224,8 +227,8 @@ def running_as(
                   text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if str(dead.stdout or "").strip() != "0":
         return None
-    if unidentified is not None:
-        unidentified.append(role.role)
+    if unheard is not None:
+        unheard[role.role] = False
     return role
 
 

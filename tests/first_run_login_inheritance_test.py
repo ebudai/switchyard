@@ -980,13 +980,14 @@ def launchable_tenant(tmp_path: Path):
     return team_launcher.load_project_config("testing", config_path), config_path, home
 
 
-def no_board(url: str, opener: object) -> None:
-    """The board of a fixture whose panes are fakes: nothing answers, so a start judges each by its entry (SYRD-1203)."""
-    raise OSError("this fixture has no board")
+def no_fallbacks(url: str, opener: object) -> dict:
+    """The board of a fixture whose panes are fakes: it answers and records no fallback, so each role is its entry's.
+    A board that does not answer restarts no live pane over provider state (SYRD-1215)."""
+    return {}
 
 
 @contained
-@patch("scripts.role_restart._get", new=no_board)
+@patch("scripts.role_restart._get", new=no_fallbacks)
 def test_an_ordinary_launch_reconciles_running_roles_end_to_end() -> None:
     """Driven through `launch_project`, because that is where it broke.
 

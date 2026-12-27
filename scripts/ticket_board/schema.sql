@@ -8996,6 +8996,172 @@ $$;
 -- and the control role as the narrator, so the comment is in the name of
 -- whoever authorized it rather than words put in the owner's mouth (SYRD-133).
 --
+-- SYRD-1197: everything perform_workflow_action_as must hold before mutating a ticket, taken together or not at all:
+-- ROW EXCLUSIVE on tickets (keeping table-before-slot order with request_scope_change and creations), the target
+-- ticket (FOR UPDATE), every unresolved local dependent when closing (FOR NO KEY UPDATE), every concerned
+-- implementer's assignment lock (slot_implementers of the ticket and its dependents, sorted), and the ticket each of
+-- those slots would pass to (FOR KEY SHARE). If any lock is busy, the subtransaction rolls back, waits for that one
+-- lock with nothing held, lets go of it, and retries.
+CREATE OR REPLACE FUNCTION ticket_board.lock_for_workflow_action(
+    p_actor text,
+    p_ticket_id text,
+    p_action text,
+    p_payload jsonb DEFAULT '{}'::jsonb
+)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SET search_path = ticket_board, pg_temp
+AS $$
+DECLARE
+    v_cfg jsonb := ticket_board.declared_workflow();
+    v_state text;
+    v_assignee text;
+    v_tr jsonb;
+    v_candidates int;
+    v_new_state text;
+    v_new_assignee text;
+    v_is_close boolean;
+    v_dependents text[];
+    v_roles text[];
+    v_role text;
+    v_wait_id text;
+    v_wait_mode text;
+    v_wait_assignment bigint;
+    v_table_held boolean;
+BEGIN
+    IF v_cfg IS NULL THEN
+        RETURN;
+    END IF;
+
+    LOOP
+        v_wait_id := p_ticket_id;
+        v_wait_mode := 'update';
+        v_wait_assignment := NULL;
+        v_table_held := false;
+        BEGIN
+            LOCK TABLE ticket_board.tickets IN ROW EXCLUSIVE MODE;
+            v_table_held := true;
+
+            SELECT t.state, t.assignee
+            INTO v_state, v_assignee
+            FROM ticket_board.tickets t
+            WHERE t.id = p_ticket_id
+            FOR UPDATE NOWAIT;
+
+            IF NOT FOUND THEN
+                RETURN;
+            END IF;
+
+            SELECT count(*)
+            INTO v_candidates
+            FROM jsonb_array_elements(v_cfg->'transitions') x
+            WHERE x->>'from' = v_state
+              AND x->>'action' = p_action
+              AND (p_payload->>'target' IS NULL OR x->>'to' = p_payload->>'target');
+
+            IF v_candidates <> 1 THEN
+                RETURN;
+            END IF;
+
+            SELECT x
+            INTO v_tr
+            FROM jsonb_array_elements(v_cfg->'transitions') x
+            WHERE x->>'from' = v_state
+              AND x->>'action' = p_action
+              AND (p_payload->>'target' IS NULL OR x->>'to' = p_payload->>'target');
+
+            IF NOT ticket_board.transition_allows_actor(v_cfg, v_tr, p_actor)
+               OR ((v_tr->>'owner_scoped')::boolean AND v_assignee <> p_actor) THEN
+                RETURN;
+            END IF;
+
+            v_new_state := v_tr->>'to';
+            v_new_assignee := coalesce(nullif(p_payload->>'assignee', ''), v_assignee);
+            -- Pull-board claim sets NEW.assignee := actor in lock_pull_assignment.
+            IF ticket_board.declared_scheduling() IS NOT NULL
+               AND v_state = ticket_board.declared_scheduling()->>'ready_stage'
+               AND ticket_board.declared_stage_kind(v_new_state) = 'implementation'
+               AND p_actor IS NOT NULL
+               AND EXISTS (
+                   SELECT FROM ticket_board.scheduling_claim_transitions(v_cfg) x
+                   WHERE x->>'action' = p_action
+                     AND ticket_board.transition_allows_actor(v_cfg, x, p_actor)
+               ) THEN
+                v_new_assignee := p_actor;
+            END IF;
+
+            v_is_close := (v_state NOT IN ('done', 'cancelled') AND v_new_state IN ('done', 'cancelled'));
+
+            IF v_is_close THEN
+                SELECT ARRAY(
+                    SELECT DISTINCT b.ticket_id
+                    FROM ticket_board.ticket_blockers b
+                    WHERE b.blocker_ticket_id = p_ticket_id
+                      AND NOT b.resolved
+                      AND b.ticket_id <> p_ticket_id
+                    ORDER BY 1
+                ) INTO v_dependents;
+
+                v_wait_mode := 'no_key_update';
+                FOREACH v_wait_id IN ARRAY v_dependents LOOP
+                    PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR NO KEY UPDATE NOWAIT;
+                END LOOP;
+            ELSE
+                v_dependents := ARRAY[]::text[];
+            END IF;
+
+            SELECT ARRAY(
+                SELECT DISTINCT r
+                FROM (
+                    SELECT ticket_board.slot_implementers(p_ticket_id, v_assignee, v_new_assignee) AS r
+                    UNION
+                    SELECT ticket_board.slot_implementers(d.id, d.assignee, d.assignee) AS r
+                    FROM ticket_board.tickets d
+                    WHERE d.id = ANY(v_dependents)
+                ) roles
+                ORDER BY 1
+            ) INTO v_roles;
+
+            v_wait_mode := 'key_share';
+            FOREACH v_role IN ARRAY v_roles LOOP
+                v_wait_assignment := ticket_board.implementer_assignment_lock_key(v_role);
+                IF NOT pg_try_advisory_xact_lock(v_wait_assignment) THEN
+                    RAISE lock_not_available;
+                END IF;
+                v_wait_assignment := NULL;
+                v_wait_id := ticket_board.ticket_current_reserved_ticket(v_role, p_ticket_id);
+                IF v_wait_id IS NOT NULL AND NOT (v_wait_id = ANY(v_dependents)) THEN
+                    PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR KEY SHARE NOWAIT;
+                END IF;
+            END LOOP;
+
+            RETURN;
+        EXCEPTION WHEN lock_not_available THEN  -- releases every lock taken in this attempt
+            IF NOT v_table_held THEN
+                RAISE;  -- caller's own lock_timeout, on the table
+            END IF;
+        END;
+
+        BEGIN
+            IF v_wait_assignment IS NOT NULL THEN
+                PERFORM pg_advisory_xact_lock(v_wait_assignment);
+            ELSIF v_wait_mode = 'update' THEN
+                PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR UPDATE;
+            ELSIF v_wait_mode = 'no_key_update' THEN
+                PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR NO KEY UPDATE;
+            ELSE
+                PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR KEY SHARE;
+            END IF;
+            RAISE EXCEPTION USING ERRCODE = 'SY197', MESSAGE = 'free again';
+        EXCEPTION WHEN SQLSTATE 'SY197' THEN  -- it is free: let go of it, and try for all of them
+            NULL;
+        END;
+    END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.lock_for_workflow_action(text, text, text, jsonb) FROM PUBLIC;
+
 -- Granted to nobody: it takes the actor as an argument, so reaching it would be
 -- reaching past the actor check. Its two callers are SECURITY DEFINER functions
 -- in this schema, and both establish who they are first.
@@ -9005,6 +9171,7 @@ RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=ticket_board,pg_t
 DECLARE cfg jsonb:=ticket_board.declared_workflow(); t ticket_board.tickets; tr jsonb; actor text:=p_actor; candidates int; handoff text; source_stage jsonb;
 BEGIN
     IF ticket_board.current_actor_role()<>'ticket_board_service' OR actor IS NULL THEN RAISE EXCEPTION 'workflow action requires registered service actor' USING ERRCODE='42501'; END IF;
+    PERFORM ticket_board.lock_for_workflow_action(actor, perform_workflow_action_as.id, action, payload);
     SELECT * INTO STRICT t FROM ticket_board.tickets WHERE tickets.id=perform_workflow_action_as.id FOR UPDATE;
     SELECT count(*) INTO candidates FROM jsonb_array_elements(cfg->'transitions') x WHERE x->>'from'=t.state AND x->>'action'=action
         AND (payload->>'target' IS NULL OR x->>'to'=payload->>'target');

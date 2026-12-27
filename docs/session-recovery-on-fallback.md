@@ -49,6 +49,18 @@ refuses to start at all while its board's socket does not answer.
 
 `tests/start_on_fallback_live_test.py` runs `start` against such a role on real panes and worktrees.
 
+The worker pool observes a worker by the same rule (SYRD-1209), so `worker-pool start` and `switchyard ephemeral` find a
+worker on its fallback running. When the board does not answer and the pane does not run the worker's own program, the
+worker is `unknown` and nothing is started over it. Until SYRD-1209 it read "not running" its own program and the advice
+was `worker-pool restart`. `restart` itself still starts a worker on its own program: for a role on a fallback use
+`switchyard restart-role`.
+
+`switchyard upgrade` still matches a pane against the launcher entry alone, and does no harm by it. A role on a fallback
+is left out of the provider-state record the upgrade finishes, which `start` does not need for it, and the identity probe
+is read only for roles with their own accounts, which the upgrade has removed by then.
+
+`tests/upgrade_and_pool_on_fallback_live_test.py` shows both on real panes.
+
 ## Tests
 
 `tests/recovery_on_fallback_live_test.py`: a real switch to an agy fallback on private tmux panes and a real board, the

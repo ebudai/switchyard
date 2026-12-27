@@ -38,7 +38,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
-from scripts import team_launcher, worker_pool, worker_pool_command  # noqa: E402
+from scripts import provider_fallback_switch, team_launcher, worker_pool, worker_pool_command  # noqa: E402
 from scripts.ticket_board import board_skill  # noqa: E402
 
 import worker_pool_lifecycle_test as lifecycle  # noqa: E402
@@ -160,8 +160,10 @@ class Host:
 
     def run(self, action: str, member: str = "impl-1") -> tuple[int, list[str]]:
         said: list[str] = []
-        original = team_launcher._owner_home_for_auth
+        original = team_launcher._owner_home_for_auth, provider_fallback_switch.board_reader
         team_launcher._owner_home_for_auth = lambda _owner: self.home
+        # The sandbox project's board answers, and records no worker on a fallback (SYRD-1209).
+        provider_fallback_switch.board_reader = lambda _config: lambda: ({}, {})
         try:
             code = team_launcher.switchyard_worker_pool_command(
                 PROJECT, action=action, member=member,
@@ -171,7 +173,7 @@ class Host:
                 runner=self, print_func=said.append,
             )
         finally:
-            team_launcher._owner_home_for_auth = original
+            team_launcher._owner_home_for_auth, provider_fallback_switch.board_reader = original
         return code, said
 
     def close(self) -> None:

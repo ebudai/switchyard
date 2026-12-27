@@ -1075,19 +1075,16 @@ def prepare_role_command(config_path: Path | str, member: str) -> str:
 
 
 def observe_worker(config, member: str, *, runner=None, watch: bool = False) -> tuple[str, str]:
-    """What one worker is doing now: running, stopped, not its runtime, or unknown.
+    """What one worker is doing now: running, blocked, stopped, not its runtime, or unknown.
 
-    "running" is the launcher's own meaning -- a live session whose process tree
-    runs a command the role declares -- the one `status` and restart use for
-    project roles. A live session running something else is not a worker, and
-    a probe that could not be made is not an answer (SYRD-477).
+    "running" is `start`'s meaning: a live pane running the fallback the board records, or the role's own program
+    (SYRD-1209). Any other program is not a worker; a probe or a board that cannot say is not an answer (SYRD-477).
     """
     import subprocess
 
-    from scripts import team_launcher as launcher, worker_screen
+    from scripts import provider_fallback_switch as fallbacks, team_launcher as launcher, worker_screen
 
     runner = runner or subprocess.run
-    role = None
     try:
         role, role_runner = _worker_tmux(config, member, runner=runner)
         probe = role_runner(
@@ -1095,8 +1092,11 @@ def observe_worker(config, member: str, *, runner=None, watch: bool = False) -> 
         )
         if probe.returncode != 0:
             return "stopped", f"it has no live session {role.tmux_session}"
-        if launcher.live_command_matches_role(role, runner=role_runner):
-            if (detail := worker_screen.live_question(role, role_runner, watch=watch)):
+        unsaid: list[str] = []
+        if (runs := fallbacks.running_as(config, role, fallbacks.board_reader(config), role_runner, unsaid)):
+            if unsaid:
+                return "unknown", f"its session at {role.target} is live and the board did not say what it runs"
+            if (detail := worker_screen.live_question(runs, role_runner, watch=watch)):
                 return "blocked", f"its session at {role.target} is live and {detail}"  # not ready (SYRD-566)
             return "running", f"its session is live at {role.target}"
     except Exception as exc:  # noqa: BLE001 - an unreadable worker is reported, not guessed at

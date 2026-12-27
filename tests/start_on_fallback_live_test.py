@@ -12,17 +12,24 @@ command is `launch_project` in `start` mode, the launcher's own.
 
 * A role on a fallback of another runtime, its own ticket branch checked out and main moved on: the same pane, branch and
   files, the board still on the fallback, and no provider-state restart. The stopped role is prepared and started.
-* A role on its own program is left as before; a pane running neither program is counted stopped as before; a board that
-  does not answer leaves the launcher entry to decide.
+* A role on its own program is left as before; a pane running neither program is counted stopped as before.
+* SYRD-1208. A board that refuses the connection cannot say what a pane on another program is: that pane and its
+  worktree are left alone and named, no provider-state restart ends it, and `restart-role` refuses. A stopped role is
+  still prepared and started. A dead pane is not a live one. A board that accepts and never answers costs one time limit
+  for eight roles, not eight.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -30,7 +37,7 @@ from unittest import mock
 
 import provider_fallback_live_start_test as rig
 from provider_fallback_live_start_test import ROOT, Project, check
-from restart_role_on_fallback_live_test import pane, to_fallback
+from restart_role_on_fallback_live_test import pane, restart, to_fallback
 
 BRANCH = "roles/main/work"
 
@@ -97,13 +104,24 @@ class Started(Project):
         return code, "\n".join(lines)
 
 
+def tree(p: Started) -> tuple[Any, ...]:
+    """The role's pane and worktree."""
+    head = subprocess.run(["git", "-C", str(p.workdir), "symbolic-ref", "-q", "--short", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    return pane(p)[0], head, git(p.workdir, "rev-parse", "HEAD"), (p.workdir / "tracked.txt").read_text()
+
+
 def look(p: Started) -> tuple[Any, ...]:
     """The role's pane, worktree and the board's record of it."""
     state = p.fallback_state()
-    head = subprocess.run(["git", "-C", str(p.workdir), "symbolic-ref", "-q", "--short", "HEAD"],
-                          capture_output=True, text=True).stdout.strip()
-    return (pane(p)[0], head, git(p.workdir, "rev-parse", "HEAD"), (p.workdir / "tracked.txt").read_text(),
-            state["mode"], state["active_runtime"])
+    return (*tree(p), state["mode"], state["active_runtime"])
+
+
+def refuse_connections(p: Started) -> None:
+    """The board is gone: every request to it is refused."""
+    p.server.shutdown()
+    p.server.server_close()
+    p.server.shutdown = p.server.server_close = lambda: None
 
 
 def a_ticket_branch_and_a_newer_main(p: Started) -> None:
@@ -184,18 +202,94 @@ def record_left_behind(p: Started) -> None:
 
 
 def board_silent(p: Started) -> None:
-    """The board does not answer: nothing says what the role runs, so it is judged by its launcher entry, as before."""
+    """The board does not answer: a pane on its own program is counted running by its launcher entry, as before."""
     p.start_primary()
-    p.server.shutdown()
-    p.server.server_close()
-    p.server.shutdown = p.server.server_close = lambda: None
-    found = running(p)
-    check(found == [p.role], f"a pane on its own program is still counted running: {found}")
+    refuse_connections(p)
+    unidentified: list[str] = []
+    found = p.launcher._running_project_roles(p.config, runner=subprocess.run, unidentified=unidentified)
+    check(found == [p.role] and unidentified == [], f"its own program: {found} {unidentified}")
+
+
+def board_refused(p: Started) -> None:
+    """SYRD-1208: the role is on a fallback and the board refuses connections. Nothing says what the pane runs, so it
+    is left as it is, even with an older provider state recorded, and `start` says so. The stopped role is started."""
+    to_fallback(p)
+    a_ticket_branch_and_a_newer_main(p)
+    launcher = p.launcher
+    launcher.record_provider_state_generation(p.config, p.role, "older")
+    before = tree(p)
+    refuse_connections(p)
+    code, said = p.start()
+    check(tree(p) == before, f"same pane, same worktree: {tree(p)} was {before}\n{said}")
+    check(code == 0, f"the start succeeds: {code}\n{said}")
+    named = [line for line in said.splitlines() if "did not say what main runs" in line]
+    check(len(named) == 1 and "left as they are" in named[0] and "switchyard restart-role pgu main" in named[0]
+          and f"own program ({p.primary})" in named[0], f"named, with what to do: {said}")
+    check("did not say what app runs" not in said, f"only the pane that is up: {said}")
+    check(launcher.recorded_provider_state_generation(p.config, p.role) == "older",
+          "nothing was started against the current provider state, so the next launch looks again")
+    app = p.app_pane()
+    check(app[0] > 0 and "claude" in app[1], f"the stopped role is started: {app}\n{said}")
+    check((p.tmp / "worktrees" / "app" / "tracked.txt").read_text() == "second\n", "on a refreshed worktree")
+    code, refused = restart(p)
+    check(code != 0 and "did not answer" in refused and tree(p) == before, f"restart-role refuses: {code} {refused}")
+
+
+def dead_pane(p: Started) -> None:
+    """A dead pane is not a live one: with a silent board it is counted stopped, as before."""
+    p.start_primary()
+    p.tmux("kill-session", "-t", "=pgu-main")
+    p.tmux("new-session", "-d", "-s", "pgu-main", "-c", str(p.workdir), "sleep 1")
+    p.tmux("set-option", "-t", "pgu-main", "remain-on-exit", "on")
+    end = time.monotonic() + 60
+    while p.tmux("display-message", "-p", "-t", "=pgu-main:0.0", "#{pane_dead}").stdout.strip() != "1":
+        check(time.monotonic() < end, "the pane died")
+        time.sleep(0.1)
+    refuse_connections(p)
+    unidentified: list[str] = []
+    found = p.launcher._running_project_roles(p.config, runner=subprocess.run, unidentified=unidentified)
+    check(found == [] and unidentified == [], f"not running: {found} {unidentified}")
+
+
+def board_hangs(p: Started) -> None:
+    """A board that accepts and never answers, eight roles with live panes on another program: one request, one time
+    limit (5 s), and every pane is named."""
+    from scripts import role_restart
+
+    listening = socket.create_server(("127.0.0.1", 0), backlog=32)
+    held: list[socket.socket] = []
+
+    def hold() -> None:
+        while True:
+            try:
+                held.append(listening.accept()[0])
+            except OSError:
+                return
+
+    threading.Thread(target=hold, daemon=True).start()
+    names = [f"r{number}" for number in range(8)]
+    roles = [dataclasses.replace(p.role, role=name, tmux_session=f"pgu-{name}", target=f"pgu-{name}:0.0")
+             for name in names]
+    for role in roles:
+        p.tmux("new-session", "-d", "-s", role.tmux_session, "sleep 600")
+    config = dataclasses.replace(p.config, roles=roles, board_url=f"http://127.0.0.1:{listening.getsockname()[1]}")
+    unidentified: list[str] = []
+    began = time.monotonic()
+    try:
+        found = p.launcher._running_project_roles(config, runner=subprocess.run, unidentified=unidentified)
+        took = time.monotonic() - began
+    finally:
+        listening.close()
+    check(len(held) == 1, f"the board is asked once for all roles: {len(held)} requests")
+    check(took < 2 * role_restart.BOARD_TIMEOUT_SECONDS, f"one time limit, not eight: {took:.1f}s")
+    check([role.role for role in found] == names and unidentified == names, f"all left alone: {unidentified}")
 
 
 CASES = [("claude-to-agy", "left_alone"), ("claude-sdk-to-claude", "left_alone"), ("agy-to-claude", "left_alone"),
          ("claude-to-agy", "own_program_unchanged"), ("claude-to-agy", "neither"), ("claude-to-agy", "board_silent"),
-         ("claude-sdk-to-claude", "both_match"), ("claude-sdk-to-claude", "record_left_behind")]
+         ("claude-sdk-to-claude", "both_match"), ("claude-sdk-to-claude", "record_left_behind"),
+         ("claude-to-agy", "board_refused"), ("agy-to-claude", "board_refused"), ("claude-sdk-to-claude", "board_refused"),
+         ("claude-to-agy", "dead_pane"), ("claude-to-agy", "board_hangs")]
 
 
 def run_case(name: str) -> None:

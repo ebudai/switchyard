@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import functools
 import io
 import json
 import subprocess
@@ -130,6 +131,7 @@ def running_role(
     opener: Callable[..., Any] = urllib_request.urlopen,
     proc_root: Path = Path("/proc"),
     fallback_only: bool = False,
+    recorded: dict[str, Any] | None = None,
 ) -> Any:
     """`role` as the board records it running now: the program, its model and its effort (SYRD-1131).
 
@@ -138,13 +140,15 @@ def running_role(
     effort are those the registered pane was started with, which is what the board's health records, and without a
     pane to read, a fallback's recorded model and declared effort. A role on its own program and setting is
     returned as it is. `fallback_only` returns it as it is unless it runs a fallback (SYRD-1184): a role the board
-    records on none, or whose pane registered its own program since, is its launcher entry's.
+    records on none, or whose pane registered its own program since, is its launcher entry's. `recorded` is the
+    board's fallback record, when the caller has read it already.
     Raises OSError or ValueError when the board does not say.
     """
     from scripts import role_command, role_restart, team_launcher as launcher
     from scripts.ticket_board import listener_health, runtime_catalog
 
-    info = role_restart._get(f"{str(config.board_url).rstrip('/')}/api/provider-fallbacks", opener)
+    info = recorded if recorded is not None else \
+        role_restart._get(f"{str(config.board_url).rstrip('/')}/api/provider-fallbacks", opener)
     record = next((row for row in info.get("roles") or [] if row.get("role") == role.role), {})
     own = launcher._command_name(role.cli[0])
     on_fallback = record.get("mode") == "fallback"
@@ -171,34 +175,58 @@ def running_role(
         role, runtime=runtime, model=model, effort=effort, billing=str(record.get("active_billing") or ""))
 
 
-def running_as(
-    config: Any, role: Any, *, runner: Callable[..., Any], opener: Callable[..., Any] = urllib_request.urlopen
-) -> Any:
-    """`role` as its live pane runs it, or None when the pane runs neither program (SYRD-1203): the two `restart-role`
-    accepts, in its order -- the fallback the board records, then the role's own.
-    """
-    from scripts import team_launcher as launcher
-
-    fallback = _recorded_fallback(config, role, opener=opener)
-    for candidate in [role] if fallback is role else [fallback, role]:
-        if launcher.live_command_matches_role(candidate, runner=runner):
-            return candidate
-    return None
-
-
-def _recorded_fallback(config: Any, role: Any, *, opener: Callable[..., Any]) -> Any:
-    """`role` on the fallback the board records it on (`running_role`), else `role` itself: a role on no fallback, one
-    whose pane registered its own program since, or a board that does not answer, which says nothing about the role.
+def board_reader(
+    config: Any, *, opener: Callable[..., Any] = urllib_request.urlopen
+) -> Callable[[], tuple[dict, dict] | None]:
+    """What the board records about every role -- (the runtime registrations, the fallback record), or None when it
+    does not say. It is read at the first call and kept: one reading for all roles, so a board that never answers
+    costs one time limit and not one per role (SYRD-1208).
     """
     from scripts import role_restart
 
-    try:
+    @functools.cache
+    def read() -> tuple[dict, dict] | None:
         base = str(config.board_url).rstrip("/")
-        registered = role_restart._get(f"{base}/api/runtime-assignments", opener).get("assignments") or {}
-        return running_role(config, role, registration=registered.get(role.role), pane=None, opener=opener,
-                            fallback_only=True)
-    except (OSError, ValueError):
-        return role
+        try:
+            registered = role_restart._get(f"{base}/api/runtime-assignments", opener).get("assignments") or {}
+            return registered, role_restart._get(f"{base}/api/provider-fallbacks", opener)
+        except (OSError, ValueError):
+            return None
+
+    return read
+
+
+def running_as(
+    config: Any, role: Any, board: Callable[[], tuple[dict, dict] | None], runner: Callable[..., Any],
+    unidentified: list[str] | None = None,
+) -> Any:
+    """`role` as its live pane runs it, or None when it is not running (SYRD-1203). The pane runs one of the two
+    `restart-role` accepts, in its order: the fallback the board records (`board_reader`), then the role's own
+    program; a role on no fallback, or whose pane registered its own program since, has only the second. A silent board
+    cannot say what a live pane that runs another program is, so it counts as running and is named in `unidentified`,
+    to be left alone (SYRD-1208).
+    """
+    from scripts import team_launcher as launcher
+    from scripts.ticket_board.tmux_target import exact_tmux_target
+
+    said, fallback = board(), role
+    if said is not None:
+        registered, recorded = said
+        fallback = running_role(config, role, registration=registered.get(role.role), pane=None, fallback_only=True,
+                                recorded=recorded)
+    for candidate in [role] if fallback is role else [fallback, role]:
+        if launcher.live_command_matches_role(candidate, runner=runner):
+            return candidate
+    if said is not None:
+        return None
+    # Live only when tmux says so: a session it reports no pane for is not running anything to protect.
+    dead = runner(["tmux", "display-message", "-p", "-t", exact_tmux_target(role.target), "#{pane_dead}"],
+                  text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if str(dead.stdout or "").strip() != "0":
+        return None
+    if unidentified is not None:
+        unidentified.append(role.role)
+    return role
 
 
 def _fresh_primary_config(role: Any, *, declared: dict[str, Any] | None = None) -> Any:

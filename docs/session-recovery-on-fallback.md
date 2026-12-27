@@ -41,6 +41,12 @@ the board records, or the role's own program. It leaves that pane and worktree a
 over provider state; `restart-role` does that. Until SYRD-1203, a role on a fallback of another runtime was taken for a
 stopped one, and `start` refreshed its worktree under the live agent.
 
+`start` reads the board's records once for all roles (SYRD-1208). When the board does not answer, a live pane that does
+not run its role's own program cannot be identified: `start` leaves that pane and its worktree as they are and names the
+role. When the board answers again, run `switchyard start` again, or `switchyard restart-role` to replace the pane. A
+role with no session, or only a dead pane, is prepared and started as before. A project with `role_state_isolation`
+refuses to start at all while its board's socket does not answer.
+
 `tests/start_on_fallback_live_test.py` runs `start` against such a role on real panes and worktrees.
 
 ## Tests

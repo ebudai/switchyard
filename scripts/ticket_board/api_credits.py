@@ -150,6 +150,18 @@ def read_api_credits_key(
     group or world permissions (`mode & 0o077 != 0`), or any file under a group/world-writable
     parent directory. Error messages never contain key material.
     """
+    return _read_key_and_stamp(path, expected_uid=expected_uid, environ=environ, label=label)[0]
+
+
+def _read_key_and_stamp(
+    path: Path | None,
+    *,
+    expected_uid: int | None,
+    environ: Mapping[str, str] | None,
+    label: str = "API credits key",
+) -> tuple[str, str]:
+    """The key, and a stamp of the file it was read from that changes when the file does, without saying anything
+    about the key (SYRD-1205)."""
     target = default_key_path(environ=environ) if path is None else Path(path).expanduser()
     uid = os.geteuid() if expected_uid is None else int(expected_uid)
     parent = target.parent
@@ -193,7 +205,7 @@ def read_api_credits_key(
     key = raw.strip()
     if not key or "\n" in key or "\r" in key or any(ch.isspace() for ch in key):
         raise CredentialError(f"{label} file {target} must contain a single non-empty key line")
-    return key
+    return key, f"{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}"
 
 
 def _command_name(cmd0: str) -> str:
@@ -237,7 +249,7 @@ def probe_api_credits(
     Returns one of:
     - `{"status": "available"}` (HTTP 200: credits refilled)
     - `{"status": "exhausted", "message": ...}` (credit-balance-too-low refusal)
-    - `{"status": "auth_error", "code": int, "message": ...}` (401/403)
+    - `{"status": "auth_error", "code": int, "message": ..., "key_file": ..., "key_stamp": ...}` (401/403)
     - `{"status": "error", "message": ...}` (missing key, network, 5xx, 429 throttle, etc.)
     Never returns or leaks the API key value.
     """
@@ -247,7 +259,7 @@ def probe_api_credits(
         import provider_quota  # type: ignore[no-redef]
 
     try:
-        api_key = read_api_credits_key(key_path, expected_uid=expected_uid, environ=environ)
+        api_key, key_stamp = _read_key_and_stamp(key_path, expected_uid=expected_uid, environ=environ)
     except CredentialError as exc:
         return {"status": "error", "message": redact_secrets(str(exc))}
 
@@ -287,7 +299,9 @@ def probe_api_credits(
             }
         safe_msg = redact_secrets(" ".join(raw_err.split())[:240], extra_secrets=(api_key,))
         if int(exc.code) in (401, 403):
-            return {"status": "auth_error", "code": int(exc.code), "message": safe_msg}
+            key_file = default_key_path(environ=environ) if key_path is None else Path(key_path).expanduser()
+            return {"status": "auth_error", "code": int(exc.code), "message": safe_msg,
+                    "key_file": str(key_file), "key_stamp": key_stamp}
         return {"status": "error", "code": int(exc.code), "message": safe_msg}
     except Exception as exc:
         return {"status": "error", "message": redact_secrets(str(exc), extra_secrets=(api_key,))}
@@ -489,10 +503,16 @@ def apply_probe_result(
         return False
     retry_wait = interval if status_val == "auth_error" else min(interval, PROBE_ERROR_RETRY_SECONDS)
     next_check = db_now + timedelta(seconds=retry_wait + lead)
-    conn.execute(
-        "SELECT ticket_board.defer_api_credits_hold(%s, %s)",
-        (next_check, f"probe {status_val or 'error'}: {detail}"[:240]),
-    )
+    note = f"probe {status_val or 'error'}: {detail}"[:240]
+    if status_val == "auth_error":
+        # SYRD-1205: a refused key is not used-up credits. It is recorded as itself, and the Director is told once.
+        conn.execute(
+            "SELECT ticket_board.refuse_api_credits_hold(%s, %s, %s, %s)",
+            (next_check, note, str((result or {}).get("key_file") or default_key_path()),
+             str((result or {}).get("key_stamp") or "")),
+        )
+    else:
+        conn.execute("SELECT ticket_board.defer_api_credits_hold(%s, %s)", (next_check, note))
     if logger is not None:
         logger.warning(
             "Anthropic API credits refill probe inconclusive (status=%s); keeping hold and retrying in %.0fs: %s",

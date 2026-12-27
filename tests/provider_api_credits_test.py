@@ -58,6 +58,7 @@ from scripts import (  # noqa: E402
 )
 from scripts.ticket_board import (  # noqa: E402
     api_credits,
+    notification_eligibility,
     notify_listener as nl,
     pane_activity_gate as gate_mod,
     provider_fallback,
@@ -937,6 +938,150 @@ def test_end_to_end_exhausted_switch_probe_restore(cluster: Any, admin: str, tmp
         server.server_close()
 
 
+def test_refused_key_tells_director_once(admin: str, listener_url: str, tmp: Path) -> None:
+    """SYRD-1205: a refused key is recorded as itself and the Director is told once per refused key.
+
+    Runs on the board the end-to-end test leaves, which holds the credits. Each probe is the real one, on a real key
+    file against a stubbed API, applied to the real database.
+    """
+    key_dir = tmp / "cfg"
+    key_dir.mkdir(parents=True, mode=0o700)
+    key_file = key_dir / "anthropic-api-credits.key"
+    key_file.write_text(FAKE_SECRET + "\n", encoding="utf-8")
+    key_file.chmod(0o600)
+
+    def probe(answer: str) -> dict[str, Any]:
+        def opener(req: Any, timeout: float = 0) -> Any:
+            if answer == "error":
+                raise urllib.error.URLError("network unreachable")
+            code, message = (401, f"invalid x-api-key {FAKE_SECRET}") if answer == "auth_error" else (400, EXHAUSTED_TEXT)
+            body = {"type": "error", "error": {
+                "type": "authentication_error" if code == 401 else "invalid_request_error", "message": message}}
+            raise urllib.error.HTTPError(req.full_url, code, "refused", {}, io.BytesIO(json.dumps(body).encode()))
+
+        result = api_credits.probe_api_credits(key_path=key_file, opener=opener)
+        check(result["status"] == answer, f"stubbed probe answers {answer}: {result}")
+        return result
+
+    log_lines: list[str] = []
+    logger = SimpleNamespace(info=lambda msg, *a: log_lines.append(msg % a if a else msg),
+                             warning=lambda msg, *a: log_lines.append(msg % a if a else msg))
+
+    def apply(conn: Any, answer: str) -> None:
+        api_credits.apply_probe_result(
+            conn, probe(answer), db_now=datetime.now(timezone.utc), interval=14400.0, lead=300.0, logger=logger)
+
+    with psycopg.connect(admin, autocommit=True) as aconn:
+        def every_notice() -> list[str]:
+            return [str(_dec_json(row[0])["payload"]["message"]) for row in aconn.execute(
+                "SELECT detail FROM ticket_board.notification_trace WHERE event = 'enqueue' "
+                "AND detail->>'dedupe_key' = 'api-credits-key-refused' ORDER BY id")]
+
+        # The end-to-end test's one auth_error, through the listener's own round, has already told the Director.
+        told_before = len(every_notice())
+        check(told_before == 1, f"the listener's round told the Director of the refused key: {every_notice()}")
+
+        def notices() -> list[str]:
+            return every_notice()[told_before:]
+
+        def history() -> list[dict[str, Any]]:
+            return _dec_json(aconn.execute(
+                "SELECT history FROM ticket_board.provider_quota_holds "
+                "WHERE lower(coalesce(evidence->>'limit', '')) = 'anthropic_api_credits' ORDER BY id DESC LIMIT 1"
+            ).fetchone()[0])
+
+        def standing() -> tuple[str, float]:
+            row = aconn.execute(
+                "SELECT state, extract(epoch FROM (deadline - clock_timestamp())) FROM ticket_board.provider_quota_holds "
+                "WHERE lower(coalesce(evidence->>'limit', '')) = 'anthropic_api_credits' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            return str(_dec(row[0])), float(row[1])
+
+        state_before = standing()[0]
+
+        def hold_credits(conn: Any, role: str) -> None:
+            """A refusal for used-up credits from `role`'s running pane, as quota_hold records it."""
+            generation, pid, start = aconn.execute(
+                "SELECT generation, process_pid, process_start_time FROM ticket_board.role_runtime_assignments "
+                "WHERE role = %s", (role,)).fetchone()
+            noted = _dec_json(conn.execute("SELECT ticket_board.note_provider_quota(%s, %s::jsonb)", (role, json.dumps({
+                "runtime": "hermes", "generation": generation, "pid": pid, "start_time": start,
+                "session": f"s-{role}", "target": f"pgu-{role}:0.0", "source": "hermes.PreToolUse",
+                "observed_at": datetime.now(timezone.utc).isoformat(), "turn": f"t-{role}-refused",
+                "message": EXHAUSTED_TEXT, "limit": "anthropic_api_credits",
+                "grace_seconds": 60, "recheck_seconds": 14700,
+            }))).fetchone()[0])
+            check(noted.get("began") is True, f"{role} is held on the credits: {noted}")
+
+        # One key serves every role: main is held on the credits as well as ops.
+        with psycopg.connect(listener_url, autocommit=True) as conn:
+            hold_credits(conn, "main")
+            apply(conn, "exhausted")
+            apply(conn, "error")
+            check(notices() == [], f"exhausted and error send none: {notices()}")
+
+            apply(conn, "auth_error")
+        first = notices()
+        check(len(first) == 1, f"first refusal tells the Director once: {first}")
+        check("(main, ops)" in first[0][:200] and "refused" in first[0].lower() and str(key_file) in first[0]
+              and "the User has to put a valid key" in first[0],
+              f"notice names both roles, the refusal, the key file and what the User does: {first[0]}")
+        check(history()[-1]["event"] == "credits_probe_refused", f"history names a refused key as such: {history()[-1]}")
+        state_after, remaining = standing()
+        check(state_after == state_before and 14500.0 <= remaining <= 14800.0,
+              f"the hold and the probe timing are as for any refusal: {state_after} {remaining:.0f}s")
+
+        # A restarted listener is a new connection and nothing carried over: the histories remember.
+        with psycopg.connect(listener_url, autocommit=True) as conn:
+            apply(conn, "auth_error")
+            check(len(notices()) == 1, f"the same refused key is told once, across a restart: {notices()}")
+
+            apply(conn, "exhausted")
+            check(len(notices()) == 1 and history()[-1]["event"] == "credits_probe_exhausted",
+                  f"exhausted is recorded as exhausted and tells nobody: {history()[-1]}")
+            apply(conn, "auth_error")
+            check(len(notices()) == 2, f"refused again after another answer: a second notice: {notices()}")
+
+            apply(conn, "auth_error")
+            key_file.write_text(FAKE_SECRET[:-4] + "wxyz\n", encoding="utf-8")
+            apply(conn, "auth_error")
+            check(len(notices()) == 3, f"refused from a changed key file: another notice: {notices()}")
+            apply(conn, "auth_error")
+            apply(conn, "auth_error")
+            check(len(notices()) == 3, f"and only one for that key, however often it is refused: {notices()}")
+
+            # The credits coming back is another answer: it ends the holds, and a later refusal of the same key, under
+            # a new hold, is told again.
+            api_credits.apply_probe_result(
+                conn, {"status": "available"}, db_now=datetime.now(timezone.utc), interval=14400.0, lead=300.0,
+                logger=logger)
+            check(history()[-1]["event"] == "credits_refilled" and len(notices()) == 3,
+                  f"the refill ends the holds and tells nobody: {history()[-1]}")
+            hold_credits(conn, "main")
+            apply(conn, "auth_error")
+            check(len(notices()) == 4 and "(main)" in notices()[-1],
+                  f"refused again after the credits came back: a new notice: {notices()}")
+
+            payload, message, target, ticket = aconn.execute(
+                "SELECT payload::text, message, target_role, ticket_id FROM ticket_board.ticket_notification_queue "
+                "WHERE dedupe_key = 'api-credits-key-refused'").fetchone()
+            eligibility = notification_eligibility.NotificationEligibility(
+                logger=logger, ledger=None, workflow=_workflow_credit_first, decode_text=_dec)
+            # The notice only hangs on its anchor, which is usually another role's ticket in work: it is the
+            # Director's whatever that ticket is doing.
+            eligibility._current_ticket_state = lambda _conn, _ticket: ("in_progress", "ops", False, False, False)
+            check(str(_dec(target)) == "director"
+                  and eligibility._notification_is_current(conn, str(_dec(ticket)), "director", str(_dec(payload))),
+                  f"the queued notice is still sent to the Director: {_dec(message)}")
+
+        everything = "\n".join(
+            [*notices(), *log_lines]
+            + [str(_dec(row[0])) for row in aconn.execute("SELECT history::text FROM ticket_board.provider_quota_holds")]
+            + [str(_dec(row[0])) for row in aconn.execute("SELECT detail::text FROM ticket_board.notification_trace")])
+        for part in (FAKE_SECRET, FAKE_SECRET[:-4] + "wxyz", "sk-ant-", "TESTSECRETKEY"):
+            check(part not in everything, f"the key appears in no notice, log line or history row: {part}")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="syrd1032-") as raw_tmp:
         tmp = Path(raw_tmp)
@@ -947,6 +1092,9 @@ def main() -> int:
             with psycopg.connect(admin, autocommit=True) as conn:
                 test_allowance_split_and_validation_parity(conn)
             test_end_to_end_exhausted_switch_probe_restore(cluster, admin, tmp / "e2e")
+            listener_url = fixture.conninfo(
+                cluster.socket_dir, cluster.port, "credits_board", "ticket_board_listener")
+            test_refused_key_tells_director_once(admin, listener_url, tmp / "refused")
     print(f"OK: SYRD-1032 Anthropic API credits suite ({CHECKS} checks passed)")
     return 0
 

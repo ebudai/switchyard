@@ -365,6 +365,11 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds role_session_left_behind, which only the new listener calls, and replaces record_role_session_clear "
         "with the same signature: it also records again a ticket the pane had left, which an older listener never asks "
         "to record"),
+    "pgu1132_syrd1205_refused_api_credits_key.sql": OlderCode(
+        True, "adds record_api_credits_probe and the listener-only refuse_api_credits_hold, and replaces "
+        "defer_api_credits_hold with the same signature and result: older listeners call it for a refused key as before, "
+        "record it as exhausted and tell nobody; an older listener judges a refused-key notice already queued as any "
+        "ticket update"),
 }
 
 

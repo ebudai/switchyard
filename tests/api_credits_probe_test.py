@@ -126,6 +126,9 @@ def main() -> int:
         ("401-auth", 401, {"type": "error", "error": {
             "type": "authentication_error", "message": f"invalid x-api-key {FAKE_KEY}",
         }}, "auth_error", 401),
+        ("403-permission", 403, {"type": "error", "error": {
+            "type": "permission_error", "message": f"key {FAKE_KEY} may not use this",
+        }}, "auth_error", 403),
         ("500-server", 500, {"type": "error", "error": {
             "type": "api_error", "message": f"internal error for {FAKE_KEY}",
         }}, "error", 500),
@@ -152,6 +155,14 @@ def main() -> int:
                 if want_code is not None:
                     check(parsed.get("code") == want_code,
                           f"{label}: expected code={want_code!r}, got {parsed!r}")
+                if want_status == "auth_error":
+                    # SYRD-1205: the child names the key file it read and a stamp of it, for the once-only notice.
+                    info = key_file.stat()
+                    check(parsed.get("key_file") == str(key_file)
+                          and parsed.get("key_stamp") == f"{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}",
+                          f"{label}: refused key's file and stamp: {parsed!r}")
+                    check(any(str(key_file) in t and parsed["key_stamp"] in t for t in texts),
+                          f"{label}: the refusal reaches the board with its key file: {texts!r}")
                 combined = json.dumps(parsed) + "\n" + "\n".join(texts)
                 check(FAKE_KEY not in combined, f"{label}: probe output/log leaked key: {combined!r}")
                 check("Traceback" not in combined, f"{label}: probe output/log contains Traceback: {combined!r}")

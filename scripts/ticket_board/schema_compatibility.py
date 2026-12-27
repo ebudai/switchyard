@@ -382,6 +382,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds lock_for_scope_change and replaces lock_tickets_for_set_blockers and request_scope_change with "
         "the same signatures and results: both take their table lock before row and implementer assignment locks, "
         "together or not at all; older code calls set_blockers and request_scope_change identically"),
+    "pgu1136_syrd1210_released_after_another_ticket.sql": OlderCode(
+        True, "adds one function only the board's own functions call, and replaces hand_over_after_hold and "
+        "role_current_tickets with the same signatures and columns: a hold's end queues an ordinary hand-off for an owner "
+        "that had another ticket meanwhile, where it queued a change notice. An older listener delivers it as any other"),
 }
 
 

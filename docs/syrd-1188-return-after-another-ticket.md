@@ -32,8 +32,8 @@ as "this role has not started this ticket", and a further round is not that.
   on top. One the switch left untouched is cleared; the failure hold keeps it from being tried a second time.
 - **An open ticket** still holds any clearing hand-off (SYRD-1132), so this clear never takes an unfinished ticket's
   conversation.
-- **A released hold** is not a further round. An owner that had the ticket is told by a `ticket_update` and is not
-  cleared (SYRD-1150 acceptance), even with another ticket in between. That is unchanged.
+- **A released hold** is not a further round. An owner that had the ticket was told by a `ticket_update` and not
+  cleared (SYRD-1150 acceptance), even with another ticket in between. SYRD-1210 changed that last part.
 - **An ended ticket** has no further round: its notice is delivered as before.
 - **A quota fallback switch while the returned ticket waits**, with nothing else open with the role: the switch takes it
   as the role's current, begun ticket (`role_current_tickets`) and records it as the new pane's, so it is handed over

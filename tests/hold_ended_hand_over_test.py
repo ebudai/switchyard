@@ -623,6 +623,11 @@ def same_on_both() -> None:
     migration = (ROOT / "scripts/ticket_board/migrations/pgu1120_syrd1150_hand_over_after_hold.sql").read_text()
     statements = [*re.findall(r"^CREATE OR REPLACE FUNCTION .*?^\$\$;", migration, re.S | re.M),
                   *re.findall(r"^CREATE CONSTRAINT TRIGGER .*?;$", migration, re.S | re.M)]
+    # Replaced since (SYRD-1210): that migration's is the one both run.
+    replaced = "CREATE OR REPLACE FUNCTION ticket_board.hand_over_after_hold("
+    later = (ROOT / "scripts/ticket_board/migrations/pgu1136_syrd1210_released_after_another_ticket.sql").read_text()
+    statements = [re.search(re.escape(replaced) + r".*?^\$\$;", later, re.S | re.M).group(0) if one.startswith(replaced) else one
+                  for one in statements]
     assert len(statements) == 10 and all(schema.count(one) == 1 for one in statements), len(statements)
 
 

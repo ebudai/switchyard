@@ -698,6 +698,8 @@ def asked_mid_ticket(rig: Rig) -> None:
     focus = rig.sql("SELECT ticket_id FROM ticket_board.serial_focus WHERE implementer = 'main';")
     check(focus == "PGU-600", f"the slot is PGU-600's again: {focus}")
     mark = len(rig.typed)
+    # Its wait was cleared after the question had come in between: that hand-off waits half a minute (SYRD-1210).
+    rig.sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() WHERE payload ? 'moment';")
     rig.passes(2)
     check(any(m.startswith("PGU-600") for m in rig.since(mark, "main")),
           f"the ticket the board made active is never held by one that only waits for the slot: {rig.typed[mark:]} "

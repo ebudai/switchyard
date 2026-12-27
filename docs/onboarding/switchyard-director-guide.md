@@ -487,7 +487,8 @@ What to expect from it:
   gets one ordinary hand-off, which follows the rules above and carries your reason: `PGU-12 -- Title
   entered Audit, released by director: external blocker released (operator:eric): the key is in place`.
   After a cleared wait it goes out half a minute later, or with your next comment, whichever is first.
-  An owner that had the ticket before the hold is told of the change instead, and keeps its conversation.
+  An owner that had the ticket before the hold is told of the change instead, and keeps its conversation,
+  unless it was handed another ticket meanwhile (below).
 - The same holds for every ephemeral role: Librarian, Router, and an implementer asked a question
   about somebody else's ticket (`request-dependency`, `await-role`). The question waits until its own
   ticket is submitted or waits on somebody.
@@ -513,8 +514,15 @@ These do not count as another ticket in between:
 A pane relaunched for the returning ticket's model or effort is already fresh, and is not cleared as
 well. A finished ticket's notice is delivered as before.
 
-A ticket released from a hold is not a further round. An owner that had it before the hold is told by
-an update and is not cleared (SYRD-1150), also when it worked on another ticket meanwhile.
+**A ticket released from a hold follows the same rule (SYRD-1210)**, for an ephemeral owner that had it
+before the hold, on a board without a pull policy:
+- **Nothing else was handed to the owner since:** it is told by one update, with no `/clear`. The end of
+  manual control tells it nothing.
+- **Another ticket was handed to it in between:** one `/clear`, then one hand-off that says what ended the
+  hold: `PGU-12 -- Title is active again in Audit, released by director: ...`. There is no separate update.
+  While the other ticket is still open with the owner, the hand-off waits for it.
+
+An owner that ends its own wait is told nothing. With a pull policy the owner is told by an update, as before.
 
 **A review stage with two owners balances itself, and your placement wins.** A waiting review goes
 to an idle, empty owner of the same stage. Two exceptions:

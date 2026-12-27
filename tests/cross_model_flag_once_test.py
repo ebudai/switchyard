@@ -348,8 +348,11 @@ def reviewer_switch(board: Board) -> None:
     board.lconn.execute("SELECT ticket_board.note_ticket_role_session(%s, 'app', 'agy', %s, '', 1, NULL)", (apps, GEMINI))
     for tid, role in ((mains, "main"), (apps, "app")):
         board.act(tid, "submit_to_audit_without_commit", role, reason="done")
-    board.takes_up(mains, "audit")
-    board.takes_up(apps, "audit")
+    for tid in (mains, apps):
+        board.takes_up(tid, "audit")
+        # Delivered, so out of the queue: a review left for another one with its hand-off still to come only waits (SYRD-1210).
+        board.admin.execute("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = %s AND target_role = 'audit' "
+                            "AND kind = 'transition'", (tid,))
     handed = board.switch(("claude", CLAUDE), ("agy", GEMINI), "audit")
     check(sorted(handed) == sorted([mains, apps]), f"audit holds both: {handed}")
     check(len(board.queued_flags()) == 1 and board.queued_flags()[0][3]["role"] == "audit",

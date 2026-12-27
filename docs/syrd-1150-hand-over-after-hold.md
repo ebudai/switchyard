@@ -22,7 +22,8 @@ When a hold ends, nothing else holds the ticket, and its owner was not handed it
 hand-off. It says what ended the hold, with the reason a release recorded, and replaces the change notice. From there the
 ordinary rules apply: it waits for the role's open ticket (SYRD-1132), and clears the conversation once.
 
-An owner that already has the ticket is told what it was told before.
+An owner that already has the ticket is told what it was told before, unless it was handed another ticket since
+(SYRD-1210).
 
 ## How
 

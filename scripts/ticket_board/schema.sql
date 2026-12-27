@@ -32636,13 +32636,39 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_bo
 $$;
 REVOKE ALL ON FUNCTION ticket_board.ticket_was_handed_over(text, text) FROM PUBLIC;
 
+-- Whether something keeps the ticket from being worked now: a blocker, a recorded wait on somebody else, manual control.
+CREATE OR REPLACE FUNCTION ticket_board.ticket_is_held(p_ticket text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT coalesce((
+        SELECT t.manually_controlled OR t.parked OR ticket_board.ticket_has_unresolved_blockers(t.id)
+               OR coalesce(btrim(ns.awaiting_role), '')
+                  NOT IN ('', coalesce(ticket_board.transition_target_role(t.state, t.assignee), t.assignee))
+          FROM ticket_board.tickets t
+          LEFT JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id
+         WHERE t.id = p_ticket), false);
+$$;
+REVOKE ALL ON FUNCTION ticket_board.ticket_is_held(text) FROM PUBLIC;
+
+-- SYRD-1210: whether p_role has left p_ticket's conversation for another ticket's, and is cleared when it gets the ticket
+-- back: an ephemeral role, on a board with no pull policy, whose pane was cleared for another ticket since it last had
+-- this one. role_session_left_behind is the listener's question, which asks it of ephemeral roles only.
+CREATE OR REPLACE FUNCTION ticket_board.ticket_left_behind(p_ticket text, p_role text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT ticket_board.declared_scheduling() IS NULL
+       AND EXISTS (SELECT FROM ticket_board.workflow_roles r
+                    WHERE r.name = p_role AND coalesce((r.definition->>'ephemeral')::boolean, false))
+       AND ticket_board.ticket_context_superseded(p_ticket, p_role);
+$$;
+REVOKE ALL ON FUNCTION ticket_board.ticket_left_behind(text, text) FROM PUBLIC;
+
 -- SYRD-1167: the tickets p_role is on, or, when it is on none, the one it takes next. The rest of its queue only waits:
 -- nothing about it has started, whatever provider the role runs on meanwhile.
 --   * In an implementation stage an implementer is on the ticket that holds its slot (ticket_current_reserved_ticket).
 --   * In any other stage nothing holds a slot: the role is on what it was handed, and else takes next what it is told
 --     of first.
 -- `begun`: the role was handed the ticket before, so it is no first hand-off. `open_here`: and its conversation is the
--- pane's now, since it was handed over in this assignment, or no other ticket's conversation has begun since.
+-- pane's now, since it was handed over in this assignment, or no other ticket's conversation has begun since. Not while it
+-- waits on somebody, or for the hand-off that the end of its hold queued, once the role has left it for another (SYRD-1210).
 CREATE OR REPLACE FUNCTION ticket_board.role_current_tickets(p_role text)
 RETURNS TABLE(ticket_id text, begun boolean, open_here boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
@@ -32668,8 +32694,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS 
                 OR NOT (slot.has_one AND coalesce(ticket_board.declared_stage_kind(t.state), '') = 'implementation'))
     ), judged AS MATERIALIZED (
         SELECT m.id, m.ticket_number, m.holds_slot, m.entered_at IS NOT NULL OR m.handed_over AS begun,
-               m.handed_over OR coalesce(m.entered_at >= m.current_assignment_at, false)
-               OR (m.entered_at IS NOT NULL AND NOT ticket_board.ticket_context_superseded(m.id, p_role)) AS open_here
+               (m.handed_over OR coalesce(m.entered_at >= m.current_assignment_at, false)
+                OR (m.entered_at IS NOT NULL AND NOT ticket_board.ticket_context_superseded(m.id, p_role)))
+               AND NOT (ticket_board.ticket_left_behind(m.id, p_role)
+                        AND (ticket_board.ticket_is_held(m.id) OR EXISTS (
+                            SELECT FROM ticket_board.ticket_notification_queue q
+                             WHERE q.ticket_id = m.id AND q.target_role = p_role AND q.kind = 'transition'
+                               AND q.dead_lettered_at IS NULL))) AS open_here
           FROM mine m
     )
     SELECT j.id, j.begun, j.open_here
@@ -39979,19 +40010,6 @@ END $$;
 
 -- SYRD-1150 (pgu1120): a ticket whose hold ends before its owner was ever handed it is handed over, not reported on.
 
--- Whether something keeps the ticket from being worked now: a blocker, a recorded wait on somebody else, manual control.
-CREATE OR REPLACE FUNCTION ticket_board.ticket_is_held(p_ticket text)
-RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
-    SELECT coalesce((
-        SELECT t.manually_controlled OR t.parked OR ticket_board.ticket_has_unresolved_blockers(t.id)
-               OR coalesce(btrim(ns.awaiting_role), '')
-                  NOT IN ('', coalesce(ticket_board.transition_target_role(t.state, t.assignee), t.assignee))
-          FROM ticket_board.tickets t
-          LEFT JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id
-         WHERE t.id = p_ticket), false);
-$$;
-REVOKE ALL ON FUNCTION ticket_board.ticket_is_held(text) FROM PUBLIC;
-
 -- Whether a notice that is no hand-off only brings p_role news of the ticket: it is held, or its hand-off is still to
 -- come. The listener records the answer with each send, because neither can be read afterwards.
 CREATE OR REPLACE FUNCTION ticket_board.ticket_notice_is_news(p_ticket text, p_role text)
@@ -40004,9 +40022,9 @@ $$;
 REVOKE ALL ON FUNCTION ticket_board.ticket_notice_is_news(text, text) FROM PUBLIC;
 
 -- Hand the ticket to its owner, now that a hold on it ended (p_ended says how), if the owner was never handed it in this
--- assignment and nothing else holds it. The hand-off says what ended the hold, with the reason a release recorded, and
+-- assignment, or has left it for another ticket since (SYRD-1210), and nothing else holds it. The hand-off says what ended the hold, with the reason a release recorded, and
 -- takes the place of the owner's change notice. One hand-off: one still queued from before the hold is kept, and says so
--- too. An owner that has the ticket already gets its change notice as before.
+-- too. An owner that has the ticket, and nothing since, gets its change notice as before.
 --
 -- Not for the Director, who has one conversation and is told of changes, nor for an owner that ended the hold itself.
 -- p_moment is how long it waits for the comment that usually follows (SYRD-797).
@@ -40031,7 +40049,7 @@ BEGIN
     IF v_role IS NULL OR v_role IN ('director', v_actor) OR coalesce(t.queued_for_assignee, '') <> ''
        OR EXISTS (SELECT FROM ticket_board.workflow_stages s WHERE s.name = t.state AND s.is_terminal)
        OR ticket_board.ticket_is_held(t.id) OR ticket_board.ticket_serial_waiting(t.id)
-       OR ticket_board.ticket_was_handed_over(t.id, v_role) THEN
+       OR ticket_board.ticket_was_handed_over(t.id, v_role) AND NOT ticket_board.ticket_left_behind(t.id, v_role) THEN
         RETURN false;
     END IF;
 

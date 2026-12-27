@@ -27,8 +27,9 @@ from ticket_size_test import new_ticket  # noqa: E402
 
 MIGRATIONS = ROOT / "scripts/ticket_board/migrations"
 MIGRATION = MIGRATIONS / "pgu1115_syrd1167_only_the_running_ticket_moves.sql"
-#: What replaced one of its functions since.
-REPLACED_BY = ROOT / "scripts/ticket_board/migrations/pgu1120_syrd1150_hand_over_after_hold.sql"
+#: What replaced one of its functions each since.
+REPLACED_BY = (MIGRATIONS / "pgu1120_syrd1150_hand_over_after_hold.sql",
+               MIGRATIONS / "pgu1136_syrd1210_released_after_another_ticket.sql")
 FUNCTION = r"^CREATE OR REPLACE FUNCTION .*?^\$\$;"
 #: What the board holds about main and one ticket, as the upgrade keeps it.
 RECORDS = """SELECT jsonb_build_object(
@@ -241,11 +242,12 @@ def upgrade(desk: Desk) -> None:
 def grants(desk: Desk) -> None:
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()  # each function by its text: two of the names have overloads
     functions = re.findall(FUNCTION, MIGRATION.read_text(), re.S | re.M)
-    replaced = re.findall(FUNCTION, REPLACED_BY.read_text(), re.S | re.M)
+    replaced = [one for migration in REPLACED_BY for one in re.findall(FUNCTION, migration.read_text(), re.S | re.M)]
     name = lambda one: one.split("(", 1)[0]  # noqa: E731
     now = [next((new for new in replaced if name(new) == name(one)), one) for one in functions]
     check(len(functions) == 4 and [name(a) for a, b in zip(functions, now) if a != b]
-          == ["CREATE OR REPLACE FUNCTION ticket_board.ticket_was_handed_over"], "one of them has a newer text (SYRD-1150)")
+          == [f"CREATE OR REPLACE FUNCTION ticket_board.{one}" for one in ("ticket_was_handed_over", "role_current_tickets")],
+          "two of them have a newer text (SYRD-1150, SYRD-1210)")
     functions = now
     check(all(schema.count(one) == 1 for one in functions), "a new board and an upgraded one run the same functions")
     for call in ("ticket_was_handed_over(text, text)", "role_current_tickets(text)"):

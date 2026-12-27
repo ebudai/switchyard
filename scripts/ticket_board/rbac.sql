@@ -1172,6 +1172,9 @@ REVOKE ALL ON FUNCTION
     ticket_board.note_hold_ended() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.ticket_notice_is_news(text, text) TO ticket_board_listener;
 
+-- SYRD-1210 (pgu1136): only the board's own functions ask it.
+REVOKE ALL ON FUNCTION ticket_board.ticket_left_behind(text, text) FROM PUBLIC;
+
 -- SYRD-1157 (pgu1123): whether a queued cross-model flag is still sent.
 REVOKE ALL ON FUNCTION
     ticket_board.cross_model_flag_owed(bigint, text, text),

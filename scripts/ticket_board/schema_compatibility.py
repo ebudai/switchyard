@@ -375,6 +375,9 @@ DECLARED: dict[str, OlderCode] = {
         "results: a workflow action takes the target ticket, its unresolved dependents on close, all concerned "
         "implementer assignment locks, and each slot's next ticket together or not at all; older code calls "
         "perform_workflow_action identically"),
+    "pgu1134_syrd1193_drain_ends_scheduled_turns.sql": OlderCode(
+        True, "replaces note_work_pause_interrupt with the same signature: it records an interrupt in a drain too, which "
+        "an older listener, looking only during a stop, never asks for"),
 }
 
 

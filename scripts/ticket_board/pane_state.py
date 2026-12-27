@@ -83,6 +83,9 @@ class PaneHookState:
     #: and on a prompt that follows anything else, whose `updated_at` is its own time. Written by the store and the
     #: hook script alike, held together by a test; read only from the prompt that carried it.
     turn_ended_at: float | None = None
+    #: The latest turn's prompt as Claude Code's hook named it -- {id, transcript} -- or None (SYRD-1193). Its
+    #: transcript alone says whether a scheduled prompt began it; work_pause reads it there.
+    turn_prompt: object = None
 
 
 #: Hook events that mean a turn STARTED in the pane: a prompt was taken and the
@@ -368,6 +371,7 @@ class PaneHookStateStore:
             turn_process=parsed.get("turn_process") if isinstance(parsed.get("turn_process"), dict) else None,
             tool_activity=activity if isinstance(activity, dict) else None,
             turn_ended_at=turn_ended_at,
+            turn_prompt=parsed.get("turn_prompt") if isinstance(parsed.get("turn_prompt"), dict) else None,
         )
 
     def write(self, target: str, state: str, *, source: str = "", now: float | None = None) -> Path:
@@ -394,8 +398,8 @@ class PaneHookStateStore:
             payload["turn_started_at"] = turn_started_at
             # A carried turn keeps the process the hook said took it; this
             # writer is not that process and names none of its own.
-            if turn_started_at != written_at and isinstance(previous, dict) and isinstance(previous.get("turn_process"), dict):
-                payload["turn_process"] = previous["turn_process"]
+            if turn_started_at != written_at and isinstance(previous, dict):
+                payload.update({k: previous[k] for k in ("turn_process", "turn_prompt") if isinstance(previous.get(k), dict)})
         # Claude's idle prompt keeps the time its turn ended (PaneHookState.turn_ended_at, SYRD-987).
         if normalized_state == "idle" and source in (
                 "claude.Notification.idle_prompt", "claude-glm.Notification.idle_prompt") and isinstance(previous, dict) \

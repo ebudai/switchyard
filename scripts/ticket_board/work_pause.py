@@ -32,8 +32,17 @@ since when. This module does what only the listener can, while one stands:
     provider question open -- not queued, since a background command left running under the pane would hold any
     queued delivery until it ended. No other hold is passed: a held provider account or one out of quota is typed
     nothing.
+  - A prompt a role scheduled for itself (`CronCreate`, `ScheduleWakeup`, `/loop`) runs the hook like a typed one;
+    only Claude Code's transcript marks its turn, written after the hook. Read here (SYRD-1193), a stop interrupts it
+    whenever it began. A turn whose mark cannot be read counts as typed. Claude Code puts a scheduled *command*
+    (`/loop ...`, `/foo`) it had not yet answered back in the composer, where it would hold every later notice: it is
+    cleared with Claude Code's own Esc Esc, in the pass that interrupts, and only when the composer holds exactly a
+    prompt the transcript says a schedule fired.
   - Background commands under the pane -- its own sessions, as the lease pass finds them -- are reported to the
     Director once, with pid, command and ticket. Nothing is killed.
+
+* **Drain** (`run`, the same passes): a running turn finishes, but a scheduled prompt's turn that began after the
+  drain was set is a new start, and is interrupted the same way (SYRD-1193). No notice is typed.
 
 The Director's pane is never touched. The pause is the database's; a restarted listener reads it there, and so
 delivers nothing while paused.
@@ -42,6 +51,8 @@ delivers nothing while paused.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -78,6 +89,16 @@ SETTLE_SOURCE = "listener.work_pause_interrupt"
 KEY_GAP_SECONDS = 0.3
 #: How much of the bottom of a screen holds the latest turn's end.
 SCREEN_TAIL_LINES = 24
+#: The transcript's `turnOrigin` for the turn of a prompt the role scheduled for itself (SYRD-1193).
+SCHEDULED_ORIGIN = "scheduled"
+#: How long before the hook's turn start a mark found without a prompt id may have been written and still be this turn's.
+MARK_SLACK_SECONDS = 10.0
+#: The runtimes that put an unanswered command back in the composer, and clear it on Esc Esc (measured 2.1.358).
+RETURNING_RUNTIMES = ("claude", "claude-glm")
+#: How often a pass that interrupted a scheduled turn looks again for what was put back.
+RETURN_LOOKS = 8
+#: A fired prompt's record this long, spaces aside, may be only the start of the prompt.
+FIRE_CUT_CHARS = 120
 
 
 def _one(conn: Any, sql: str, params: tuple = ()) -> Any:
@@ -198,8 +219,94 @@ def _row(conn: Any, pause: int, role: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _records(path: str, marker: bytes, also: bytes = b"") -> Any:
+    """The transcript's records whose line holds `marker` and `also`; one still being written is passed over."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as handle:  # never waits, whatever it names
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return
+        for line in handle:
+            if marker not in line or also not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                yield record
+
+
+def _turn_mark(path: str, prompt_id: str) -> tuple[str, float] | None:
+    """What the transcript says began a turn, and when: the named prompt's, or with no name the newest turn's."""
+    found = None
+    try:
+        for record in _records(path, b'"turnOrigin"', prompt_id.encode()):
+            if record.get("type") != "user" or not record.get("turnOrigin") \
+                    or (prompt_id and record.get("promptId") != prompt_id):
+                continue
+            when = _epoch(record.get("timestamp"))
+            if when is not None:
+                found = (str(record["turnOrigin"]), when)
+                if prompt_id:
+                    break
+    except (OSError, ValueError):
+        return None
+    return found
+
+
+def _fired_prompts(path: str) -> list[str]:
+    """Every prompt a schedule has fired in this conversation, whole, as it was queued. The fire's own record says
+    which these are, but keeps only a long one's start (measured: 200 characters)."""
+    try:
+        fired = ["".join(str(record.get("prompt") or "").split()) for record in _records(path, b'"scheduled_task_fire"')
+                 if record.get("subtype") == "scheduled_task_fire"]
+        queued = [str(record.get("content") or "") for record in _records(path, b'"queue-operation"')
+                  if record.get("operation") == "enqueue"]
+    except (OSError, ValueError):
+        return []
+
+    def is_fired(text: str) -> bool:
+        whole = "".join(text.split())
+        # A cut start loses its last character, which can be half of one.
+        return any(whole == start or (len(start) >= FIRE_CUT_CHARS and whole.startswith(start[:-1])) for start in fired)
+
+    return [text for text in queued if is_fired(text)]
+
+
+def _put_back(listener: Any, gate: Any, target: str, state: Any) -> bool:
+    """Whether the composer holds a scheduled prompt Claude Code put back, and nothing else."""
+    from . import delivery_proof, pane_composer
+
+    if scheduled_at(listener, state) is None:
+        return False  # a person's prompt put back stays where it is
+    shown = delivery_proof.read_composer(gate, target)
+    if not shown:
+        return False
+
+    def plain(text: str) -> str:  # the reader sets a row's leading `>` aside as a prompt's glyph
+        return "".join(c for c in text if c not in pane_composer.PROMPT_GLYPHS)
+
+    return any(pane_composer.holds_only(plain(shown), plain(sent))
+               for sent in _fired_prompts(str(state.turn_prompt["transcript"])))
+
+
+def scheduled_at(listener: Any, state: Any) -> float | None:
+    """When the scheduled prompt's turn that the pane record names began; None for any other, or one not readable."""
+    named, turn = getattr(state, "turn_prompt", None), getattr(state, "turn_started_at", None)
+    if not isinstance(named, dict) or not named.get("transcript") or turn is None:
+        return None
+    prompt_id = str(named.get("id") or "")
+    key = (str(named["transcript"]), prompt_id or turn)
+    known = listener.__dict__.setdefault("_scheduled_turns", {})
+    if key not in known:
+        mark = _turn_mark(key[0], prompt_id)
+        if mark is None or (not prompt_id and mark[1] < turn - MARK_SLACK_SECONDS):
+            return None  # not written yet: asked again next pass, and typed until then
+        known[key] = mark[1] if mark[0] == SCHEDULED_ORIGIN else None
+    return known[key]
+
+
 def run(listener: Any, conn: Any) -> int:
-    """One pass of a stop pause; returns how many panes were interrupted. Never fatal to the pass."""
+    """One pass of a pause; returns how many panes were interrupted. Never fatal to the pass."""
     gate = getattr(listener.activity_gate, "__self__", None)
     if gate is None or not hasattr(gate, "state_store") or not getattr(gate, "role_targets", None):
         return 0
@@ -207,15 +314,15 @@ def run(listener: Any, conn: Any) -> int:
         if not _present(listener, conn):
             return 0
         pause = current(conn)
-        if pause is None or pause.get("mode") != "stop":
+        if pause is None or pause.get("mode") not in ("drain", "stop"):
             return 0
-        stop_since = _epoch(pause.get("stop_since"))
+        since = _epoch(pause.get("stop_since" if pause["mode"] == "stop" else "began_at"))
         interrupted = 0
         for role, target in sorted(gate.role_targets.items()):
             if role_paused(conn, role) != int(pause["id"]):
                 continue  # the Director, and a role with no pane: the board says which roles a pause holds
             try:
-                interrupted += _role(listener, conn, gate, pause, stop_since, role, target)
+                interrupted += _role(listener, conn, gate, pause, since, role, target)
             except Exception as exc:  # one pane's failure is not the others'
                 listener.logger.warning("Work pause pass failed for %s: %s", role, exc)
         return interrupted
@@ -224,27 +331,48 @@ def run(listener: Any, conn: Any) -> int:
         return 0
 
 
-def _role(listener: Any, conn: Any, gate: Any, pause: dict[str, Any], stop_since: float | None, role: str,
+def _role(listener: Any, conn: Any, gate: Any, pause: dict[str, Any], since: float | None, role: str,
           target: str) -> int:
-    pause_id = int(pause["id"])
+    """`since`: when the stop was set, or the drain began."""
+    pause_id, stop = int(pause["id"]), pause["mode"] == "stop"
     runtime = str((getattr(gate, "role_runtimes", None) or {}).get(role) or "")
-    _report_background(listener, conn, gate, pause_id, role, target)
+    if stop:
+        _report_background(listener, conn, gate, pause_id, role, target)
     state = gate.state_store.read(target)
     record = _row(conn, pause_id, role)
     turn = getattr(state, "turn_started_at", None) if state is not None else None
     interrupted = 0
-    if (state is not None and state.state in ("busy", "blocked") and turn is not None and stop_since is not None
-            and (turn <= stop_since or state.source in UNTYPED_SOURCES)):
-        # once per turn: the board records it first, and refuses it twice
-        interrupted = _interrupt(listener, conn, gate, pause_id, role, target, runtime, turn)
-        record = _row(conn, pause_id, role)
+    # Recorded with every interrupt: a prompt typed as the turn is interrupted runs the hook under this id, and must
+    # not be read as that turn again (SYRD-1193).
+    prompt = str((getattr(state, "turn_prompt", None) or {}).get("id") or "")
+    if state is not None and state.state in ("busy", "blocked") and turn is not None and since is not None:
+        # A stop ends what was running and what nobody typed; a drain only what a scheduled prompt began during it.
+        ends = stop and (turn <= since or state.source in UNTYPED_SOURCES)
+        if not ends:
+            began = scheduled_at(listener, state)
+            if began is not None and (stop or began > since):
+                ends = not prompt or (record.get("interrupt") or {}).get("prompt") != prompt
+        if ends:  # once per turn: the board records it first, and refuses it twice
+            interrupted = _interrupt(listener, conn, gate, pause_id, role, target, runtime, turn, prompt)
+            record = _row(conn, pause_id, role)
+            if interrupted and runtime in RETURNING_RUNTIMES and scheduled_at(listener, state) is not None:
+                # Now, not at the next pass: a resume in between would leave what was put back in the composer.
+                for _ in range(RETURN_LOOKS):
+                    time.sleep(KEY_GAP_SECONDS)
+                    state = gate.state_store.read(target)
+                    if getattr(state, "turn_started_at", None) != turn:
+                        return interrupted  # another turn has begun: not this one's to end
+                    _settle(listener, conn, gate, pause_id, role, target, runtime, state)
+                    record = _row(conn, pause_id, role)
+                    if record.get("settled"):
+                        break
     if record.get("interrupted_at") and not record.get("settled") and record.get("turn_started_at") == turn:
         _settle(listener, conn, gate, pause_id, role, target, runtime, state)
         record = _row(conn, pause_id, role)
     elif record.get("interrupted_at") and not record.get("settled") and state is not None and state.state == "idle":
         _one(conn, "SELECT ticket_board.note_work_pause_settled(%s, %s, 'idle')", (pause_id, role))
         record = _row(conn, pause_id, role)
-    if record.get("settled") == "idle":
+    if stop and record.get("settled") == "idle":
         _tell(listener, conn, gate, pause_id, role, target)  # once: the board records it before it is typed
     return interrupted
 
@@ -284,7 +412,7 @@ def _tell(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, target:
 
 
 def _interrupt(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, target: str, runtime: str,
-               turn: float) -> int:
+               turn: float, prompt: str) -> int:
     from . import provider_prompt
 
     lines = _screen(gate, target)
@@ -321,7 +449,8 @@ def _interrupt(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, ta
     # How many of the runtime's "interrupted" lines the screen shows already: the interrupt's own adds one more.
     before = _said(lines, runtime)
     if not _one(conn, "SELECT ticket_board.note_work_pause_interrupt(%s, %s, %s, %s, %s::jsonb)",
-                (pause_id, role, runtime, turn, json.dumps({"by": "keys", "keys": list(keys), "said_before": before}))):
+                (pause_id, role, runtime, turn, json.dumps({"by": "keys", "keys": list(keys), "said_before": before,
+                                                             **({"prompt": prompt} if prompt else {})}))):
         return 0
     listener.logger.info("Work paused: interrupting %s's %s turn with %s", role, runtime, " ".join(keys))
     for index, key in enumerate(keys):
@@ -354,8 +483,20 @@ def _settle(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, targe
     composing = gate._target_cursor_state(target)
     if gate._open_prompt_trace(target) is not None or composing is None:
         return
-    returned = runtime in ("claude", "claude-glm") and composing and not said
-    if not (said or returned):
+    cleared = listener.__dict__.setdefault("_cleared_returns", set())
+    turn = (pause_id, role, state.turn_started_at)
+    if composing and runtime in RETURNING_RUNTIMES and _put_back(listener, gate, target, state):
+        listener.logger.info("Work paused: clearing the scheduled prompt put back in %s's composer", role)
+        cleared.add(turn)  # the turn is over, though nothing on the screen says so once this is gone
+        _keys(gate, target, "Escape")
+        time.sleep(KEY_GAP_SECONDS)
+        _keys(gate, target, "Escape")
+        time.sleep(KEY_GAP_SECONDS)
+        composing = gate._target_cursor_state(target)
+        if composing is None or (composing and _put_back(listener, gate, target, state)):
+            return  # asked again
+    returned = runtime in RETURNING_RUNTIMES and composing and not said
+    if not (said or returned or turn in cleared):
         return
     gate.state_store.write(target, "idle", source=SETTLE_SOURCE)
     how = "prompt_returned" if composing else "idle"  # text in the composer: nothing is typed over it

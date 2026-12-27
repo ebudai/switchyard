@@ -188,10 +188,12 @@ REQUIRES: dict[str, tuple[str, ...]] = {
         "claude_sdk_program_lines_test",
         "claude_sdk_real_package_test",
         "claude_sdk_real_stop_test",
+        "claude_scheduled_prompt_pause_test",
     ),
     # It runs a pane on Claude Code itself, which root installs (SYRD-1169).
     "the claude CLI": (
         "claude_real_cli_stop_test",
+        "claude_scheduled_prompt_pause_test",
     ),
 }
 

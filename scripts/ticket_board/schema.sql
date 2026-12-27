@@ -24737,14 +24737,14 @@ BEGIN
 END;
 $$;
 
--- The listener interrupted p_role's running turn for this stop: recorded once per turn. False when this pause already
--- interrupted that turn, or the pause no longer stops work.
+-- The listener interrupted p_role's running turn for this pause, a stop or a drain (SYRD-1193): recorded once per turn.
+-- False when this pause already interrupted that turn, or no longer stands.
 CREATE OR REPLACE FUNCTION ticket_board.note_work_pause_interrupt(p_pause bigint, p_role text, p_runtime text,
                                                                   p_turn double precision, p_detail jsonb)
 RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE cur ticket_board.work_pauses; prior ticket_board.work_pause_roles;
 BEGIN
-    SELECT * INTO cur FROM ticket_board.work_pauses WHERE id = p_pause AND ended_at IS NULL AND mode = 'stop';
+    SELECT * INTO cur FROM ticket_board.work_pauses WHERE id = p_pause AND ended_at IS NULL;
     IF cur.id IS NULL OR ticket_board.role_paused(p_role) IS DISTINCT FROM p_pause THEN RETURN false; END IF;
     SELECT * INTO prior FROM ticket_board.work_pause_roles WHERE pause_id = p_pause AND role = p_role FOR UPDATE;
     IF prior.interrupted_at IS NOT NULL AND prior.turn_started_at IS NOT DISTINCT FROM p_turn THEN RETURN false; END IF;

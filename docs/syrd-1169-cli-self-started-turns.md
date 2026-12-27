@@ -45,7 +45,8 @@ A pane keeps the hook program it was installed with until the hooks are installe
 ## Not covered
 
 * **Scheduled prompts.** At hook time nothing tells them from typing: the payload has the same keys. The transcript
-  marks them (`turnOrigin: "scheduled"`), but its record is written after the hook has run.
+  marks them (`turnOrigin: "scheduled"`), but its record is written after the hook has run. Since SYRD-1193 the
+  listener reads it there (`docs/syrd-1193-scheduled-prompts.md`).
 * **A prompt that waits behind a turn waiting for the model, typed before the stop.** `UserPromptSubmit` runs when it is
   typed, not when it starts, so after Esc it runs with no new hook and the record still names the interrupted turn.
   `claude-sdk` handles this case since SYRD-1139. The board holds its own notices while a pane is busy, so this is

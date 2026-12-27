@@ -863,7 +863,8 @@ class ClaudeSdkPane(_display.PaneDisplay):
     def _emit_background_start(self) -> None:
         self.hooks.emit(
             "busy", _turns.SELF_STARTED_SOURCE,
-            {"session_id": self.session_id, "cwd": self.cwd, "background_completion": True},
+            {"session_id": self.session_id, "cwd": self.cwd, "background_completion": True,
+             "transcript_path": str(self.transcript_path or "")},
             session_id=self.session_id,
         )
 

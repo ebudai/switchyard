@@ -169,11 +169,22 @@ def _prepare_launch(
             allow_stale=allow_stale_launcher,
         )
         if mode == "attach-or-start":
-            running_roles = launcher._running_project_roles(config, runner=runner)
+            unidentified: list[str] = []
+            running_roles = launcher._running_project_roles(config, runner=runner, unidentified=unidentified)
             # A role on a fallback is left exactly as it is (SYRD-1203). Ending its pane over provider state would start
             # it again on its own program while the board records the fallback; restarting it is `restart-role`'s.
-            on_fallback = [role for role in running_roles if role not in config.roles]
-            running_roles = [role for role in running_roles if role in config.roles]
+            # So is a pane nobody can identify while the board is silent (SYRD-1208).
+            left_alone = [role for role in running_roles if role not in config.roles or role.role in unidentified]
+            running_roles = [role for role in running_roles if role not in left_alone]
+            for role in left_alone:
+                if role.role in unidentified:
+                    print_func(
+                        f"team-launcher: {config.project}'s board did not say what {role.role} runs, and its pane does "
+                        f"not run {role.role}'s own program ({launcher._command_name(role.cli[0])}), so the pane and "
+                        f"its worktree are left as they are. When the board answers, run `switchyard start "
+                        f"{config.project}` again; `switchyard restart-role {config.project} {role.role}` replaces a "
+                        "pane that needs it"
+                    )
             reconcile_home = owner_home or launcher._owner_home_for_auth(
                 config.run_as_user or launcher.current_user_name()
             )
@@ -204,7 +215,8 @@ def _prepare_launch(
             )
             if own is not None:
                 running_roles = [*running_roles, own]
-            running_roles += on_fallback
+            running_roles += left_alone
+            unreconciled_roles |= set(unidentified)  # not started against anything: the next launch looks again
             if own_stale is not None:
                 handed_over.append(own_stale)
                 print_func(

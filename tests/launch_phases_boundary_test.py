@@ -492,7 +492,7 @@ class Preparation:
     def names(self, config: SimpleNamespace) -> dict[str, object]:
         L = self.log
 
-        def running_roles(cfg, *, runner):
+        def running_roles(cfg, *, runner, unidentified=None):
             L.append(("running", runner))
             return [r for r in cfg.roles if r.role in self.running]
 

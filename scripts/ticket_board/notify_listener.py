@@ -884,7 +884,7 @@ WHERE (r.definition->>'active')::boolean
                     FINISH_CURRENT_REQUEUE_ERROR,
                 )
                 continue
-            pane_busy, activity_trace = self.activity_hold._activity_state_for_notification(kind, target)
+            pane_busy, activity_trace = self.activity_hold._activity_state_for_notification(kind, target, role=target_role)
             composer_before = self.dispatch._composer_snapshot(target)
             # A hold that comes from a turn which has already ended is the one
             # that can starve a handoff assigned after that turn-end. SYRD-101

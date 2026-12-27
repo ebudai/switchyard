@@ -10,6 +10,7 @@ from . import background_child, background_episode, blocked_pane, composer_hold,
 from .notification_dispatch import ComposerSnapshot, NotificationDispatch
 from .notification_eligibility import TERMINAL_STATES, NotificationEligibility
 from .notification_ledger import NotificationLedger
+from .pane_activity_gate import TRUSTED_IDLE_SOURCES
 
 # Reminders addressed to the same role they are about. Their whole claim is
 # "you appear idle on this ticket", so observing that role work voids them.
@@ -209,22 +210,114 @@ class NotificationActivityHold:
         At the pre-send recheck, given the board connection and the role, a
         finished turn's leftovers that belong to a ticket the role still owns
         are that ticket's work, and hold (SYRD-984).
+
+        For the Director, a finished turn's background command
+        (`PRIOR_TURN_HOLD_REASONS`) does not hold delivery: starting a long
+        background batch and ending its turn to wait for notices is the
+        Director's normal mode, and a notice starts a new turn beside it
+        without disturbing the command (SYRD-1226). Active turns, current-turn
+        child work, open prompts, and composing still hold the Director's pane.
         """
         if pre_send_recheck:
             gate_owner = getattr(self.activity_gate(), "__self__", None)
             pre_send_full_busy = getattr(gate_owner, "pre_send_busy", None)
             if callable(pre_send_full_busy):
                 pane_busy = bool(pre_send_full_busy(target))
-                return self._owned_leftovers(conn, role, target, pane_busy, self._activity_trace(target, pane_busy))
+                pane_busy, trace = self._owned_leftovers(conn, role, target, pane_busy, self._activity_trace(target, pane_busy))
+                return self._director_prior_turn_passthrough(role, target, pane_busy, trace)
         # SYRD-1109: a pane found busy stays so for the rest of the pass. A look at a moving screen takes over a second,
         # and a dozen notices held for one pane held up every other role's. Only "busy" is reused: a send has its own looks.
         if not pre_send_recheck and target in self._busy_this_pass:
             return True, self._busy_this_pass[target]
         pane_busy = self.activity_gate()(target)
         trace = self._activity_trace(target, pane_busy)
+        pane_busy, trace = self._director_prior_turn_passthrough(role, target, pane_busy, trace)
         if not pre_send_recheck and self._should_defer_for_activity(trace):
             self._busy_this_pass[target] = trace
         return pane_busy, trace
+
+    def _director_prior_turn_passthrough(
+        self, role: str, target: str, pane_busy: bool, trace: ActivityTrace
+    ) -> tuple[bool, ActivityTrace]:
+        """A finished turn's background command does not hold an idle Director pane (SYRD-1226)."""
+        if role != "director" or not trace.busy:
+            return pane_busy, trace
+        if trace.reason in PRIOR_TURN_HOLD_REASONS:
+            if isinstance(trace, ChildHoldTrace):
+                return False, ChildHoldTrace(False, trace.reason, trace.region_digest, trace.holders)
+            return False, ActivityTrace(False, trace.reason, trace.region_digest)
+        if trace.reason == "pane_child_work" and self._director_holders_from_finished_turn(target, trace):
+            if isinstance(trace, ChildHoldTrace):
+                return False, ChildHoldTrace(False, PRIOR_TURN_CHILD_WORK, trace.region_digest, trace.holders)
+            return False, ActivityTrace(False, PRIOR_TURN_CHILD_WORK, trace.region_digest)
+        return pane_busy, trace
+
+    def _director_holders_from_finished_turn(self, target: str, trace: ActivityTrace) -> bool:
+        """Whether every holder behind a Director `pane_child_work` trace was spawned by a finished turn's detached command.
+
+        Runners like `tests/sweep.py` start each suite in a new session
+        (`start_new_session=True`, `bwrap --new-session`) after `trusted_idle_at`,
+        so `PaneActivityGate._prior_turn_children` leaves those nested sessions
+        out and reports `pane_child_work`. Walking `ppid` in the process table
+        attributes them to the finished turn's detached ancestor without
+        touching commands started directly under the pane session or changing
+        any other role's gate verdict (SYRD-1226).
+        """
+        holders = tuple(getattr(trace, "holders", ()) or ())
+        if not holders:
+            return False
+        if all(holder.finished_turn for holder in holders):
+            return True
+        gate = getattr(self.activity_gate(), "__self__", None)
+        state_store = getattr(gate, "state_store", None)
+        pane_pid_of = getattr(gate, "_pane_pid", None)
+        table_reader = getattr(gate, "process_table_reader", None)
+        if state_store is None or not callable(pane_pid_of) or not callable(table_reader):
+            return False
+        state = state_store.read(target)
+        if state is None or state.state != "idle" or state.source not in TRUSTED_IDLE_SOURCES:
+            return False
+        trusted_idle_at = state.turn_ended_at or state.updated_at
+        if trusted_idle_at <= 0:
+            return False
+        pane_pid = pane_pid_of(target)
+        if pane_pid is None:
+            return False
+        try:
+            table = table_reader()
+        except OSError:
+            return False
+        parent_of: dict[int, int] = {}
+        session_of: dict[int, int] = {}
+        started_of: dict[int, float] = {}
+        for row in table:
+            pid = int(row[0])
+            parent_of[pid] = int(row[1])
+            if len(row) > 3:
+                session_of[pid] = int(row[3])
+            if len(row) > 4:
+                started_of[pid] = float(row[4])
+        pane_session = session_of.get(pane_pid)
+        if pane_session is None:
+            return False
+        for holder in holders:
+            if holder.finished_turn:
+                continue
+            cur = holder.pid
+            seen: set[int] = set()
+            matched = False
+            while cur > 1 and cur != pane_pid and cur not in seen:
+                seen.add(cur)
+                if (
+                    session_of.get(cur, pane_session) != pane_session
+                    and 0 < started_of.get(cur, 0.0) <= trusted_idle_at
+                ):
+                    matched = True
+                    break
+                cur = parent_of.get(cur, 0)
+            if not matched:
+                return False
+        return True
 
     def _owned_leftovers(self, conn: Any, role: str, target: str, pane_busy: bool,
                          trace: ActivityTrace) -> tuple[bool, ActivityTrace]:
@@ -240,7 +333,7 @@ class NotificationActivityHold:
         the role's hands. Anything else stays what it was -- delivered past, as
         SYRD-101 decided and SYRD-636 reports.
         """
-        if pane_busy or conn is None or not role or trace.reason != STALE_PRIOR_TURN_CHILD_WORK:
+        if pane_busy or conn is None or not role or role == "director" or trace.reason != STALE_PRIOR_TURN_CHILD_WORK:
             return pane_busy, trace
         gate_owner = getattr(self.activity_gate(), "__self__", None)
         child_holders = getattr(gate_owner, "child_holders", None)
@@ -379,6 +472,14 @@ class NotificationActivityHold:
         prevent, and no clock here may override that.
         """
         reason = "" if activity_trace is None else activity_trace.reason
+        if target_role == "director" and reason in PRIOR_TURN_HOLD_REASONS:
+            # A finished turn's background command does not hold an idle
+            # Director pane, so it needs no bound, escalation, or self-alert
+            # (SYRD-1226).
+            self._prior_turn_hold_started_at.pop(notification_id, None)
+            return ""
+        if activity_trace is not None and not activity_trace.busy:
+            return ""
         holders = tuple(getattr(activity_trace, "holders", ()) or ()) if reason in CHILD_HOLD_REASONS else ()
         origins = self._holder_origins(conn, holders)
         # A child whose ticket is no longer this role's is a lapsed lease: it

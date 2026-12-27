@@ -12,11 +12,12 @@ CLIs and the refill probe's answer are stand-ins.
 * `plan`, `same_cli`: a plan's quota, with the fallback on another CLI or on another model of the same one.
 * `credits`: the refill probe goes on while the role is on its fallback, also on a further one and after a check the
   listener missed, and the role returns only after it answers.
-* `cleared_overdue`: the Director clears the credits' hold although its check is overdue, and the role returns (SYRD-1163).
+* `cleared_overdue`: the Director clears the credits' hold although its check is overdue, and the role returns (SYRD-1163),
+  also while the fallback has a hold of its own (SYRD-1196).
 * `failed`: a switch whose new pane registers and is then lost; the hold stands until the role can start again.
 * `handover`: back to the primary because the fallback ran out: the fallback's own hold is kept.
 * `late_record`: a hold already ended by the pane alone, under any of its names for that, is put right by the record of the
-  switch.
+  switch; one ended for any other reason is left as it is.
 * `person`: a runtime somebody chose ends the hold as before.
 * `upgrade`: what earlier releases lost this way, put right by the migration, and nothing else touched.
 """
@@ -103,6 +104,16 @@ def ended_hold(p: Tenant, role: str, end_reason: str, limit: str = "five_hour", 
         "INSERT INTO ticket_board.provider_quota_holds (role, runtime, generation, state, evidence, evidence_at, deadline, "
         "ended_at, end_reason) VALUES (%s, 'claude', 1, 'ended', jsonb_build_object('limit', %s::text), clock_timestamp(), "
         "clock_timestamp() + %s::interval, clock_timestamp(), %s) RETURNING id", (role, limit, due, end_reason)).fetchone()[0]
+
+
+def record_switch(p: Tenant, number: int) -> None:
+    """The listener's record of main's switch from claude to agy, for the hold `number`."""
+    p.aconn.execute("SET ROLE ticket_board_listener")
+    try:
+        p.aconn.execute("SELECT ticket_board.record_role_fallback_switch('main', 1, 'claude', '', 'claude', '', 'agy', "
+                        "%s, '', %s, NULL, 'provider_quota_hold')", (live.MEDIUM, number))
+    finally:
+        p.aconn.execute("RESET ROLE")
 
 
 def refill_probe(p: Tenant) -> tuple[list[str], dict[str, str]]:
@@ -193,6 +204,15 @@ def credits(p: Tenant) -> None:
           f"and the next ticket is on the credits: {p.helpers()} {asked}")
 
 
+def clear_main(p: Tenant) -> Any:
+    """`switchyard clear-provider-hold main`, by the Director: what was answered, or the refusal."""
+    try:
+        return p.fixture.post_json(p.base, "/api/tickets/actions/clear_provider_hold",
+                                   {"role": "main", "reason": "the account was refilled"}, caller="director")
+    except AssertionError as refused:
+        return refused
+
+
 def cleared_overdue(p: Tenant) -> None:
     """`clear-provider-hold` while the role is on its fallback and the check of the credits has fallen due."""
     asked, _answer = refill_probe(p)
@@ -200,16 +220,30 @@ def cleared_overdue(p: Tenant) -> None:
     p.hold_ends("claude-sdk")
     # No listener pass from here to the command: one would ask the probe and set the next check ahead again.
     check(held(p, "claude-sdk", CREDITS) and not asked, f"overdue, and still held: {asked}")
-    try:
-        answered: Any = p.fixture.post_json(p.base, "/api/tickets/actions/clear_provider_hold",
-                                            {"role": "main", "reason": "the account was refilled"}, caller="director")
-    except AssertionError as refused:
-        answered = refused
+    answered = clear_main(p)
     check(hold(p, number) == ("ended", "cleared: the account was refilled") and not held(p, "claude-sdk", CREDITS)
           and said_cleared(p) == {True}, f"the Director's command clears it: {hold(p, number)} {answered}")
     next_ticket(p, ticket)
     check(p.running() == "claude-sdk" and p.fallback_state()["mode"] == "primary" and not asked,
           f"and the next ticket is on the credits: {p.helpers()} {asked}")
+
+
+def cleared_both(p: Tenant) -> None:
+    """The same command when the fallback has run out too, with no further one: it has a hold of its own."""
+    asked, _answer = refill_probe(p)
+    _ticket, number, _seen = moved(p, CREDITS, "claude")
+    own = p.quota("claude")
+    p.passes(2)
+    check(hold(p, own) == ("held", "") and p.running() == "claude", f"the fallback is held, and stays: {hold(p, own)}")
+    p.hold_ends("claude-sdk")
+    before = len(asked)
+    check(held(p, "claude-sdk", CREDITS) and hold(p, number) == ("ended", "fallback_switched"),
+          f"the credits are overdue, and still held: {hold(p, number)}")
+    answered = clear_main(p)
+    check(hold(p, own) == ("ended", "cleared: the account was refilled") and not held(p, "claude"),
+          f"the Director's command clears the fallback's hold: {hold(p, own)} {answered}")
+    check(hold(p, number) == ("ended", "cleared: the account was refilled") and not held(p, "claude-sdk", CREDITS)
+          and len(asked) == before, f"and the overdue one of the credits with it: {hold(p, number)} {asked}")
 
 
 #: A new agy pane that registers, and is gone before the helper answers.
@@ -280,13 +314,12 @@ def late_record(p: Tenant) -> None:
     # What else the pane alone calls the same move: another pane on the same CLI, or another session in it.
     for reason in ("replaced", "new_session"):
         number = ended_hold(p, "main", reason)
-        p.aconn.execute("SET ROLE ticket_board_listener")
-        try:
-            p.aconn.execute("SELECT ticket_board.record_role_fallback_switch('main', 1, 'claude', '', 'claude', '', 'agy', "
-                            "%s, '', %s, NULL, 'provider_quota_hold')", (live.MEDIUM, number))
-        finally:
-            p.aconn.execute("RESET ROLE")
+        record_switch(p, number)
         check(hold(p, number) == ("ended", "fallback_switched"), f"the record puts `{reason}` right too: {hold(p, number)}")
+    # A hold the Director cleared during a switch does not come back when the switch is recorded.
+    number = ended_hold(p, "main", "cleared: a reset was used")
+    record_switch(p, number)
+    check(hold(p, number) == ("ended", "cleared: a reset was used"), f"the record leaves a cleared hold alone: {hold(p, number)}")
 
 
 def person(p: Tenant) -> None:
@@ -365,6 +398,8 @@ CASES = {plan: {"fallbacks": live.RANKED}, handover: {"fallbacks": live.RANKED},
                                                           {"runtime": "agy", "model": live.MEDIUM}]},
          cleared_overdue: {"primary": "claude-sdk",
                            "fallbacks": [{"runtime": "claude", "model": rig.MODELS["claude"], "effort": "high"}]},
+         cleared_both: {"primary": "claude-sdk",
+                        "fallbacks": [{"runtime": "claude", "model": rig.MODELS["claude"], "effort": "high"}]},
          person: {"fallbacks": []}}
 
 if __name__ == "__main__":

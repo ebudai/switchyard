@@ -355,6 +355,21 @@ GLM_ACCOUNT = hashlib.sha256(f"glm:{os.environ.get('SWITCHYARD_GLM_ENDPOINT', ''
 PROVIDER_MESSAGE_CHARS = 240
 TRANSCRIPT_TAIL_BYTES = 256 * 1024
 API_ERROR_WAIT_SECONDS = 2.0
+#: Kept in lockstep with `api_credits._SECRET_PATTERNS` (verified by tests/api_credits_probe_test.py).
+_SECRET_PATTERNS = (
+    re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"(?i)(x-api-key\s*[:=]\s*)([^\s\"',;]+)"),
+    re.compile(r"(?i)(ANTHROPIC_API_KEY\s*=\s*)([^\s\"',;]+)"),
+)
+
+
+def _redact_secrets(text: str) -> str:
+    """Scrub Anthropic API key shapes from provider error messages before cutting (SYRD-1214)."""
+    out = str(text or "")
+    out = _SECRET_PATTERNS[0].sub("[REDACTED]", out)
+    out = _SECRET_PATTERNS[1].sub(r"\1[REDACTED]", out)
+    out = _SECRET_PATTERNS[2].sub(r"\1[REDACTED]", out)
+    return out
 
 
 def _transcript_facts(payload: dict, since: float | None) -> tuple[dict, dict | None]:
@@ -484,7 +499,9 @@ def _with_provider_failure(record: dict, source: str, payload: dict, *, identity
         "quota": quota,
         "account": account,
         # A refusal's words are the refused exchange's: none are kept, with or without its uuid (SYRD-672, SYRD-1206).
-        "message": "" if refusal else " ".join(str(payload.get("last_assistant_message") or "").split())[:PROVIDER_MESSAGE_CHARS],
+        "message": "" if refusal else _redact_secrets(
+            " ".join(str(payload.get("last_assistant_message") or "").split())
+        )[:PROVIDER_MESSAGE_CHARS],
         **({"pane_pid": identity[0], "pane_start_time": identity[1]} if identity else {}),
     }
     return record

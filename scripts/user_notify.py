@@ -168,6 +168,11 @@ def _event_id_from_key(key: str) -> int | None:
     return None
 
 
+def _redact_error(exc: object, limit: int = 300) -> str:
+    """Redact credential shapes before cutting an exception's text to `limit` characters (SYRD-1214)."""
+    return pushover.clean_text(pushover.redact(exc), limit)
+
+
 def log_line(**fields: Any) -> None:
     print(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **fields}, sort_keys=True), flush=True)
 
@@ -316,7 +321,7 @@ class Bridge:
             })
         except Exception as exc:  # noqa: BLE001 - best-effort visibility; never blocks reading or sending
             self.log(event="report_delivery_failed", project=project,
-                     detail=pushover.redact(pushover.clean_text(exc, 300)))
+                     detail=_redact_error(exc))
 
     def read_tenant(self, project: str, config: setup.Config) -> str:
         try:
@@ -329,7 +334,7 @@ class Bridge:
                 return "predates"
             latest, events = checked_events(answer, project, prefix, after or 0)
         except Exception as exc:  # one tenant's failure is its own: report it and read the next
-            reason = pushover.redact(pushover.clean_text(exc, 300))
+            reason = _redact_error(exc)
             since = self.outbox.note_failure(project, reason)
             self.log(event="read_failed", project=project, detail=reason)
             self.notice_outage(project, config, since)
@@ -353,7 +358,7 @@ class Bridge:
             self.notice_director_stopped(project, config)
         except Exception as exc:  # noqa: BLE001 - this tenant's events are read; the check is tried again next pass
             self.log(event="director_check_failed", project=project,
-                     detail=pushover.redact(pushover.clean_text(exc, 300)))
+                     detail=_redact_error(exc))
         return "ok"
 
     def notice_director_stopped(self, project: str, config: setup.Config) -> None:
@@ -549,7 +554,7 @@ def serve(bridge: Bridge) -> int:
         try:
             bridge.pass_once()
         except Exception as exc:  # a pass that fails is logged, and the next one runs
-            bridge.log(event="pass_failed", detail=pushover.redact(pushover.clean_text(exc, 300)))
+            bridge.log(event="pass_failed", detail=_redact_error(exc))
         deadline = time.monotonic() + PASS_SECONDS
         while not stopping and time.monotonic() < deadline:
             time.sleep(1.0)

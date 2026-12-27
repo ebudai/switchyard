@@ -267,7 +267,7 @@ def main() -> int:
                 bserver.server_close()
 
             # SYRD-1211: ApiCreditsProbeTracker.start also redacts spawn exceptions before cutting to 240 chars.
-            exc_msg = "spawn failed: " + ("a" * (229 - len("spawn failed: "))) + FAKE_KEY
+            exc_msg = "spawn failed: " + ("a" * (229 - len("spawn failed: "))) + FAKE_KEY + " trailing words past limit"
             check(exc_msg.index(FAKE_KEY) == 229, f"spawn exception key offset wrong: {exc_msg.index(FAKE_KEY)}")
 
             def _spawn_boom(_cmd: list[str], **_kwargs: Any) -> Any:
@@ -286,7 +286,7 @@ def main() -> int:
             # SYRD-1211 (round 2): quota_hold.evidence_for callers whose classifiers cut to 240 chars
             # must redact before cutting so a key straddling index 240 never leaks its prefix.
             def _at_229(prefix: str) -> str:
-                msg = f"{prefix} " + ("a" * (228 - len(prefix) - 1)) + f" {FAKE_KEY}"
+                msg = f"{prefix} " + ("a" * (228 - len(prefix) - 1)) + f" {FAKE_KEY} trailing words past limit"
                 check(msg.index(FAKE_KEY) == 229, f"key offset wrong for {prefix!r}: {msg.index(FAKE_KEY)}")
                 return msg
 
@@ -346,10 +346,107 @@ def main() -> int:
                 check("sk-ant-" not in msg and FAKE_KEY[:4] not in msg and "[REDACTED]" in msg,
                       f"evidence_for {label} leaked boundary secret prefix: {msg!r}")
                 check(len(msg) <= 240, f"evidence_for {label} exceeded 240 chars: {len(msg)}")
+
+            # SYRD-1214: pane hook redacts provider_error.message before cutting to 240 chars,
+            # and its standalone redaction matches api_credits.redact_secrets on every key shape.
+            hook_path = ROOT / "scripts/ticket-board-pane-idle-hook"
+            hook_ns: dict[str, Any] = {}
+            exec(compile(hook_path.read_text(encoding="utf-8"), str(hook_path), "exec"), hook_ns)
+            hook_patterns = [(p.pattern, p.flags) for p in hook_ns["_SECRET_PATTERNS"]]
+            api_patterns = [(p.pattern, p.flags) for p in api_credits._SECRET_PATTERNS]
+            check(hook_patterns == api_patterns,
+                  f"hook _SECRET_PATTERNS diverged from api_credits._SECRET_PATTERNS: "
+                  f"{hook_patterns!r} vs {api_patterns!r}")
+            hook_redact = hook_ns["_redact_secrets"]
+            for sample in (
+                f"error with {FAKE_KEY} inside",
+                "header x-api-key: secret-val-12345 failed",
+                "header X-API-KEY=secret-val-67890 failed",
+                "env ANTHROPIC_API_KEY=secret-env-99999 failed",
+                "ordinary provider error with no secret",
+            ):
+                check(hook_redact(sample) == api_credits.redact_secrets(sample),
+                      f"hook redaction diverged from api_credits.redact_secrets on {sample!r}: "
+                      f"{hook_redact(sample)!r} vs {api_credits.redact_secrets(sample)!r}")
+
+            hook_state_dir = Path(tmp) / "hook-state"
+            hook_state_dir.mkdir(mode=0o700)
+            hook_session_dir = Path(tmp) / "hook-sessions"
+            hook_session_dir.mkdir(mode=0o700)
+            base_hook_env = {
+                k: v for k, v in child_env.items()
+                if k not in ("TICKET_BOARD_PANE_SESSION_DIR", "PGU_PANE_SESSION_DIR")
+            }
+            base_hook_env["TICKET_BOARD_PANE_STATE_DIR"] = str(hook_state_dir)
+            base_hook_env["TICKET_BOARD_PANE_SESSION_DIR"] = str(hook_session_dir)
+            for label, source, extra_env in (
+                ("claude", "claude.StopFailure", {}),
+                ("claude-glm", "claude-glm.StopFailure", {"SWITCHYARD_CLAUDE_GLM_PANE": "1"}),
+            ):
+                target = f"syrd1214-{label}:0"
+                hook_env = {**base_hook_env, **extra_env}
+                boundary_msg = _at_229(f"{label} API error")
+                payload = json.dumps({
+                    "session_id": f"sess-{label}",
+                    "error": "rate_limit",
+                    "last_assistant_message": boundary_msg,
+                })
+                proc_res = subprocess.run(
+                    [sys.executable, str(hook_path), "idle", "--source", source,
+                     "--target", target, "--state-dir", str(hook_state_dir),
+                     "--session-dir", str(hook_session_dir)],
+                    input=payload, text=True, capture_output=True, env=hook_env, check=False,
+                )
+                check(proc_res.returncode == 0, f"hook {label} failed: {proc_res.stderr!r}")
+                safe_name = "".join(ch if ch.isalnum() or ch in ".-" else "_" for ch in target)
+                record = json.loads((hook_state_dir / f"{safe_name}.json").read_text(encoding="utf-8"))
+                raw_record = json.dumps(record)
+                pe_msg = (record.get("provider_error") or {}).get("message", "")
+                check("sk-ant-" not in raw_record and FAKE_KEY[:4] not in raw_record and "[REDACTED]" in pe_msg,
+                      f"hook {label} leaked boundary key into pane record: {raw_record!r}")
+                check(len(pe_msg) <= 240, f"hook {label} message exceeded 240 chars: {len(pe_msg)}")
+
+            # Ordinary error still keeps its message; refusal still keeps none (SYRD-1206).
+            ord_target = "syrd1214-ordinary:0"
+            ord_res = subprocess.run(
+                [sys.executable, str(hook_path), "idle", "--source", "claude.StopFailure",
+                 "--target", ord_target, "--state-dir", str(hook_state_dir),
+                 "--session-dir", str(hook_session_dir)],
+                input=json.dumps({"session_id": "s-ord", "error": "server_error",
+                                  "last_assistant_message": "Service temporarily unavailable"}),
+                text=True, capture_output=True,
+                env=base_hook_env, check=False,
+            )
+            check(ord_res.returncode == 0, f"hook ordinary failed: {ord_res.stderr!r}")
+            ord_rec = json.loads((hook_state_dir / "syrd1214-ordinary_0.json").read_text(encoding="utf-8"))
+            check((ord_rec.get("provider_error") or {}).get("message") == "Service temporarily unavailable",
+                  f"ordinary error lost message: {ord_rec!r}")
+
+            ref_target = "syrd1214-refusal:0"
+            ref_transcript = Path(tmp) / "refusal-transcript.jsonl"
+            ref_transcript.write_text(
+                json.dumps({"type": "assistant", "uuid": "u-ref", "message": {"stop_reason": "refusal"}}) + "\n",
+                encoding="utf-8",
+            )
+            ref_res = subprocess.run(
+                [sys.executable, str(hook_path), "idle", "--source", "claude.StopFailure",
+                 "--target", ref_target, "--state-dir", str(hook_state_dir),
+                 "--session-dir", str(hook_session_dir)],
+                input=json.dumps({"session_id": "s-ref", "error": "invalid_request",
+                                  "transcript_path": str(ref_transcript),
+                                  "last_assistant_message": "API Error: Output blocked by content filtering policy"}),
+                text=True, capture_output=True,
+                env=base_hook_env, check=False,
+            )
+            check(ref_res.returncode == 0, f"hook refusal failed: {ref_res.stderr!r}")
+            ref_rec = json.loads((hook_state_dir / "syrd1214-refusal_0.json").read_text(encoding="utf-8"))
+            check((ref_rec.get("provider_error") or {}).get("message") == "",
+                  f"refusal kept message: {ref_rec!r}")
+            check(any(hook_session_dir.iterdir()), "hook session records were not written into isolated --session-dir")
     finally:
         server.shutdown()
         server.server_close()
-    print(f"OK: SYRD-1190/SYRD-1211 API credits probe suite ({CHECKS} checks passed)")
+    print(f"OK: SYRD-1190/SYRD-1211/SYRD-1214 API credits probe suite ({CHECKS} checks passed)")
     return 0
 
 

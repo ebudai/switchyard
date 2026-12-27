@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -1119,6 +1120,54 @@ def test_an_account_refused_its_models_is_not_ready() -> None:
         check(stopped and report.unauthenticated_roles == {"copilot": ["main"]} and denied in said[0]
               and "sign-in not finished" not in said[0] and any(denied in line for line in warned),
               f"and no role starts, with the refusal in the stop and the warning: {said} {warned}")
+
+
+def test_a_late_session_start_leaves_its_turn() -> None:
+    """The order the two can also land in: the prompt first, its sessionStart after (SYRD-1201)."""
+    saved = HOOK_MODULE._pane_root_identity, HOOK_MODULE._read_stdin_json
+    now = [4242, 99]
+    HOOK_MODULE._pane_root_identity = lambda _pid, *_a: tuple(now)
+    try:
+        with tempfile.TemporaryDirectory(prefix="cp1201-late.") as tmp:
+            state_dir = Path(tmp) / "state"
+
+            def fire(state: str, event: str, payload: dict) -> dict:
+                HOOK_MODULE._read_stdin_json = lambda **_kw: {"cwd": tmp, "sessionId": "s-1", **payload}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    HOOK_MODULE.main([state, "--source", f"copilot.{event}", "--target", TARGET,
+                                      "--state-dir", str(state_dir), "--session-dir", str(Path(tmp) / "sessions"),
+                                      *(["--record-session"] if event == "sessionStart" else [])])
+                return json.loads((state_dir / "pgu-main_0.0.json").read_text(encoding="utf-8"))
+
+            def fired_at() -> int:
+                stamp = int(time.time() * 1000)
+                time.sleep(0.01)
+                return stamp
+
+            stamp = fired_at()
+            busy = fire("busy", "userPromptSubmitted", {})
+            late = fire("idle", "sessionStart", {"source": "new", "timestamp": stamp})
+            check(late == {**busy, "last_session_start": late.get("last_session_start")}
+                  and late["last_session_start"]["session_id"] == "s-1",
+                  f"a sessionStart behind its own prompt adds the session and leaves the turn running: {late}")
+            stamp = fired_at()
+            fire("busy", "userPromptSubmitted", {})
+            ended = fire("idle", "agentStop", {})
+            behind = fire("idle", "sessionStart", {"sessionId": "s-2", "source": "new", "timestamp": stamp})
+            check(behind == {**ended, "last_session_start": behind.get("last_session_start")}
+                  and behind["last_session_start"]["source"] == "clear",
+                  f"behind the whole turn, its end still stands: {behind}")
+            after = fire("idle", "sessionStart", {"sessionId": "s-3", "source": "resume", "timestamp": fired_at()})
+            check(after["source"] == "copilot.sessionStart" and after["state"] == "idle",
+                  f"a sessionStart fired after the last turn began says the pane's state itself: {after}")
+            stamp = fired_at()
+            fire("busy", "userPromptSubmitted", {})
+            now[0] = 4243
+            other = fire("idle", "sessionStart", {"sessionId": "s-4", "source": "new", "timestamp": stamp})
+            check(other["source"] == "copilot.sessionStart" and other["state"] == "idle",
+                  f"a turn of another provider process is not its own: {other}")
+    finally:
+        HOOK_MODULE._pane_root_identity, HOOK_MODULE._read_stdin_json = saved
 
 
 def main() -> int:

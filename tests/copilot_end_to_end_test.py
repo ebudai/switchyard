@@ -243,6 +243,37 @@ class Pane:
                 self.tmux("send-keys", "-t", TARGET, "-l", key)
             time.sleep(0.4)
 
+    def composer(self) -> str:
+        """What the input box holds, spaces left out: the lines between the last two rules."""
+        lines = self.screen().splitlines()
+        rules = [index for index, line in enumerate(lines) if line.startswith("────")]
+        return "".join("".join(lines[rules[-2] + 1:rules[-1]]).split()) if len(rules) >= 2 else ""
+
+    def submit(self, text: str, timeout: float = 90.0) -> None:
+        """Type a line, and press Enter once Copilot shows it (SYRD-1201). A busy computer's Copilot reads keys late,
+        and an Enter read together with the text is pasted as a newline: `/clear` ran into the next prompt as
+        `/clearAfter`."""
+        self.tmux("send-keys", "-t", TARGET, "-l", text)
+        tail, deadline = "".join(text.split())[-20:], time.monotonic() + timeout
+        while tail not in self.composer():
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"the input box never showed {text!r}:\n{self.screen()}")
+            time.sleep(0.2)
+        self.keys("KEY:Enter")
+
+    def say(self, text: str) -> None:
+        """A person's next line: once the last turn is off the screen. Its `agentStop` hook runs before the input box
+        is free, and a line typed then is queued, where `/exit` stayed (SYRD-1201)."""
+        self.wait_screen("ready")
+        self.submit(text)
+
+    def wait_text(self, text: str, timeout: float = 90.0) -> None:
+        deadline = time.monotonic() + timeout
+        while text not in self.screen():
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"the screen never showed {text!r}:\n{self.screen()}")
+            time.sleep(0.3)
+
     def state(self) -> dict:
         try:
             return json.loads((self.states / "pgu-main_0.0.json").read_text(encoding="utf-8"))
@@ -255,6 +286,12 @@ class Pane:
         except (OSError, json.JSONDecodeError):
             return {}
 
+    def recorded(self, state: dict) -> bool:
+        """The session this state says was opened is also the one on record. Its sessionStart hook runs beside the
+        turn's other hooks, and can end after `agentStop` (SYRD-1201)."""
+        opened = (state.get("last_session_start") or {}).get("session_id")
+        return bool(opened) and self.record().get("session_id") == opened
+
     def wait_state(self, predicate, what: str, timeout: float = 90.0) -> dict:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -263,6 +300,14 @@ class Pane:
                 return state
             time.sleep(0.3)
         raise AssertionError(f"pane state never showed {what}: {self.state()}\nscreen:\n{self.screen()}")
+
+    def wait_transcript(self, path: Path, timeout: float = 90.0) -> bool:
+        """Copilot writes a new session's `events.jsonl` on its own time, after its `agentStop` hook has run
+        (SYRD-1201): wait for the file, with a limit that only catches one that never comes."""
+        deadline = time.monotonic() + timeout
+        while not path.is_file() and time.monotonic() < deadline:
+            time.sleep(0.3)
+        return path.is_file()
 
     def close(self) -> None:
         self.tmux("kill-server")
@@ -297,7 +342,7 @@ def deliver_one_ticket(pane: "Pane", gate: PaneActivityGate) -> None:
 
             def send(target: str, message: str) -> None:
                 sent.append((target, message))
-                pane.keys(" ".join(message.split()), "KEY:Enter")
+                pane.submit(" ".join(message.split()))
 
             listener_url = fixture.conninfo(cluster.socket_dir, cluster.port, "e2e", "ticket_board_listener")
             listener = TicketBoardNotifyListener(conninfo=listener_url, sender=send, activity_gate=gate.is_working,
@@ -319,9 +364,16 @@ def deliver_one_ticket(pane: "Pane", gate: PaneActivityGate) -> None:
                               {"state": "in_progress", "assignee": "main"}, caller="director")
             check(listener.role_runtimes.get("main") in (None, "copilot"), listener.role_runtimes)
             since = time.time()
+            # A pane whose helpers are still finishing is held, and the real listener comes back (SYRD-1201): so do the
+            # passes, with a limit that only catches a notice that never goes out.
+            deadline = time.monotonic() + 300
             one_pass()
+            while not sent and time.monotonic() < deadline:
+                time.sleep(1)
+                one_pass()
             check(len(sent) == 1 and sent[0][0] == TARGET and "PGU-901" in sent[0][1],
-                  f"the listener delivered the ticket to the Copilot pane once: {sent}")
+                  f"the listener delivered the ticket to the Copilot pane once: {sent}; "
+                  f"the gate last said {gate.last_trace(TARGET)}")
             pane.wait_state(lambda s: s.get("source") == "copilot.agentStop" and s.get("turn_started_at", 0) >= since,
                             "the delivered ticket's turn")
             for _ in range(3):
@@ -379,8 +431,8 @@ def run(binary: str, root: Path) -> None:
 
         # 2. One turn: busy, then idle at its end, with the session recorded.
         since = time.time()
-        pane.keys("Say hello", "KEY:Enter")
-        idle = pane.wait_state(lambda s: s.get("source") == "copilot.agentStop", "the turn's end")
+        pane.say("Say hello")
+        idle = pane.wait_state(lambda s: s.get("source") == "copilot.agentStop" and pane.recorded(s), "the turn's end")
         check(idle["state"] == "idle" and idle.get("turn_started_at", 0) >= since,
               f"the turn ended idle and its start was recorded: {idle}")
         check(gate.submission_witnessed(TARGET, since) is True, "the board sees the prompt start a turn")
@@ -388,6 +440,7 @@ def run(binary: str, root: Path) -> None:
         check(re.fullmatch(r"[0-9a-f-]{36}", first) and idle["last_session_start"]["session_id"] == first
               and idle["last_session_start"]["source"] == "startup",
               f"the session Copilot opened is recorded, as a startup: {pane.record()} / {idle.get('last_session_start')}")
+        pane.wait_transcript(copilot_runtime.session_transcript(pane.home, first))
         found, where = copilot_runtime.session_store_exists(pane.home, first)
         check(found, f"Copilot's transcript for it exists at {where}")
         # Copilot's own helpers finish their work just after the turn ends; the
@@ -406,10 +459,10 @@ def run(binary: str, root: Path) -> None:
 
         # 3. /clear: a new session in the same process is recorded as a clear, and told its ticket.
         Model.requests.clear()
-        pane.keys("/clear", "KEY:Enter")
-        pane.wait_screen("ready")
-        pane.keys("After clear", "KEY:Enter")
-        cleared = pane.wait_state(lambda s: s.get("source") == "copilot.agentStop"
+        pane.say("/clear")
+        pane.wait_text("Started a fresh session")
+        pane.say("After clear")
+        cleared = pane.wait_state(lambda s: s.get("source") == "copilot.agentStop" and pane.recorded(s)
                                   and (s.get("last_session_start") or {}).get("session_id") not in (None, first),
                                   "the cleared session's turn end")
         second = cleared["last_session_start"]["session_id"]
@@ -423,18 +476,18 @@ def run(binary: str, root: Path) -> None:
 
         # 4. A tool that needs permission: blocked, and held, until a person answers.
         Model.mode = "tool"
-        pane.keys("Make the file", "KEY:Enter")
+        pane.say("Make the file")
         blocked = pane.wait_state(lambda s: s.get("state") == "blocked", "the permission prompt")
         check(blocked["source"] == "copilot.notification.permission_prompt"
               and "main" in gate.permission_prompt_waits(), f"the pane is blocked on a permission prompt: {blocked}")
-        check(copilot_runtime.classify_screen(pane.screen()) == "permission", "the screen is the permission question")
+        check(pane.wait_screen("permission"), "the screen is the permission question")  # its hook can run first
         Model.mode = "text"
         pane.keys("KEY:Escape")
         pane.wait_screen("ready")
 
         # 5. A 429: Copilot retries behind Working; the pane is busy on capacity, never idle.
         Model.mode = "429"
-        pane.keys("Rate limited", "KEY:Enter")
+        pane.say("Rate limited")
         limited = pane.wait_state(lambda s: s.get("source") == "copilot.errorOccurred.capacity", "the capacity error")
         check(limited["state"] == "busy" and gate.is_busy(TARGET),
               f"a retried 429 keeps the pane busy: {limited} {gate.last_trace(TARGET)}")
@@ -442,7 +495,7 @@ def run(binary: str, root: Path) -> None:
         pane.wait_state(lambda s: s.get("source") == "copilot.agentStop", "the retried turn's end", timeout=180)
 
         # 6. /exit ends the session idle.
-        pane.keys("/exit", "KEY:Enter")
+        pane.say("/exit")
         pane.wait_state(lambda s: s.get("source") == "copilot.sessionEnd", "the session end")
 
         # 7. A relaunch resumes the recorded session, and the board knows it is the same one.
@@ -454,13 +507,13 @@ def run(binary: str, root: Path) -> None:
         check(tail[:3] == ["copilot", "--resume", second], f"the relaunch passes copilot --resume <id>: {tail}")
         pane.launch(argv)
         pane.wait_screen("ready")
-        pane.keys("Resumed", "KEY:Enter")
-        resumed = pane.wait_state(lambda s: s.get("source") == "copilot.agentStop"
+        pane.say("Resumed")
+        resumed = pane.wait_state(lambda s: s.get("source") == "copilot.agentStop" and pane.recorded(s)
                                   and (s.get("last_session_start") or {}).get("source") == "resume",
                                   "the resumed turn's end")
         check(resumed["last_session_start"]["session_id"] == second and pane.record()["session_id"] == second,
               f"the resumed session is the recorded one: {resumed['last_session_start']}")
-        pane.keys("/exit", "KEY:Enter")
+        pane.say("/exit")
         pane.wait_state(lambda s: s.get("source") == "copilot.sessionEnd", "the resumed session's end")
 
         # 8. A session Copilot no longer has is reported, not passed to --resume.
@@ -509,17 +562,18 @@ def run(binary: str, root: Path) -> None:
               and first_run_setup._first_run_trust_command(homed)[:2] == ["env", f"COPILOT_HOME={custom}"],
               "the answer is recorded in the role's root, where the first-run trust step also runs Copilot")
         since = time.time()
-        pane.keys("From the role's own root", "KEY:Enter")
-        ended = pane.wait_state(lambda s: s.get("source") == "copilot.agentStop" and s.get("turn_started_at", 0) >= since,
+        pane.say("From the role's own root")
+        ended = pane.wait_state(lambda s: s.get("source") == "copilot.agentStop" and s.get("turn_started_at", 0) >= since
+                                and pane.recorded(s) and s["last_session_start"]["session_id"] != record_before,
                                 "the turn in the role's own root")
         homed_session = ended["last_session_start"]["session_id"]
-        check(homed_session != record_before and (custom / "session-state" / homed_session / "events.jsonl").is_file()
+        check(homed_session != record_before and pane.wait_transcript(custom / "session-state" / homed_session / "events.jsonl")
               and not (pane.home / ".copilot" / "session-state" / homed_session).exists(),
               f"Switchyard's hooks ran from the role's root and the session lives there: {tail} {ended}")
         check((custom / "skills" / "switchyard-board" / "SKILL.md").is_file(), "and the board skill is there for it")
         ok, why = launcher._resume_preflight_allows_attempt(homed, homed_session, session_dir=pane.sessions)
         check(ok and not why, f"and its resume is checked there: {why}")
-        pane.keys("/exit", "KEY:Enter")
+        pane.say("/exit")
         pane.wait_state(lambda s: s.get("source") == "copilot.sessionEnd", "the session end in the role's own root")
     finally:
         pane.close()

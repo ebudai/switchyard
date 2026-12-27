@@ -9,6 +9,8 @@ ambient tmux state.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -437,16 +439,34 @@ def _record_provider_failure(state_dir: str | Path, target: str, source: str, pa
     write, so any later hook leaves no stale failure behind.
     """
     payload = payload if isinstance(payload, dict) else {}
-    path = _target_path(Path(state_dir).expanduser(), target)
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        record = {"target": target, "state": "busy", "updated_at": time.time(), "source": source}
-    if not isinstance(record, dict):
-        return None
+    target_dir = Path(state_dir).expanduser()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = _target_path(target_dir, target)
+    # The turn that failed is the one on record as this hook starts. The transcript is waited for before the lock is
+    # taken, so the next prompt's hook is never held up by it (SYRD-1201).
+    before = _read_record(path)
+    began = before.get("turn_started_at") if isinstance(before, dict) else None
     identity = _pane_root_identity(os.getpid())
-    quota, account = _transcript_facts(payload, record.get("turn_started_at") if isinstance(
-        record.get("turn_started_at"), (int, float)) else None)
+    quota, account = _transcript_facts(payload, began if isinstance(began, (int, float)) else None)
+    refusal = _last_refusal(payload.get("transcript_path"))
+    refused = _refusal_record(source, payload, refusal) if refusal.get("evidence") else None
+    with _state_lock(target_dir):
+        record = _read_record(path)
+        if record is None:
+            record = {"target": target, "state": "busy", "updated_at": time.time(), "source": source}
+        if not isinstance(record, dict):
+            return None
+        if record.get("turn_started_at") != began:
+            # Another prompt began while this waited: leave what that prompt would have left had it come after. Its
+            # state and turn stand, the failed turn's error is gone, and a refusal is carried.
+            return _replace_record(path, {**record, REFUSAL_FIELD: refused}) if refused else path
+        return _replace_record(path, _with_provider_failure(record, source, payload, identity=identity, quota=quota,
+                                                            account=account, refused=refused))
+
+
+def _with_provider_failure(record: dict, source: str, payload: dict, *, identity: tuple[int, int] | None, quota: dict,
+                           account: dict | None, refused: dict | None) -> dict:
+    """The record with what ended its turn added."""
     # An exhausted quota leaves the provider at its prompt, waiting: said as idle, from a source no turn-end reminder
     # trusts, so the hold's one fresh attempt can reach it. Any other API error leaves the state as it was, and keeps
     # the handling it had.
@@ -454,9 +474,8 @@ def _record_provider_failure(state_dir: str | Path, target: str, source: str, pa
         source in ("claude-sdk.StopFailure", "claude-glm.StopFailure")
     ):
         record.update({"state": "idle", "source": source, "updated_at": time.time()})
-    refusal = _last_refusal(payload.get("transcript_path"))
-    if refusal.get("evidence"):
-        record[REFUSAL_FIELD] = _refusal_record(source, payload, refusal)
+    if refused:
+        record[REFUSAL_FIELD] = refused
     record["provider_error"] = {
         "source": source,
         "error": str(payload.get("error") or "unknown")[:64],
@@ -465,30 +484,75 @@ def _record_provider_failure(state_dir: str | Path, target: str, source: str, pa
         "quota": quota,
         "account": account,
         # A refusal's words are the refused exchange's: none are kept (SYRD-672).
-        "message": "" if refusal else " ".join(str(payload.get("last_assistant_message") or "").split())[:PROVIDER_MESSAGE_CHARS],
+        "message": "" if refused else " ".join(str(payload.get("last_assistant_message") or "").split())[:PROVIDER_MESSAGE_CHARS],
         **({"pane_pid": identity[0], "pane_start_time": identity[1]} if identity else {}),
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
+    return record
+
+
+@contextlib.contextmanager
+def _state_lock(state_dir: Path):
+    """Held by every hook path that replaces a pane's record, from the read it builds on to the replace. A runtime runs
+    hooks side by side, and the one that read first put back what the other had written: a /clear's new session, lost
+    under its own prompt (SYRD-1201). The folder itself is locked, so no lock file is left for another account to own.
+    Not held by the listener's and launcher's own writer, `PaneHookStateStore.write`."""
+    lock = os.open(state_dir, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(lock)
+
+
+def _write_state(state_dir: str | Path, target: str, state: str, **facts: object) -> Path:
+    target_dir = Path(state_dir).expanduser()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    with _state_lock(target_dir):
+        return _write_state_locked(target_dir, target, state, **facts)
+
+
+def _read_record(path: Path) -> object:
+    """The pane's record, or None when there is none to read."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _replace_record(path: Path, payload: dict) -> Path:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
     tmp.replace(path)
     return path
 
 
-def _write_state(state_dir: str | Path, target: str, state: str, *, source: str = "",
-                 background_work: dict | None = None, session_start: dict | None = None,
-                 checkout: dict | None = None, hermes_runs: dict | None = None, refusal: dict | None = None) -> Path:
+def _turn_of_this_start(previous: object, session_start: dict, event_at: float) -> bool:
+    """Whether the record already holds the turn this SessionStart came with: begun by the same provider process, no
+    earlier than the event itself. Copilot puts a sessionStart off until the first prompt, so it runs beside that
+    prompt's own hooks and can land after them (SYRD-1201)."""
+    if not isinstance(previous, dict):
+        return False
+    began = previous.get("turn_started_at")
+    return (isinstance(began, (int, float)) and began >= event_at and previous.get("turn_process")
+            == {"pane_pid": session_start.get("pane_pid"), "pane_start_time": session_start.get("pane_start_time")})
+
+
+def _write_state_locked(target_dir: Path, target: str, state: str, *, source: str = "",
+                        background_work: dict | None = None, session_start: dict | None = None,
+                        checkout: dict | None = None, hermes_runs: dict | None = None, refusal: dict | None = None,
+                        session_event_at: float | None = None) -> Path:
     normalized_state = state.strip().lower()
     if normalized_state not in {"idle", "busy", "blocked"}:
         raise ValueError("pane hook state must be idle, busy, or blocked")
-    target_dir = Path(state_dir).expanduser()
-    target_dir.mkdir(parents=True, exist_ok=True)
     written_at = time.time()
     path = _target_path(target_dir, target)
     try:
         previous = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         previous = None
+    if session_start and session_event_at is not None and _turn_of_this_start(previous, session_start, session_event_at):
+        # The turn's own hooks got here first: its state stays theirs, and only the conversation it opened is added.
+        return _replace_record(path, {**previous, "last_session_start": session_start})
     payload = {
         "target": target,
         "state": normalized_state,
@@ -539,10 +603,7 @@ def _write_state(state_dir: str | Path, target: str, state: str, *, source: str 
     # Which Hermes runs are in flight (SYRD-556). Every Hermes write passes it; any other source has none to record.
     if hermes_runs is not None:
         payload["hermes_runs"] = hermes_runs
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
-    tmp.replace(path)
-    return path
+    return _replace_record(path, payload)
 
 
 def _record_tool_activity(state_dir: str | Path, target: str, source: str, *, pid: int | None = None) -> Path | None:
@@ -1041,6 +1102,12 @@ def _copilot_event(state_dir: str | Path, target: str, source: str, state: str,
     return source, state, data
 
 
+def _copilot_event_time(payload: object) -> float | None:
+    """When Copilot says it fired this event: its `timestamp`, in milliseconds."""
+    stamp = payload.get("timestamp") if isinstance(payload, dict) else None
+    return stamp / 1000 if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else None
+
+
 def _copilot_output(output: dict[str, object] | None) -> dict[str, object]:
     """Copilot reads a sessionStart's context from a top-level `additionalContext`."""
     if not output:
@@ -1083,6 +1150,17 @@ def _hermes_session_boundary(state_dir: str | Path, target: str, source: str) ->
     except (OSError, json.JSONDecodeError):
         previous = None
     return {**_hermes_runs(previous, time.time()), "foreground_open": False}
+
+
+def _write_at_session_boundary(state_dir: str | Path, target: str, state: str, *, source: str,
+                               session_start: dict | None = None) -> None:
+    """Write a session's start or end, with a Hermes ledger read under the same lock: a review recorded between the two
+    was dropped (SYRD-1201)."""
+    target_dir = Path(state_dir).expanduser()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    with _state_lock(target_dir):
+        _write_state_locked(target_dir, target, state, source=source, session_start=session_start,
+                            hermes_runs=_hermes_session_boundary(target_dir, target, source))
 
 
 def _hermes_run_is_background(payload: object) -> bool | None:
@@ -1144,14 +1222,10 @@ def _hermes_lifecycle(source: str, background: bool | None, runs: dict, now: flo
 
 def _record_hermes_run(state_dir: str | Path, target: str, state: str, source: str, payload: object) -> bool:
     """Apply one Hermes run event under the target's lock; True when it was the foreground's and was written."""
-    import fcntl
-
     target_dir = Path(state_dir).expanduser()
     target_dir.mkdir(parents=True, exist_ok=True)
     path = _target_path(target_dir, target)
-    with open(path.with_name(f".{path.name}.lock"), "a+") as lock:
-        # Two Hermes threads can run these hooks at once; the ledger is read-modify-write.
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _state_lock(target_dir):  # two Hermes threads can run these hooks at once; the ledger is read-modify-write
         try:
             previous = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -1159,12 +1233,10 @@ def _record_hermes_run(state_dir: str | Path, target: str, state: str, source: s
         now = time.time()
         foreground, runs = _hermes_lifecycle(source, _hermes_run_is_background(payload), _hermes_runs(previous, now), now)
         if foreground:
-            _write_state(target_dir, target, state, source=source, hermes_runs=runs)
+            _write_state_locked(target_dir, target, state, source=source, hermes_runs=runs)
         elif isinstance(previous, dict):
             # Only the ledger changes: the pane's state, source and times stay the foreground's.
-            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps({**previous, "hermes_runs": runs}, sort_keys=True) + "\n", encoding="utf-8")
-            tmp.replace(path)
+            _replace_record(path, {**previous, "hermes_runs": runs})
     return foreground
 
 
@@ -1219,6 +1291,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         _write_state(state_dir, target, state, source=source,
                      session_start=_session_start_record(payload) if source == "copilot.sessionStart" else None,
+                     session_event_at=_copilot_event_time(payload),
                      checkout={**_checkout(payload), "at": time.time()} if source == "copilot.agentStop" else None)
         args.state = state
     elif args.source in PROVIDER_FAILURE_SOURCES:
@@ -1239,15 +1312,14 @@ def main(argv: list[str] | None = None) -> int:
     elif _is_session_start_hook_source(args.source):
         # Read first: the conversation this SessionStart opened is recorded with the state it writes (SYRD-540).
         payload = _read_stdin_json(timeout=args.stdin_timeout)
-        _write_state(state_dir, target, args.state, source=args.source, session_start=_session_start_record(payload),
-                     hermes_runs=_hermes_session_boundary(state_dir, target, args.source))
+        _write_at_session_boundary(state_dir, target, args.state, source=args.source,
+                                   session_start=_session_start_record(payload))
     elif args.source in HERMES_RUN_SOURCES:
         # Read first: whose run this is decides whether it is the pane's evidence at all (SYRD-556).
         payload = _read_stdin_json(timeout=max(args.stdin_timeout, HERMES_PAYLOAD_TIMEOUT_SECONDS))
         foreground = _record_hermes_run(state_dir, target, args.state, args.source, payload)
     elif args.source == "hermes.on_session_finalize":
-        _write_state(state_dir, target, args.state, source=args.source,
-                     hermes_runs=_hermes_session_boundary(state_dir, target, args.source))
+        _write_at_session_boundary(state_dir, target, args.state, source=args.source)
         payload = _read_stdin_json(timeout=args.stdin_timeout if should_wait_for_session_payload else 0.0)
     elif args.source in ("claude.UserPromptSubmit", "claude-glm.UserPromptSubmit"):
         payload = _read_stdin_json(timeout=max(args.stdin_timeout, 1.0))  # first: the prompt says whose turn it is

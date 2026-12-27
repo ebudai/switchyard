@@ -386,6 +386,11 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds one function only the board's own functions call, and replaces hand_over_after_hold and "
         "role_current_tickets with the same signatures and columns: a hold's end queues an ordinary hand-off for an owner "
         "that had another ticket meanwhile, where it queued a change notice. An older listener delivers it as any other"),
+    "pgu1137_syrd1225_drain_post_handin_interrupt.sql": OlderCode(
+        True, "adds table role_last_handin and three functions only the new board service and listener call, and "
+        "replaces note_work_pause_interrupt, work_pause_notice_text, work_pause_notice_is_current and resume_work with "
+        "the same signatures and results: older callers never write role_last_handin or interrupt post-hand-in drain "
+        "turns, and an older listener judges a drain-interrupt Director notice as any ticket update"),
 }
 
 

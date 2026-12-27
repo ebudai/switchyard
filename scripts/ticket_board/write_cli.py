@@ -1235,6 +1235,7 @@ def main(argv: list[str] | None = None) -> int:
     except write_client.TicketBoardWriteError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    if isinstance(response, dict) and response.get("work_pause_notice"): print(str(response["work_pause_notice"]), file=sys.stderr)
     if command in {"merge", "dismiss_notification", "verify_caller", "add_user_acceptance_relay", "set_board_stall_threshold",
                    "snooze_reminders", "clear_reminder_snooze", "claim_next", "approve_size_exception",
                    "enable_size_review", "measure_size", "set_report_intake", "force_fresh_context",

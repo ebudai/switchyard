@@ -400,6 +400,18 @@ class PaneHookStateStore:
             # writer is not that process and names none of its own.
             if turn_started_at != written_at and isinstance(previous, dict):
                 payload.update({k: previous[k] for k in ("turn_process", "turn_prompt") if isinstance(previous.get(k), dict)})
+        # agy multi-call turn start (SYRD-1225): kept across PostInvocation -> PreInvocation, reset on direct
+        # PreInvocation -> PreInvocation (after Esc) or any non-invocation event; read only by work_pause.
+        prev_agy = previous.get("agy_turn_started_at") if isinstance(previous, dict) else None
+        if normalized_state == "busy" and source in ("gemini.PreInvocation", "agy.PreInvocation"):
+            if isinstance(previous, dict) and previous.get("source") in ("gemini.PostInvocation", "agy.PostInvocation") \
+                    and isinstance(prev_agy, (int, float)) and not isinstance(prev_agy, bool):
+                payload["agy_turn_started_at"] = float(prev_agy)
+            else:
+                payload["agy_turn_started_at"] = written_at
+        elif source in ("gemini.PostInvocation", "agy.PostInvocation") \
+                and isinstance(prev_agy, (int, float)) and not isinstance(prev_agy, bool):
+            payload["agy_turn_started_at"] = float(prev_agy)
         # Claude's idle prompt keeps the time its turn ended (PaneHookState.turn_ended_at, SYRD-987).
         if normalized_state == "idle" and source in (
                 "claude.Notification.idle_prompt", "claude-glm.Notification.idle_prompt") and isinstance(previous, dict) \

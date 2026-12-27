@@ -403,7 +403,12 @@ your queue: clear it (`clear-awaiting-role`) or have its owner finish the stage.
 you want). Both are recorded with who and when, a pause also with why, and
 only you and the User may do them (the User from the board page).
 
-- **Drain**: nothing is typed into any role pane but yours. A turn already running finishes; board writes still work.
+- **Drain**: nothing is typed into any role pane but yours. A turn already running on its own ticket finishes; board
+  writes still work, and a non-Director submission, sign-off or kick-back is answered with a notice to end the turn and
+  start nothing new (`ticket-board-read mine` and `queue` show the pause at the top; routing, assigning or unblocking
+  as Director during a pause warns in the answer without refusing). If the same turn keeps running two minutes after
+  handing in (counted from the drain's start if handed in shortly before), the listener interrupts it (conversation
+  kept), sends you one line, and tells the role after the resume to carry on with its queue.
   A prompt a role scheduled for itself (`CronCreate`, `ScheduleWakeup`, `/loop`) that fires during the drain is a new
   start: that Claude Code turn is interrupted.
 - **Stop now**: drain, and each busy role's running turn is interrupted with its runtime's own interrupt

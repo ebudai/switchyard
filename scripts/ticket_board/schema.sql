@@ -24729,11 +24729,16 @@ BEGIN
               WHERE pause_id = cur.id AND (interrupted_at IS NOT NULL OR noticed_at IS NOT NULL)
                 AND resumed_notice_at IS NULL
               ORDER BY role LOOP
-        -- One interrupted but never told -- its prompt came back to its composer, say -- is told all the same.
-        anchor := coalesce(r.notice_ticket, ticket_board.provider_hold_anchor(r.role));
+        -- One interrupted but never told -- its prompt came back to its composer, or a drain stopped it after hand-in
+        -- (SYRD-1225) -- is told all the same.
+        anchor := coalesce(r.notice_ticket, nullif(r.interrupt->>'ticket', ''),
+                           ticket_board.provider_hold_anchor(r.role));
         CONTINUE WHEN anchor IS NULL;
         PERFORM ticket_board.enqueue_notification(
-            anchor, 'ticket_update', r.role, ticket_board.work_pause_notice_text('work_resumed', cur, anchor),
+            anchor, 'ticket_update', r.role,
+            ticket_board.work_pause_notice_text(
+                CASE WHEN r.interrupt->>'why' = 'drain_post_handin' THEN 'work_resumed_queue' ELSE 'work_resumed' END,
+                cur, anchor),
             jsonb_build_object('kind', 'work_resumed', 'reason', 'work_resumed', 'pause', cur.id, 'role', r.role,
                                'id', anchor, 'target_role', r.role),
             format('work-resumed:%s:%s', cur.id, r.role));
@@ -24747,8 +24752,9 @@ BEGIN
 END;
 $$;
 
--- The listener interrupted p_role's running turn for this pause, a stop or a drain (SYRD-1193): recorded once per turn.
--- False when this pause already interrupted that turn, or no longer stands.
+-- The listener interrupted p_role's running turn for this pause, a stop or a drain (SYRD-1193, SYRD-1225): recorded once per turn.
+-- False when this pause already interrupted that turn, or no longer stands. For a drain post-hand-in interrupt,
+-- queues the Director's one-line notice in the same transaction so a listener crash or key-send failure never drops it.
 CREATE OR REPLACE FUNCTION ticket_board.note_work_pause_interrupt(p_pause bigint, p_role text, p_runtime text,
                                                                   p_turn double precision, p_detail jsonb)
 RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
@@ -24764,6 +24770,10 @@ BEGIN
        SET runtime = EXCLUDED.runtime, turn_started_at = EXCLUDED.turn_started_at,
            interrupted_at = EXCLUDED.interrupted_at, interrupt = EXCLUDED.interrupt,
            settled = NULL, settled_at = NULL;
+    IF p_detail->>'why' = 'drain_post_handin' THEN
+        PERFORM ticket_board.report_work_pause_drain_interrupt(
+            p_pause, p_role, coalesce(p_runtime, ''), coalesce(p_detail->>'ticket', ''), p_turn);
+    END IF;
     RETURN true;
 END;
 $$;
@@ -24859,6 +24869,10 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_bo
             SELECT FROM ticket_board.work_pauses p
              WHERE p.id = (p_payload->>'pause')::bigint AND p.ended_at IS NULL
                AND jsonb_array_length(p.changes) = (p_payload->>'change')::int)
+        -- SYRD-1225: the Director's one line when a drain stops a role continuing past 2m after hand-in.
+        WHEN 'work_pause_drain_interrupt' THEN EXISTS (
+            SELECT FROM ticket_board.work_pauses p
+             WHERE p.id = (p_payload->>'pause')::bigint AND p.ended_at IS NULL)
         ELSE true END;
 $$;
 
@@ -27289,11 +27303,16 @@ BEGIN
               WHERE pause_id = cur.id AND (interrupted_at IS NOT NULL OR noticed_at IS NOT NULL)
                 AND resumed_notice_at IS NULL
               ORDER BY role LOOP
-        -- One interrupted but never told -- its prompt came back to its composer, say -- is told all the same.
-        anchor := coalesce(r.notice_ticket, ticket_board.provider_hold_anchor(r.role));
+        -- One interrupted but never told -- its prompt came back to its composer, or a drain stopped it after hand-in
+        -- (SYRD-1225) -- is told all the same.
+        anchor := coalesce(r.notice_ticket, nullif(r.interrupt->>'ticket', ''),
+                           ticket_board.provider_hold_anchor(r.role));
         CONTINUE WHEN anchor IS NULL;
         PERFORM ticket_board.enqueue_notification(
-            anchor, 'ticket_update', r.role, ticket_board.work_pause_notice_text('work_resumed', cur, anchor),
+            anchor, 'ticket_update', r.role,
+            ticket_board.work_pause_notice_text(
+                CASE WHEN r.interrupt->>'why' = 'drain_post_handin' THEN 'work_resumed_queue' ELSE 'work_resumed' END,
+                cur, anchor),
             jsonb_build_object('kind', 'work_resumed', 'reason', 'work_resumed', 'pause', cur.id, 'role', r.role,
                                'id', anchor, 'target_role', r.role),
             format('work-resumed:%s:%s', cur.id, r.role));
@@ -27317,6 +27336,11 @@ RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board
             'purpose. Record where you are on %s now: one board comment saying what is done, what is half-done and '
             'what is next. Then start nothing new -- no new command, ticket or transition -- until you are told work '
             'has resumed.', p_pause.id, p_pause.began_by, left(p_pause.reason, 300), coalesce(p_ticket, 'your ticket'))
+        WHEN 'work_resumed_queue' THEN format(
+            'WORK RESUMED (pause %s ended): %s resumed work%s. Carry on with your queue.',
+            p_pause.id, p_pause.ended_by,
+            CASE WHEN p_pause.end_reason IS NULL THEN ' (no reason given)'
+                 ELSE ' -- "' || left(p_pause.end_reason, 300) || '"' END)
         ELSE format(
             'WORK RESUMED (pause %s ended): %s resumed work%s. Carry on with %s from where you recorded you were.',
             p_pause.id, p_pause.ended_by,
@@ -30753,11 +30777,16 @@ BEGIN
               WHERE pause_id = cur.id AND (interrupted_at IS NOT NULL OR noticed_at IS NOT NULL)
                 AND resumed_notice_at IS NULL
               ORDER BY role LOOP
-        -- One interrupted but never told -- its prompt came back to its composer, say -- is told all the same.
-        anchor := coalesce(r.notice_ticket, ticket_board.provider_hold_anchor(r.role));
+        -- One interrupted but never told -- its prompt came back to its composer, or a drain stopped it after hand-in
+        -- (SYRD-1225) -- is told all the same.
+        anchor := coalesce(r.notice_ticket, nullif(r.interrupt->>'ticket', ''),
+                           ticket_board.provider_hold_anchor(r.role));
         CONTINUE WHEN anchor IS NULL;
         PERFORM ticket_board.enqueue_notification(
-            anchor, 'ticket_update', r.role, ticket_board.work_pause_notice_text('work_resumed', cur, anchor),
+            anchor, 'ticket_update', r.role,
+            ticket_board.work_pause_notice_text(
+                CASE WHEN r.interrupt->>'why' = 'drain_post_handin' THEN 'work_resumed_queue' ELSE 'work_resumed' END,
+                cur, anchor),
             jsonb_build_object('kind', 'work_resumed', 'reason', 'work_resumed', 'pause', cur.id, 'role', r.role,
                                'id', anchor, 'target_role', r.role),
             format('work-resumed:%s:%s', cur.id, r.role));
@@ -40230,5 +40259,73 @@ DO $$ BEGIN
     END IF;
     IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_service') THEN
         GRANT EXECUTE ON FUNCTION ticket_board.work_pause_drain_status() TO ticket_board_service;
+    END IF;
+END $$;
+
+-- SYRD-1225 (pgu1137): a drain interrupts a role's turn that keeps running two minutes after handing in its ticket.
+CREATE TABLE IF NOT EXISTS ticket_board.role_last_handin (
+    role text PRIMARY KEY,
+    ticket_id text NOT NULL,
+    action text NOT NULL,
+    handed_in_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+REVOKE ALL ON ticket_board.role_last_handin FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ticket_board.note_role_handin(p_role text, p_ticket_id text, p_action text)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+BEGIN
+    IF coalesce(btrim(p_role), '') = '' OR coalesce(btrim(p_ticket_id), '') = '' THEN
+        RETURN;
+    END IF;
+    INSERT INTO ticket_board.role_last_handin (role, ticket_id, action, handed_in_at)
+    VALUES (p_role, p_ticket_id, coalesce(nullif(btrim(p_action), ''), 'handin'), clock_timestamp())
+    ON CONFLICT (role) DO UPDATE
+       SET ticket_id = EXCLUDED.ticket_id,
+           action = EXCLUDED.action,
+           handed_in_at = EXCLUDED.handed_in_at;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.note_role_handin(text, text, text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ticket_board.role_last_handin(p_role text)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT to_jsonb(h) FROM ticket_board.role_last_handin h WHERE h.role = p_role;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.role_last_handin(text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ticket_board.report_work_pause_drain_interrupt(p_pause bigint, p_role text, p_runtime text,
+                                                                          p_ticket text, p_turn double precision)
+RETURNS bigint LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    cur ticket_board.work_pauses;
+    anchor text;
+BEGIN
+    SELECT * INTO cur FROM ticket_board.work_pauses WHERE id = p_pause AND ended_at IS NULL AND mode = 'drain';
+    IF cur.id IS NULL THEN RETURN NULL; END IF;
+    anchor := coalesce(nullif(p_ticket, ''), ticket_board.provider_hold_anchor(p_role),
+                       ticket_board.director_notice_anchor());
+    IF anchor IS NULL THEN RETURN NULL; END IF;
+    RETURN ticket_board.enqueue_notification(
+        anchor, 'ticket_update', 'director',
+        format('Work paused (drain, pause %s): interrupted %s''s %s turn -- still running 2m after handing in %s; '
+               'conversation kept.', cur.id, p_role, coalesce(nullif(p_runtime, ''), 'pane'),
+               coalesce(nullif(p_ticket, ''), 'its ticket')),
+        jsonb_build_object('kind', 'work_pause_drain_interrupt', 'reason', 'work_pause_drain_interrupt',
+                           'pause', cur.id, 'role', p_role, 'runtime', coalesce(p_runtime, ''),
+                           'ticket', coalesce(p_ticket, ''), 'id', anchor, 'target_role', 'director'),
+        format('work-pause-drain-interrupt:%s:%s:%s', cur.id, p_role, coalesce(p_turn::text, '')));
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.report_work_pause_drain_interrupt(bigint, text, text, text, double precision) FROM PUBLIC;
+
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_service') THEN
+        GRANT EXECUTE ON FUNCTION ticket_board.note_role_handin(text, text, text) TO ticket_board_service;
+        GRANT EXECUTE ON FUNCTION ticket_board.role_last_handin(text) TO ticket_board_service;
+    END IF;
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_listener') THEN
+        GRANT EXECUTE ON FUNCTION ticket_board.role_last_handin(text) TO ticket_board_listener;
+        GRANT EXECUTE ON FUNCTION ticket_board.report_work_pause_drain_interrupt(bigint, text, text, text, double precision)
+            TO ticket_board_listener;
     END IF;
 END $$;

@@ -65,10 +65,19 @@ CLI_SELF_STARTED_SOURCES = ("claude.background.UserPromptSubmit", "claude-glm.ba
 #: Turns a stop pause interrupts whenever they began: nobody typed them after it.
 UNTYPED_SOURCES = (SELF_STARTED_SOURCE, KEPT_SOURCE, *CLI_SELF_STARTED_SOURCES)
 HOLD_ERROR = "work_paused"
-#: The pause's own queued notices: the resume's, and the Director's three (background commands, roles not started, a pause
-#: the User set). The board decides whether each is still current (notification_eligibility); the stop notice is typed by `run`, not queued.
-DIRECTOR_NOTICE_KINDS = frozenset({"work_pause_background", "work_resume_not_started", "work_pause_director"})
+#: The pause's own queued notices: the resume's, and the Director's four (background commands, roles not started, a pause
+#: the User set, and a drain interrupt past 2m after hand-in). The board decides whether each is still current
+#: (notification_eligibility); the stop notice is typed by `run`, not queued.
+DIRECTOR_NOTICE_KINDS = frozenset({"work_pause_background", "work_resume_not_started", "work_pause_director",
+                                   "work_pause_drain_interrupt"})
 NOTICE_KINDS = DIRECTOR_NOTICE_KINDS | {"work_resumed"}
+#: How long a role's turn may keep running after handing in a ticket during a drain before the listener interrupts it (SYRD-1225).
+DRAIN_HANDIN_GRACE_SECONDS = 120.0
+#: How far before a drain began a hand-in still counts as "shortly before the drain" (SYRD-1225): older hand-ins
+#: belong to a turn already working on its own unfinished ticket and are left alone.
+DRAIN_PRE_HANDIN_WINDOW_SECONDS = 120.0
+#: Message typed into a MESSAGE_INTERRUPT runtime (Hermes) to stop a lingering post-hand-in turn during a drain.
+DRAIN_INTERRUPT_MESSAGE = "Work is paused (drain): end this turn and start nothing new."
 #: How often a held notice asks again while the pause stands; the resume makes it due at once.
 RECHECK_SECONDS = 300.0
 #: Each runtime's own interrupt for a running turn, as tmux key names (measured, tests/fixtures/syrd756_probe).
@@ -219,6 +228,35 @@ def _row(conn: Any, pause: int, role: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _last_handin(listener: Any, conn: Any, role: str) -> dict[str, Any] | None:
+    """This role's latest hand-in (ticket_id, action, handed_in_at), or None (SYRD-1225)."""
+    if conn is None:
+        return None
+    present = getattr(listener, "_work_pause_handin_present", None)
+    if present is None:
+        value = _one(conn, "SELECT to_regprocedure('ticket_board.role_last_handin(text)') IS NOT NULL")
+        present = listener._work_pause_handin_present = value is True or value in ("t", b"t", 1)
+    if not present:
+        return None
+    value = _one(conn, "SELECT ticket_board.role_last_handin(%s)", (role,))
+    if isinstance(value, (str, bytes)):
+        value = json.loads(value)
+    return value if isinstance(value, dict) else None
+
+
+def _agy_turn_started_at(gate: Any, target: str) -> float | None:
+    """First PreInvocation timestamp of agy's current multi-call turn, or None (SYRD-1225)."""
+    store = getattr(gate, "state_store", None)
+    if store is None or not hasattr(store, "_target_path"):
+        return None
+    try:
+        parsed = json.loads(store._target_path(target).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    raw = parsed.get("agy_turn_started_at") if isinstance(parsed, dict) else None
+    return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+
+
 def _records(path: str, marker: bytes, also: bytes = b"") -> Any:
     """The transcript's records whose line holds `marker` and `also`; one still being written is passed over."""
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as handle:  # never waits, whatever it names
@@ -340,20 +378,36 @@ def _role(listener: Any, conn: Any, gate: Any, pause: dict[str, Any], since: flo
         _report_background(listener, conn, gate, pause_id, role, target)
     state = gate.state_store.read(target)
     record = _row(conn, pause_id, role)
-    turn = getattr(state, "turn_started_at", None) if state is not None else None
+    raw_turn = getattr(state, "turn_started_at", None) if state is not None else None
+    turn = (_agy_turn_started_at(gate, target) if runtime == "agy" else None) or raw_turn
     interrupted = 0
     # Recorded with every interrupt: a prompt typed as the turn is interrupted runs the hook under this id, and must
     # not be read as that turn again (SYRD-1193).
     prompt = str((getattr(state, "turn_prompt", None) or {}).get("id") or "")
     if state is not None and state.state in ("busy", "blocked") and turn is not None and since is not None:
-        # A stop ends what was running and what nobody typed; a drain only what a scheduled prompt began during it.
+        # A stop ends what was running and what nobody typed; a drain ends a scheduled prompt begun during it
+        # (SYRD-1193), or a turn still running 2 minutes after handing in its ticket (SYRD-1225).
         ends = stop and (turn <= since or state.source in UNTYPED_SOURCES)
+        drain_handin: dict[str, Any] | None = None
         if not ends:
             began = scheduled_at(listener, state)
             if began is not None and (stop or began > since):
                 ends = not prompt or (record.get("interrupt") or {}).get("prompt") != prompt
+        if not ends and not stop:
+            handin = _last_handin(listener, conn, role)
+            handed_at = _epoch(handin.get("handed_in_at")) if handin else None
+            if (handed_at is not None and handed_at >= turn
+                    and handed_at >= since - DRAIN_PRE_HANDIN_WINDOW_SECONDS
+                    and (time.time() - max(handed_at, since)) >= DRAIN_HANDIN_GRACE_SECONDS):
+                ends = True
+                drain_handin = handin
         if ends:  # once per turn: the board records it first, and refuses it twice
-            interrupted = _interrupt(listener, conn, gate, pause_id, role, target, runtime, turn, prompt)
+            if drain_handin is not None:
+                extra = {"why": "drain_post_handin", "ticket": str(drain_handin.get("ticket_id") or ""),
+                         "action": str(drain_handin.get("action") or "")}
+                interrupted = _interrupt(listener, conn, gate, pause_id, role, target, runtime, turn, prompt, extra=extra)
+            else:
+                interrupted = _interrupt(listener, conn, gate, pause_id, role, target, runtime, turn, prompt)
             record = _row(conn, pause_id, role)
             if interrupted and runtime in RETURNING_RUNTIMES and scheduled_at(listener, state) is not None:
                 # Now, not at the next pass: a resume in between would leave what was put back in the composer.
@@ -412,7 +466,7 @@ def _tell(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, target:
 
 
 def _interrupt(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, target: str, runtime: str,
-               turn: float, prompt: str) -> int:
+               turn: float, prompt: str, *, extra: dict[str, Any] | None = None) -> int:
     from . import provider_prompt
 
     lines = _screen(gate, target)
@@ -421,19 +475,26 @@ def _interrupt(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, ta
     if provider_prompt.open_prompt(lines) is not None:
         return 0  # its provider's own question: an Esc would answer it, and nothing runs until a person does
     if runtime in MESSAGE_INTERRUPT:
+        drain_handin = bool(extra and extra.get("why") == "drain_post_handin")
+        if not drain_handin and (current(conn) or {}).get("mode") != "stop":
+            return 0  # no drain message to send without recording an unperformed interrupt
         if not any(MESSAGE_INTERRUPT[runtime] in line for line in lines[-SCREEN_TAIL_LINES:]):
             return 0  # not its busy input row: typing now would not interrupt anything
         if not _may_type(listener, conn, role):
             return 0
+        detail = {"by": "message", "row": MESSAGE_INTERRUPT[runtime], **(extra or {})}
         if not _one(conn, "SELECT ticket_board.note_work_pause_interrupt(%s, %s, %s, %s, %s::jsonb)",
-                    (pause_id, role, runtime, turn, json.dumps({"by": "message", "row": MESSAGE_INTERRUPT[runtime]}))):
+                    (pause_id, role, runtime, turn, json.dumps(detail))):
             return 0
-        notice = _one(conn, "SELECT ticket_board.note_work_pause_notice(%s, %s)", (pause_id, role))
-        if isinstance(notice, (str, bytes)):
-            notice = json.loads(notice)
-        text = notice.get("text") if isinstance(notice, dict) else None
-        if not text:
-            return 0  # told already, or nothing to hang it on: no message, so no interrupt
+        if drain_handin:
+            text = DRAIN_INTERRUPT_MESSAGE
+        else:
+            notice = _one(conn, "SELECT ticket_board.note_work_pause_notice(%s, %s)", (pause_id, role))
+            if isinstance(notice, (str, bytes)):
+                notice = json.loads(notice)
+            text = notice.get("text") if isinstance(notice, dict) else None
+            if not text:
+                return 0  # told already, or nothing to hang it on: no message, so no interrupt
         listener.logger.info("Work paused: interrupting %s's %s turn with the pause notice (its own interrupt)",
                              role, runtime)
         _keys(gate, target, text, literal=True)
@@ -448,9 +509,10 @@ def _interrupt(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, ta
         return 0
     # How many of the runtime's "interrupted" lines the screen shows already: the interrupt's own adds one more.
     before = _said(lines, runtime)
+    detail = {"by": "keys", "keys": list(keys), "said_before": before,
+              **({"prompt": prompt} if prompt else {}), **(extra or {})}
     if not _one(conn, "SELECT ticket_board.note_work_pause_interrupt(%s, %s, %s, %s, %s::jsonb)",
-                (pause_id, role, runtime, turn, json.dumps({"by": "keys", "keys": list(keys), "said_before": before,
-                                                             **({"prompt": prompt} if prompt else {})}))):
+                (pause_id, role, runtime, turn, json.dumps(detail))):
         return 0
     listener.logger.info("Work paused: interrupting %s's %s turn with %s", role, runtime, " ".join(keys))
     for index, key in enumerate(keys):
@@ -546,7 +608,7 @@ def describe(payload: dict[str, Any]) -> str:
                          f"resumed by {p.get('ended_by')} at {p.get('ended_at')} -- "
                          f"{p.get('end_reason') or 'no reason given'}")
         return "\n".join(lines)
-    mode = {"drain": "DRAIN (no notifications; a turn already running finishes)",
+    mode = {"drain": "DRAIN (no notifications; finish the turn you are in and start nothing new)",
             "stop": "STOP NOW (running turns interrupted; nothing new starts)"}.get(pause["mode"], pause["mode"])
     lines = [f"WORK PAUSED -- {mode}", f"  pause {pause['id']}, set by {pause['began_by']} at {pause['began_at']}: "
                                       f"{pause['reason']}"]

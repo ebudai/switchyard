@@ -1837,9 +1837,19 @@ while paused the board, the listener, every pane and every conversation stay up,
 
 - **Drain** (`ticket-board-write pause-work --mode drain --reason-file PATH`). Nothing is typed into any role pane
   but yours: no transition notice, nudge, reminder, stall or idle escalation to an owner, capacity retry, held-notice
-  release, context restore, claim, route or worker start. A pane already in a turn finishes it, then stays idle.
-  Running turns are not interrupted, and a role mid-turn may still comment, submit or transition. One kind of turn is
-  a new start and is interrupted: a role's own scheduled prompt (`CronCreate`, `ScheduleWakeup`, `/loop`) that fires
+  release, context restore, claim, route or worker start. A pane already in a turn finishes its own ticket, then stays
+  idle. Running turns on unfinished work are not interrupted, and a role mid-turn may still comment, submit or
+  transition. When any non-Director role hands in a ticket (submission, sign-off or kick-back) during a drain, the
+  board's answer tells it that work is paused, to end its turn and start nothing new; `ticket-board-read mine` and
+  `queue` also show the pause at the top, and a Director who routes, assigns or unblocks work during a pause is told so
+  in the answer (it is not refused). If a role has handed in its ticket and the same turn is still running two minutes
+  later while the drain stands (including a ticket handed in within two minutes before the drain began, counted from
+  the drain's start), the listener interrupts that turn with its runtime's own interrupt (key press for Claude, Codex,
+  Copilot and `agy`; a short drain message while busy for Hermes), keeps the conversation, sends you one
+  line, and tells the role after the resume to carry on with its queue. A role that handed in an earlier ticket more
+  than two minutes before the drain began is already on its own unfinished ticket and is left alone. One other kind of
+  turn is a new start and is
+  interrupted: a role's own scheduled prompt (`CronCreate`, `ScheduleWakeup`, `/loop`) that fires
   during the drain in a `claude`, `claude-glm` or `claude-sdk` pane. Claude Code's transcript marks such a turn; one
   whose mark cannot be read counts as typed and runs on. Nothing is typed into the pane, and your own pane is exempt.
 - **Stop now** (`--mode stop`). Everything drain does, and each role pane busy with a turn that was running when you

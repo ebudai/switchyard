@@ -14,11 +14,132 @@ The listener does the rest (`work_pause`).
 from __future__ import annotations
 
 from datetime import datetime
+import logging
 from typing import Any
+
+LOGGER = logging.getLogger(__name__)
 
 OPERATIONS = frozenset({"pause_work", "resume_work"})
 MODES = ("drain", "stop")
 PATH = "/api/work-pause"
+#: Non-Director operations that hand a ticket in (submission, sign-off or kick-back): recorded for the 2-minute drain
+#: check and answered with a pause notice while work is paused (SYRD-1225).
+HANDIN_OPERATIONS = frozenset({
+    "submit_to_audit", "submit_to_audit_without_commit", "submit_to_inspection", "implementer_kick_back",
+    "audit_sign_off", "audit_kick_back", "audit_documentation_kick_back", "inspector_sign_off", "inspector_kick_back",
+    "documentation_sign_off", "documentation_no_change", "documentation_kick_back", "research_sign_off",
+    "research_kick_back", "research_hand_back", "submit_finding", "submit_finding_without_commit",
+    "router_assign", "router_return", "complete_task",
+})
+NON_HANDIN_TRANSITIONS = frozenset({"start_work", "start_task", "release_draft"})
+#: Director operations that route, assign or unblock work: told in the answer when work is paused, never refused.
+DIRECTOR_WORK_OPERATIONS = frozenset({
+    "route", "reassign", "force_move", "override_move", "release_draft", "start_research", "return_finding",
+    "director_dat_kick_back", "finding_publication_kick_back", "recover_stalled_ticket", "restore_reopened",
+    "release_external_blocker", "clear_awaiting_role",
+})
+DIRECTOR_NON_WORK_TRANSITIONS = frozenset({"defer", "cancel", "mark_done", "close_on_finding", "publish_finding"})
+
+
+def _is_role_handin(operation: str, caller_role: str, cfg: dict[str, Any] | None) -> bool:
+    if not caller_role or caller_role in ("director", "user"):
+        return False
+    if operation in HANDIN_OPERATIONS:
+        return True
+    if cfg and operation not in NON_HANDIN_TRANSITIONS:
+        return any(tr.get("action") == operation and tr.get("primitive") in ("move", "approve", "return")
+                   for tr in (cfg.get("transitions") or ()))
+    return False
+
+
+def _is_director_work_move(operation: str, payload: dict[str, Any], response: dict[str, Any], caller_role: str,
+                           cfg: dict[str, Any] | None) -> bool:
+    if caller_role != "director":
+        return False
+    if operation in DIRECTOR_WORK_OPERATIONS:
+        return True
+    if operation == "set_blockers":
+        listed = payload.get("blocked_by", payload.get("ids", []))
+        items = listed if isinstance(listed, list) else [listed]
+        return not any(str(item or "").strip() for item in items)
+    if operation == "set_manually_controlled":
+        return not bool(payload.get("manually_controlled", payload.get("value", False)))
+    if operation == "director_edit":
+        patch = payload.get("patch") if isinstance(payload.get("patch"), dict) else {}
+        return bool(set(patch) & {"state", "assignee", "blocked_by", "manually_controlled"})
+    if operation == "create_ticket":
+        ticket = response.get("ticket") if isinstance(response.get("ticket"), dict) else {}
+        state, assignee = str(ticket.get("state") or ""), str(ticket.get("assignee") or "")
+        return (state not in ("", "draft", "backlog", "analysis")) or (assignee not in ("", "unassigned", "director"))
+    if cfg and operation not in DIRECTOR_NON_WORK_TRANSITIONS:
+        return any(tr.get("action") == operation and tr.get("primitive") in ("move", "return")
+                   for tr in (cfg.get("transitions") or ()))
+    return False
+
+
+def after_write(app: Any, operation: str, payload: dict[str, Any], response: dict[str, Any], *, caller_role: str,
+                ticket_id: str | None = None, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Record a non-Director role's hand-in, and attach a pause notice to the answer when work is paused (SYRD-1225)."""
+    if not isinstance(response, dict) or not hasattr(app, "_pg_connect"):
+        return response
+    role = (caller_role or "").strip().lower()
+    handin = _is_role_handin(operation, role, cfg)
+    director_move = not handin and _is_director_work_move(operation, payload, response, role, cfg)
+    if not handin and not director_move:
+        return response
+    ticket = response.get("ticket") if isinstance(response.get("ticket"), dict) else {}
+    tid = str(ticket_id or ticket.get("id") or "").strip()
+    pause = None
+    try:
+        with app._pg_connect() as conn:
+            with conn.transaction():
+                if handin and tid:
+                    row = conn.execute(
+                        "SELECT to_regprocedure('ticket_board.note_role_handin(text, text, text)') IS NOT NULL AS ok"
+                    ).fetchone()
+                    if row["ok"] if isinstance(row, dict) else row[0]:
+                        conn.execute("SELECT ticket_board.note_role_handin(%s, %s, %s)", (role, tid, operation))
+                has_pause = conn.execute(
+                    "SELECT to_regprocedure('ticket_board.current_work_pause()') IS NOT NULL AS ok"
+                ).fetchone()
+                if has_pause["ok"] if isinstance(has_pause, dict) else has_pause[0]:
+                    prow = conn.execute(
+                        "SELECT to_jsonb(p) AS pause FROM ticket_board.work_pauses p WHERE p.ended_at IS NULL"
+                    ).fetchone()
+                    if prow is not None:
+                        pause = prow["pause"] if isinstance(prow, dict) else prow[0]
+    except Exception as exc:
+        LOGGER.warning("work_pause_ops.after_write failed for %s (%s): %s", operation, role, exc)
+        return response
+    if not isinstance(pause, dict):
+        return response
+    mode, pid = pause.get("mode"), pause.get("id")
+    if handin and mode in MODES:
+        notice = f"WORK PAUSED ({mode}, pause {pid}): work is paused -- end this turn and start nothing new."
+        return {**response, "work_pause_notice": notice}
+    if director_move and mode in MODES:
+        notice = (f"WORK PAUSED ({mode}, pause {pid}): work is paused -- notifications are held until resume "
+                  "(ticket-board-read pause).")
+        return {**response, "work_pause_notice": notice}
+    return response
+
+
+def run_action(handler: Any, operation: str, payload: dict[str, Any], ticket_id: str | None = None) -> None:
+    """Wrap TicketBoardHandler.handle_ticket_action so send_json knows which write succeeded."""
+    handler._active_action = (operation, payload, handler.caller_role(), ticket_id)
+    try:
+        handler.handle_ticket_action(operation, payload, ticket_id=ticket_id)
+    finally:
+        handler._active_action = None
+
+
+def decorate_response(handler: Any, payload: dict[str, object], status: int) -> dict[str, object]:
+    active = getattr(handler, "_active_action", None)
+    if active is None or int(status) >= 400 or not isinstance(payload, dict):
+        return payload
+    operation, req_payload, caller, ticket_id = active
+    cfg = getattr(handler.app, "workflow_configuration", lambda: None)()
+    return after_write(handler.app, operation, req_payload, payload, caller_role=caller, ticket_id=ticket_id, cfg=cfg)
 
 
 def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: str,

@@ -572,12 +572,7 @@ def _write_state_locked(target_dir: Path, target: str, state: str, *, source: st
     if session_start and session_event_at is not None and _turn_of_this_start(previous, session_start, session_event_at):
         # The turn's own hooks got here first: its state stays theirs, and only the conversation it opened is added.
         return _replace_record(path, {**previous, "last_session_start": session_start})
-    payload = {
-        "target": target,
-        "state": normalized_state,
-        "updated_at": written_at,
-        "source": source,
-    }
+    payload = {"target": target, "state": normalized_state, "updated_at": written_at, "source": source}
     # When the latest turn STARTED and the provider process that took it (SYRD-268, SYRD-644, SYRD-1022):
     # carried across writes after it (same rule as notify_listener.hook_turn_started_at).
     if normalized_state == "busy" and source.rsplit(".", 1)[-1] in TURN_START_EVENTS:
@@ -588,6 +583,12 @@ def _write_state_locked(target_dir: Path, target: str, state: str, *, source: st
     elif isinstance(previous, dict) and previous.get("turn_started_at") is not None:
         payload["turn_started_at"] = previous["turn_started_at"]
         payload.update({k: previous[k] for k in ("turn_process", "turn_prompt") if isinstance(previous.get(k), dict)})
+    # agy multi-call turn start (SYRD-1225): kept across PostInvocation -> PreInvocation; reset on Esc or Stop.
+    prev_agy = previous.get("agy_turn_started_at") if isinstance(previous, dict) else None
+    has_prev_agy = isinstance(prev_agy, (int, float)) and not isinstance(prev_agy, bool)
+    if normalized_state == "busy" and source in ("gemini.PreInvocation", "agy.PreInvocation"):
+        payload["agy_turn_started_at"] = float(prev_agy) if (has_prev_agy and previous.get("source") in ("gemini.PostInvocation", "agy.PostInvocation")) else written_at
+    elif source in ("gemini.PostInvocation", "agy.PostInvocation") and has_prev_agy: payload["agy_turn_started_at"] = float(prev_agy)
     # When the turn Claude's idle prompt restates ENDED, its Stop's: PaneHookState.turn_ended_at's rule (SYRD-987).
     if normalized_state == "idle" and source in ("claude.Notification.idle_prompt", "claude-glm.Notification.idle_prompt") \
             and isinstance(previous, dict) \

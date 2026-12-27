@@ -719,6 +719,15 @@ REVOKE ALL ON FUNCTION ticket_board.work_pause_drain_status() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.note_work_pause_drain(bigint, jsonb) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.work_pause_drain_status() TO ticket_board_service;
 
+-- SYRD-1225 (pgu1137): a role's latest hand-in and the Director's one line when a drain interrupts a turn past 2m.
+REVOKE ALL ON ticket_board.role_last_handin FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.note_role_handin(text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.role_last_handin(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ticket_board.report_work_pause_drain_interrupt(bigint, text, text, text, double precision) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ticket_board.note_role_handin(text, text, text) TO ticket_board_service;
+GRANT EXECUTE ON FUNCTION ticket_board.role_last_handin(text) TO ticket_board_service, ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.report_work_pause_drain_interrupt(bigint, text, text, text, double precision) TO ticket_board_listener;
+
 -- SYRD-738 (pgu1039): rebind a held Director. Root's functions are granted to no role.
 REVOKE ALL ON ticket_board.director_rebinds FROM PUBLIC;
 REVOKE ALL ON SEQUENCE ticket_board.director_rebinds_id_seq FROM PUBLIC;

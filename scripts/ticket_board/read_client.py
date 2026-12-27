@@ -639,6 +639,12 @@ def main(argv: list[str] | None = None) -> int:
             print_json(comments_payload(ticket)) if command_wants_json(args) else print(format_comments_only(ticket))
         elif command == "queue":
             payload = queue_payload(client.get_board(), getattr(args, "role", None))
+            if not command_wants_json(args):  # SYRD-1225: a pause first, where a role reads its queue
+                pause = _work_pause(client)
+                if pause.get("paused"):
+                    from .work_pause import describe as describe_pause
+
+                    print(describe_pause(pause) + "\n")
             print_json(payload) if command_wants_json(args) else print(format_queue(payload))
         elif command == "board":
             payload = board_payload(client.get_board(), include_all=bool(getattr(args, "all", False)))

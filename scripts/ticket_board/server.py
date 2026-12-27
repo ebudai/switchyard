@@ -65,7 +65,7 @@ from .operation_role_policy import (
     TASK_ROLES,
 )
 from .peer_identity import SessionIdentity
-from . import break_glass, extension_operations, new_ticket_placement, pull_queue, report_closure, report_confirmation, report_follow_up, test_tier, ui_delegation
+from . import break_glass, extension_operations, new_ticket_placement, pull_queue, report_closure, report_confirmation, report_follow_up, test_tier, ui_delegation, work_pause_ops
 from .workflow_config import DIRECTOR_IDENTIFYING_CAPABILITIES, LEGACY_ASSIGNEE_SCOPED_OPERATIONS
 
 LOGGER = logging.getLogger(__name__)
@@ -239,7 +239,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
         return cache_path.read_bytes()
 
     def send_json(self, payload: dict[str, object], status: HTTPStatus = HTTPStatus.OK, *, session: bool = False) -> None:
-        body = json.dumps(payload).encode("utf-8")
+        body = json.dumps(work_pause_ops.decorate_response(self, payload, status)).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_no_cache_headers()
@@ -1151,14 +1151,14 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path.startswith("/api/tickets/actions/"):
                 operation = urllib.parse.unquote(parsed.path.removeprefix("/api/tickets/actions/").strip("/"))
-                self.handle_ticket_action(operation, payload)
+                work_pause_ops.run_action(self, operation, payload)
                 return
             if parsed.path.startswith("/api/tickets/") and "/actions/" in parsed.path:
                 rest = parsed.path.removeprefix("/api/tickets/")
                 raw_ticket_id, raw_operation = rest.split("/actions/", 1)
                 ticket_id = urllib.parse.unquote(raw_ticket_id.strip("/"))
                 operation = urllib.parse.unquote(raw_operation.strip("/"))
-                self.handle_ticket_action(operation, payload, ticket_id=ticket_id)
+                work_pause_ops.run_action(self, operation, payload, ticket_id=ticket_id)
                 return
         except FileNotFoundError as exc:
             self.send_text(str(exc), HTTPStatus.NOT_FOUND)

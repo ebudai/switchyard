@@ -49,8 +49,17 @@ def check(condition: object, detail: str) -> None:
     CHECKS += 1
 
 
+def _write_stat(proc_root: Path, pid: int, state: str, ticks: int, *, ppid: int = 1, pgid: int = 1,
+                session: int = 1, comm: str = "proc") -> None:
+    entry = proc_root / str(pid)
+    entry.mkdir(parents=True, exist_ok=True)
+    # /proc/<pid>/stat after "(comm) ": state, ppid, pgid, session, 15 other fields, starttime (index 19).
+    fields = [state, str(ppid), str(pgid), str(session)] + ["0"] * 15 + [str(ticks)]
+    (entry / "stat").write_text(f"{pid} ({comm}) " + " ".join(fields) + "\n", encoding="utf-8")
+
+
 def module_checks() -> None:
-    from scripts.ticket_board import ticket_test_time as tt
+    from scripts.ticket_board import execution_lease as lease_mod, ticket_test_time as tt
 
     env = lambda value: {tt.NOTICE_ENV: value}
     check(tt.limit_seconds({}) == 1800.0, "the default limit is 30 minutes")
@@ -63,6 +72,26 @@ def module_checks() -> None:
     check("PGU-1 has spent 41 min testing" in text and "30 min limit" in text, f"the notice names the ticket, total, limit: {text}")
     check("main 20 min `sweep.py --all` (sweep of 9 suites)" in text and "audit 40 s `x`" in text,
           f"and the longest runs: {text}")
+
+    with tempfile.TemporaryDirectory(prefix="syrd1204.") as tmp:
+        fake_proc = Path(tmp) / "proc"
+        _write_stat(fake_proc, 4242, "Z", 99999, ppid=1, pgid=4242, session=4242, comm="zombie")
+        check(tt._declared_alive({"wrapper_pid": 4242, "wrapper_ticks": 99999}, fake_proc) is False,
+              "_declared_alive with a zombie process is not alive")
+        _write_stat(fake_proc, 4243, "S", 99999, ppid=1, pgid=4243, session=4243, comm="live")
+        check(tt._declared_alive({"wrapper_pid": 4243, "wrapper_ticks": 99998}, fake_proc) is False,
+              "_declared_alive with a live pid and wrong start ticks is not alive")
+        check(tt._declared_alive({"wrapper_pid": 4243, "wrapper_ticks": 99999}, fake_proc) is True,
+              "_declared_alive with a live pid and matching start ticks is alive")
+
+        lease_dir = Path(tmp) / "leases"
+        now = time.time()
+        written_path = lease_mod.declare(lease_dir, 12345, 67890, deadline=now + 60, hard=False, command="echo hi")
+        written_ticks = json.loads(written_path.read_text(encoding="utf-8")).get("wrapper_ticks")
+        found = lease_mod.declaration(lease_dir, 12345, 67890, now=now)
+        check(isinstance(written_ticks, int) and written_ticks > 0
+              and found is not None and found.get("wrapper_ticks") == written_ticks,
+              f"declaration() forwards wrapper_ticks as written by declare(): written={written_ticks!r} found={found!r}")
 
 
 def main() -> int:
@@ -363,6 +392,43 @@ def main() -> int:
                 pass
             if proc.poll() is None:
                 proc.wait(timeout=30)
+
+        # ---- the lease pass hands its own proc_root to record -------------------------------------------------------
+        custom_proc = tmp_path / "custom_proc"
+        custom_state = tmp_path / "custom_state"
+        custom_leases = lease_mod.lease_dir(custom_state)
+        self_pid = os.getpid()
+        real_self_ticks = lease_mod.start_ticks(self_pid)
+        fake_self_ticks = real_self_ticks + 123456
+        check(real_self_ticks > 0 and fake_self_ticks != real_self_ticks,
+              f"readable own start ticks for proc_root check: {real_self_ticks}")
+        holder_pid, holder_ticks = 200200, 50000
+        _write_stat(custom_proc, 100100, "S", 10000, ppid=1, pgid=100100, session=100100, comm="pane")
+        _write_stat(custom_proc, holder_pid, "S", holder_ticks, ppid=100100, pgid=holder_pid, session=holder_pid,
+                    comm="sh")
+        (custom_proc / str(holder_pid) / "cmdline").write_bytes(b"sh\x00-c\x00sleep\x00")
+        _write_stat(custom_proc, self_pid, "S", fake_self_ticks, ppid=holder_pid, pgid=holder_pid, session=holder_pid,
+                    comm="wrapper")
+        now = time.time()
+        decl_path = lease_mod.declare(custom_leases, holder_pid, holder_ticks, deadline=now + 300, hard=False,
+                                      command="sleep 300", label="proc root check")
+        decl = json.loads(decl_path.read_text(encoding="utf-8"))
+        decl["wrapper_pid"] = self_pid
+        decl["wrapper_ticks"] = fake_self_ticks
+        decl_path.write_text(json.dumps(decl, sort_keys=True), encoding="utf-8")
+        custom_gate = SimpleNamespace(
+            _child_work_sample=None, role_targets={"app": "pgu-app:0.0"}, _pane_pid=lambda _target: 100100,
+            process_table_reader=lambda: [(100100, 1, 0, 100100, now - 60),
+                                          (holder_pid, 100100, 0, holder_pid, now - 30)],
+            proc_root=str(custom_proc), LAUNCHER_SEED_SETTLE_SECONDS=0,
+            state_store=SimpleNamespace(state_dir=str(custom_state), read=lambda _target: None))
+        custom_real = SimpleNamespace(activity_gate=SimpleNamespace(__self__=custom_gate), logger=listener.logger,
+                                      activity_hold=SimpleNamespace(_terminal_states=lambda: {"done", "cancelled"}))
+        lp.run(custom_real, conn)
+        rows = json.loads(sql("SELECT coalesce(json_agg(json_build_object('label', label, 'role', role)), '[]')::text "
+                              "FROM ticket_board.ticket_test_runs WHERE label = 'proc root check';"))
+        check(len(rows) == 1 and rows[0]["role"] == "app",
+              f"the lease pass hands its own proc_root to record: {rows} {warnings}")
 
         check(warnings == [], f"nothing was logged as failed: {warnings}")
         conn.close()

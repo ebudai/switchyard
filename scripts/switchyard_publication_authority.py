@@ -21,6 +21,7 @@ and says so itself.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import pwd
@@ -467,7 +468,7 @@ def board_get(url: str, path: str, *, allow_missing: bool = False) -> dict | Non
         if allow_missing and exc.code == 404:
             return None
         fail(f"cannot read {path} from the board at {url}: {exc}")
-    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, http.client.HTTPException) as exc:
         fail(f"cannot read {path} from the board at {url}: {exc}")
 
 

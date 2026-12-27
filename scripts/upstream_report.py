@@ -269,6 +269,7 @@ def _board_takes_bound_credentials(board_url: str, *, timeout: float = 5.0) -> b
     Read from the answer every board serves to anyone, which a connection already reads to know the board is
     itself (`GET /api/runtime-assignments`), and nothing else: a board that does not answer, or does not say so,
     is given its own report secret, as before, and the next refresh asks again."""
+    import http.client
     import urllib.error
     import urllib.request
 
@@ -276,7 +277,7 @@ def _board_takes_bound_credentials(board_url: str, *, timeout: float = 5.0) -> b
         with urllib.request.urlopen(board_url.strip().rstrip("/") + "/api/runtime-assignments",
                                     timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8", errors="replace"))
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return False
     return isinstance(payload, dict) and payload.get("report_credentials") == "bound"
 

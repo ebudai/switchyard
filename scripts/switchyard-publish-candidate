@@ -46,6 +46,7 @@ what it will accept.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -254,7 +255,7 @@ def board_commit_repositories(board_url: str) -> tuple[list[str], str]:
     try:
         with urllib.request.urlopen(board_url.rstrip("/") + "/api/client-config", timeout=10) as response:
             config = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
         return [], f"the board at {board_url} could not be asked where it verifies commits ({exc})"
     repositories = config.get("commit_repositories")
     if not isinstance(repositories, list) or not all(isinstance(item, str) for item in repositories):

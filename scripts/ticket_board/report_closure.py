@@ -205,6 +205,7 @@ def installed_release(link: Path | None = None) -> str:
 def fetch_status(url: str, token: str, release: str, installed: str = "", *,
                  timeout: float = TIMEOUT_SECONDS) -> dict[str, Any]:
     """One ancestor's answer about this project's ended reports. Raises OSError/ValueError when it cannot say."""
+    import http.client
     from urllib import error, parse, request
 
     pairs = (("release", release), ("installed", installed))
@@ -216,9 +217,12 @@ def fetch_status(url: str, token: str, release: str, installed: str = "", *,
         with request.urlopen(req, timeout=timeout) as response:
             answer = json.loads(response.read().decode("utf-8", errors="replace"))
     except error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace").strip()[:200] if hasattr(exc, "read") else ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace").strip()[:200] if hasattr(exc, "read") else ""
+        except (OSError, http.client.HTTPException):
+            detail = ""
         raise OSError(f"HTTP {exc.code}" + (f": {detail}" if detail else "")) from None
-    except error.URLError as exc:
+    except (error.URLError, OSError, http.client.HTTPException) as exc:
         raise OSError(str(getattr(exc, "reason", exc))) from None
     if not isinstance(answer, dict) or not isinstance(answer.get("reports"), list):
         raise ValueError("its answer is not a report status")

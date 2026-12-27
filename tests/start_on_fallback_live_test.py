@@ -419,12 +419,44 @@ def fail_the_fallback_record(p: Started) -> None:
     p.config = dataclasses.replace(p.config, board_url=f"http://127.0.0.1:{server.server_port}")
 
 
+def cut_the_fallback_record(p: Started) -> None:
+    """A board that answers the registrations and cuts the fallback record short (IncompleteRead)."""
+    upstream = p.base
+
+    class Cut(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/api/runtime-assignments":
+                with urllib.request.urlopen(upstream + self.path, timeout=10) as answer:
+                    body = answer.read()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", "200")
+            self.end_headers()
+            self.wfile.write(b'{"roles": [')
+            self.close_connection = True
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Cut)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    p.config = dataclasses.replace(p.config, board_url=f"http://127.0.0.1:{server.server_port}")
+
+
 def silent_stale(p: Started) -> None:
     left_on_stale_state(p, refuse_connections)
 
 
 def half_answer(p: Started) -> None:
     left_on_stale_state(p, fail_the_fallback_record)
+
+
+def cut_answer(p: Started) -> None:
+    left_on_stale_state(p, cut_the_fallback_record)
 
 
 def stale_restarted(p: Started) -> None:
@@ -446,6 +478,7 @@ CASES = [("claude-to-agy", "left_alone"), ("claude-sdk-to-claude", "left_alone")
          ("claude-to-agy", "dead_pane"), ("claude-to-agy", "board_hangs"),
          ("agy-to-agy", "silent_stale"), ("claude-to-claude-sdk", "silent_stale"),
          ("agy-to-agy", "half_answer"), ("claude-to-agy", "half_answer"),
+         ("agy-to-agy", "cut_answer"), ("claude-to-agy", "cut_answer"),
          ("claude-to-agy", "stale_restarted"), ("claude-to-agy", "silent_current"),
          ("claude-to-agy", "silent_two_roles"), ("agy-to-agy", "silent_own_pane")]
 

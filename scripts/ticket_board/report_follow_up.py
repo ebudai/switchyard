@@ -123,6 +123,7 @@ def preview_text(*, destination: dict[str, str], board_url: str, ticket: dict[st
 
 def read_report(api_url: str, ticket_id: str, *, timeout: float) -> dict[str, Any]:
     """The report as the upstream board shows it, read and nothing written: what a follow-up preview names."""
+    import http.client
     from urllib import error, parse, request
 
     url = f"{api_url.rstrip('/')}/{parse.quote(ticket_id.strip().upper(), safe='')}"
@@ -133,7 +134,7 @@ def read_report(api_url: str, ticket_id: str, *, timeout: float) -> dict[str, An
         reason = "it has no such ticket" if exc.code == 404 else f"HTTP {exc.code}"
         raise LookupError(f"report-follow-up: {ticket_id} cannot be read from the upstream board: {reason}. "
                           "Nothing was sent.") from exc
-    except (error.URLError, OSError, ValueError) as exc:
+    except (error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
         raise LookupError(f"report-follow-up: cannot read the upstream board: {getattr(exc, 'reason', exc)}. "
                           "Nothing was sent.") from exc
     if not isinstance(ticket, dict) or not ticket.get("id"):

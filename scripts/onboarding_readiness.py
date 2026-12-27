@@ -9,6 +9,7 @@ never writes a board, a config, a service, or a file.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -139,7 +140,7 @@ def _board_workflow(board_url: str, *, timeout: float) -> tuple[dict[str, Any] |
             return json.load(response), ""
     except urllib.error.URLError as exc:
         return None, f"board is unreachable: {exc.__class__.__name__}"
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, http.client.HTTPException) as exc:
         return None, f"board response was unusable: {exc.__class__.__name__}"
 
 

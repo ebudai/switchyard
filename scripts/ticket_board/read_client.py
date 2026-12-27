@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -97,13 +98,16 @@ class TicketBoardReadClient:
             with request.urlopen(url, timeout=self.timeout) as response:
                 response_body = response.read().decode("utf-8", errors="replace")
         except urllib_error.HTTPError as exc:
-            response_body = exc.read().decode("utf-8", errors="replace")
+            try:
+                response_body = exc.read().decode("utf-8", errors="replace")
+            except (OSError, http.client.HTTPException):
+                response_body = ""
             message = response_body or f"HTTP {exc.code}"
             if exc.code == 404 and "not found" in message.lower():
                 raise TicketBoardReadError("ticket not found") from exc
             raise TicketBoardReadError(message) from exc
-        except urllib_error.URLError as exc:
-            raise TicketBoardReadError(f"board unavailable: {exc.reason}") from exc
+        except (urllib_error.URLError, OSError, http.client.HTTPException) as exc:
+            raise TicketBoardReadError(f"board unavailable: {getattr(exc, 'reason', exc)}") from exc
         try:
             parsed = json.loads(response_body)
         except json.JSONDecodeError as exc:

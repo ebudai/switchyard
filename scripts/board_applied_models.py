@@ -18,6 +18,7 @@ it works both on current boards and during an upgrade of an older running board.
 
 from __future__ import annotations
 
+import http.client
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,8 +65,11 @@ def fetch_board_model_state(
             return urllib_request.urlopen(url, timeout=BOARD_TIMEOUT_SECONDS)
 
     def _get(path: str) -> Any:
-        with resolved_opener(f"{board_url}{path}") as response:
-            return json.loads(response.read().decode("utf-8"))
+        try:
+            with resolved_opener(f"{board_url}{path}") as response:
+                return json.loads(response.read().decode("utf-8"))
+        except http.client.HTTPException as exc:  # callers handle OSError/ValueError; raw status lines are not repeated
+            raise OSError(f"board answer was invalid or cut short ({type(exc).__name__})") from None
 
     try:
         wf_raw = _get("/api/workflow")

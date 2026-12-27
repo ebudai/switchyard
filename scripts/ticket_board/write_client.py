@@ -507,7 +507,7 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
         try:
             with request.urlopen(request.Request(url, method="GET"), timeout=self.timeout) as response:
                 parsed = json.loads(response.read().decode("utf-8", errors="replace"))
-        except (urllib_error.URLError, OSError, ValueError) as exc:
+        except (urllib_error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             raise TicketBoardWriteError(f"file-report: cannot read the upstream board at {self.report_board_url}: "
                                         f"{getattr(exc, 'reason', exc)}. Nothing was filed.") from exc
         if not isinstance(parsed, dict) or not parsed.get("project") or not parsed.get("ticket_prefix"):
@@ -569,7 +569,7 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
             return self._request_unix_json(
                 conn, "/api/register-caller", {"role": self.caller_role}, expected_status=200
             )
-        except OSError as exc:
+        except (OSError, http.client.HTTPException) as exc:
             raise TicketBoardWriteError(f"cannot reach {socket_path}: {exc}") from exc
         finally:
             conn.close()
@@ -925,7 +925,7 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
                 if response.status >= 400:
                     raise TicketBoardWriteError(f"the board at {socket_path} refused the workflow read: {body or response.status}")
                 parsed = json.loads(body)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, http.client.HTTPException) as exc:
                 raise TicketBoardWriteError(
                     f"could not read the workflow from {socket_path} ({exc}); not falling back to another board"
                 ) from exc
@@ -938,7 +938,7 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
             try:
                 with request.urlopen(f"{root}/api/workflow", timeout=self.timeout) as response:
                     parsed = json.loads(response.read().decode("utf-8"))
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, http.client.HTTPException) as exc:
                 raise TicketBoardWriteError(f"could not read {root}/api/workflow: {exc}") from exc
         if not isinstance(parsed, dict):
             raise TicketBoardWriteError("the board's workflow response was not an object")

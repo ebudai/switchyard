@@ -39,6 +39,7 @@ report to one ancestor, or to each, only after an exact confirmation.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -179,7 +180,7 @@ def ask_identity(url: str, *, timeout: float = PROBE_SECONDS) -> tuple[dict[str,
             answer = json.loads(response.read(65536).decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
         return {}, f"it answered HTTP {exc.code}"
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
         return {}, f"it did not answer ({getattr(exc, 'reason', exc)})"
     return (answer, "") if isinstance(answer, dict) else ({}, "its answer is not a board's")
 

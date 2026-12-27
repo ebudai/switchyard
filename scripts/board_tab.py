@@ -25,6 +25,7 @@ answered, one click away. No flag opens it otherwise.
 
 from __future__ import annotations
 
+import http.client
 import os
 import shutil
 import subprocess
@@ -89,7 +90,7 @@ def wait_for_board(url: str, *, timeout: float = BOARD_READY_TIMEOUT_SECONDS,
             return True
         except urllib.error.HTTPError:
             return True
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             pass
         if clock() >= deadline:
             return False

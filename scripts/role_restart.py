@@ -49,6 +49,7 @@ among them. Reopening a presentation window is not a pane restart, and nothing h
 from __future__ import annotations
 
 import fcntl
+import http.client
 import json
 import os
 import subprocess
@@ -79,8 +80,11 @@ class Refused(Exception):
 
 
 def _get(url: str, opener: Callable[..., Any]) -> Any:
-    with opener(url, timeout=BOARD_TIMEOUT_SECONDS) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with opener(url, timeout=BOARD_TIMEOUT_SECONDS) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except http.client.HTTPException as exc:  # callers handle OSError/ValueError; raw status lines are not repeated
+        raise OSError(f"board answer was invalid or cut short ({type(exc).__name__})") from None
 
 
 def board_facts(config: Any, role: str, *, opener: Callable[..., Any] = urllib_request.urlopen) -> dict[str, Any]:

@@ -954,6 +954,94 @@ def test_the_operators_entry_starts_as_root_starts_it() -> None:
               f"it starts, reads the board (unreachable here) and refuses in words, changing nothing: {said[-600:]!r}")
 
 
+def test_cut_short_board_answer_is_refused_in_words() -> None:
+    """SYRD-1219: an answer the board cuts short (IncompleteRead) or breaks HTTP framing on (BadStatusLine) is turned
+    into OSError without echoing a raw status line, so board_facts and restart-role refuse in words, not a traceback."""
+    import dataclasses
+    import http.client
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    def incomplete(_url: str, timeout: float = 5.0):
+        class Broken:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                raise http.client.IncompleteRead(b'{"roles": [', 200)
+
+        return Broken()
+
+    def bad_status(_url: str, timeout: float = 5.0):
+        raise http.client.BadStatusLine("secret-raw-status-line")
+
+    for opener, name in ((incomplete, "IncompleteRead"), (bad_status, "BadStatusLine")):
+        try:
+            role_restart._get("http://127.0.0.1:1/api/provider-fallbacks", opener)
+            raise AssertionError(f"{name} was not turned into OSError")
+        except OSError as exc:
+            check(name in str(exc) and "secret-raw-status-line" not in str(exc),
+                  f"{name} -> safe OSError: {exc!r}")
+
+    with project() as (config, path, kernel, base):
+        try:
+            role_restart.board_facts(config, "app", opener=incomplete)
+            raise AssertionError("board_facts did not refuse on IncompleteRead")
+        except role_restart.Refused as exc:
+            check("IncompleteRead" in str(exc), f"board_facts refused in words: {exc!r}")
+
+        class CutFallbacks(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path == "/api/provider-fallbacks":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "200")
+                    self.end_headers()
+                    self.wfile.write(b'{"roles": [')
+                    self.close_connection = True
+                    return
+                answers = {
+                    "/api/workflow": {"document": {"roles": [{"name": "director", "capabilities": ["set_manually_controlled", "merge"], "active": True},
+                                                             {"name": "app", "active": True}]}},
+                    "/api/runtime-assignments": {"assignments": {"app": {"process_pid": 4000, "process_start_time": 100, "runtime": "claude"}}},
+                    "/api/reservations": {"reservations": {}},
+                    "/api/execution-leases": {"leases": []},
+                    "/api/provider-holds": {"holds": [], "accounts": {"held": []}},
+                }
+                body = json.dumps(answers.get(self.path, {})).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), CutFallbacks)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            import urllib.request
+
+            rig = Rig(config, path, kernel, base)
+            rig.caller = None
+            rig.operator = True
+            registered(rig)
+            rig.config = dataclasses.replace(config, board_url=f"http://127.0.0.1:{server.server_port}")
+            rig.board.opener = urllib.request.urlopen
+            code = rig.run()
+            joined = "\n".join(rig.said)
+            check(code == 1 and "Traceback" not in joined
+                  and "the board did not say whether app runs on a fallback" in joined
+                  and "IncompleteRead" in joined
+                  and "nothing was changed" in joined,
+                  f"restart-role refuses in words on cut fallback record: code={code} {joined!r}")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 def main() -> int:
     for name, case in sorted(globals().items()):
         if name.startswith("test_") and callable(case):

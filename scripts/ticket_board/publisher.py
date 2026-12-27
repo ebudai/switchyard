@@ -95,6 +95,7 @@ What it hands back, once:
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -241,7 +242,7 @@ def board_commit_repositories(environ: dict[str, str] | None = None) -> list[str
     try:
         with urllib.request.urlopen(board_url.rstrip("/") + "/api/client-config", timeout=10) as response:
             config = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
         raise director("transient", f"the board at {board_url} could not be asked where it verifies commits ({exc})")
     repositories = config.get("commit_repositories") if isinstance(config, dict) else None
     if not isinstance(repositories, list) or not all(isinstance(item, str) for item in repositories):

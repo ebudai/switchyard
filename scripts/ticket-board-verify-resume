@@ -21,6 +21,7 @@ def exact_tmux_target(target: str) -> str:
     if not text or text.startswith(("=", "%", "@", "$", "{", "!", "-", ":", ".")):
         return text
     return f"={text}" if ":" in text else f"={text}:"
+import http.client
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -225,7 +226,7 @@ def _read_board(url: str, timeout: float) -> dict[str, Any]:
         with urllib.request.urlopen(result["url"], timeout=timeout) as response:
             result["status"] = int(response.status)
             payload = json.load(response)
-    except (OSError, ValueError, urllib.error.URLError) as exc:
+    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as exc:
         result["error"] = str(exc)
         return result
     result["ok"] = result["status"] == 200

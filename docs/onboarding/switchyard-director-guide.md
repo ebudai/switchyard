@@ -249,7 +249,7 @@ test run in their place.
 **Per batch**, after about five tickets and before every release. Run all of it on one commit
 of main, from a checkout of that commit:
 
-1. the full sweep, compared with the last batch's commit (`python3 tests/sweep.py --since
+1. the full sweep, compared with the last batch that passed (`python3 tests/sweep.py --since
    <that commit>`, which also names the commit that broke each broken suite);
    when it ends by naming suites it could not run here and a command for a role pane, run that
    command from a pane: until then they are not tested;
@@ -257,13 +257,23 @@ of main, from a checkout of that commit:
    project's VM kit has for a batch);
 3. the release smoke ([above](#reviewing-verify-do-not-trust)).
 
-**A new failure.** Each cause becomes a ticket at the front of the queue. After the fixes,
-run again what failed, with the suites those fixes touch. Nothing is released until that
-passes.
+**A batch that fails or stops half-way.**
+
+- A break a batch finds is a new ticket at the front of the queue, not a kick-back. It names the
+  ticket and commit that caused it and goes first to that implementer, unless overloaded. Reopen
+  the original only if its commit is undone.
+- A red suite that passes on a rerun, the sweep's or yours, is not repaired. Read why it failed;
+  if its own check failed, file a ticket on it. Name a culprit only when the cause is shown.
+- Until a batch passes, the last one that passed is the version to offer. Tell the User so.
+- "Passed" is said only after everything ran, the sweep's unrun suites and the VM checks included.
+- A failure outside the tests (a VM that does not come up) is no result: run that part again.
+- After a fix, rerun what failed and what the fix touches, or the whole batch if other tickets
+  have landed since.
 
 **The record.** Write down the batch's commit, its tickets and the result where the next
 Director finds it: your handoff notes, the ones a new session reads first, unless your project
-names another place. That commit is the base of the next batch.
+names another place. The last batch that passed is the base of the next batch; a batch that
+failed is not, until it passes.
 
 **Test time.** When the runs of one ticket, the implementer's and Audit's over all its rounds,
 have taken more than 30 minutes of clock time, the board tells you once: the ticket, the total

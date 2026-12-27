@@ -176,7 +176,8 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
 }
 
 #: Host/pane capabilities that `tests/sweep.py` probes once per run (SYRD-1064). A red suite whose declared
-#: requirement is missing is reported as `could not run here` with the requirement, never as `also red there`.
+#: requirement is missing is reported as `could not run here` with the requirement, never as `also red there`. One
+#: missing what only a pane gives (`sweep_needs.PROBES`) is listed there without being run (SYRD-1207).
 REQUIRES: dict[str, tuple[str, ...]] = {
     "a second uid in a user namespace": _SECOND_UID_USERNS_SUITES,
     "root": (
@@ -194,6 +195,14 @@ REQUIRES: dict[str, tuple[str, ...]] = {
     "the claude CLI": (
         "claude_real_cli_stop_test",
         "claude_scheduled_prompt_pause_test",
+    ),
+    # Its subject is a process with a pane above it (SYRD-136), which a batch run as a user unit has not.
+    "a role pane above the run": (
+        "ticket_board_deploy_smoke_boundary_test",
+    ),
+    # One of its cases reads the cpu limit of the cgroup qemu runs under, and a user unit's cgroup has none.
+    "a cpu controller on its cgroup": (
+        "project_vm_test",
     ),
 }
 

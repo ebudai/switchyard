@@ -378,6 +378,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1134_syrd1193_drain_ends_scheduled_turns.sql": OlderCode(
         True, "replaces note_work_pause_interrupt with the same signature: it records an interrupt in a drain too, which "
         "an older listener, looking only during a stop, never asks for"),
+    "pgu1135_syrd1213_scope_change_lock_order.sql": OlderCode(
+        True, "adds lock_for_scope_change and replaces lock_tickets_for_set_blockers and request_scope_change with "
+        "the same signatures and results: both take their table lock before row and implementer assignment locks, "
+        "together or not at all; older code calls set_blockers and request_scope_change identically"),
 }
 
 

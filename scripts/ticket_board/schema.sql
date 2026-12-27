@@ -7200,7 +7200,8 @@ $$;
 -- hand-over notice locks it). Taking the ticket first and then waiting for a blocker or an implementer lock would
 -- deadlock with a close, which updates waiting tickets and settles the implementer's slot; so would taking the slot
 -- and then waiting for the next ticket, when that one is being closed; taking two blockers in sequence would deadlock
--- when one waits on the other. FOR SHARE on each local blocker waits for a close in progress and holds a
+-- when one waits on the other. ROW EXCLUSIVE on tickets comes first, keeping table-before-slot order with
+-- request_scope_change and creations. FOR SHARE on each local blocker waits for a close in progress and holds a
 -- close that starts next until set_blockers commits, without blocking a listener's delivery hold (FOR SHARE).
 CREATE OR REPLACE FUNCTION ticket_board.lock_tickets_for_set_blockers(p_ticket_id text, p_blocker_ids text[])
 RETURNS void
@@ -7224,12 +7225,17 @@ DECLARE
     v_wait_id text;
     v_wait_update boolean;
     v_wait_assignment bigint;
+    v_table_held boolean;
 BEGIN
     LOOP
         v_wait_id := p_ticket_id;
         v_wait_update := true;
         v_wait_assignment := NULL;
+        v_table_held := false;
         BEGIN
+            LOCK TABLE ticket_board.tickets IN ROW EXCLUSIVE MODE;
+            v_table_held := true;
+
             SELECT t.assignee
             INTO v_assignee
             FROM ticket_board.tickets t
@@ -7266,12 +7272,16 @@ BEGIN
                     END IF;
                     v_wait_assignment := NULL;
                     v_wait_id := ticket_board.ticket_current_reserved_ticket(v_role, p_ticket_id);
-                    PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR KEY SHARE NOWAIT;
+                    IF v_wait_id IS NOT NULL THEN
+                        PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR KEY SHARE NOWAIT;
+                    END IF;
                 END LOOP;
             END IF;
             RETURN;
         EXCEPTION WHEN lock_not_available THEN  -- releases every lock taken in this attempt
-            NULL;
+            IF NOT v_table_held THEN
+                RAISE;  -- caller's own lock_timeout, on the table
+            END IF;
         END;
 
         BEGIN
@@ -28510,6 +28520,135 @@ BEGIN
 END;
 $$;
 
+-- SYRD-1213: everything request_scope_change can wait for, taken together or not at all in the same table-before-
+-- row-before-slot order as lock_for_workflow_action and lock_tickets_for_set_blockers: SHARE ROW EXCLUSIVE on
+-- tickets (matching create_ticket / next_ticket_id and keeping open-plan lookup settled), the waiting ticket
+-- (FOR UPDATE), every local blocker (resolved or unresolved, as request_scope_change passes all of them to
+-- set_blockers) and any open plan ticket it will reuse (FOR SHARE, sorted), every concerned implementer's assignment
+-- lock (the waiting ticket's slot_implementers plus the plan owner when creating a plan ticket, sorted), and the
+-- ticket each of those slots currently holds or would pass to (FOR KEY SHARE).
+CREATE OR REPLACE FUNCTION ticket_board.lock_for_scope_change(p_ticket_id text, p_plan_owner text)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SET search_path = ticket_board, pg_temp
+AS $$
+DECLARE
+    v_ticket ticket_board.tickets;
+    v_plan_id text;
+    v_blockers text[];
+    v_roles text[];
+    v_role text;
+    v_wait_id text;
+    v_wait_mode text;
+    v_wait_assignment bigint;
+    v_table_held boolean;
+BEGIN
+    LOOP
+        v_wait_id := p_ticket_id;
+        v_wait_mode := 'update';
+        v_wait_assignment := NULL;
+        v_table_held := false;
+        BEGIN
+            LOCK TABLE ticket_board.tickets IN SHARE ROW EXCLUSIVE MODE;
+            v_table_held := true;
+
+            SELECT *
+            INTO v_ticket
+            FROM ticket_board.tickets t
+            WHERE t.id = p_ticket_id
+            FOR UPDATE NOWAIT;
+
+            IF NOT FOUND THEN
+                RETURN;
+            END IF;
+
+            IF ticket_board.plan_terminal_stage(v_ticket.state) OR ticket_board.plan_ticket(v_ticket) THEN
+                RETURN;
+            END IF;
+
+            SELECT t.id
+            INTO v_plan_id
+            FROM ticket_board.tickets t
+            WHERE ticket_board.plan_ticket(t)
+              AND NOT ticket_board.plan_terminal_stage(t.state)
+            ORDER BY t.ticket_number DESC
+            LIMIT 1;
+
+            SELECT ARRAY(
+                SELECT DISTINCT ref
+                FROM (
+                    SELECT b.blocker_ticket_id AS ref
+                    FROM ticket_board.ticket_blockers b
+                    WHERE b.ticket_id = p_ticket_id
+                      AND NOT ticket_board.is_external_blocker(b.blocker_ticket_id)
+                      AND b.blocker_ticket_id <> p_ticket_id
+                    UNION
+                    SELECT v_plan_id AS ref
+                    WHERE v_plan_id IS NOT NULL
+                      AND v_plan_id <> p_ticket_id
+                ) refs
+                ORDER BY 1
+            ) INTO v_blockers;
+
+            v_wait_mode := 'share';
+            FOREACH v_wait_id IN ARRAY v_blockers LOOP
+                PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR SHARE NOWAIT;
+            END LOOP;
+
+            IF ticket_board.declared_workflow() IS NOT NULL THEN
+                SELECT ARRAY(
+                    SELECT DISTINCT r
+                    FROM (
+                        SELECT ticket_board.slot_implementers(p_ticket_id, v_ticket.assignee, v_ticket.assignee) AS r
+                        UNION
+                        SELECT btrim(lower(p_plan_owner)) AS r
+                        WHERE v_plan_id IS NULL
+                          AND ticket_board.ticket_is_implementer_assignee(btrim(lower(p_plan_owner)))
+                    ) roles
+                    ORDER BY 1
+                ) INTO v_roles;
+
+                v_wait_mode := 'key_share';
+                FOREACH v_role IN ARRAY v_roles LOOP
+                    v_wait_assignment := ticket_board.implementer_assignment_lock_key(v_role);
+                    IF NOT pg_try_advisory_xact_lock(v_wait_assignment) THEN
+                        RAISE lock_not_available;
+                    END IF;
+                    v_wait_assignment := NULL;
+                    v_wait_id := ticket_board.ticket_current_reserved_ticket(v_role, p_ticket_id);
+                    IF v_wait_id IS NOT NULL THEN
+                        PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR KEY SHARE NOWAIT;
+                    END IF;
+                END LOOP;
+            END IF;
+
+            RETURN;
+        EXCEPTION WHEN lock_not_available THEN  -- releases every lock taken in this attempt
+            IF NOT v_table_held THEN
+                RAISE;  -- caller's own lock_timeout, on the table
+            END IF;
+        END;
+
+        BEGIN
+            IF v_wait_assignment IS NOT NULL THEN
+                PERFORM pg_advisory_xact_lock(v_wait_assignment);
+            ELSIF v_wait_mode = 'update' THEN
+                PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR UPDATE;
+            ELSIF v_wait_mode = 'share' THEN
+                PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR SHARE;
+            ELSE
+                PERFORM 1 FROM ticket_board.tickets t WHERE t.id = v_wait_id FOR KEY SHARE;
+            END IF;
+            RAISE EXCEPTION USING ERRCODE = 'SY213', MESSAGE = 'free again';
+        EXCEPTION WHEN SQLSTATE 'SY213' THEN  -- it is free: let go of it, and try for all of them
+            NULL;
+        END;
+    END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.lock_for_scope_change(text, text) FROM PUBLIC;
+
 -- The Director's scope change: a plan ticket for the owner -- the open one, or a new one -- that the waiting ticket is
 -- blocked on. The Director never edits the plan.
 CREATE OR REPLACE FUNCTION ticket_board.request_scope_change(p_ticket text, p_reason text)
@@ -28525,6 +28664,7 @@ BEGIN
     IF reason = '' OR length(reason) > 4000 THEN
         RAISE EXCEPTION 'a scope change says what the plan is missing (4000 characters at most)';
     END IF;
+    PERFORM ticket_board.lock_for_scope_change(p_ticket, plan->>'owner');
     SELECT * INTO ticket FROM ticket_board.tickets WHERE id = p_ticket FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'ticket % does not exist', p_ticket;

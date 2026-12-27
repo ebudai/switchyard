@@ -4,7 +4,7 @@ On sapi (release e71574b6, declared revision 43) `request-scope-change SAPI-159`
 workflow action; specify target" and rolled back whole: sapi declares `route` from analysis to in_progress and to
 user_review, and request_scope_change performed the move into Implementation by its action name alone.
 
-schema.sql's copy of request_scope_change is the one the newest migration installs (pgu1062), so a fresh board and an
+schema.sql's copy of request_scope_change is the one the newest migration installs (pgu1135), so a fresh board and an
 upgraded board run the same function. On a real board -- built fresh from this tree, and upgraded from the parent
 tree through this tree's migrations -- whose workflow
 is the shipped one (as the board suites use it) with the plan gate (owner: a new Designer) and a second Director `route` out of analysis, to
@@ -42,6 +42,7 @@ from scripts.ticket_board.workflow_config import validate  # noqa: E402
 
 CHECKS = 0
 MIGRATION = "scripts/ticket_board/migrations/pgu1062_syrd888_scope_change_route_target.sql"
+NEWEST_MIGRATION = "scripts/ticket_board/migrations/pgu1135_syrd1213_scope_change_lock_order.sql"
 
 
 def check(condition: object, detail: object) -> None:
@@ -104,13 +105,14 @@ def scenario(board: Board, name: str) -> None:
 
 def same_function_fresh_and_upgraded() -> None:
     owner = owning_migration("request_scope_change").name
-    check(owner == Path(MIGRATION).name, f"the newest migration defining request_scope_change is SYRD-888's: {owner}")
+    check(owner == Path(NEWEST_MIGRATION).name,
+          f"the newest migration defining request_scope_change is SYRD-1213's: {owner}")
     try:
         assert_no_drift("request_scope_change")
         drift = ""
     except AssertionError as exc:
         drift = str(exc)
-    check(not drift, f"schema.sql's request_scope_change is pgu1062's: {drift}")
+    check(not drift, f"schema.sql's request_scope_change is pgu1135's: {drift}")
 
 
 def main() -> int:

@@ -131,7 +131,7 @@ def parse_reset(text: str, limit: str, observed: float) -> float | None:
 
 def classify(message: str, *, observed: float) -> dict[str, Any]:
     """What ended a GLM turn, from the error line the proxy marked: `quota` only for a spent allowance."""
-    text = " ".join(str(message or "").split())[:MESSAGE_CHARS]
+    text = api_credits.redact_secrets(" ".join(str(message or "").split()))[:MESSAGE_CHARS]
     match = _CODED.search(text)
     code = match["code"] if match else ""
     if code in QUOTA_LIMITS:

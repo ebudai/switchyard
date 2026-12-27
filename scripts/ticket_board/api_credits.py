@@ -290,14 +290,15 @@ def probe_api_credits(
             raw_err = exc.read().decode("utf-8", errors="replace")
         except Exception:
             raw_err = str(exc)
-        classified = provider_quota.classify_anthropic_api_credits(raw_err)
+        safe_err = redact_secrets(" ".join(raw_err.split()), extra_secrets=(api_key,))
+        classified = provider_quota.classify_anthropic_api_credits(safe_err)
         if classified is not None:
             return {
                 "status": "exhausted",
                 "code": int(exc.code),
-                "message": redact_secrets(classified["message"], extra_secrets=(api_key,)),
+                "message": classified["message"],
             }
-        safe_msg = redact_secrets(" ".join(raw_err.split())[:240], extra_secrets=(api_key,))
+        safe_msg = safe_err[:240]
         if int(exc.code) in (401, 403):
             key_file = default_key_path(environ=environ) if key_path is None else Path(key_path).expanduser()
             return {"status": "auth_error", "code": int(exc.code), "message": safe_msg,
@@ -425,7 +426,7 @@ class ApiCreditsProbeTracker:
         except Exception as exc:
             out_f.close()
             err_f.close()
-            return {"status": "error", "message": redact_secrets(str(exc)[:240])}
+            return {"status": "error", "message": redact_secrets(str(exc))[:240]}
         self._child = proc
         self._child_started_at = now
         self._child_outputs = (out_f, err_f)

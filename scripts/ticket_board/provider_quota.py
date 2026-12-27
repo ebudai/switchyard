@@ -132,11 +132,24 @@ def parse_claude_reset(text: str, observed: float) -> float | None:
     return when.timestamp()
 
 
+def _redact_and_cut(text: str) -> str:
+    """Collapse whitespace, redact known secrets, and then bound to `MESSAGE_CHARS`."""
+    try:
+        from . import api_credits
+    except (ImportError, KeyError):
+        try:
+            import api_credits  # type: ignore[no-redef]
+        except ImportError:
+            from scripts.ticket_board import api_credits  # type: ignore[no-redef]
+
+    return api_credits.redact_secrets(" ".join(str(text or "").split()))[:MESSAGE_CHARS]
+
+
 def classify_claude(error: str, quota: dict[str, Any] | None, message: str, *, observed: float) -> dict[str, Any]:
     """A StopFailure's kind, and for an exhausted quota its reset: from the hook's error, the transcript record's
     `quotaLimits` and the provider's own error line, as the pane hook recorded them."""
     quota = quota if isinstance(quota, dict) else {}
-    message = " ".join(str(message or "").split())[:MESSAGE_CHARS]
+    message = _redact_and_cut(message)
     if error == "rate_limit" and quota.get("status") == "rejected":
         reset = quota.get("resetsAt")
         reset = float(reset) if isinstance(reset, (int, float)) and not isinstance(reset, bool) else parse_claude_reset(message, observed)
@@ -161,7 +174,7 @@ def codex_quota(lines: list[str], cursor_y: int, *, zone: str | None = None) -> 
             break
     if not block or not (_CODEX_QUOTA.match(block[0]) or _CODEX_BILLING.match(block[0])):
         return None
-    message = " ".join(" ".join(block).split())[:MESSAGE_CHARS]
+    message = _redact_and_cut(" ".join(block))
     if _CODEX_BILLING.match(block[0]):
         return {"kind": "billing", "reset_at": None, "limit": "", "message": message}
     reset = None
@@ -382,7 +395,7 @@ def agy_quota(
     if not body_lines:
         return None
     body_lines[0] = body_lines[0][len(_AGY_EVENT_MARK):].lstrip()
-    message = " ".join(" ".join(body_lines).split())[:MESSAGE_CHARS]
+    message = _redact_and_cut(" ".join(body_lines))
     if not _is_agy_quota_text(message):
         return None
     resolved_zone = local_zone() if zone is None else zone
@@ -412,7 +425,7 @@ def classify_anthropic_api_credits(text: str) -> dict[str, Any] | None:
 
     if not is_anthropic_credit_exhaustion(text):
         return None
-    message = api_credits.redact_secrets(" ".join(str(text or "").split()))[:MESSAGE_CHARS]
+    message = _redact_and_cut(text)
     return {
         "kind": "quota",
         "reset_at": None,

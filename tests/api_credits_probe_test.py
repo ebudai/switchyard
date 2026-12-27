@@ -22,9 +22,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.ticket_board import api_credits  # noqa: E402
+from scripts.ticket_board import quota_hold  # noqa: E402
+from scripts.ticket_board import zai_plan  # noqa: E402
 
 CHECKS = 0
 FAKE_KEY = "sk-ant-api03-TESTPROBEKEY0123456789abcdef"
+CUSTOM_KEY = "CUSTOMPROBEKEY0123456789abcdef"
 EXHAUSTED_MSG = "Your credit balance is too low to access the Anthropic API."
 
 
@@ -83,6 +86,17 @@ class _CaptureLog:
 
     def warning(self, fmt: str, *args: Any) -> None:
         self.lines.append(fmt % args if args else fmt)
+
+
+def _pad_error_body(err_type: str, msg_prefix: str, key: str, *, key_start: int = 229) -> dict[str, Any]:
+    """Build an Anthropic error JSON body whose serialized text places `key` starting at `key_start`."""
+    marker = f" {key}"
+    base = {"type": "error", "error": {"type": err_type, "message": msg_prefix + marker}}
+    pad_len = key_start - json.dumps(base).index(key)
+    check(pad_len >= 0, f"prefix too long for key_start={key_start}: {msg_prefix!r}")
+    payload = {"type": "error", "error": {"type": err_type, "message": msg_prefix + ("a" * pad_len) + marker}}
+    check(json.dumps(payload).index(key) == key_start, f"key not positioned at {key_start}")
+    return payload
 
 
 def _run_probe_via_listener(
@@ -214,10 +228,128 @@ def main() -> int:
             )
             check(parsed_empty == {"status": "error", "message": "probe exited 2"},
                   f"empty stderr fallback wrong: {parsed_empty!r}")
+
+            # SYRD-1211: keys straddling the 240-char cut in HTTP error bodies are redacted before cutting.
+            boundary_cases = [
+                ("400-exhausted-boundary", 400,
+                 _pad_error_body("invalid_request_error", EXHAUSTED_MSG, FAKE_KEY),
+                 FAKE_KEY, "sk-ant-", "exhausted", 400),
+                ("400-exhausted-custom-boundary", 400,
+                 _pad_error_body("invalid_request_error", EXHAUSTED_MSG, CUSTOM_KEY),
+                 CUSTOM_KEY, CUSTOM_KEY[:6], "exhausted", 400),
+                ("401-auth-boundary", 401,
+                 _pad_error_body("authentication_error", "invalid key ", FAKE_KEY),
+                 FAKE_KEY, "sk-ant-", "auth_error", 401),
+                ("500-server-boundary", 500,
+                 _pad_error_body("api_error", "internal error ", FAKE_KEY),
+                 FAKE_KEY, "sk-ant-", "error", 500),
+            ]
+            bserver, bstub_url = _start_stub_server([(code, body) for _, code, body, _, _, _, _ in boundary_cases])
+            try:
+                def _spawn_boundary(cmd: list[str], **kwargs: Any) -> subprocess.Popen[str]:
+                    return subprocess.Popen(cmd + ["--api-url", bstub_url], env=child_env, **kwargs)
+
+                for label, _, _, used_key, leak_prefix, want_status, want_code in boundary_cases:
+                    key_file.write_text(used_key + "\n", encoding="utf-8")
+                    key_file.chmod(0o600)
+                    parsed_b, b_texts = _run_probe_via_listener(key_file, probe_script, _spawn_boundary, env_with_key)
+                    check(parsed_b.get("status") == want_status and parsed_b.get("code") == want_code,
+                          f"{label}: expected status={want_status!r} code={want_code!r}, got {parsed_b!r}")
+                    combined_b = json.dumps(parsed_b) + "\n" + "\n".join(b_texts)
+                    check(leak_prefix not in combined_b and used_key[:4] not in parsed_b.get("message", ""),
+                          f"{label}: boundary key prefix leaked: {combined_b!r}")
+                    check("[REDACTED]" in parsed_b.get("message", ""),
+                          f"{label}: expected [REDACTED] in message: {parsed_b!r}")
+                    check(len(parsed_b.get("message", "")) <= 240,
+                          f"{label}: message exceeded 240 chars: {len(parsed_b.get('message', ''))}")
+            finally:
+                bserver.shutdown()
+                bserver.server_close()
+
+            # SYRD-1211: ApiCreditsProbeTracker.start also redacts spawn exceptions before cutting to 240 chars.
+            exc_msg = "spawn failed: " + ("a" * (229 - len("spawn failed: "))) + FAKE_KEY
+            check(exc_msg.index(FAKE_KEY) == 229, f"spawn exception key offset wrong: {exc_msg.index(FAKE_KEY)}")
+
+            def _spawn_boom(_cmd: list[str], **_kwargs: Any) -> Any:
+                raise RuntimeError(exc_msg)
+
+            boom_listener = SimpleNamespace(api_credits_probe_spawn=_spawn_boom, logger=_CaptureLog())
+            parsed_boom = api_credits.tracker_for(boom_listener).start(boom_listener, time.monotonic(), environ=env_with_key)
+            check(parsed_boom is not None and parsed_boom.get("status") == "error",
+                  f"spawn error status wrong: {parsed_boom!r}")
+            check("sk-ant-" not in parsed_boom.get("message", "")
+                  and "[REDACTED]" in parsed_boom.get("message", ""),
+                  f"spawn error boundary secret prefix leaked: {parsed_boom!r}")
+            check(len(parsed_boom.get("message", "")) <= 240,
+                  f"spawn error message exceeded 240 chars: {len(parsed_boom.get('message', ''))}")
+
+            # SYRD-1211 (round 2): quota_hold.evidence_for callers whose classifiers cut to 240 chars
+            # must redact before cutting so a key straddling index 240 never leaks its prefix.
+            def _at_229(prefix: str) -> str:
+                msg = f"{prefix} " + ("a" * (228 - len(prefix) - 1)) + f" {FAKE_KEY}"
+                check(msg.index(FAKE_KEY) == 229, f"key offset wrong for {prefix!r}: {msg.index(FAKE_KEY)}")
+                return msg
+
+            now = time.time()
+            proc = {"pane_pid": 7, "pane_start_time": 9}
+            claude_state = SimpleNamespace(
+                state="idle", source="claude.StopFailure", turn_started_at=now - 5, updated_at=now,
+                last_session_start={"session_id": "s"}, last_checkout=None, turn_process=proc,
+                provider_error={
+                    "source": "claude.StopFailure", "error": "rate_limit", "observed_at": now,
+                    "session_id": "s", "quota": {"status": "rejected", "resetsAt": now + 3600, "rateLimitType": "five_hour"},
+                    "account": None, "message": _at_229("You've hit your limit"), **proc,
+                },
+            )
+            glm_state = SimpleNamespace(
+                state="idle", source="claude-glm.StopFailure", turn_started_at=now - 5, updated_at=now,
+                last_session_start={"session_id": "s"}, last_checkout=None, turn_process=proc,
+                provider_error={
+                    "source": "claude-glm.StopFailure", "error": "rate_limit", "observed_at": now,
+                    "session_id": "s", "quota": {}, "account": None,
+                    "message": _at_229("API Error: 429 z.ai 1308: Usage limit reached"), **proc,
+                },
+            )
+            cs, csrc = next(iter(quota_hold.CODEX_UNENDED))
+            codex_state = SimpleNamespace(
+                state=cs, source=csrc, turn_started_at=now - 5, updated_at=now,
+                last_session_start={"session_id": "s"}, last_checkout=None, turn_process=proc, provider_error=None,
+            )
+            codex_screen = _at_229("■ You've hit your usage limit.") + "\n\n› \n"
+            codex_gate = SimpleNamespace(
+                cursor_position_runner=lambda *_a, **_k: SimpleNamespace(stdout="2 2 40"),
+                capture_pane_runner=lambda *_a, **_k: SimpleNamespace(stdout=codex_screen),
+            )
+            agy_state_name, agy_src = next(iter(quota_hold.AGY_ENDED))
+            agy_state = SimpleNamespace(
+                state=agy_state_name, source=agy_src, turn_started_at=now - 5, updated_at=now,
+                last_session_start={"session_id": "s"}, last_checkout=None, turn_process=proc, provider_error=None,
+            )
+            agy_msg = _at_229("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 44h55m14s.")
+            agy_rule = "─" * 60
+            agy_lines = ["⚠ " + agy_msg, "", agy_rule, "> ", agy_rule, "  ? for shortcuts"]
+
+            ev_cases = [
+                ("claude", quota_hold.evidence_for(None, "main", "t:0", claude_state,
+                                                   {"runtime": "claude", "generation": 1, "pid": 7, "start_time": 9})),
+                ("claude-glm", quota_hold.evidence_for(None, "main", "t:0", glm_state,
+                                                       {"runtime": zai_plan.RUNTIME, "generation": 1, "pid": 7, "start_time": 9})),
+                ("codex", quota_hold.evidence_for(codex_gate, "main", "t:0", codex_state,
+                                                  {"runtime": "codex", "generation": 1, "pid": 7, "start_time": 9})),
+                ("agy", quota_hold.evidence_for(None, "main", "t:0", agy_state,
+                                                {"runtime": "agy", "generation": 1, "pid": 7, "start_time": 9},
+                                                captured=(agy_lines, 3))),
+            ]
+            for label, ev in ev_cases:
+                check(ev is not None, f"evidence_for {label} returned None")
+                msg = ev.get("message", "")
+                check("sk-ant-" not in msg and FAKE_KEY[:4] not in msg and "[REDACTED]" in msg,
+                      f"evidence_for {label} leaked boundary secret prefix: {msg!r}")
+                check(len(msg) <= 240, f"evidence_for {label} exceeded 240 chars: {len(msg)}")
     finally:
         server.shutdown()
         server.server_close()
-    print(f"OK: SYRD-1190 API credits probe suite ({CHECKS} checks passed)")
+    print(f"OK: SYRD-1190/SYRD-1211 API credits probe suite ({CHECKS} checks passed)")
     return 0
 
 

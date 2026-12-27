@@ -490,6 +490,30 @@ What to expect from it:
   about somebody else's ticket (`request-dependency`, `await-role`). The question waits until its own
   ticket is submitted or waits on somebody.
 
+**A further round starts clean when another ticket came in between (SYRD-1188).** This is about a
+ticket that comes back to an ephemeral role: a rework, a review's next round, or a question about it.
+Which happens depends on whether your board has a pull policy (`scheduling`).
+
+*Without a pull policy:*
+- **Nothing else was handed to the role since it last had the ticket:** the conversation is kept, with
+  no `/clear`. It still knows the ticket.
+- **Another ticket was handed to it in between:** one `/clear`, then the hand-off. The round is not
+  done in the other ticket's conversation.
+
+*With a pull policy:* the ticket's own saved conversation is restored (`/resume`, Claude only), and
+no `/clear` replaces it. Where it cannot be restored the hand-off is parked and you are told, except
+that a rework returned to its reviewer starts a fresh review.
+
+These do not count as another ticket in between:
+- news of another ticket (a comment or an update) that did not hand it over;
+- a restart of the listener or of the pane, or a provider switch, on its own.
+
+A pane relaunched for the returning ticket's model or effort is already fresh, and is not cleared as
+well. A finished ticket's notice is delivered as before.
+
+A ticket released from a hold is not a further round. An owner that had it before the hold is told by
+an update and is not cleared (SYRD-1150), also when it worked on another ticket meanwhile.
+
 **A review stage with two owners balances itself, and your placement wins.** A waiting review goes
 to an idle, empty owner of the same stage. Two exceptions:
 - **A review you move stays where you put it.** It is the board's to move only again after it

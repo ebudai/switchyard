@@ -556,7 +556,10 @@ def _finalize_switch(
         session_clear.__dict__.get("_complexity_transient_retries", {}).pop((ticket_id, target_role), None)
         session_clear.__dict__.get("_complexity_retry_after", {}).pop((ticket_id, target_role), None)
         session_clear.__dict__.get("_complexity_failed_switches", {}).pop((ticket_id, target_role), None)
-        recorded = session_clear._record_session_clear(conn, ticket_id, target_role) if first_handoff else False
+        # The relaunched pane is this ticket's conversation: also on a further round after another ticket, which is then
+        # not cleared on top (SYRD-1188).
+        recorded = session_clear._record_session_clear(conn, ticket_id, target_role) if (
+            first_handoff or session_clear.back_after_another(conn, ticket_id, target_role)) else False
         _note_applied(
             conn,
             ticket_id=ticket_id,

@@ -160,6 +160,7 @@ GRANT EXECUTE ON FUNCTION ticket_board.reset_notification_backoff_for_idle_roles
 GRANT EXECUTE ON FUNCTION ticket_board.record_notification_trace(text, bigint, text, text, text, text, text, text, jsonb) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.role_session_clear_pending(text, text) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.record_role_session_clear(text, text) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.role_session_left_behind(text, text) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.note_report_closed(text, text, text, text, text, text, boolean) TO ticket_board_listener;  -- SYRD-827
 -- SYRD-869: which closes it recorded without a notice, and which releases this board was told of.
 GRANT SELECT ON ticket_board.report_closures, ticket_board.release_notices TO ticket_board_listener;

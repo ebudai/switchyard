@@ -139,11 +139,11 @@ class NotificationSessionClear:
         self.cleared: set[tuple[str, str]] = set()
 
     def _session_clear_is_due(self, conn: Any, ticket_id: str, target_role: str, kind: str, payload: str) -> bool:
-        """Whether this delivery is the first handoff of this ticket to an ephemeral role.
+        """Whether this delivery is a handoff of this ticket that an ephemeral role must start on a cleared session.
 
-        Four independent questions, and every one of them has to say yes.
-        The kind, because a comment or a reminder is about work the pane
-        already has. The role, because ephemerality is declared per role and
+        The first one, or one after the role was handed another ticket (SYRD-1188).
+        Four independent questions, and every one of them has to say yes. The
+        kind, because a comment or a reminder is about work the pane already has. The role, because ephemerality is declared per role and
         absent means false. The queue announcement, because being told a ticket
         is reserved for you later is not the ticket becoming yours now -- that
         is the same distinction the serial-focus gate above draws, and clearing
@@ -178,7 +178,21 @@ class NotificationSessionClear:
             bool(pending)
             or self._restore_decision(conn, ticket_id, target_role, handoff=True, probe=True) != "deliver"
             or complexity_session.switch_needed(self, conn, ticket_id, target_role)
+            or self.back_after_another(conn, ticket_id, target_role)
         )
+
+    def back_after_another(self, conn: Any, ticket_id: str, target_role: str) -> bool:
+        """Whether this is a further round of a ticket whose conversation the pane left for another ticket's (SYRD-1188).
+
+        The board says so, on a board with no pull policy only. An ended ticket has no further round."""
+        present = conn.execute("SELECT to_regprocedure('ticket_board.role_session_left_behind(text,text)') IS NOT NULL "
+                               "AS present").fetchone()
+        if not (present.get("present") is True if isinstance(present, dict) else present and present[0] is True):
+            return False  # a board from before the function
+        row = conn.execute("SELECT ticket_board.role_session_left_behind(%s::text, %s::text) AS behind",
+                           (ticket_id, target_role)).fetchone()
+        behind = row.get("behind") if isinstance(row, dict) else row and row[0]
+        return behind is True and not self.terminal(conn, ticket_id)
 
     def _first_handoff(self, conn: Any, ticket_id: str, target_role: str) -> bool:
         row = conn.execute("SELECT ticket_board.role_session_clear_pending(%s::text, %s::text) AS p",
@@ -262,6 +276,7 @@ class NotificationSessionClear:
         runtime = self.role_runtimes().get(target_role, "")
         command = SESSION_CLEAR_COMMANDS.get(runtime, "")
         handoff = kind in SESSION_CLEAR_KINDS
+        returning = False
         if not handoff or not self._first_handoff(conn, ticket_id, target_role):
             # SYRD-1036: on subsequent hand-offs (Audit raise, returning ticket, rework),
             # compare pane model with the ticket's current complexity before delivering or restoring.
@@ -276,16 +291,21 @@ class NotificationSessionClear:
             # It is never cleared: restored and proven first, or parked.
             decision = self._restore_decision(conn, ticket_id, target_role, handoff=handoff)
             if decision == "deliver":
-                return True
-            if decision == "park":
+                # SYRD-1188: with no pull policy nothing restores it, and the pane is on another ticket's conversation.
+                # A pane relaunched for this hand-off has been recorded as this ticket's, and is not asked again.
+                returning = handoff and self.back_after_another(conn, ticket_id, target_role)
+                if not returning:
+                    return True
+            elif decision == "park":
                 self.ledger.trace(conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role,
                                   kind=kind, event="drop", busy_reason="ticket_context_parked", detail={"target": target})
                 self.ledger.discard(conn, notification_id, "ticket_context_parked")
                 return False
-            # Bounded: a restore is confirmed or parked within its own deadlines.
-            self.ledger.requeue(conn, notification_id, attempts, f"ticket_context_{decision}",
-                                delay_seconds=session_context.RESUME_WAIT_SECONDS / 3)
-            return False
+            else:
+                # Bounded: a restore is confirmed or parked within its own deadlines.
+                self.ledger.requeue(conn, notification_id, attempts, f"ticket_context_{decision}",
+                                    delay_seconds=session_context.RESUME_WAIT_SECONDS / 3)
+                return False
         if runtime == "hermes":
             # SYRD-693: /clear empties the conversation, not Hermes's memory; only the config it started from
             # does. Asked before a continuation too (Audit, on b308740b): carrying a pane on does not close it.
@@ -373,14 +393,15 @@ class NotificationSessionClear:
                 )
             return False
         recorded = self._record_session_clear(conn, ticket_id, target_role)
-        from . import provider_fallback
+        if not returning:  # a further round is recorded when delivered; noted here, it would rewrite the last round's row
+            from . import provider_fallback
 
-        live_model, live_effort = complexity_session._running_model_effort(self.gate(), target_role, conn=conn)
-        cx_lvl, _ = complexity_session._ticket_complexity_row(conn, ticket_id)
-        provider_fallback.note_session(
-            conn, ticket_id=ticket_id, role=target_role, runtime=runtime,
-            model=live_model or "", effort=live_effort or "", complexity=cx_lvl,
-        )
+            live_model, live_effort = complexity_session._running_model_effort(self.gate(), target_role, conn=conn)
+            cx_lvl, _ = complexity_session._ticket_complexity_row(conn, ticket_id)
+            provider_fallback.note_session(
+                conn, ticket_id=ticket_id, role=target_role, runtime=runtime,
+                model=live_model or "", effort=live_effort or "", complexity=cx_lvl,
+            )
         self.cleared.add((ticket_id, target_role))
         self.ledger.trace(
             conn,

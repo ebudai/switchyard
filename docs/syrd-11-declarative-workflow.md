@@ -44,7 +44,10 @@ Replace its project and absolute onboarding path when creating a tenant.
   succeeded, so a failed clear is retried and the ticket waits rather than
   arriving on top of the previous one's context. A comment, an idle reminder,
   a director escalation and a queue announcement never clear; a different
-  ticket clears again. The field is projected into the generated team-launcher
+  ticket clears again. A later round of a ticket clears again only on a board
+  with no pull policy, and only when the role was handed another ticket in
+  between (SYRD-1188; with a pull policy the ticket's own conversation is
+  restored, SYRD-540). The field is projected into the generated team-launcher
   config as `ephemeral`.
 - `stages`: ordered names, labels, owners, kind, optional gate/skip target and
   signoff, terminal flag, and explicit notification policy (`none`, `assignee`,

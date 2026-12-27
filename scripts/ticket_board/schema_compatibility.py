@@ -361,6 +361,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces create_ticket and file_bug with the same signatures and results: they suppress the creation "
         "notice only when at least one named blocker is still unresolved after lock_board_for_new_ticket, so a ticket "
         "created while its blocker closes is announced once; older boards and listeners call both identically"),
+    "pgu1131_syrd1188_return_after_another_ticket.sql": OlderCode(
+        True, "adds role_session_left_behind, which only the new listener calls, and replaces record_role_session_clear "
+        "with the same signature: it also records again a ticket the pane had left, which an older listener never asks "
+        "to record"),
 }
 
 

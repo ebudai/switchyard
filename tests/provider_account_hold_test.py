@@ -262,6 +262,12 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
     rig.panes["main"].screen = codex_screen_of([("say hi", "refused"), ("carry on", "ok")])
     rig.store.write(TARGETS["main"], "idle", source="codex.Stop")
     # Audit regression 2: a refusal drawn afresh in a new turn holds again -- told while the Director is mid-turn.
+    # Draw the Director's mid-turn footer too: s644.Rig scales stale_codex_busy_hook_seconds to 1 s, so an idle screen
+    # trips `stale_claude_busy` on a busy host and delivers hold 2 before `clear_provider_account_hold` runs (SYRD-1212).
+    director_idle_screen = rig.panes["director"].screen
+    director_busy_screen = json.loads(json.dumps(director_idle_screen))
+    director_busy_screen["rows"].append("  esc to interrupt")
+    rig.panes["director"].screen = director_busy_screen
     rig.store.write(TARGETS["director"], "busy", source="claude.UserPromptSubmit")
     rig.turn("main")
     rig.panes["main"].screen = codex_screen_of([("say hi", "refused"), ("carry on", "ok"), ("check again", "refused")])
@@ -280,6 +286,7 @@ def scenario_codex_refusal_holds_its_account(rig: Rig) -> None:
           f"a refusal seen during a hold joins it, and is recorded as taken: {joined}")
     # Cleared before its notice could go: the notice is about a hold that no longer stands, so it is dropped.
     rig.op("clear_provider_account_hold", caller="director", runtime="codex", reason="second test clear")
+    rig.panes["director"].screen = director_idle_screen
     rig.store.write(TARGETS["director"], "idle", source="claude.Stop")
     rig.sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() WHERE target_role = 'director';")
     rig.passes_until(lambda: rig.sql(

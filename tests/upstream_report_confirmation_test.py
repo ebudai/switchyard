@@ -274,7 +274,7 @@ def verify(seen: dict) -> None:
                   "from:        project mefp, caller role director", "title:       Board refuses a valid report",
                   "state:       Triage", "source ref:  mefp:MEFP-12", "attachments: none",
                   "body:        2 line(s), 38 characters: The board refused it. Steps: one, two.",
-                  "only for a Switchyard platform defect", "ticket-board-write create-ticket",
+                  "only for a suspected or confirmed Switchyard platform defect", "ticket-board-write create-ticket",
                   f"--submit-upstream --expect {seen['digest']}"):
         check(words in out, f"the preview says {words!r}: {out}")
     check(len(seen["digest"]) == 24, f"a digest: {seen['digest']}")
@@ -345,9 +345,65 @@ def test_the_skill_and_tenant_guide_say_when_and_how() -> None:
           "neither treats configuration as consent")
 
 
+# Each part of the SYRD-1227 wording, as one phrase, checked case-insensitively after whitespace is
+# folded. Removing any one part of a text must fail here, so each phrase is a whole sentence part.
+WHO_CONFIRMS = ("the filing role confirms it itself, with the digest from its own preview, "
+                "and does not ask the user first")
+REPORT_WHEN_SUSPECTED = ("report a suspected platform defect as soon as you have the evidence, "
+                         "and mark what is only suspected")
+WHAT_STAYS_OUT = ("keep anything private, any secret, and anything that belongs on your own board "
+                  "out of the report")
+SUSPECTED_OR_CONFIRMED = "suspected or confirmed"
+
+
+def _folded(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+def test_the_wording_has_every_part_in_every_place() -> None:
+    """Each part is checked in the text a role reads, not only in a source file.
+
+    Two of the places are rendered by code: the file-report help (describe_text) and the
+    preview a role reads before filing (preview_text). Those are called here.
+    """
+    from scripts.ticket_board import report_ancestry as ra
+
+    answer = {"project": "syrd", "problem": "", "note": "",
+              "ancestors": [{"position": 1, "name": "Upstream", "project": "upstream", "ticket_prefix": "UP",
+                             "identity_verified": True, "reachable": True, "problem": "",
+                             "credential": {"usable": True, "state": "usable"}}]}
+    help_text = ra.describe_text(answer)
+    preview = rc.preview_text(
+        destination={"project": "upstream", "ticket_prefix": "UP"}, project_name="upstream",
+        board_url="http://upstream.invalid", source_project="syrd", caller_role="ops", title="t", body="b",
+        requested_stage="triage", external_source_ref="syrd:local-context", attachments=[],
+        digest="0" * 64, resubmit="resubmit")
+    files = {
+        "director skill": (ROOT / "skills/switchyard-director/SKILL.md").read_text(),
+        "board skill": (ROOT / "skills/switchyard-board/SKILL.md").read_text(),
+        "board guide": (ROOT / "docs/onboarding/switchyard-board-guide.md").read_text(),
+        "file-report help": help_text,
+        "file-report preview": preview,
+    }
+    parts = {
+        "director skill": (WHO_CONFIRMS, REPORT_WHEN_SUSPECTED, WHAT_STAYS_OUT),
+        "board skill": (WHO_CONFIRMS, REPORT_WHEN_SUSPECTED, WHAT_STAYS_OUT, SUSPECTED_OR_CONFIRMED),
+        "board guide": (WHO_CONFIRMS, REPORT_WHEN_SUSPECTED, WHAT_STAYS_OUT, SUSPECTED_OR_CONFIRMED),
+        "file-report help": (WHO_CONFIRMS, REPORT_WHEN_SUSPECTED, WHAT_STAYS_OUT),
+        "file-report preview": (SUSPECTED_OR_CONFIRMED,),
+    }
+    for name, phrases in parts.items():
+        text = _folded(files[name])
+        for phrase in phrases:
+            check(phrase in text, f"the {name} has the part: {phrase!r}")
+    check("neither a suspected or confirmed platform defect nor a deliberate escalation" in _folded(files["board guide"]),
+          "the board guide's preview step asks for a suspected or confirmed defect, not proof")
+
+
 def main() -> int:
     test_the_board_ui_offers_no_report_path()
     test_the_skill_and_tenant_guide_say_when_and_how()
+    test_the_wording_has_every_part_in_every_place()
     verify(scenario())
     print(f"upstream_report_confirmation_test: ok ({CHECKS} checks)")
     return 0

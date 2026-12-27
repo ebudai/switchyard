@@ -621,9 +621,14 @@ Subcommands are the operation name with dashes: `submit-to-audit`, `audit-sign-o
 ### Reporting Switchyard issues upstream
 
 `file-report` creates a ticket on **another project's board**. Use it only for a
-Switchyard platform defect, or for a deliberate escalation to that project. Work for your
-own project goes on your own board with `create-ticket`, every time: no local create,
-comment, transition or dependency request ever reaches the upstream board.
+Switchyard platform defect, suspected or confirmed, or for a deliberate escalation to that
+project. Work for your own project goes on your own board with `create-ticket`, every time: no
+local create, comment, transition or dependency request ever reaches the upstream board.
+
+The filing role confirms it itself, with the digest from its own preview, and does not ask
+the User first. Report a suspected platform defect as soon as you have the
+evidence, and mark what is only suspected. Keep anything private, any secret, and anything
+that belongs on your own board out of the report.
 
 Every report takes two steps (SYRD-602).
 
@@ -643,8 +648,8 @@ It prints:
 - a summary of the body;
 - a digest.
 
-Read it. If it is not a platform defect or a deliberate escalation, stop: nothing was
-filed.
+Read it. If it is neither a suspected or confirmed platform defect nor a deliberate
+escalation, stop: nothing was filed.
 
 **2. Submit exactly that report.** Run the same command again, adding
 `--submit-upstream --expect <digest>`.
@@ -655,7 +660,8 @@ filed.
 - **Replays are harmless.** Submitting the same confirmed report twice returns the ticket
   it already created.
 - **No standing permission.** Nothing replaces the per-report digest: not a configured URL,
-  not a token, not a flag.
+  not a token, not a flag. Ancestry or configuration is not consent, and it is not a reason
+  to ask the User first either: the filing role confirms the digest itself.
 
 **Things that stop at the preview:**
 - an upstream that is missing or unreachable;

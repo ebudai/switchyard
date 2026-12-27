@@ -88,7 +88,8 @@ def preview_text(*, destination: dict[str, str], project_name: str, board_url: s
         f"  attachments: {', '.join(attachments) if attachments else 'none'}",
         f"  body:        {len(body.splitlines()) or 1} line(s), {len(body)} characters: {summary}",
         f"  digest:      {digest}",
-        "Use file-report only for a Switchyard platform defect or a deliberate escalation to that project. "
+        "Use file-report only for a suspected or confirmed Switchyard platform defect, or a deliberate "
+        "escalation to that project. "
         "Ordinary work for your own project goes on your own board (ticket-board-write create-ticket).",
         f"To file exactly this report, run the same command again with: {resubmit}",
     ])

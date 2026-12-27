@@ -238,12 +238,15 @@ path.
 ## Reporting to another project's board
 
 `ticket-board-write file-report` creates a ticket on **another project's** board. Use it
-only for a Switchyard platform defect or a deliberate escalation to that project; your own
-project's work goes on your own board with `create-ticket`. It is two steps, every time:
-the command alone is a preview that files nothing and prints both projects, the report
-and a digest; only the same command with `--submit-upstream --expect <digest>` files it,
-and only if nothing changed since the preview. No configured token, URL or flag is
-standing permission.
+only for a Switchyard platform defect, suspected or confirmed, or a deliberate escalation
+to that project; your own project's work goes on your own board with `create-ticket`. It is
+two steps, every time: the command alone is a preview that files nothing and prints both
+projects, the report and a digest; only the same command with `--submit-upstream --expect
+<digest>` files it, and only if nothing changed since the preview. No configured token, URL
+or flag is standing permission. The filing role confirms it itself, with the digest from its
+own preview, and does not ask the User first. Report a suspected platform defect as soon as
+you have the evidence, and mark what is only suspected. Keep anything private, any secret,
+and anything that belongs on your own board out of the report.
 
 A report your project filed can be followed up the same way, in two steps:
 `ticket-board-write report-follow-up --ticket <ID> --kind comment|correction|withdrawal_request|supersession

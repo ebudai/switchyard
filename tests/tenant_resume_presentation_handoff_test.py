@@ -540,7 +540,7 @@ def _viewer_handoff_once(with_presentation: bool) -> None:
                     # policy, and a wayland policy would pull this fixture into
                     # consent validation that is somebody else's subject.
                     "desktop_access": {"mode": "headless"},
-                    "project": "porter",
+                    "project": "porter", "board_url": "none:",  # fake panes, no board (SYRD-1203)
                     "run_as_user": launcher.current_user_name(),
                     "layout": str(layout_file),
                     "repository": str(repo),
@@ -1296,7 +1296,7 @@ def test_a_viewer_launch_that_cannot_hand_back_says_so() -> None:
             config_path.write_text(
                 json.dumps({
                     "desktop_access": {"mode": "headless"},
-                    "project": "porter",
+                    "project": "porter", "board_url": "none:",  # fake panes, no board (SYRD-1203)
                     "run_as_user": launcher.current_user_name(),
                     "layout": str(layout_file),
                     "repository": str(repo),

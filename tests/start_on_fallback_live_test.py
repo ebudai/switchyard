@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""SYRD-1203: `switchyard start` on a running project leaves a role on its fallback alone, on real panes.
+
+`start` asked whether each role's pane runs the program its launcher entry names. A role on a fallback of another
+runtime does not, so it was counted as stopped: its worktree was refreshed under its live agent (a clean branch with
+no commits of its own was left for a detached HEAD at the new main) and the start waited for a session it had not
+started. It now asks by `restart-role`'s rule: the fallback the board records, or the role's own program.
+
+The rig is `provider_fallback_live_start_test.py`'s: a private tmux server, stand-in CLIs that only wait, a real board
+and listener. To it: a real checkout with a commit store and role worktrees, and a second role that is stopped. The
+command is `launch_project` in `start` mode, the launcher's own.
+
+* A role on a fallback of another runtime, its own ticket branch checked out and main moved on: the same pane, branch and
+  files, the board still on the fallback, and no provider-state restart. The stopped role is prepared and started.
+* A role on its own program is left as before; a pane running neither program is counted stopped as before; a board that
+  does not answer leaves the launcher entry to decide.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import provider_fallback_live_start_test as rig
+from provider_fallback_live_start_test import ROOT, Project, check
+from restart_role_on_fallback_live_test import pane, to_fallback
+
+BRANCH = "roles/main/work"
+
+
+def git(where: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True)
+    check(done.returncode == 0, f"git {args}: {done.stderr}")
+    return done.stdout.strip()
+
+
+def commit(repo: Path, body: str) -> None:
+    (repo / "tracked.txt").write_text(body)
+    git(repo, "add", "tracked.txt")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", body.strip())
+    git(repo, "push", "-q", "origin", "main")
+
+
+class Started(Project):
+    """The rig's project with a checkout, a commit store, a worktree per role, and a second role nothing runs."""
+
+    def __init__(self, tmp: Path, cluster: Any, fallback: str, **kwargs: Any) -> None:
+        super().__init__(tmp, cluster, fallback, **kwargs)
+        origin, self.repo = tmp / "origin.git", tmp / "repo"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.repo)], check=True, capture_output=True)
+        git(self.repo, "checkout", "-qB", "main")
+        commit(self.repo, "first\n")
+        self.workdir = tmp / "worktrees" / "main"
+        layout = tmp / "layout.json"
+        layout.write_text(json.dumps({"Orientation": "Horizontal", "Widgets": [
+            {"Command": "", "SessionRestoreId": 0, "WorkingDirectory": ""}]}))
+        document = json.loads(self.config_path.read_text())
+        document.update(layout=str(layout), repository=str(self.repo), worktree_base=str(tmp / "worktrees"),
+                        control_repository=str(tmp / ".local/state/switchyard/projects/pgu/control.git"))
+        entry = document["roles"][0]
+        entry["workdir"] = str(self.workdir)
+        document["roles"].append({**{k: v for k, v in entry.items() if k != "slot"}, "role": "app", "target": "pgu-app:0.0", "tmux_session": "pgu-app",
+                                  "workdir": str(tmp / "worktrees" / "app"), "detached": True, "ephemeral": False,
+                                  "cli": ["claude"], "live_commands": ["claude"], "model": rig.MODELS["claude"]})
+        self.config_path.write_text(json.dumps(document))
+        self.reload_config()
+        made = self.launcher.ensure_project_worktrees(self.config, refresh=True, runner=subprocess.run)
+        check(not made.failed_roles and self.workdir.is_dir(), f"the worktrees: {made}")
+        self.trust(True)
+
+    def reload_config(self) -> None:
+        self.config = self.launcher.load_project_config("pgu", self.config_path)
+        self.role = next(r for r in self.config.roles if r.role == "main")
+
+    def app_pane(self) -> tuple[int, str]:
+        role = next(r for r in self.config.roles if r.role == "app")
+        pid = self.launcher.pane_pid_for_role(role) or 0
+        return pid, " ".join(" ".join(argv) for argv in self.launcher.process_tree_argvs(pid))
+
+    def start(self) -> tuple[int, str]:
+        """`switchyard start pgu`: (its exit code, all it says)."""
+        lines: list[str] = []
+        code = self.launcher.launch_project(
+            self.config, config_path=self.config_path, mode="start", script_path=ROOT / "scripts" / "team-launcher",
+            pane_state_dir=self.tmp / "panes", layout_output=self.tmp / "layout.json", owner_home=self.home,
+            layout_mode="viewer",
+            no_launcher_self_deploy=True, allow_stale_launcher=True, report_session_records=True,
+            session_record_timeout=2.0, session_record_poll=0.2, print_func=lines.append)
+        return code, "\n".join(lines)
+
+
+def look(p: Started) -> tuple[Any, ...]:
+    """The role's pane, worktree and the board's record of it."""
+    state = p.fallback_state()
+    head = subprocess.run(["git", "-C", str(p.workdir), "symbolic-ref", "-q", "--short", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    return (pane(p)[0], head, git(p.workdir, "rev-parse", "HEAD"), (p.workdir / "tracked.txt").read_text(),
+            state["mode"], state["active_runtime"])
+
+
+def a_ticket_branch_and_a_newer_main(p: Started) -> None:
+    """As a role has just after taking a ticket: its own branch, clean, no commit yet; and main has moved since."""
+    git(p.workdir, "checkout", "-qb", BRANCH)
+    commit(p.repo, "second\n")
+
+
+def left_alone(p: Started) -> None:
+    to_fallback(p)
+    a_ticket_branch_and_a_newer_main(p)
+    before = look(p)
+    check(before[1] == BRANCH and before[3] == "first\n" and before[4:] == ("fallback", p.fallback), f"set up: {before}")
+    code, said = p.start()
+    after = look(p)
+    check(after == before, f"same pane, same worktree, still on its fallback: {after} was {before}\n{said}")
+    check("attached to running pane for main" in said, f"counted as running: {said}")
+    check(code == 0, f"the start succeeds: {code}\n{said}")
+    # The stopped role is prepared (its worktree moved to the new main) and started.
+    app = p.app_pane()
+    check(app[0] > 0 and "claude" in app[1], f"the stopped role is started: {app}\n{said}")
+    check((p.tmp / "worktrees" / "app" / "tracked.txt").read_text() == "second\n", "on a refreshed worktree")
+
+
+def own_program_unchanged(p: Started) -> None:
+    """A role on its own program, with a recorded provider state: left alone as before."""
+    p.start_primary()
+    a_ticket_branch_and_a_newer_main(p)
+    launcher = p.launcher
+    launcher.record_provider_state_generation(
+        p.config, p.role, launcher.provider_state_generation("claude", owner_home=p.home))
+    before = (pane(p)[0], git(p.workdir, "symbolic-ref", "--short", "HEAD"))
+    code, said = p.start()
+    after = (pane(p)[0], git(p.workdir, "symbolic-ref", "--short", "HEAD"))
+    check(code == 0 and after == before and "attached to running pane for main" in said, f"{code} {after} {before}\n{said}")
+
+
+def neither(p: Started) -> None:
+    """A pane running neither program: counted as stopped, as before this ticket."""
+    to_fallback(p)
+    a_ticket_branch_and_a_newer_main(p)
+    p.tmux("kill-session", "-t", "=pgu-main")
+    p.program("other", f"#!{sys.executable}\nimport time\ntime.sleep(600)\n")
+    p.tmux("new-session", "-d", "-s", "pgu-main", "-c", str(p.workdir), str(p.bindir / "other"))
+    before = pane(p)
+    code, said = p.start()
+    head = subprocess.run(["git", "-C", str(p.workdir), "symbolic-ref", "-q", "--short", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    check(head == "" and (p.workdir / "tracked.txt").read_text() == "second\n" and pane(p) == before
+          and "attached to running pane for main" not in said, f"as today: {head!r} {pane(p)} {before}\n{said}")
+
+
+def running(p: Started) -> list[Any]:
+    """The roles `start` counts as running."""
+    try:
+        return p.launcher._running_project_roles(p.config, runner=subprocess.run)
+    except OSError as exc:
+        check(False, f"the start stops here: {exc}")
+
+
+def both_match(p: Started) -> None:
+    """A claude-sdk pane runs a `claude` below it, so a pane can match the fallback and the launcher entry alike: the
+    board's record decides, as for `restart-role`, and a role on a fallback is never restarted from its entry."""
+    to_fallback(p)
+    with mock.patch.object(p.launcher, "live_command_matches_role", lambda *_a, **_k: True):
+        found = running(p)[0]
+    check(found.role == "main" and found not in p.config.roles and found.cli == [p.fallback], f"its fallback: {found}")
+
+
+def record_left_behind(p: Started) -> None:
+    """After a reboot the pane runs, and registered, its own program before the listener ends the fallback's record."""
+    to_fallback(p)
+    p.tmux("kill-server")
+    p.start_primary()
+    with mock.patch.object(p.launcher, "live_command_matches_role", lambda *_a, **_k: True):
+        found = running(p)
+    check(p.fallback_state()["mode"] == "fallback" and found[0] == p.role, f"its own program: {found[0]}")
+
+
+def board_silent(p: Started) -> None:
+    """The board does not answer: nothing says what the role runs, so it is judged by its launcher entry, as before."""
+    p.start_primary()
+    p.server.shutdown()
+    p.server.server_close()
+    p.server.shutdown = p.server.server_close = lambda: None
+    found = running(p)
+    check(found == [p.role], f"a pane on its own program is still counted running: {found}")
+
+
+CASES = [("claude-to-agy", "left_alone"), ("claude-sdk-to-claude", "left_alone"), ("agy-to-claude", "left_alone"),
+         ("claude-to-agy", "own_program_unchanged"), ("claude-to-agy", "neither"), ("claude-to-agy", "board_silent"),
+         ("claude-sdk-to-claude", "both_match"), ("claude-sdk-to-claude", "record_left_behind")]
+
+
+def run_case(name: str) -> None:
+    from scripts import role_self_restart, team_launcher as launcher
+    from scripts.ticket_board import api_credits
+    from temporary_cluster import temporary_cluster
+
+    os.environ["SYRD1126_PATH"] = os.environ["PATH"]
+    os.environ["SHELL"] = "/bin/sh"  # a login shell such as fish hides the pane's own command line
+    os.environ.pop(api_credits.KEY_FILE_ENV, None)
+    pair, scenario = name.split(":")
+    primary, _, fallback = pair.partition("-to-")
+    models = {"claude-sdk": "claude-opus-5-5", fallback: rig.MODELS[fallback]}
+    with temporary_cluster(prefix="s1203", shutdown="immediate") as cluster, \
+            tempfile.TemporaryDirectory(prefix="s1203.") as raw:
+        tmp = Path(raw)
+        with mock.patch.object(role_self_restart, "lock_path", lambda _c, r: tmp / "locks" / f"{r.role}.lock"), \
+                mock.patch.object(launcher, "_owner_home_for_auth", lambda *_a, **_k: tmp / "home"), \
+                mock.patch.object(launcher, "_control_repository_owner_home", lambda _config: tmp), \
+                mock.patch.object(launcher, "AGY_CONVERSATION_ROOT", tmp / "home" / launcher.AGY_CREDENTIAL_DIR_NAME):
+            p = Started(tmp, cluster, fallback, primary=primary, effort="high" if fallback != "agy" else "",
+                        models=models)
+            try:
+                key = api_credits.default_key_path(p.home)  # a claude-sdk pane reads one before it starts
+                key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                key.write_text("sk-ant-not-a-key\n")
+                key.chmod(0o600)
+                globals()[scenario](p)
+            finally:
+                p.close()
+    print(f"{name}: {rig.CHECKS} checks ok")
+
+
+def main() -> int:
+    if sys.argv[1:]:
+        for name in sys.argv[1:]:
+            run_case(name)
+        return 0
+    names = [f"{pair}:{scenario}" for pair, scenario in CASES]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        done = list(pool.map(lambda name: (name, subprocess.run(
+            [sys.executable, __file__, name], capture_output=True, text=True, stdin=subprocess.DEVNULL)), names))
+    failed = [name for name, run in done if run.returncode != 0]
+    for name, run in done:
+        print(run.stdout.strip().splitlines()[-1] if run.returncode == 0
+              else f"{name}: FAILED\n{run.stdout[-1500:]}{run.stderr[-3000:]}")
+    print(f"start_on_fallback_live_test: {'ok' if not failed else 'FAILED'}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

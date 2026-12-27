@@ -171,6 +171,36 @@ def running_role(
         role, runtime=runtime, model=model, effort=effort, billing=str(record.get("active_billing") or ""))
 
 
+def running_as(
+    config: Any, role: Any, *, runner: Callable[..., Any], opener: Callable[..., Any] = urllib_request.urlopen
+) -> Any:
+    """`role` as its live pane runs it, or None when the pane runs neither program (SYRD-1203): the two `restart-role`
+    accepts, in its order -- the fallback the board records, then the role's own.
+    """
+    from scripts import team_launcher as launcher
+
+    fallback = _recorded_fallback(config, role, opener=opener)
+    for candidate in [role] if fallback is role else [fallback, role]:
+        if launcher.live_command_matches_role(candidate, runner=runner):
+            return candidate
+    return None
+
+
+def _recorded_fallback(config: Any, role: Any, *, opener: Callable[..., Any]) -> Any:
+    """`role` on the fallback the board records it on (`running_role`), else `role` itself: a role on no fallback, one
+    whose pane registered its own program since, or a board that does not answer, which says nothing about the role.
+    """
+    from scripts import role_restart
+
+    try:
+        base = str(config.board_url).rstrip("/")
+        registered = role_restart._get(f"{base}/api/runtime-assignments", opener).get("assignments") or {}
+        return running_role(config, role, registration=registered.get(role.role), pane=None, opener=opener,
+                            fallback_only=True)
+    except (OSError, ValueError):
+        return role
+
+
 def _fresh_primary_config(role: Any, *, declared: dict[str, Any] | None = None) -> Any:
     """Return the role's primary RoleConfig with fresh-session semantics and declared billing so restore starts clean."""
     from scripts import team_launcher as launcher

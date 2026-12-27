@@ -370,6 +370,11 @@ DECLARED: dict[str, OlderCode] = {
         "defer_api_credits_hold with the same signature and result: older listeners call it for a refused key as before, "
         "record it as exhausted and tell nobody; an older listener judges a refused-key notice already queued as any "
         "ticket update"),
+    "pgu1133_syrd1197_workflow_action_lock_order.sql": OlderCode(
+        True, "adds lock_for_workflow_action and replaces perform_workflow_action_as with the same signature and "
+        "results: a workflow action takes the target ticket, its unresolved dependents on close, all concerned "
+        "implementer assignment locks, and each slot's next ticket together or not at all; older code calls "
+        "perform_workflow_action identically"),
 }
 
 

@@ -405,7 +405,10 @@ def is_anthropic_credit_exhaustion(text: str) -> bool:
 
 def classify_anthropic_api_credits(text: str) -> dict[str, Any] | None:
     """Classify Anthropic's exhausted-credit API refusal as a quota hold on `anthropic_api_credits` (SYRD-1032)."""
-    from . import api_credits
+    try:
+        from . import api_credits
+    except ImportError:
+        import api_credits  # type: ignore[no-redef]
 
     if not is_anthropic_credit_exhaustion(text):
         return None

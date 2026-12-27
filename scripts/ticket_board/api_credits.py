@@ -373,7 +373,8 @@ class ApiCreditsProbeTracker:
                     return parsed
             except ValueError:
                 pass
-        detail = redact_secrets((err or f"probe exited {rc}").strip()[:240])
+        err_lines = [line.strip() for line in str(err or "").splitlines() if line.strip()]
+        detail = redact_secrets(err_lines[-1] if err_lines else f"probe exited {rc}")[:240]
         return {"status": "error", "message": detail}
 
     def start(

@@ -322,6 +322,20 @@ def provider_answers(tmp: Path) -> None:
     check(pushover.redact(f"old key {TOKEN2} here") == "old key [redacted] here"
           and pushover.redact("a short-secret-1 here", ("short-secret-1",)) == "a [redacted] here",
           "redaction covers anything shaped like a credential, a rotated-out one included, and each current secret")
+    # SYRD-1214: a credential straddling the truncation boundary is redacted before cutting.
+    boundary_err = json.dumps({"status": 0, "errors": ["x" * 190 + " " + TOKEN + " tail"]}).encode()
+    boundary_classified = pushover.Pushover.classify(400, boundary_err, (TOKEN, USER))
+    check(TOKEN[:6] not in boundary_classified.detail and "[redacted]" in boundary_classified.detail,
+          f"Pushover.classify leaked boundary credential prefix: {boundary_classified}")
+    def _boom_url(*_a: Any) -> tuple[int, bytes]:
+        raise OSError("x" * 110 + " " + TOKEN + " tail")
+    boundary_url = pushover.Pushover(post=_boom_url).send(message, {"app_token": TOKEN, "user_key": USER})
+    check(TOKEN[:6] not in boundary_url.detail and "[redacted]" in boundary_url.detail,
+          f"Pushover.send URLError leaked boundary credential prefix: {boundary_url}")
+    boundary_bridge_err = bridge_mod._redact_error(RuntimeError("x" * 290 + " " + TOKEN + " tail"))
+    check(TOKEN[:6] not in boundary_bridge_err and "[redacted]" in boundary_bridge_err
+          and len(boundary_bridge_err) <= 300,
+          f"user_notify._redact_error leaked boundary credential prefix: {boundary_bridge_err!r}")
     # Backoff and giving up, through the bridge.
     host = fresh(tmp, "retry")
     host.boards.add("beta", "user_review", "BETA-1")

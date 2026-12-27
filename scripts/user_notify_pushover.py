@@ -148,7 +148,7 @@ class Pushover:
             return Outcome("retry", f"no answer from Pushover within {self.timeout:g}s")
         except (urllib.error.URLError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
-            return Outcome("retry", redact(f"Pushover unreachable: {clean_text(reason, 120)}", secrets))
+            return Outcome("retry", f"Pushover unreachable: {clean_text(redact(reason, secrets), 120)}")
         return self.classify(status, answer, secrets)
 
     @staticmethod
@@ -160,7 +160,7 @@ class Pushover:
             except (UnicodeDecodeError, json.JSONDecodeError):
                 document = None
         errors = document.get("errors") if isinstance(document, dict) else None
-        said = redact(clean_text("; ".join(str(e) for e in errors) if isinstance(errors, list) else "", 200), secrets)
+        said = clean_text(redact("; ".join(str(e) for e in errors) if isinstance(errors, list) else "", secrets), 200)
         if status == 200:
             receipt = document.get("request") if isinstance(document, dict) else None
             if (isinstance(document, dict) and type(document.get("status")) is int and document["status"] == 1

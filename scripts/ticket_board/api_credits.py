@@ -69,6 +69,7 @@ _SECRET_PATTERNS = (
     re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}"),
     re.compile(r"(?i)(x-api-key\s*[:=]\s*)([^\s\"',;]+)"),
     re.compile(r"(?i)(ANTHROPIC_API_KEY\s*=\s*)([^\s\"',;]+)"),
+    re.compile(r"(?<![A-Za-z0-9_-])[0-9a-fA-F]{32}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])"),
 )
 
 
@@ -85,7 +86,7 @@ def is_api_credits_role(runtime: str, billing: str = "") -> bool:
 
 
 def redact_secrets(text: str, *, extra_secrets: tuple[str, ...] = ()) -> str:
-    """Scrub Anthropic API key patterns and any explicit secret values from text."""
+    """Scrub Anthropic and z.ai API key patterns and any explicit secret values from text."""
     out = str(text or "")
     for secret in extra_secrets:
         if secret:
@@ -93,6 +94,7 @@ def redact_secrets(text: str, *, extra_secrets: tuple[str, ...] = ()) -> str:
     out = _SECRET_PATTERNS[0].sub("[REDACTED]", out)
     out = _SECRET_PATTERNS[1].sub(r"\1[REDACTED]", out)
     out = _SECRET_PATTERNS[2].sub(r"\1[REDACTED]", out)
+    out = _SECRET_PATTERNS[3].sub("[REDACTED]", out)
     return out
 
 

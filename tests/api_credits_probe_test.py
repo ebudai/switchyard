@@ -347,8 +347,10 @@ def main() -> int:
                       f"evidence_for {label} leaked boundary secret prefix: {msg!r}")
                 check(len(msg) <= 240, f"evidence_for {label} exceeded 240 chars: {len(msg)}")
 
-            # SYRD-1214: pane hook redacts provider_error.message before cutting to 240 chars,
-            # and its standalone redaction matches api_credits.redact_secrets on every key shape.
+            # SYRD-1214 / SYRD-1220: pane hook redacts provider_error.message before cutting to 240 chars,
+            # its standalone redaction matches api_credits.redact_secrets on every key shape (including z.ai),
+            # and its session record keeps only reader-used fields (never provider error or refusal messages).
+            FAKE_ZAI_KEY = "0123456789abcdef0123456789abcdef.AbCdEfGh12345678"
             hook_path = ROOT / "scripts/ticket-board-pane-idle-hook"
             hook_ns: dict[str, Any] = {}
             exec(compile(hook_path.read_text(encoding="utf-8"), str(hook_path), "exec"), hook_ns)
@@ -360,6 +362,7 @@ def main() -> int:
             hook_redact = hook_ns["_redact_secrets"]
             for sample in (
                 f"error with {FAKE_KEY} inside",
+                f"Invalid key {FAKE_ZAI_KEY}",
                 "header x-api-key: secret-val-12345 failed",
                 "header X-API-KEY=secret-val-67890 failed",
                 "env ANTHROPIC_API_KEY=secret-env-99999 failed",
@@ -368,6 +371,35 @@ def main() -> int:
                 check(hook_redact(sample) == api_credits.redact_secrets(sample),
                       f"hook redaction diverged from api_credits.redact_secrets on {sample!r}: "
                       f"{hook_redact(sample)!r} vs {api_credits.redact_secrets(sample)!r}")
+            check(api_credits.redact_secrets(f"Invalid key {FAKE_ZAI_KEY}") == "Invalid key [REDACTED]",
+                  f"z.ai key was not redacted: {api_credits.redact_secrets(f'Invalid key {FAKE_ZAI_KEY}')!r}")
+            for benign in (
+                "commit 9186d4553c874b2865af8238db95937927ca5c45 failed",
+                "session 46ffe999-8bcb-4d01-aaa1-60a34e9d0954 timed out",
+                "client version 2.1.318 returned 500",
+            ):
+                check(api_credits.redact_secrets(benign) == benign and hook_redact(benign) == benign,
+                      f"redaction altered benign text {benign!r}: {api_credits.redact_secrets(benign)!r}")
+
+            # SYRD-1220: z.ai key straddling index 240 in a hold's evidence leaves no part behind.
+            zai_prefix = "API Error: 429 z.ai 1308: Usage limit reached"
+            zai_at_229 = f"{zai_prefix} " + ("a" * (228 - len(zai_prefix) - 1)) + f" {FAKE_ZAI_KEY} trailing words past limit"
+            check(zai_at_229.index(FAKE_ZAI_KEY) == 229, f"z.ai key offset wrong: {zai_at_229.index(FAKE_ZAI_KEY)}")
+            zai_glm_state = SimpleNamespace(
+                state=glm_state.state, source=glm_state.source, turn_started_at=glm_state.turn_started_at,
+                updated_at=glm_state.updated_at, last_session_start=glm_state.last_session_start,
+                last_checkout=None, turn_process=proc,
+                provider_error={**glm_state.provider_error, "message": zai_at_229},
+            )
+            zai_ev = quota_hold.evidence_for(
+                None, "main", "t:0", zai_glm_state,
+                {"runtime": zai_plan.RUNTIME, "generation": 1, "pid": 7, "start_time": 9},
+            )
+            check(zai_ev is not None, "evidence_for z.ai returned None")
+            zai_ev_msg = zai_ev.get("message", "")
+            check(FAKE_ZAI_KEY[:8] not in zai_ev_msg and FAKE_ZAI_KEY[-8:] not in zai_ev_msg
+                  and "[REDACTED]" in zai_ev_msg and len(zai_ev_msg) <= 240,
+                  f"evidence_for z.ai leaked boundary key: {zai_ev_msg!r}")
 
             hook_state_dir = Path(tmp) / "hook-state"
             hook_state_dir.mkdir(mode=0o700)
@@ -379,13 +411,13 @@ def main() -> int:
             }
             base_hook_env["TICKET_BOARD_PANE_STATE_DIR"] = str(hook_state_dir)
             base_hook_env["TICKET_BOARD_PANE_SESSION_DIR"] = str(hook_session_dir)
-            for label, source, extra_env in (
-                ("claude", "claude.StopFailure", {}),
-                ("claude-glm", "claude-glm.StopFailure", {"SWITCHYARD_CLAUDE_GLM_PANE": "1"}),
+            for label, source, extra_env, key_val, boundary_msg in (
+                ("claude", "claude.StopFailure", {}, FAKE_KEY, _at_229("claude API error")),
+                ("claude-glm", "claude-glm.StopFailure", {"SWITCHYARD_CLAUDE_GLM_PANE": "1"},
+                 FAKE_ZAI_KEY, zai_at_229),
             ):
                 target = f"syrd1214-{label}:0"
                 hook_env = {**base_hook_env, **extra_env}
-                boundary_msg = _at_229(f"{label} API error")
                 payload = json.dumps({
                     "session_id": f"sess-{label}",
                     "error": "rate_limit",
@@ -400,13 +432,16 @@ def main() -> int:
                 check(proc_res.returncode == 0, f"hook {label} failed: {proc_res.stderr!r}")
                 safe_name = "".join(ch if ch.isalnum() or ch in ".-" else "_" for ch in target)
                 record = json.loads((hook_state_dir / f"{safe_name}.json").read_text(encoding="utf-8"))
-                raw_record = json.dumps(record)
                 pe_msg = (record.get("provider_error") or {}).get("message", "")
-                check("sk-ant-" not in raw_record and FAKE_KEY[:4] not in raw_record and "[REDACTED]" in pe_msg,
-                      f"hook {label} leaked boundary key into pane record: {raw_record!r}")
-                check(len(pe_msg) <= 240, f"hook {label} message exceeded 240 chars: {len(pe_msg)}")
+                check("[REDACTED]" in pe_msg and len(pe_msg) <= 240,
+                      f"hook {label} message invalid: {pe_msg!r}")
+                for written in (hook_state_dir / f"{safe_name}.json", hook_session_dir / f"{safe_name}.json"):
+                    raw_written = written.read_text(encoding="utf-8")
+                    check(key_val[:8] not in raw_written and key_val[-8:] not in raw_written
+                          and "sk-ant-" not in raw_written,
+                          f"hook {label} leaked key into {written.name}: {raw_written!r}")
 
-            # Ordinary error still keeps its message; refusal still keeps none (SYRD-1206).
+            # Ordinary error still keeps its message; refusal still keeps none (SYRD-1206, SYRD-1220).
             ord_target = "syrd1214-ordinary:0"
             ord_res = subprocess.run(
                 [sys.executable, str(hook_path), "idle", "--source", "claude.StopFailure",
@@ -422,31 +457,102 @@ def main() -> int:
             check((ord_rec.get("provider_error") or {}).get("message") == "Service temporarily unavailable",
                   f"ordinary error lost message: {ord_rec!r}")
 
-            ref_target = "syrd1214-refusal:0"
             ref_transcript = Path(tmp) / "refusal-transcript.jsonl"
             ref_transcript.write_text(
                 json.dumps({"type": "assistant", "uuid": "u-ref", "message": {"stop_reason": "refusal"}}) + "\n",
                 encoding="utf-8",
             )
-            ref_res = subprocess.run(
-                [sys.executable, str(hook_path), "idle", "--source", "claude.StopFailure",
-                 "--target", ref_target, "--state-dir", str(hook_state_dir),
-                 "--session-dir", str(hook_session_dir)],
-                input=json.dumps({"session_id": "s-ref", "error": "invalid_request",
-                                  "transcript_path": str(ref_transcript),
-                                  "last_assistant_message": "API Error: Output blocked by content filtering policy"}),
-                text=True, capture_output=True,
-                env=base_hook_env, check=False,
+            refusal_phrase = "Output blocked by content filtering policy"
+            for label, source, extra_env in (
+                ("claude", "claude.StopFailure", {}),
+                ("claude-glm", "claude-glm.StopFailure", {"SWITCHYARD_CLAUDE_GLM_PANE": "1"}),
+            ):
+                ref_target = f"syrd1220-refusal-{label}:0"
+                ref_safe = "".join(ch if ch.isalnum() or ch in ".-" else "_" for ch in ref_target)
+                ref_res = subprocess.run(
+                    [sys.executable, str(hook_path), "idle", "--source", source,
+                     "--target", ref_target, "--state-dir", str(hook_state_dir),
+                     "--session-dir", str(hook_session_dir)],
+                    input=json.dumps({"session_id": f"s-ref-{label}", "error": "invalid_request",
+                                      "transcript_path": str(ref_transcript),
+                                      "last_assistant_message": f"API Error: {refusal_phrase}"}),
+                    text=True, capture_output=True,
+                    env={**base_hook_env, **extra_env}, check=False,
+                )
+                check(ref_res.returncode == 0, f"hook refusal {label} failed: {ref_res.stderr!r}")
+                ref_rec = json.loads((hook_state_dir / f"{ref_safe}.json").read_text(encoding="utf-8"))
+                check((ref_rec.get("provider_error") or {}).get("message") == "",
+                      f"refusal {label} kept message in pane state: {ref_rec!r}")
+                for written in (hook_state_dir / f"{ref_safe}.json", hook_session_dir / f"{ref_safe}.json"):
+                    raw_written = written.read_text(encoding="utf-8")
+                    check(all(word not in raw_written for word in refusal_phrase.split()),
+                          f"refusal {label} leaked refusal word into {written.name}: {raw_written!r}")
+                ref_sess = json.loads((hook_session_dir / f"{ref_safe}.json").read_text(encoding="utf-8"))
+                check((ref_sess.get("payload") or {}).get("transcript_path") == str(ref_transcript),
+                      f"refusal {label} dropped transcript_path from session record: {ref_sess!r}")
+
+            # SYRD-1220 (round 2): real hook preserves every reader-used payload field for Claude and agy,
+            # including agy's `transcriptPath` read by `tool_denials.observe` and `model` read by
+            # `session_records._session_payload_model_for_role`.
+            from scripts.ticket_board import tool_denials
+
+            claude_fields_target = "syrd1220-fields-claude:0"
+            claude_fields_res = subprocess.run(
+                [sys.executable, str(hook_path), "idle", "--source", "claude.SessionStart",
+                 "--target", claude_fields_target, "--state-dir", str(hook_state_dir),
+                 "--session-dir", str(hook_session_dir), "--record-session"],
+                input=json.dumps({
+                    "session_id": "s-claude-fields",
+                    "transcript_path": "/tmp/claude-transcript.jsonl",
+                    "model": "claude-sonnet-4-6",
+                    "scratchpad_dir": "/tmp/scratch-claude",
+                    "last_assistant_message": "should not be stored",
+                }),
+                text=True, capture_output=True, env=base_hook_env, check=False,
             )
-            check(ref_res.returncode == 0, f"hook refusal failed: {ref_res.stderr!r}")
-            ref_rec = json.loads((hook_state_dir / "syrd1214-refusal_0.json").read_text(encoding="utf-8"))
-            check((ref_rec.get("provider_error") or {}).get("message") == "",
-                  f"refusal kept message: {ref_rec!r}")
+            check(claude_fields_res.returncode == 0, f"hook claude fields failed: {claude_fields_res.stderr!r}")
+            claude_fields_sess = json.loads(
+                (hook_session_dir / "syrd1220-fields-claude_0.json").read_text(encoding="utf-8")
+            )
+            check(claude_fields_sess.get("payload") == {
+                "session_id": "s-claude-fields",
+                "transcript_path": "/tmp/claude-transcript.jsonl",
+                "model": "claude-sonnet-4-6",
+                "scratchpad_dir": "/tmp/scratch-claude",
+            }, f"claude session record payload mismatch: {claude_fields_sess!r}")
+
+            agy_transcript = Path(tmp) / "transcript.jsonl"
+            agy_transcript.write_bytes(
+                (ROOT / "tests/fixtures/syrd891_transcripts/denied_no_reason.jsonl").read_bytes()
+            )
+            agy_target = "syrd1220-agy-denials:0"
+            agy_res = subprocess.run(
+                [sys.executable, str(hook_path), "idle", "--source", "gemini.SessionStart",
+                 "--target", agy_target, "--state-dir", str(hook_state_dir),
+                 "--session-dir", str(hook_session_dir), "--record-session"],
+                input=json.dumps({
+                    "session_id": "s-agy-denials",
+                    "transcriptPath": str(agy_transcript),
+                    "model": "gemini-4-neon-low",
+                    "last_assistant_message": "should not be stored",
+                }),
+                text=True, capture_output=True, env=base_hook_env, check=False,
+            )
+            check(agy_res.returncode == 0, f"hook agy failed: {agy_res.stderr!r}")
+            agy_sess = json.loads((hook_session_dir / "syrd1220-agy-denials_0.json").read_text(encoding="utf-8"))
+            check(agy_sess.get("payload") == {
+                "session_id": "s-agy-denials",
+                "transcriptPath": str(agy_transcript),
+                "model": "gemini-4-neon-low",
+            }, f"agy session record payload mismatch: {agy_sess!r}")
+            observed = tool_denials.observe(str(hook_session_dir), agy_target)
+            check(observed is not None and observed.get("denied") == 3 and bool(observed.get("suspects")),
+                  f"tool_denials.observe failed on real hook session record: {observed!r}")
             check(any(hook_session_dir.iterdir()), "hook session records were not written into isolated --session-dir")
     finally:
         server.shutdown()
         server.server_close()
-    print(f"OK: SYRD-1190/SYRD-1211/SYRD-1214 API credits probe suite ({CHECKS} checks passed)")
+    print(f"OK: SYRD-1190/SYRD-1211/SYRD-1214/SYRD-1220 API credits probe suite ({CHECKS} checks passed)")
     return 0
 
 

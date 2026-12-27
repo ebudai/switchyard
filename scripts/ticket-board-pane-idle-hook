@@ -360,15 +360,17 @@ _SECRET_PATTERNS = (
     re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}"),
     re.compile(r"(?i)(x-api-key\s*[:=]\s*)([^\s\"',;]+)"),
     re.compile(r"(?i)(ANTHROPIC_API_KEY\s*=\s*)([^\s\"',;]+)"),
+    re.compile(r"(?<![A-Za-z0-9_-])[0-9a-fA-F]{32}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])"),
 )
 
 
 def _redact_secrets(text: str) -> str:
-    """Scrub Anthropic API key shapes from provider error messages before cutting (SYRD-1214)."""
+    """Scrub Anthropic and z.ai API key shapes from provider error messages before cutting (SYRD-1214, SYRD-1220)."""
     out = str(text or "")
     out = _SECRET_PATTERNS[0].sub("[REDACTED]", out)
     out = _SECRET_PATTERNS[1].sub(r"\1[REDACTED]", out)
     out = _SECRET_PATTERNS[2].sub(r"\1[REDACTED]", out)
+    out = _SECRET_PATTERNS[3].sub("[REDACTED]", out)
     return out
 
 
@@ -744,6 +746,15 @@ def _extract_session_id(payload: object, environ: dict[str, str], explicit_sessi
     return ""
 
 
+#: Fields of a hook's input payload that session-record readers actually use (SYRD-1220):
+#: `session_records._session_payload_model_for_role` (`model`),
+#: `provider_resume._session_record_transcript_path` / `role_identity_cutover` / `resume_history` (`transcript_path`),
+#: `tool_denials.observe` (`transcriptPath`),
+#: and `session_scratchpads.note` (`session_id`, `scratchpad_dir`).
+#: Everything else (in particular provider error messages and refusal text) is omitted.
+SESSION_PAYLOAD_KEYS = ("session_id", "transcript_path", "transcriptPath", "model", "scratchpad_dir")
+
+
 def _write_session(
     session_dir: str | Path,
     target: str,
@@ -761,7 +772,11 @@ def _write_session(
         target_dir.chmod(0o700)
     except OSError:
         pass
-    stored_payload = payload if isinstance(payload, (dict, list)) else None
+    stored_payload = (
+        {key: payload[key] for key in SESSION_PAYLOAD_KEYS if key in payload and isinstance(payload[key], str)}
+        if isinstance(payload, dict)
+        else None
+    )
     session_payload = {
         "target": target,
         "session_id": normalized_session_id,

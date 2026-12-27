@@ -766,7 +766,7 @@ def test_session_start_hook_seeds_idle_state_and_records_resume_session() -> Non
         assert session["target"] == "pgu-ops:0.0"
         assert session["session_id"] == session_id
         assert session["source"] == "codex.SessionStart"
-        assert session["payload"]["cwd"] == "/home/agent/Projects/pgu"
+        assert session["payload"] == {"session_id": session_id}
 
 
 def test_compact_session_start_injects_assigned_in_progress_ticket_context() -> None:
@@ -1294,7 +1294,7 @@ def test_non_session_start_hook_records_resume_session_when_payload_has_id() -> 
         assert session["target"] == "pgu-ops:0.0"
         assert session["session_id"] == session_id
         assert session["source"] == "codex.UserPromptSubmit"
-        assert session["payload"]["event"] == "UserPromptSubmit"
+        assert session["payload"] == {"session_id": session_id}
 
 
 def test_non_session_start_hook_updates_existing_session_when_payload_matches_launched_id() -> None:
@@ -1334,7 +1334,7 @@ def test_non_session_start_hook_updates_existing_session_when_payload_matches_la
         session = json.loads(session_path.read_text(encoding="utf-8"))
         assert session["session_id"] == "new_session"
         assert session["source"] == "codex.Stop"
-        assert session["payload"]["event"] == "Stop"
+        assert session["payload"] == {"session_id": "new_session"}
 
 
 def test_non_session_start_hook_with_existing_session_does_not_block_or_rewrite_without_payload() -> None:

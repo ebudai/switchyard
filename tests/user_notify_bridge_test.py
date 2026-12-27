@@ -332,7 +332,9 @@ def provider_answers(tmp: Path) -> None:
     boundary_url = pushover.Pushover(post=_boom_url).send(message, {"app_token": TOKEN, "user_key": USER})
     check(TOKEN[:6] not in boundary_url.detail and "[redacted]" in boundary_url.detail,
           f"Pushover.send URLError leaked boundary credential prefix: {boundary_url}")
-    boundary_bridge_err = bridge_mod._redact_error(RuntimeError("x" * 290 + " " + TOKEN + " tail"))
+    boundary_bridge_err = bridge_mod._redact_error(
+        RuntimeError(("word " * 57) + TOKEN + " " + ("tail " * 10))
+    )
     check(TOKEN[:6] not in boundary_bridge_err and "[redacted]" in boundary_bridge_err
           and len(boundary_bridge_err) <= 300,
           f"user_notify._redact_error leaked boundary credential prefix: {boundary_bridge_err!r}")

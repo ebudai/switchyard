@@ -408,21 +408,18 @@ def race(board: Board) -> dict:
 
     seen: dict = {}
     board.register("main")
-    # The Director's defer is queued on the row first, the owner's edit behind it.
-    moved, edit = {}, {}
-    with psycopg.connect(board.admin) as conn:
-        conn.execute("SELECT 1 FROM ticket_board.tickets WHERE id = 'PGU-903' FOR UPDATE")
-        first = threading.Thread(target=director, args=("PGU-903", "defer", {}, moved))
-        first.start()
-        seen["defer_waited"] = waiting(1)
-        second = threading.Thread(target=lambda: edit.update(r=board.explain("PGU-903", "too late", role="main")))
-        second.start()
-        seen["edit_waited"] = waiting(2)
+    # Forced order 1: the Director's defer has the ticket and has written; the owner's edit waits behind it.
+    edit = {}
+    with psycopg.connect(board.service) as conn:
+        conn.execute("SELECT set_config('ticket_board.caller_role', 'director', true)")
+        conn.execute("SELECT ticket_board.perform_workflow_action('PGU-903', 'defer', '{}'::jsonb)")
+        worker = threading.Thread(target=lambda: edit.update(r=board.explain("PGU-903", "too late", role="main")))
+        worker.start()
+        seen["edit_waited"] = waiting(1)
         conn.commit()
-    first.join(60)
-    second.join(60)
-    seen["edit_after_move"] = [moved, edit.get("r"), board.state("PGU-903")]
-    # Main owns a ticket again; this time its edit holds the row and the Director's reassignment waits behind it.
+    worker.join(60)
+    seen["edit_after_move"] = [edit.get("r"), board.state("PGU-903")]
+    # Forced order 2: the owner's edit holds the row and the Director's reassignment waits behind it.
     seen["route"] = [board.act("PGU-905", "route", "director", state="in_progress", assignee="main"),
                      board.state("PGU-905")]
     with psycopg.connect(board.service) as conn:
@@ -442,6 +439,20 @@ def race(board: Board) -> dict:
         conn.commit()
     worker.join(60)
     seen["move_after_edit"] = [moved, board.state("PGU-905"), board.audit("PGU-905")]
+    # Forced order 3: the owner's edit lands first, then the Director's defer waits behind it and moves it to backlog.
+    board.register("app")
+    with psycopg.connect(board.service) as conn:
+        conn.execute("SELECT set_config('ticket_board.caller_role', 'app', true)")
+        seen["edit_before_defer"] = str(conn.execute(
+            "SELECT ticket_board.set_blocked_reason('PGU-905', 'first, then deferred', %s, %s, %s)",
+            (board.me, board.start, board.uid)).fetchone()[0])
+        deferred = {}
+        worker = threading.Thread(target=director, args=("PGU-905", "defer", {}, deferred))
+        worker.start()
+        seen["defer_waited"] = waiting(1)
+        conn.commit()
+    worker.join(60)
+    seen["defer_after_edit"] = [deferred, board.state("PGU-905"), board.audit("PGU-905")]
     return seen
 
 
@@ -697,11 +708,12 @@ def refusal_checks(got: dict) -> None:
 
 def race_checks(got: dict) -> None:
     w = got["race"]
-    moved, edit, state = w["edit_after_move"]
-    check(w["defer_waited"] and w["edit_waited"] and moved.get("status") == 200 and state["state"] == "backlog"
-          and refused(edit, 400, "main may explain the blocker only") and state["reason"] == "",
+    edit, state = w["edit_after_move"]
+    check(w["edit_waited"] and state["state"] == "backlog"
+          and refused(edit, 400, "main may explain the blocker only") and state["reason"] == ""
+          and state["audit"] == 0,
           f"the defer committed first; the waiting edit then found the ticket gone from implementation, and wrote "
-          f"nothing: {w['defer_waited']} {w['edit_waited']} {moved} {edit} {state}")
+          f"nothing: {w['edit_waited']} {edit} {state}")
     check("ok" in w["route"][0] and w["route"][1]["assignee"] == "main", f"main owns PGU-905: {w['route']}")
     check("'changed': True" in w["first_edit"], f"main's edit, held open: {w['first_edit']}")
     moved, state, audit = w["move_after_edit"]
@@ -709,6 +721,12 @@ def race_checks(got: dict) -> None:
           and state["reason"] == "first, then moved" and [a[0] for a in audit] == ["main"],
           f"the edit committed first; the waiting reassignment landed after it: {w['move_waited']} {moved} {state} "
           f"{audit}")
+    check("'changed': True" in w["edit_before_defer"], f"app's edit before defer, held open: {w['edit_before_defer']}")
+    deferred, state, audit = w["defer_after_edit"]
+    check(w["defer_waited"] and deferred.get("status") == 200 and state["state"] == "backlog"
+          and state["reason"] == "first, then deferred" and [a[0] for a in audit] == ["main", "app"],
+          f"the edit committed first; the waiting defer landed after it and kept the edit's text: "
+          f"{w['defer_waited']} {deferred} {state} {audit}")
 
 
 def director_checks(got: dict) -> None:

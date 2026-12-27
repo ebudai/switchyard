@@ -154,6 +154,46 @@ def test_a_failure_and_a_prompt_do_not_overwrite_each_other() -> None:
               f"a prompt sent as the failure is written still has the last word: {left}")
 
 
+def test_another_hook_of_the_same_turn_does_not_hide_the_failure() -> None:
+    """Another hook of the same turn writes while StopFailure waits for the transcript (SYRD-1206): the turn is still
+    the one that failed, so its error is recorded. Only a newer turn's prompt takes the failure away."""
+    with tempfile.TemporaryDirectory(prefix="ph1206-same.") as tmp:
+        state_dir = Path(tmp)
+        prompt(state_dir)
+        first = record(state_dir)["turn_started_at"]
+
+        def waiting(_payload, _since):
+            thread = beside(lambda: HOOK_MODULE._write_state(state_dir, TARGET, "busy", source="claude.PostToolUse"))
+            check(not thread.is_alive(), "the same turn's hook is not held up by the wait for the transcript")
+            return QUOTA
+
+        with replaced("_transcript_facts", waiting):
+            failure(state_dir)
+        left = record(state_dir)
+        check(left["turn_started_at"] == first, f"the failed turn's start stands: {left}")
+        check(left["state"] == "idle" and left["provider_error"]["quota"] == QUOTA[0],
+              f"the failure is recorded although another hook of the turn wrote in the wait: {left}")
+
+
+def test_a_refusal_without_an_id_keeps_none_of_its_words() -> None:
+    """A refusal entry with no uuid is still a refusal: its words are not kept (SYRD-672, SYRD-1206)."""
+    with tempfile.TemporaryDirectory(prefix="ph1206-words.") as tmp:
+        state_dir = Path(tmp)
+        transcript = Path(tmp) / "transcript.jsonl"
+        transcript.write_text(json.dumps({"type": "assistant", "timestamp": "2026-12-27T00:00:00Z",
+                                          "message": {"stop_reason": "refusal",
+                                                      "stop_details": {"category": "cyber"}}}) + "\n",
+                              encoding="utf-8")
+        prompt(state_dir)
+        payload = {"error": "unknown", "session_id": "s-1", "transcript_path": str(transcript),
+                   "last_assistant_message": "the refused exchange's words"}
+        with replaced("_transcript_facts", lambda _payload, _since: QUOTA):
+            HOOK_MODULE._record_provider_failure(state_dir, TARGET, "claude.StopFailure", payload)
+        left = record(state_dir)
+        check(left["provider_error"]["message"] == "", f"no word of the refused exchange is kept: {left}")
+        check("the refused exchange" not in json.dumps(left), f"and none of them is anywhere in the record: {left}")
+
+
 def hermes(state_dir: Path, event: str, payload: dict) -> None:
     HOOK_MODULE._record_hermes_run(state_dir, TARGET, "busy", f"hermes.{event}", payload)
 

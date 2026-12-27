@@ -461,11 +461,11 @@ def _record_provider_failure(state_dir: str | Path, target: str, source: str, pa
             # state and turn stand, the failed turn's error is gone, and a refusal is carried.
             return _replace_record(path, {**record, REFUSAL_FIELD: refused}) if refused else path
         return _replace_record(path, _with_provider_failure(record, source, payload, identity=identity, quota=quota,
-                                                            account=account, refused=refused))
+                                                            account=account, refused=refused, refusal=refusal))
 
 
 def _with_provider_failure(record: dict, source: str, payload: dict, *, identity: tuple[int, int] | None, quota: dict,
-                           account: dict | None, refused: dict | None) -> dict:
+                           account: dict | None, refused: dict | None, refusal: dict | None = None) -> dict:
     """The record with what ended its turn added."""
     # An exhausted quota leaves the provider at its prompt, waiting: said as idle, from a source no turn-end reminder
     # trusts, so the hold's one fresh attempt can reach it. Any other API error leaves the state as it was, and keeps
@@ -483,8 +483,8 @@ def _with_provider_failure(record: dict, source: str, payload: dict, *, identity
         "session_id": str(payload.get("session_id") or "")[:128],
         "quota": quota,
         "account": account,
-        # A refusal's words are the refused exchange's: none are kept (SYRD-672).
-        "message": "" if refused else " ".join(str(payload.get("last_assistant_message") or "").split())[:PROVIDER_MESSAGE_CHARS],
+        # A refusal's words are the refused exchange's: none are kept, with or without its uuid (SYRD-672, SYRD-1206).
+        "message": "" if refusal else " ".join(str(payload.get("last_assistant_message") or "").split())[:PROVIDER_MESSAGE_CHARS],
         **({"pane_pid": identity[0], "pane_start_time": identity[1]} if identity else {}),
     }
     return record

@@ -1987,17 +1987,15 @@ def _running_project_roles(
     *,
     runner: Callable[..., subprocess.CompletedProcess[Any]],
 ) -> list[RoleConfig]:
-    """Which roles have a live session, asked of each role's own tmux server.
-
-    Probing them all through the project owner's server cannot see a role that
-    runs as its own account, so restart and liveness both misreport (SYRD-39).
-    """
+    """Which roles have a live session, asked of each role's own tmux server: the project owner's server cannot see a
+    role that runs as its own account (SYRD-39). A role running its fallback is returned as that (SYRD-1203)."""
+    from scripts import provider_fallback_switch
     running_roles: list[RoleConfig] = []
     for role in config.roles:
         role_runner = role_process_runner_for(config, role, runner=runner)
         result = role_runner(tmux_has_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if result.returncode == 0 and live_command_matches_role(role, runner=role_runner):
-            running_roles.append(role)
+        if result.returncode == 0 and (runs := provider_fallback_switch.running_as(config, role, runner=role_runner)):
+            running_roles.append(runs)
     return running_roles
 
 

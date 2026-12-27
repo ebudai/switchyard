@@ -170,6 +170,10 @@ def _prepare_launch(
         )
         if mode == "attach-or-start":
             running_roles = launcher._running_project_roles(config, runner=runner)
+            # A role on a fallback is left exactly as it is (SYRD-1203). Ending its pane over provider state would start
+            # it again on its own program while the board records the fallback; restarting it is `restart-role`'s.
+            on_fallback = [role for role in running_roles if role not in config.roles]
+            running_roles = [role for role in running_roles if role in config.roles]
             reconcile_home = owner_home or launcher._owner_home_for_auth(
                 config.run_as_user or launcher.current_user_name()
             )
@@ -200,6 +204,7 @@ def _prepare_launch(
             )
             if own is not None:
                 running_roles = [*running_roles, own]
+            running_roles += on_fallback
             if own_stale is not None:
                 handed_over.append(own_stale)
                 print_func(

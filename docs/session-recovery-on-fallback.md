@@ -36,6 +36,13 @@ The recovery writes nothing about the fallback, so the listener returns the role
 `switchyard restart-role` builds its replacement the same way for a role on a fallback
 ([details](syrd-1184-restart-role-on-fallback.md)).
 
+`switchyard start` counts a role on a fallback as running by the same rule (SYRD-1203): the pane may run the fallback
+the board records, or the role's own program. It leaves that pane and worktree as they are, and does not restart it
+over provider state; `restart-role` does that. Until SYRD-1203, a role on a fallback of another runtime was taken for a
+stopped one, and `start` refreshed its worktree under the live agent.
+
+`tests/start_on_fallback_live_test.py` runs `start` against such a role on real panes and worktrees.
+
 ## Tests
 
 `tests/recovery_on_fallback_live_test.py`: a real switch to an agy fallback on private tmux panes and a real board, the

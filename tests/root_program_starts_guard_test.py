@@ -114,8 +114,6 @@ ENVIRONMENTS = {
         claude_glm_launch.py | main | claude | pane_environment(os.environ, pinned=pinned, token=token)
         claude_sdk_pane.py | __init__ | os.environ | self.environ = dict(environ)
         claude_sdk_pane.py | _ensure_client | - | child_env
-        claude_sdk_pane.py | emit | cmd | self.environ
-        claude_sdk_pane.py | run_shell_guard | guard | dict(env)
         copilot_runtime.py | keys | *tmux | env
         copilot_runtime.py | screen_status | *tmux | env
         hermes_openrouter.py | _become | command[0] | {**{key: value for key, value in environ.items() if key not in hermes_local_profile.CLOUD_
@@ -132,6 +130,9 @@ ENVIRONMENTS = {
         ticket_board/commit_cache.py | refresh_refspecs | *git_args | _git_env()
         ticket_board/commit_cache.py | resolve_known_commit | *git_args | _git_env()
         ticket_board/file_size_policy.py | _git | argv | env
+        ticket_board/claude_sdk_hooks.py | __init__ | os.environ | self.environ = dict(environ)
+        ticket_board/claude_sdk_hooks.py | emit | cmd | self.environ
+        ticket_board/claude_sdk_hooks.py | run_shell_guard | guard | dict(env)
         ticket_board/notification_dispatch.py | __call__ | self.directorctl_bin | env
         ticket_board/notification_dispatch.py | submit | self.directorctl_bin | {**os.environ, **BOARD_DELIVERY}
         ticket_board/notification_dispatch.py | submit_only | self.directorctl_bin | {**os.environ, **BOARD_DELIVERY, 'DIRECTORCTL_SUBMIT_ONLY': composer}

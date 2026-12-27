@@ -26,9 +26,9 @@ import argparse
 import asyncio
 import importlib
 import json
+import logging
 import os
 import re
-import shutil
 import signal
 import sys
 import uuid
@@ -77,9 +77,13 @@ def _import_tb(module_name: str) -> Any:
 
 _turns, _prompt_input = _import_tb("claude_sdk_turns"), _import_tb("claude_sdk_input")
 _view, _display, _stop = _import_tb("claude_sdk_view"), _import_tb("claude_sdk_display"), _import_tb("claude_sdk_stop")
+_hooks = _import_tb("claude_sdk_hooks")
 INTERRUPTED_BANNER = _stop.INTERRUPTED_BANNER
 UsageTotals, _usage_tokens, _model_usage_tokens = _display.UsageTotals, _display.usage_tokens, _display.model_usage_tokens
 _last_cost_state, _transcript_cost_state = _display.last_cost_state, _display.transcript_cost_state
+_SHELL_COMMAND_TOOLS, _BASH_UNSET_PREFIX = _hooks._SHELL_COMMAND_TOOLS, _hooks._BASH_UNSET_PREFIX
+scrub_bash_tool_input, _resolve_tool = _hooks.scrub_bash_tool_input, _hooks._resolve_tool
+run_shell_guard, PaneHookEmitter = _hooks.run_shell_guard, _hooks.PaneHookEmitter
 
 
 def _redact(text: str, api_key: str = "", *extra: str) -> str:
@@ -173,22 +177,6 @@ def sdk_subprocess_env(
     return env
 
 
-_SHELL_COMMAND_TOOLS = frozenset({"Bash", "Monitor"})
-_BASH_UNSET_PREFIX = (
-    "unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL "
-    "CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN CLAUDE_AI_SESSION_KEY\n"
-)
-
-
-def scrub_bash_tool_input(tool_input: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a copy of Bash/Monitor `tool_input` with proxy/OAuth env vars unset before running."""
-    updated = dict(tool_input)
-    cmd = updated.get("command")
-    if isinstance(cmd, str) and cmd.strip() and not cmd.startswith(_BASH_UNSET_PREFIX):
-        updated["command"] = _BASH_UNSET_PREFIX + cmd
-    return updated
-
-
 def encode_claude_project_dir(cwd: str | Path) -> str:
     """Encode `cwd` the same way Claude Code maps workspaces under `~/.claude/projects/`."""
     resolved = str(Path(cwd).expanduser().resolve(strict=False))
@@ -207,56 +195,6 @@ def append_transcript_entry(path: Path, entry: Mapping[str, Any]) -> None:
     record.setdefault("timestamp", datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n")
-
-
-def _resolve_tool(name: str, environ: Mapping[str, str]) -> str | None:
-    found = shutil.which(name, path=environ.get("PATH"))
-    if found:
-        return found
-    sibling = Path(__file__).resolve().parent / name
-    if sibling.is_file() and os.access(sibling, os.X_OK):
-        return str(sibling)
-    return None
-
-
-def run_shell_guard(
-    tool_name: str,
-    tool_input: Mapping[str, Any],
-    *,
-    cwd: str,
-    environ: Mapping[str, str] | None = None,
-    runner: Callable[..., Any] | None = None,
-) -> dict[str, Any]:
-    """Run Switchyard's `ticket-board-shell-guard --runtime claude-sdk` on a Bash/Monitor tool call."""
-    import subprocess
-
-    if tool_name not in _SHELL_COMMAND_TOOLS:
-        return {}
-    env = os.environ if environ is None else environ
-    guard = _resolve_tool("ticket-board-shell-guard", env)
-    if not guard:
-        return {}
-    payload = json.dumps({"tool_name": tool_name, "tool_input": dict(tool_input), "cwd": cwd})
-    run_fn = runner or subprocess.run
-    try:
-        proc = run_fn(
-            [guard, "--runtime", "claude-sdk"],
-            input=payload,
-            text=True,
-            capture_output=True,
-            timeout=10.0,
-            env=dict(env),
-        )
-    except Exception:
-        return {}
-    raw = (getattr(proc, "stdout", "") or "").strip()
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
-    except ValueError:
-        return {}
 
 
 @dataclass
@@ -280,69 +218,6 @@ class TurnResult:
     @property
     def pending(self) -> str:
         return self.text if self.unshown is None else self.unshown
-
-
-class PaneHookEmitter:
-    """Invokes `ticket-board-pane-idle-hook` so the listener sees exact mid-turn/idle/error state."""
-
-    def __init__(self, environ: Mapping[str, str], *, runner: Callable[..., Any] | None = None) -> None:
-        self.environ = dict(environ)
-        self.environ.pop(CLAUDE_SDK_PANE_ENV, None)
-        self.environ.pop("ANTHROPIC_API_KEY", None)
-        self.target = str(environ.get("TICKET_BOARD_PANE_TARGET") or "").strip()
-        self.state_dir = str(environ.get("TICKET_BOARD_PANE_STATE_DIR") or "").strip()
-        self.session_dir = str(environ.get("TICKET_BOARD_PANE_SESSION_DIR") or "").strip()
-        self.hook_bin = _resolve_tool("ticket-board-pane-idle-hook", environ)
-        self.runner = runner
-
-    def emit(
-        self,
-        state: str,
-        source: str,
-        payload: Mapping[str, Any],
-        *,
-        record_session: bool = False,
-        session_id: str = "",
-    ) -> dict[str, Any] | None:
-        import subprocess
-
-        if not (self.hook_bin and self.target and self.state_dir):
-            return None
-        if record_session and not self.session_dir:
-            return None
-        cmd = [
-            self.hook_bin,
-            state,
-            "--source", source,
-            "--target", self.target,
-            "--state-dir", self.state_dir,
-        ]
-        if self.session_dir:
-            cmd.extend(["--session-dir", self.session_dir])
-        if record_session and session_id:
-            cmd.append("--record-session")
-        if session_id:
-            cmd.extend(["--session-id", session_id])
-        run_fn = self.runner or subprocess.run
-        try:
-            proc = run_fn(
-                cmd,
-                input=json.dumps(dict(payload), sort_keys=True),
-                text=True,
-                capture_output=True,
-                timeout=5.0,
-                env=self.environ,
-            )
-        except Exception:
-            return None
-        raw = (getattr(proc, "stdout", "") or "").strip()
-        if not raw:
-            return None
-        try:
-            parsed = json.loads(raw)
-            return parsed if isinstance(parsed, dict) else None
-        except ValueError:
-            return None
 
 
 def _validate_stub_url(url: str) -> str:
@@ -463,6 +338,20 @@ def _is_connection_error(exc: BaseException) -> bool:
     return any(tok in low for tok in ("not connected", "process exited", "broken pipe", "connection closed", "eof"))
 
 
+class _SdkLogHandler(logging.Handler):
+    """Route `claude_agent_sdk` warning/error logs through the pane's display instead of raw stderr."""
+
+    def __init__(self, emit_fn: Callable[[str], None]) -> None:
+        super().__init__(level=logging.WARNING)
+        self._emit_fn = emit_fn
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self._emit_fn(self.format(record))
+        except Exception:
+            self.handleError(record)
+
+
 class ClaudeAgentSdkBackend:
     """Live Claude Agent SDK backend using `claude_agent_sdk.ClaudeSDKClient`."""
 
@@ -492,7 +381,38 @@ class ClaudeAgentSdkBackend:
         self._client_last_reported_tokens: int = 0
         self.on_message = on_message  # every message, and None when the connection is gone
         self.on_text = on_text  # each message the role writes, as soon as it is complete
-        self.on_stderr = on_stderr  # each line Claude Code writes by itself
+        self.on_stderr = on_stderr  # each line Claude Code or the SDK writes by itself
+        self._sdk_log_handler: _SdkLogHandler | None = None
+        self._prev_sdk_log_propagate: bool = True
+        self._install_sdk_log_handler()
+
+    def _emit_stderr(self, text: str) -> None:
+        safe = self._redact_msg(text)
+        try:
+            self.on_stderr(safe)
+        except Exception:
+            try:
+                print(safe, file=sys.stderr)
+            except Exception:
+                pass
+
+    def _install_sdk_log_handler(self) -> None:
+        sdk_logger = logging.getLogger("claude_agent_sdk")
+        if not any(isinstance(h, _SdkLogHandler) for h in sdk_logger.handlers):
+            self._prev_sdk_log_propagate = sdk_logger.propagate
+        handler = _SdkLogHandler(self._emit_stderr)
+        sdk_logger.addHandler(handler)
+        sdk_logger.propagate = False
+        self._sdk_log_handler = handler
+
+    def _remove_sdk_log_handler(self) -> None:
+        if self._sdk_log_handler is None:
+            return
+        sdk_logger = logging.getLogger("claude_agent_sdk")
+        sdk_logger.removeHandler(self._sdk_log_handler)
+        self._sdk_log_handler = None
+        if not any(isinstance(h, _SdkLogHandler) for h in sdk_logger.handlers):
+            sdk_logger.propagate = self._prev_sdk_log_propagate
 
     def _heard(self, message: Any) -> None:
         """For the pane's display only: nothing it does may end the reader."""
@@ -501,7 +421,7 @@ class ClaudeAgentSdkBackend:
         try:
             self.on_message(message)
         except Exception as exc:
-            print(f"claude-sdk: cannot show what runs ({self._redact_msg(str(exc))})", file=sys.stderr)
+            self._emit_stderr(f"claude-sdk: cannot show what runs ({exc})")
 
     def _show(self, text: str, background: bool, follows: bool) -> bool:
         """A role's message on the screen at once; False when it was not put there, so the turn's end prints it."""
@@ -510,7 +430,7 @@ class ClaudeAgentSdkBackend:
         try:
             self.on_text(self._redact_msg(text), background, follows)
         except Exception as exc:
-            print(f"claude-sdk: cannot show what was written ({self._redact_msg(str(exc))})", file=sys.stderr)
+            self._emit_stderr(f"claude-sdk: cannot show what was written ({exc})")
             return False
         return True
 
@@ -720,7 +640,7 @@ class ClaudeAgentSdkBackend:
             # An API key is used on purpose: no warning that claude.ai connectors are off because of it (SYRD-1134).
             "settings": json.dumps({"disableClaudeAiConnectors": True}),
             # Left on the terminal, what it writes by itself would land on the prompt.
-            "stderr": lambda line: self.on_stderr(self._redact_msg(line)),
+            "stderr": self._emit_stderr,
             "hooks": {
                 "PreToolUse": [HookMatcher(hooks=[_pre_tool_hook])],
                 "PostToolUse": [HookMatcher(hooks=[_post_tool_hook])],
@@ -796,6 +716,7 @@ class ClaudeAgentSdkBackend:
         await self._disconnect_client()
 
     async def close(self) -> None:
+        self._remove_sdk_log_handler()
         await self._disconnect_client()
         if self._proxy is not None:
             self._proxy.close()

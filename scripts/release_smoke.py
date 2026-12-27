@@ -140,11 +140,24 @@ def _guarded(tree: ast.Module) -> set[int]:
     return lines
 
 
+def _parse_module(path: Path, name: str) -> ast.Module:
+    try:
+        source = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        line = exc.object[:exc.start].count(b"\n") + 1
+        raise NotReady(f"{name}:{line} is not valid UTF-8: {exc.reason}") from None
+    try:
+        return ast.parse(source, filename=name)
+    except SyntaxError as exc:
+        where = f"{name}:{exc.lineno}" if exc.lineno is not None else name
+        raise NotReady(f"{where} has a syntax error: {exc.msg}") from None
+
+
 def import_targets(package: Path, module: str) -> tuple[set[str], list[tuple[int, str]]]:
     """A module's sibling modules (anywhere in its body), and its unguarded absolute imports as (line, dotted name).
 
     A relative import, or one of `ticket_board.x`, is a sibling; anything else is absolute, `scripts.` included."""
-    tree = ast.parse((package / f"{module}.py").read_text(encoding="utf-8"))
+    tree = _parse_module(package / f"{module}.py", f"ticket_board/{module}.py")
     guarded = _guarded(tree)
     siblings: set[str] = set()
     absolute: list[tuple[int, str]] = []
@@ -176,7 +189,7 @@ def served_modules(scripts: Path) -> set[str]:
     present = {path.stem for path in package.glob("*.py")}
     todo = []
     for program in SERVICE_PROGRAMS:
-        for node in ast.walk(ast.parse((scripts / program).read_text(encoding="utf-8"))):
+        for node in ast.walk(_parse_module(scripts / program, f"scripts/{program}")):
             if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("ticket_board."):
                 todo.append(node.module.split(".")[1])
     seen: set[str] = set()
@@ -208,7 +221,10 @@ print(json.dumps({"missing": missing, "failed": failed}))
 
 def check_imports(release: Path, python: str) -> list[str]:
     scripts = release / "scripts"
-    modules = served_modules(scripts)
+    try:
+        modules = served_modules(scripts)
+    except NotReady as exc:
+        return [str(exc)]
     if not modules:
         return [f"{scripts} names no ticket_board module for {' or '.join(SERVICE_PROGRAMS)}"]
     package = scripts / "ticket_board"

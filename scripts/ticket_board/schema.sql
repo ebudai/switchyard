@@ -5480,7 +5480,16 @@ BEGIN
 
     PERFORM ticket_board.lock_board_for_new_ticket(blocked_by, normalized_assignee);
     ticket_id := ticket_board.next_ticket_id();
-    IF blocker_count > 0 THEN
+    -- SYRD-1195: lock_board_for_new_ticket waited for any closing blocker to commit. Suppress the
+    -- creation notice only when at least one named blocker will still be unresolved after apply_blockers.
+    IF blocker_count > 0 AND EXISTS (
+        SELECT 1
+        FROM unnest(coalesce(blocked_by, ARRAY[]::text[])) AS raw_id
+        LEFT JOIN ticket_board.tickets blocker
+          ON blocker.id = ticket_board.normalize_blocker_ref(raw_id)
+        WHERE blocker.id IS NULL
+           OR blocker.state NOT IN ('done', 'cancelled')
+    ) THEN
         PERFORM set_config('ticket_board.suppress_create_notify', 'on', true);
     END IF;
     INSERT INTO ticket_board.tickets (
@@ -5880,7 +5889,16 @@ BEGIN
 
     PERFORM ticket_board.lock_board_for_new_ticket(blocked_by, target_assignee);
     ticket_id := ticket_board.next_ticket_id();
-    IF blocker_count > 0 THEN
+    -- SYRD-1195: lock_board_for_new_ticket waited for any closing blocker to commit. Suppress the
+    -- creation notice only when at least one named blocker will still be unresolved after apply_blockers.
+    IF blocker_count > 0 AND EXISTS (
+        SELECT 1
+        FROM unnest(coalesce(blocked_by, ARRAY[]::text[])) AS raw_id
+        LEFT JOIN ticket_board.tickets blocker
+          ON blocker.id = ticket_board.normalize_blocker_ref(raw_id)
+        WHERE blocker.id IS NULL
+           OR blocker.state NOT IN ('done', 'cancelled')
+    ) THEN
         PERFORM set_config('ticket_board.suppress_create_notify', 'on', true);
     END IF;
     INSERT INTO ticket_board.tickets (

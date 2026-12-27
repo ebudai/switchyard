@@ -43,5 +43,5 @@ into Implementation, such as a kick-back.
   slot to a ticket whose row `set_blockers` holds while that waits for the slot's lock. PostgreSQL ends one of them with
   an error, and it can be sent again. Six writers at random for 450 s met 60 such deadlocks before this change and 48
   after, in 25,000 writes each; 116 active tickets had no notice before, and none after.
-- A ticket created straight to an implementer that names a blocker which is being closed is still not announced. That is
-  creation's own gap, and older.
+- A ticket created straight to an implementer that names a blocker which is being closed had its own older gap
+  (creation suppressed its notice before seeing the blocker had closed); SYRD-1195 repairs it (`pgu1130`).

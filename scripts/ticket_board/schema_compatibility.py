@@ -357,6 +357,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds one function only pause_work calls and replaces pause_work and work_pause_notice_is_current with the "
         "same signatures and results: a pause the Director did not set queues one more Director notice; an older listener "
         "does not know its kind, and judges it as any ticket update"),
+    "pgu1130_syrd1195_create_during_blocker_close.sql": OlderCode(
+        True, "replaces create_ticket and file_bug with the same signatures and results: they suppress the creation "
+        "notice only when at least one named blocker is still unresolved after lock_board_for_new_ticket, so a ticket "
+        "created while its blocker closes is announced once; older boards and listeners call both identically"),
 }
 
 

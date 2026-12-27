@@ -586,10 +586,47 @@ def test_watch(tmp: Path) -> None:
         board_services._run_owner_user_systemctl = saved
 
 
+def test_syntax_errors(tmp: Path, head: Path) -> None:
+    """SYRD-1202: unparseable or non-UTF-8 served files give one plain NOT READY refusal naming that file."""
+    for label, rel, content, expected, phrase in (
+        ("page", "scripts/ticket_board/frontend_script_app.py",
+         b"# line\n# line\ndef broken(:\n", "ticket_board/frontend_script_app.py:3", "has a syntax error"),
+        ("other", "scripts/ticket_board/publisher_stage.py",
+         b"# line\ndef broken(:\n", "ticket_board/publisher_stage.py:2", "has a syntax error"),
+        ("program", "scripts/ticket-board.py",
+         b"# line\n# line\n# line\ndef broken(:\n", "scripts/ticket-board.py:4", "has a syntax error"),
+        ("null-byte", "scripts/ticket_board/publisher_stage.py",
+         b"x = 1\n\x00\n", "ticket_board/publisher_stage.py", "has a syntax error"),
+        ("non-utf8", "scripts/ticket_board/publisher_stage.py",
+         b'# line\nx = "\xff"\n', "ticket_board/publisher_stage.py:2", "is not valid UTF-8"),
+    ):
+        broken = tmp / f"syntax-{label}"
+        shutil.copytree(head, broken)
+        (broken / rel).write_bytes(content)
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", str(ROOT / "scripts" / "release_smoke.py"),
+             "--release", str(broken), "--project", "cerulean"],
+            capture_output=True, text=True, timeout=60,
+        )
+        combined = done.stdout + done.stderr
+        check(
+            done.returncode == 1
+            and done.stdout.splitlines()[:1] == ["release smoke: NOT READY"]
+            and expected in done.stdout
+            and phrase in done.stdout
+            and "Traceback" not in combined
+            and "<unknown>" not in combined
+            and "None" not in done.stdout,
+            f"a broken {label} file {rel} is one plain NOT READY naming {expected}: "
+            f"rc={done.returncode} stdout={done.stdout!r} stderr={done.stderr!r}",
+        )
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="syrd854-") as name:
         tmp = Path(name)
         head = test_releases(tmp)
+        test_syntax_errors(tmp, head)
         test_root_entries(tmp, head)
         test_live_stages(tmp, head)
         test_killed(head)

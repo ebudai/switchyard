@@ -40,8 +40,10 @@ watched to read none of it. Each red suite is reported as one of:
 - **passed on rerun**.
 A red suite whose declared requirement in `tests/sweep_requirements.py` (`REQUIRES`) is missing according to a
 once-per-run probe is reported in its own **could not run here** list with that requirement, never as **also red
-there**, and does not change the exit status (SYRD-1064). The exit status is non-zero only when something is broken
-here, or a new suite is red. It never runs as root: guard-only suites (SYRD-808) are not for a sweep that does.
+there**, and does not change the exit status (SYRD-1064). A suite missing what only a pane gives (`sweep_needs`) is
+listed there without being run or counted red, and the sweep ends with the command for a pane (SYRD-1207). The exit
+status is non-zero only when something is broken here, or a new suite is red. It never runs as root: guard-only suites
+(SYRD-808) are not for a sweep that does.
 
 `--affected` picks the suites a change touches and says why (`sweep_pick`). `--since COMMIT` sweeps everything, keeps
 what each passing suite opened for `--affected` to pick by (`--record` does so for any other run of a committed tree),
@@ -89,6 +91,7 @@ from scripts.ticket_board import execution_lease  # noqa: E402
 from sweep_failures import (  # noqa: E402
     _failure_line, _is_drift_only, _normalize_failure_line, _normalized_failure, _same_failure, folders_header,
 )
+import sweep_needs  # noqa: E402
 import sweep_pick  # noqa: E402
 import sweep_queue  # noqa: E402
 import sweep_scratch  # noqa: E402
@@ -101,8 +104,8 @@ from sweep_queue import (  # noqa: E402
 from sweep_reads import ReadWatch, unread_change  # noqa: E402
 
 #: The tool's own files: a base result saved by another version of any of them is not trusted.
-TOOL_FILES = ("sweep.py", "sweep_failures.py", "sweep_pick.py", "sweep_queue.py", "sweep_reads.py", "sweep_scratch.py",
-              "sweep_trace.py")
+TOOL_FILES = ("sweep.py", "sweep_failures.py", "sweep_needs.py", "sweep_pick.py", "sweep_queue.py", "sweep_reads.py",
+              "sweep_scratch.py", "sweep_trace.py")
 
 PATH = "/usr/local/bin:/usr/bin:/bin"
 LIVE_PANE_STORES = ("TICKET_BOARD_PANE_SESSION_DIR", "TICKET_BOARD_PANE_STATE_DIR")
@@ -234,6 +237,7 @@ def _probe_claude_sdk() -> bool:
 
 
 REQUIREMENT_PROBES: dict[str, Callable[[], bool]] = {
+    **sweep_needs.PROBES,
     "a second uid in a user namespace": _probe_second_uid_userns,
     "root": _probe_root,
     "the claude-sdk package": _probe_claude_sdk,
@@ -995,7 +999,7 @@ def _print_summary(*, results: list[Result], excluded: list[tuple[str, str]], ou
                    verdicts: dict[str, list[str]] | None,
                    different_failures: dict[str, tuple[str, str]] | None = None,
                    drift_only: list[str] | None = None,
-                   could_not_run: dict[str, list[str]] | None = None,
+                   could_not_run: dict[str, list[str]] | None = None, not_run: int = 0,
                    reused_base: int = 0, reused_earlier: int = 0, waited: float = 0.0) -> None:
     if commit and tree:
         dirty_tag = " (dirty)" if dirty else ""
@@ -1016,7 +1020,7 @@ def _print_summary(*, results: list[Result], excluded: list[tuple[str, str]], ou
             print(f"sweep:   {req} ({len(names)}): {', '.join(names)}")
     if verdicts is not None and base_commit is not None:
         drifted = drift_only or []
-        total_red = sum(len(names) for names in verdicts.values()) + len(drifted) + total_unrunnable
+        total_red = sum(len(names) for names in verdicts.values()) + len(drifted) + total_unrunnable - not_run
         headline = ", ".join(f"{len(verdicts[label])} {label}" for label in VERDICTS)
         if drifted:
             headline += f", {len(drifted)} drift only"
@@ -1127,6 +1131,7 @@ def main(argv: list[str] | None = None) -> int:
     results_by_suite: dict[str, Result] = {}
     could_not_run: dict[str, list[str]] = {}
     runnable_failed: list[Result] = []
+    not_run: list[str] = []  # missing what only a pane gives
     times_path = default_times_path()
     recorder, blamed = None, {}
     try:
@@ -1163,6 +1168,12 @@ def main(argv: list[str] | None = None) -> int:
             first_run = recorder.run if recorder is not None else run_here
             times = load_times(times_path)
             for p in plans:  # longest first; one never timed goes after the long ones and before the short
+                missing = _missing_requirement(reqs, p.suite, available_reqs)
+                if missing in sweep_needs.PROBES:
+                    not_run.append(Path(p.suite).stem)
+                    could_not_run.setdefault(missing, []).append(not_run[-1])
+                    print(f"{not_run[-1]} NOT RUN could not run here: {missing}", flush=True)
+                    continue
                 scheduler.add(times.get(p.suite, UNTIMED_SECONDS), lambda p=p: first_run(p), first_pass_done)
             scheduler.run()
             if comparison is not None:
@@ -1199,10 +1210,14 @@ def main(argv: list[str] | None = None) -> int:
                    commit=commit, tree=tree, dirty=dirty, base_commit=base_commit, verdicts=verdicts,
                    different_failures=comparison.different_failures if comparison else None,
                    drift_only=comparison.drift_only if comparison else None, could_not_run=could_not_run,
+                   not_run=len(not_run),
                    reused_base=comparison.reused_base if comparison else 0,
                    reused_earlier=comparison.reused_earlier if comparison else 0, waited=waited)
     for suite, culprit in blamed.items():
         print(f"sweep: {Path(suite).stem} was broken by {culprit}")
+    if not_run:
+        print(f"sweep: run from a role pane what could not run here ({len(not_run)}):")
+        print(f"sweep:   {sweep_needs.pane_command(ROOT, root, base_commit, not_run)}")
     if verdicts is not None:
         return 1 if (verdicts["broken here"] or verdicts["new here"]) else 0
     return 1 if runnable_failed else 0

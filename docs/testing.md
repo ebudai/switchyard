@@ -160,7 +160,7 @@ one of:
   even on rerun, the summary lists it as **drift only (checks passed)** instead
   of calling it broken; check the suite's log to confirm the drift came from
   another pane rather than the suite itself;
-- **could not run here**: fails and declares a host/pane capability in
+- **could not run here**: needs what only a pane gives (below), or fails and declares a host/pane capability in
   `tests/sweep_requirements.py` (`REQUIRES`) whose once-per-run probe in
   `tests/sweep.py` (`REQUIREMENT_PROBES`, e.g. `a second uid in a user
   namespace` or `root`) reported that capability missing in this pane. Listed
@@ -168,6 +168,21 @@ one of:
   counted as **also red there**, and does not change the exit status (so Audit
   knows what to run itself). Decided strictly from the declared requirement and
   the probe, never by matching failure text.
+
+Two needs are met in a role pane and not in a batch run as a `systemd-run
+--user` unit, so a suite declaring one is **not run** where it is missing
+(`tests/sweep_needs.py`), with or without `--against`:
+
+- **a role pane above the run**: a tmux server is an ancestor of the sweep
+  (`ticket_board_deploy_smoke_boundary_test`);
+- **a cpu controller on its cgroup**: the sweep's own cgroup has a `cpu.max`
+  (`project_vm_test`, whose other cases are not run either).
+
+Each prints `<suite> NOT RUN could not run here: <need>`, appears under **could
+not run here**, is not counted red, and leaves the exit status alone. The sweep
+ends with the command that runs those suites from a role pane, naming the same
+tree and `--against` commit. Whoever runs a batch that way runs that command
+too: until then those suites have not been tested.
 
 With `--against`, the command exits non-zero only when at least one suite is
 **broken here** or **new here**. The summary at the end is compact enough to

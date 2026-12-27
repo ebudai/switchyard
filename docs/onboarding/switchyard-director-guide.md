@@ -251,6 +251,8 @@ of main, from a checkout of that commit:
 
 1. the full sweep, compared with the last batch's commit (`python3 tests/sweep.py --since
    <that commit>`, which also names the commit that broke each broken suite);
+   when it ends by naming suites it could not run here and a command for a role pane, run that
+   command from a pane: until then they are not tested;
 2. the VM install (`tests/vm_kit/vm_kit.py check --commit <commit>`, and the other checks your
    project's VM kit has for a batch);
 3. the release smoke ([above](#reviewing-verify-do-not-trust)).

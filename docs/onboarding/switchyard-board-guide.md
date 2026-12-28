@@ -352,12 +352,12 @@ the project runs the plan gate)
 **Non-user roles**
 - `request-dependency <id> --role <role> --reason-file PATH` — the action to use when your
   work is waiting on somebody. It records the reason as a comment AND sets the durable
-  wait in one transaction, so the board cannot end up believing the work is yours and
-  moving while you wait. This exists because on SYRD-131 the reason was written as a
-  plain comment, `awaiting_role` stayed empty, and the ticket sat in `in_progress/ops`
-  with nobody holding it until the idle-owner escalation reached the director over an
-  hour later (SYRD-133). Prefer it over bare `await-role`: same wait, plus the sentence
-  the awaited role needs in order to act. It does not reassign; the work is still yours.
+  wait in one transaction, so the board cannot believe the work is yours and moving while
+  you wait (SYRD-133). Prefer it over bare `await-role`: same wait, plus the sentence the
+  awaited role needs in order to act. It does not reassign; the work is still yours.
+  A comment the awaited role makes after it was told answers it (SYRD-1276): its reminders
+  stop and the owner is told once, to read it and then act or `clear-awaiting-role`. A
+  Librarian's ends the wait; after any other, escalation is 30 minutes from its last comment.
 - `set-blocked-reason <id> --blocked-reason-file PATH` (or `--clear`) — implementers: keep
   the ticket's blocker explanation current while you own it in an implementation stage,
   as you find, refine or resolve the reason, instead of leaving the Director to rewrite
@@ -418,10 +418,9 @@ the project runs the plan gate)
   Do not `await-role` your own role: the normal write path rejects it, and a direct
   same-actor marker would be self-defeating because the same ticket-activity rule clears it.
   The marker clears when the awaited role ACTS -- a state change or a reassignment -- and
-  not when they comment. Replying "seen, still blocked" leaves the escalation standing,
-  which is the point: before PGU-909 that acknowledgement cleared it and the ticket
-  dropped out of the queue while still blocked. If your reply IS the thing that was
-  awaited, clear it yourself with `clear-awaiting-role`.
+  not when they comment (a Librarian's excepted, above). "Seen, still blocked" leaves it
+  standing: before PGU-909 that cleared it and the ticket dropped out of the queue while
+  still blocked. If your reply IS what was awaited, clear it with `clear-awaiting-role`.
 
 **User (the human)**
 - `user-sign-off` — UAT user_review → director_review

@@ -191,6 +191,18 @@ comment you would have written AND sets the durable wait, in one action, so the
 half that matters cannot be the half you forget. It does not reassign anything,
 because the work is still yours; it is waiting.
 
+**A comment from the role you asked answers you.** Once it has been told of the
+wait, its comment on the ticket stops its reminders, and the ticket's owner is
+told once who answered. Read the comment, then act, or end the wait with
+`clear-awaiting-role`. A Librarian's comment ends the wait by itself. Any other
+role's leaves it standing - "I will look tomorrow" is a comment too - and the
+Director hears of it 30 minutes after that role's last comment. To ask that role
+again after its answer, use `request-dependency` again.
+
+**When you are the one asked** about a ticket you do not own, and a comment is
+all you can give, comment on it: that is what stops the reminders. Clear the
+wait yourself only if nothing more is owed.
+
 `blocked_by` is for a dependency you can point at a ticket: one on this board
 (`PREFIX-N`), work on another board (`project:PREFIX-N`), or a person whose
 step has no ticket (`operator:<name>`). Only the director sets blockers. An external blocker never
@@ -209,7 +221,8 @@ request again changes nothing. A new one waits until the director answers: a com
 release, or the blocker recorded again. `await-role` is the bare
 wait without a reason - prefer `request-dependency`, which is that plus the
 sentence the awaited role needs. Either way the wait clears when the awaited
-role *acts*, not when they reply.
+role *acts*, not when they reply - except a Librarian, whose comment ends it
+(below).
 
 **Keep the explanation current yourself.** The ticket's `blocked_reason` says why
 the work cannot proceed. While you own the ticket in an implementation stage,

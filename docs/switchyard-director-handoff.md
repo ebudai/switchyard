@@ -273,8 +273,9 @@ a turn-end reminder (PGU-916).
 
 The marker expires after four hours, so a genuine stall behind a forgotten flag
 resurfaces. It clears on any state or assignee change, whoever makes it, and on
-any other ticket edit made by the awaited role; a comment alone is not action,
-and `clear-awaiting-role` always works. Never await your own role. The normal
+any other ticket edit made by the awaited role; a comment alone is not action
+(a Librarian's excepted: it ends the wait), though the awaited role's comment
+stops its reminders (SYRD-1276). `clear-awaiting-role` always works. Never await your own role. The normal
 write path rejects it, and a same-actor marker written by another path would
 clear immediately under the ticket-activity rule.
 

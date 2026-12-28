@@ -65,6 +65,14 @@ def claimed_row_still_queued(conn: Any, notification_id: int) -> bool:
     return queued is not False
 
 
+def _awaited_role(conn: Any, ticket_id: str) -> str:
+    """Who the ticket's standing wait names, or nobody."""
+    row = conn.execute("SELECT coalesce(btrim(awaiting_role), '') AS waiting FROM ticket_board.ticket_notification_state "
+                       "WHERE ticket_id = %s", (ticket_id,)).fetchone()
+    waiting = (row["waiting"] if isinstance(row, dict) else row[0]) if row else ""
+    return waiting.decode() if isinstance(waiting, (bytes, bytearray, memoryview)) else str(waiting)
+
+
 class NotificationEligibility:
     def __init__(self, *, logger: Any, ledger: Any, workflow: Callable[[], Any], decode_text: Callable[[Any], str]) -> None:
         self.logger = logger
@@ -469,11 +477,20 @@ WHERE id = %s
         # standing now was raised since: on SAPI-69 a clear's wake, queued while ops was busy, reached ops after it
         # had asked again, and said its new wait was cleared.
         if kind == "ticket_update" and re.fullmatch(r"the wait on \S+ was cleared", str(parsed.get("change_summary") or "")):
-            row = conn.execute("SELECT coalesce(btrim(awaiting_role), '') AS waiting FROM ticket_board.ticket_notification_state "
-                               "WHERE ticket_id = %s", (ticket_id,)).fetchone()
-            waiting = (row["waiting"] if isinstance(row, dict) else row[0]) if row else ""
-            if (waiting.decode() if isinstance(waiting, (bytes, bytearray, memoryview)) else str(waiting)):
+            if _awaited_role(conn, ticket_id):
                 return False
+        # SYRD-1276: an answered notice speaks of one wait. Its words are true while that wait stands -- or, once a
+        # Librarian's answer has ended it, while no other does; a newer wait rewords the row (pgu1155).
+        if parsed.get("wait_answered"):
+            if parsed.get("ends_wait"):
+                if _awaited_role(conn, ticket_id):
+                    return False
+            else:
+                row = conn.execute("SELECT coalesce(awaiting_since_at = %s::timestamptz, false) AS same "
+                                   "FROM ticket_board.ticket_notification_state WHERE ticket_id = %s",
+                                   (parsed.get("awaiting_since_at"), ticket_id)).fetchone()
+                if not (row and (row["same"] if isinstance(row, dict) else row[0])):
+                    return False
         # A snooze batch's deadline notice is about the batch, addressed to the
         # role that set it; the ticket it hangs on proves nothing (SYRD-537).
         # Only while a ticket it calls ready is still the one snoozed (SYRD-679).
@@ -708,16 +725,22 @@ WHERE q.ticket_id = %s AND q.kind = 'unresolved_turn_repair' AND q.payload = %s:
             # and `has_unresolved_blockers` is already read here (SYRD-148).
             if has_unresolved_blockers:
                 return False
+            # SYRD-1276: once the awaited role has answered, only the escalation is left, 30 minutes after its last
+            # comment. to_jsonb keeps a board without the column readable: no column, nobody has answered.
             row = conn.execute(
                 """
 SELECT EXISTS (
-    SELECT 1 FROM ticket_board.ticket_notification_state
-    WHERE ticket_id = %s AND awaiting_role = %s
-      AND awaiting_since_at = %s::timestamptz
+    SELECT 1 FROM ticket_board.ticket_notification_state ns
+    CROSS JOIN LATERAL (SELECT (to_jsonb(ns)->>'awaiting_answered_at')::timestamptz AS at) answered
+    WHERE ns.ticket_id = %s AND ns.awaiting_role = %s
+      AND ns.awaiting_since_at = %s::timestamptz
       AND clock_timestamp() < %s::timestamptz
+      AND (answered.at IS NULL OR answered.at < ns.awaiting_since_at
+           OR (%s AND clock_timestamp() >= answered.at + interval '30 minutes'))
 )
 """,
-                (ticket_id, parsed.get("awaiting_role"), parsed.get("awaiting_since_at"), parsed.get("expires_at")),
+                (ticket_id, parsed.get("awaiting_role"), parsed.get("awaiting_since_at"), parsed.get("expires_at"),
+                 parsed.get("step") == 4),
             ).fetchone()
             return bool(row["exists"] if isinstance(row, dict) else row[0])
         if kind == "escalation":
@@ -763,6 +786,10 @@ SELECT EXISTS (
         # SYRD-962: no nudge is the Director's by bypass any more. The idle-stall nudge goes to the idle owner, and
         # this rule matches it; a nudge addressed to the Director about work it does not own (notify_due_nudges') is
         # dropped here, as it was before SYRD-951 -- the Director gets the PRIORITY escalation instead.
+        # SYRD-1276: that the awaited role answered may be for the Director on a ticket it does not own, when the role
+        # it asked is the owner.
+        if parsed.get("wait_answered") and target_role == "director":
+            return True
         current_target_role = self._current_target_role(kind, current_state, current_assignee)
         return current_target_role == target_role if getattr(self, "workflow", None) else current_target_role is None or current_target_role == target_role
 

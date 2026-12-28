@@ -52,6 +52,15 @@ Then the documentation surfaces that change touches, as below. Do not read
 other tickets, the board's queues or other roles' panes, and do not poll: the
 board tells you when there is work.
 
+## A question about another ticket, or outside Documentation
+
+Another role may ask you for something with `request-dependency --role
+librarian`, on a ticket that is not waiting in Documentation. All you can do
+there is comment, so put your whole answer in one `add-comment`. That comment
+ends the wait and tells the ticket's owner to read it: there is nothing to
+clear, and nothing else to do. Do not send a first comment that only says you
+will look; it would end the wait.
+
 ## The surfaces you own
 
 You **review** everything a person reads to learn what the product does or how

@@ -146,7 +146,9 @@ def checks(svc: str, admin: str) -> None:
     role('director', "SELECT ticket_board.add_comment('PGU-1', 'Seen, still blocked');")
     sql("DELETE FROM ticket_board.ticket_notification_queue WHERE kind <> 'awaiting_role'")
     due(2)
-    assert process(listener(lambda t, m: sent.append((t, m)))) == 1
+    # SYRD-1276: that comment answered the wait. It stands, its reminders are gone, and only the escalation is left.
+    assert process(listener(lambda t, m: sent.append((t, m)))) == 0
+    assert sql("SELECT string_agg(payload->>'step', ',') FROM ticket_board.ticket_notification_queue") == '4'
     assert fixture.awaiting(admin, 'PGU-1') == 'director'
     clear()
     sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at=clock_timestamp()")

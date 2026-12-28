@@ -387,7 +387,8 @@ carried when it was given.
 
 When the next action is genuinely another role's and there is no ticket to point
 at, `await-role` marks it and surfaces it to you. It clears when that role acts,
-not when they reply.
+not when they reply; a Librarian's comment is the exception and ends it. Any
+awaited role's comment stops its reminders and tells the ticket's owner once.
 
 A wait on the User is yours alone, and only in a stage the workflow's
 `user_waits` lists: `ticket-board-write await-user <id> --reason-file PATH --request-file PATH`. Nobody can name the User through

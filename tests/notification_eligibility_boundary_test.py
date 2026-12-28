@@ -24,7 +24,8 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-GOLDEN = "99e4b2b1dc1cbda96745f5a4d603b326ba4993c37a1b1a1fc8bdb1612dc120be"
+# SYRD-1276 changed one decision's query, the awaiting-role one: an answered wait keeps only its escalation.
+GOLDEN = "02474f00513c149081b0e8ec5ba98d19ad0d3470fac873989aee449b18ce7dc7"
 MOVED = {"_current_ticket_state", "_current_target_role", "_superseding_awaiting_role",
          "_drop_superseded_notification", "_queue_identity_key", "_announced_queue_identity",
          "_superseded_queue_notice", "_notification_is_current", "_serial_gate_stage",

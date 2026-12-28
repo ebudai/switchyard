@@ -78,6 +78,14 @@ other ticket handed over in between continues the conversation it had for it. Th
 Librarian does not read other tickets, board queues or other panes, and it does
 not poll; the board tells it when there is work.
 
+## A question outside Documentation
+
+A role may ask the Librarian something with `request-dependency --role librarian`,
+on a ticket that is not waiting in Documentation. The Librarian can only comment
+there, so its comment is its whole answer: it ends the wait and tells the
+ticket's owner once to read it (SYRD-1276). There are no further reminders and no
+escalation, and nothing for the Librarian to clear.
+
 ## The surfaces it owns
 
 - **CLI help and usage**: `--help` output, usage lines, subcommand lists, option

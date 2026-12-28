@@ -229,8 +229,9 @@ CLEARED = "the wait on audit was cleared"
 RETIRED = "sent_to_retired_runtime"
 
 
-def common(got: dict) -> str:
-    """What main and this tree agree on: the scenario ran as PIE-17 did."""
+def common(got: dict, reminders: int) -> str:
+    """What main and this tree agree on: the scenario ran as PIE-17 did. `reminders`: how many of the wait's later
+    notices to Audit are still queued to be dropped; SYRD-1276 deletes them at Audit's comment."""
     t = got["tickets"]
     pie = t["pie"]
     check(set(got["routes"].values()) == {"ok"} and got["handed_over"] == {pie: 1, t["own"]: 1, t["other"]: 1},
@@ -248,7 +249,7 @@ def common(got: dict) -> str:
           f"Ops' review request reaches Audit: {got['to_audit']}")
     check(got["awaiting_after_clear"] == "", f"Audit's clear clears the wait: {got['awaiting_after_clear']!r}")
     check(got["late"] == [] and [e for e in got["awaiting_traces"] if e[1] == "drop"]
-          == [["audit", "drop", "stale_notification"]] * 2 + [["director", "drop", "stale_notification"]],
+          == [["audit", "drop", "stale_notification"]] * reminders + [["director", "drop", "stale_notification"]],
           f"the wait's later notices are dropped, nothing typed anywhere: {got['late']} {got['awaiting_traces']}")
     check(len(got["to_ops_after_director"]) == 1 and "changed by director: new comment" in got["to_ops_after_director"][0],
           f"the Director's comment reaches Ops, as on pie at 19:20: {got['to_ops_after_director']}")
@@ -268,7 +269,7 @@ def common(got: dict) -> str:
 
 
 def before(got: dict) -> None:
-    pie = common(got)
+    pie = common(got, reminders=2)
     check(got["to_ops_after_clear"] == [] and got["others_after_clear"] == [],
           f"main: Audit clears the wait and nothing reaches Ops: {got['to_ops_after_clear']}")
     check(got["late_progress"] == [f"{pie} awaiting_role notice delivered to audit"] * 2
@@ -284,7 +285,7 @@ def before(got: dict) -> None:
 
 
 def candidate(got: dict) -> None:
-    pie = common(got)
+    pie = common(got, reminders=0)
     check(25 < got["clear_held_seconds"] <= 30,
           f"SYRD-797: the clear's wake waits a moment for the clearer's comment: {got['clear_held_seconds']}")
     check(got["to_ops_after_clear"] == [f"{pie} -- Fixture {pie} (in in_progress, that you own) was changed by audit: "

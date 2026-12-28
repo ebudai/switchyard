@@ -459,6 +459,11 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces reading a test batch, recording its result, telling of it and handing it over with the same "
         "signatures: an older board service says nothing of what git knows, so a batch then passes with a known fault only "
         "where its ticket is open and, with a base, no commit is blamed, and it shows such a batch as passed"),
+    "pgu1155_syrd1276_awaited_role_answers.sql": OlderCode(
+        True, "adds a nullable column to ticket_notification_state, two functions only the board's own functions call and "
+        "a trigger that rewords an unread answered notice when a newer wait starts, and replaces the reminders of a wait, "
+        "set_awaiting_role and add_comment with the same signatures: an older listener delivers the answered notice as "
+        "any change notice, and drops a reminder the answer deleted or moved"),
 }
 
 

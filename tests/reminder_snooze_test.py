@@ -600,7 +600,9 @@ def main() -> int:
     check(len(after["queued_before_snooze"]) >= 3, f"the probe arrives: reminders were queued: {after['queued_before_snooze']}")
     check(len(before["wait_steps_delivered"]) == 2 and before["wait_steps_delivered"][0].count("New handoff.") == 1,
           f"before: a wait delivers its handoff and then its reminders: {before['wait_steps_delivered']}")
-    check(after["wait_steps_delivered"] == before["wait_steps_delivered"][:1]
+    # SYRD-1276: the reminder now also says what a comment does.
+    says = " If a comment is all you can give, comment: these reminders stop and director is told."
+    check(after["wait_steps_delivered"] == [before["wait_steps_delivered"][0] + says]
           and after["wait_steps_discarded"] == "2",
           f"snoozed, the handoff is delivered and the schedule's later steps are discarded: "
           f"{after['wait_steps_delivered']} discarded steps {after['wait_steps_discarded']}")

@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / "scripts" / "ticket-board-service.sh"
 HEALTH = ROOT / "scripts" / "ticket-board-service-health.sh"
 ROLLBACK = ROOT / "scripts" / "ticket-board-service-rollback.sh"
+RETRY = ROOT / "scripts" / "ticket-board-psql-retry.sh"  # SYRD-1242
 SOURCE_LINE = 'source "$(dirname "${BASH_SOURCE[0]}")/ticket-board-service-health.sh"'
 HEALTH_FUNCTIONS = (
     "smoke_check_url",
@@ -147,6 +148,7 @@ class Fixture:
         shutil.copy2(SERVICE, self.tree / "scripts" / SERVICE.name)
         shutil.copy2(HEALTH, self.tree / "scripts" / HEALTH.name)
         shutil.copy2(ROLLBACK, self.tree / "scripts" / ROLLBACK.name)
+        shutil.copy2(RETRY, self.tree / "scripts" / RETRY.name)
         self.lone = tmp / "lone"
         (self.lone / "scripts").mkdir(parents=True)
         shutil.copy2(SERVICE, self.lone / "scripts" / SERVICE.name)

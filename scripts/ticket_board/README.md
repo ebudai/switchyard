@@ -308,6 +308,7 @@ Ticket board validation:
 PostgreSQL board backend:
 
 - `scripts/ticket_board/schema.sql` is the live board schema.
+- A migration that is one transaction (`BEGIN;` first, `COMMIT;` last) and loses a deadlock to the running board is applied again, up to five times, and the log says so; so is `rbac.sql`. Any other error stops at once. Write new migrations in that shape.
 - `scripts/ticket-board-migrate` records migration filenames by `name` in
   `ticket_board.schema_migrations`; new migrations must use the collision-free
   `pgu<num>_slug.sql` naming scheme. The legacy `270-287` numbered filenames

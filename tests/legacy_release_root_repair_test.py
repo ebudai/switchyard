@@ -143,7 +143,8 @@ class Tenant:
             shutil.copyfile(ROOT / "scripts" / "ticket-board-service.sh", script)
             script.chmod(0o755)
             # The board-health (SYRD-516) and rollback (SYRD-1095) files it sources, beside it as in a release.
-            for name in ("ticket-board-service-health.sh", "ticket-board-service-rollback.sh"):
+            for name in ("ticket-board-service-health.sh", "ticket-board-service-rollback.sh",
+                         "ticket-board-psql-retry.sh"):
                 shutil.copyfile(ROOT / "scripts" / name, script.parent / name)
                 (script.parent / name).chmod(0o644)
         env = {

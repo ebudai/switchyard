@@ -136,6 +136,7 @@ def infer_tests(files: list[str], worktree: Path) -> list[str]:
             "scripts/ticket-board.py",  # pragma: no cover - literal table entry.
             "scripts/ticket-board-write",  # pragma: no cover - literal table entry.
             "scripts/ticket-board-migrate",  # pragma: no cover - literal table entry.
+            "scripts/ticket-board-psql-retry.sh",  # pragma: no cover - literal table entry.
             "scripts/ticket-board-service.sh",  # pragma: no cover - literal table entry.
             "scripts/ticket-board-service-health.sh",  # pragma: no cover - literal table entry.
             "scripts/ticket-board-service-rollback.sh",  # pragma: no cover - literal table entry.

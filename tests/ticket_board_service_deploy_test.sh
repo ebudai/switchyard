@@ -359,7 +359,8 @@ grep -q 'BOARD_ADMIN_DATABASE_URL=".*user=postgres' "$REPO_ROOT/scripts/ticket-b
     echo "FAIL: service installer admin connection does not default to user=postgres" >&2
     exit 1
 }
-grep -q 'psql -X -v ON_ERROR_STOP=1 "$BOARD_ADMIN_DATABASE_URL" -f "$RBAC_SQL"' "$REPO_ROOT/scripts/ticket-board-service.sh" || {
+grep -qF 'psql -X -v ON_ERROR_STOP=1 "$1" -c "$DEADLOCK_IN_ENGLISH" -f "$2"' "$REPO_ROOT/scripts/ticket-board-psql-retry.sh" &&
+    grep -qF 'apply_rbac_file "$BOARD_ADMIN_DATABASE_URL" "$RBAC_SQL"' "$REPO_ROOT/scripts/ticket-board-service.sh" || {
     echo "FAIL: service installer does not apply RBAC SQL with psql" >&2
     exit 1
 }

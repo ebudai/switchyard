@@ -24,7 +24,11 @@ action and reaches it by migration.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -43,9 +47,8 @@ from temporary_cluster import temporary_cluster  # noqa: E402
 from workflow_document_eras import before_user_feedback as before_syrd629  # noqa: E402
 
 MIGRATION_PATH = ROOT / "scripts/ticket_board/migrations/pgu955_syrd237_director_withdrawal.sql"
-MIGRATION = MIGRATION_PATH.read_text()
 LATER_MIGRATIONS = [
-    p.read_text()
+    p
     for p in ordered_files(ROOT / "scripts/ticket_board/migrations")
     if migration_key(p.name) > migration_key(MIGRATION_PATH.name)
 ]
@@ -79,6 +82,27 @@ def earlier(document: dict) -> dict:
     if any(s["name"] == "user_feedback" for s in document["stages"]):
         old["remove_stages"] = ["user_feedback"]
     return old
+
+
+def deploy_database(admin: str, home: Path, migrations: list[Path]) -> None:
+    """Apply `migrations` as a deploy does: its own database step, the runner and then rbac.sql. The board is
+    running, so either can lose a deadlock against it, and a deploy's step tries again (SYRD-1242)."""
+    with tempfile.TemporaryDirectory(prefix="syrd237-migrations-") as folder:
+        for path in migrations:
+            shutil.copy(path, folder)
+        names = ", ".join(f"'{path.name}'" for path in migrations)
+        # The runner applies what is not recorded; some cases here apply one again.
+        t.psql(admin, "DO $$ BEGIN IF to_regclass('ticket_board.schema_migrations') IS NOT NULL THEN "
+                      f"DELETE FROM ticket_board.schema_migrations WHERE name IN ({names}); END IF; END $$;")
+        done = subprocess.run(
+            ["bash", "-c", f'source "{ROOT}/scripts/ticket-board-service.sh"; apply_database_migrations_for_release "$1"',
+             "_", str(ROOT)], capture_output=True, text=True, timeout=900,
+            env={"PATH": os.environ["PATH"], "HOME": str(home), "LANG": "C.UTF-8", "BOARD_ROOT": str(home / "board"),
+                 "TICKET_BOARD_ADMIN_DATABASE_URL": admin, "TICKET_BOARD_MIGRATIONS_DIR": folder})
+    assert done.returncode == 0, done.stderr
+    for line in done.stderr.splitlines():
+        if "lost a deadlock" in line:
+            print(line, file=sys.stderr)
 
 
 def withdrawals(document: dict) -> list[dict]:
@@ -362,13 +386,12 @@ def main() -> int:
 
             # -- the upgrade ------------------------------------------------------
             before = revision()
-            t.psql(admin, MIGRATION)
+            deploy_database(admin, root, [MIGRATION_PATH])
             granted = revision()
             check(granted == before + 1, f"one revision, not more: {before} -> {granted}")
             # The User's own return, as this migration found it: a later one (pgu1002, SYRD-629) replaces it.
             model = next(tr for tr in document()["transitions"] if tr["action"] == "user_kick_back")
-            for later in LATER_MIGRATIONS:
-                t.psql(admin, later)
+            deploy_database(admin, root, LATER_MIGRATIONS)
             added = withdrawals(document())
             check(len(added) == 1, f"exactly one withdrawal was added: {added}")
             check(added[0]["to"] == model["to"], f"modelled on the User's own: {added[0]}")
@@ -394,7 +417,7 @@ def main() -> int:
 
             # -- re-applying the migration changes nothing ------------------------
             settled = revision()
-            t.psql(admin, MIGRATION)
+            deploy_database(admin, root, [MIGRATION_PATH])
             check(revision() == settled, f"idempotent: {settled} -> {revision()}")
             check(len(withdrawals(document())) == 1, "and no duplicate transition")
 
@@ -417,7 +440,7 @@ def main() -> int:
             named["transitions"] = named["transitions"] + [own]
             configure(named)
             settled_named = revision()
-            t.psql(admin, MIGRATION)
+            deploy_database(admin, root, [MIGRATION_PATH])
             check(revision() == settled_named, "a tenant with its own spelling gains no revision")
             check(not withdrawals(document()), "and no second action doing the same job")
             check(
@@ -449,7 +472,7 @@ def main() -> int:
             deputy["capabilities"] = sorted(set(deputy["capabilities"]) | set(control))
             configure(two_controllers)
             ambiguous = revision()
-            t.psql(admin, MIGRATION)
+            deploy_database(admin, root, [MIGRATION_PATH])
             check(revision() == ambiguous, "an ambiguous control role gains no revision")
             check(
                 not withdrawals(document()),
@@ -474,7 +497,7 @@ def main() -> int:
             sql("DELETE FROM ticket_board.tickets;")
             configure(no_review)
             quiet = revision()
-            t.psql(admin, MIGRATION)
+            deploy_database(admin, root, [MIGRATION_PATH])
             check(revision() == quiet, "a tenant with nothing to withdraw from gains nothing")
             check(not withdrawals(document()), "and no action it never needed")
         finally:

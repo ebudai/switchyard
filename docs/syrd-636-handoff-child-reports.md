@@ -93,6 +93,10 @@ provider's tool starts a command in) that started at least a second before
 the hand-over was sent, except:
 - **Work for a ticket the role still owns,** by the origin rule above. That
   includes the ticket just handed over, and the role's queued tickets.
+- **For a role with no serial slot, a command whose ticket is not known while
+  the role still holds an open ticket assigned before the command started**
+  (SYRD-1234). Once all such open tickets have moved away, a later hand-over
+  reports it.
 - **A run bounded by coreutils `timeout` whose deadline has not passed.** The
   deadline is the duration plus any `--kill-after`, counted from that
   `timeout` process's start. Once the deadline passes and the run is still

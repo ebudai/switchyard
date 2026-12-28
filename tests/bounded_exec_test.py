@@ -94,17 +94,18 @@ def main() -> int:
               f"an ordinary command keeps its output and its exit status: {code} {out!r} {err!r}")
 
         # 5. A declared budget stops nothing, and the board can read it while it runs.
-        proc = subprocess.Popen([sys.executable, str(WRAPPER), "--expect", "1s", "--label", "quiet test", "--", "bash", "-c",
-                                 "sleep 3; echo slow-616"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        proc = subprocess.Popen([sys.executable, str(WRAPPER), "--expect", "1s", "--label", "quiet test",
+                                 "--ticket", "pgu-337", "--", "bash", "-c", "sleep 3; echo slow-616"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 env={**os.environ, "TICKET_BOARD_PANE_STATE_DIR": str(state)}, start_new_session=True)
         time.sleep(1.0)
         session = os.getsid(proc.pid)
         declared = lease.declaration(leases, session, lease.start_ticks(session), now=time.time())
         out, err = proc.communicate(timeout=30)
         check(proc.returncode == 0 and out == "slow-616\n" and declared is not None and declared["source"] == "declared"
-              and declared["hard"] is False and declared["label"] == "quiet test"
+              and declared["hard"] is False and declared["label"] == "quiet test" and declared["ticket"] == "PGU-337"
               and not list(leases.glob(f"{session}-*.json")),
-              f"--expect stops nothing; its budget is declared while it runs and withdrawn after: {proc.returncode} {declared}")
+              f"--expect stops nothing; its budget and ticket are declared while it runs and withdrawn after: {proc.returncode} {declared}")
 
         # 6. A hard deadline is declared as hard.
         proc = subprocess.Popen([sys.executable, str(WRAPPER), "--deadline", "20s", "--", "sleep", "2"],

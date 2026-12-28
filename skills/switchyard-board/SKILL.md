@@ -321,8 +321,10 @@ background command an end, and finish it before you move the ticket on.
   deadline of its own. Stop it cleanly once its results are in (a VM's own
   `poweroff`), and check it is gone. Two VMs left from finished work once ran
   overnight under a pane, 8 CPUs and 16 GiB each.
-- **Start long-lived work from the ticket's worktree**, or name a path in it
-  in the command, so the board can tell whose it is.
+- **Start long-lived work from the ticket's worktree**, name a path in it in
+  the command, or pass `--ticket <ID>` to `switchyard-bounded`, so the board
+  can tell whose it is (especially when your role holds several tickets at
+  once).
 
 ```bash
 long-command & pid=$!                      # the one process to wait for

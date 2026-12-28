@@ -16,6 +16,9 @@ named again), about each session of its own under the pane that was already
 running at the hand-over, except:
 * work for a ticket the role still owns, read from a git worktree it runs in
   or names (`background_child.worktree_ticket`);
+* for a role with no serial slot, a command whose ticket is not known while
+  the role still holds an open ticket assigned before the command started
+  (SYRD-1234);
 * a run bounded by coreutils `timeout` whose deadline has not passed;
 * the provider and everything in the pane's own session, which are not a
   session of their own;
@@ -169,6 +172,25 @@ def _present(listener: Any, conn: Any) -> bool:
     return present
 
 
+def _open_non_slot_assignments(conn: Any, role: str, terminal: set[str]) -> list[float]:
+    """Assignment times (epoch seconds) of open tickets `role` holds when `role` has no serial slot (SYRD-1234)."""
+    try:
+        slot = conn.execute(
+            "SELECT 1 FROM ticket_board.serial_queue() WHERE implementer = %s AND active_ticket <> '' LIMIT 1",
+            (role,)).fetchone()
+        if slot:
+            return []
+        rows = conn.execute(
+            "SELECT coalesce(extract(epoch FROM ns.current_assignment_at)::float8, 0.0) "
+            "FROM ticket_board.tickets t "
+            "LEFT JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id "
+            "WHERE t.assignee = %s AND NOT (t.state = ANY(%s::text[]))",
+            (role, sorted(terminal))).fetchall()
+    except Exception:
+        return []
+    return [float(next(iter(row.values())) if isinstance(row, dict) else row[0]) for row in rows]
+
+
 def leftovers(gate: Any, conn: Any, role: str, sent_at: float, terminal: set[str],
               now: float) -> list[tuple[background_child.Holder, dict[str, Any] | None]]:
     """The sessions under `role`'s pane that were running at its hand-over and are no current or bounded work of its."""
@@ -188,11 +210,19 @@ def leftovers(gate: Any, conn: Any, role: str, sent_at: float, terminal: set[str
                # A group that cannot be read any more has ended since the sample: nothing survives to report.
                if holder.detached and holder.pgid > 0 and furniture_until < holder.started_at <= cutoff]
     origins = background_child.origins(conn, holders)
-    # The role's current work, by its worktree or its lease; what descends from it is that work too (SYRD-794).
-    current = {holder.session for holder in holders
-               if origins.get(holder.key) is not None and not background_child.lapsed(origins[holder.key], role, terminal)}
+    non_slot_assigned = _open_non_slot_assignments(conn, role, terminal)
+
+    def maybe_current(holder: background_child.Holder) -> bool:
+        origin = origins.get(holder.key)
+        if origin is not None:
+            return not background_child.lapsed(origin, role, terminal)
+        return any(assigned <= holder.started_at for assigned in non_slot_assigned)
+
+    # The role's current work, by its worktree, its lease, or an open non-slot review it may belong to;
+    # what descends from it is that work too (SYRD-794, SYRD-1234).
+    current = {holder.session for holder in holders if maybe_current(holder)}
     return [(holder, origins.get(holder.key)) for holder in holders
-            if (origins.get(holder.key) is None or background_child.lapsed(origins[holder.key], role, terminal))
+            if not maybe_current(holder)
             and not _bounded(sample, holder, proc_root, now)
             and not (current and descends_from(proc_root, holder.pid, current, pane_pid))]
 

@@ -36,7 +36,7 @@ import router_role_board_test as rrt  # noqa: E402
 from execution_lease_nested_test import Gate  # noqa: E402
 from publisher_board_test import example, short  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
-from scripts.ticket_board import background_child, execution_lease, execution_lease_pass as lp, notify_listener as nl, work_pause  # noqa: E402
+from scripts.ticket_board import background_child, execution_lease, execution_lease_pass as lp, handoff_children as hc, notify_listener as nl, work_pause  # noqa: E402
 from scripts.ticket_board.pane_activity_gate import read_process_table  # noqa: E402
 
 CHECKS = 0
@@ -117,11 +117,11 @@ class Pane:
 
         return job, nest
 
-    def look(self) -> int:
+    def look(self, role: str = "app") -> int:
         """One pass; how many alerts it raised."""
         listener = SimpleNamespace(logger=logging.getLogger("syrd1120"))
         with mock.patch.multiple(lp, MIN_AGE_SECONDS=0.0, OBSERVE_EVERY_SECONDS=0.0):
-            return lp._role_pass(listener, self.conn, self.gate, nl, "app", "pgu-app:0.0", os.getpid(), list(read_process_table()),
+            return lp._role_pass(listener, self.conn, self.gate, nl, role, f"pgu-{role}:0.0", os.getpid(), list(read_process_table()),
                                  Path("/proc"), execution_lease.lease_dir(self.root), TERMINAL, 3600.0, {}, time.time())
 
     def lease(self, pid: int) -> tuple[str, str]:
@@ -153,6 +153,19 @@ class Pane:
         holder = self.holder(pid)
         return background_child.lapsed(background_child.origins(self.conn, [holder]).get(holder.key), "app", TERMINAL)
 
+    def leftovers(self, role: str, sent_at: float) -> set[int]:
+        """Pids `handoff_children.leftovers` would report for `role` at `sent_at`, among this case's jobs."""
+        gate = SimpleNamespace(
+            role_targets={role: f"pgu-{role}:0.0"}, proc_root="/proc",
+            LAUNCHER_SEED_STARTUP_SECONDS=self.gate.LAUNCHER_SEED_SETTLE_SECONDS,
+            _pane_pid=lambda _target: os.getpid(),
+            _child_work_sample=lambda pane_pid: nl.descendant_work_sample(pane_pid, list(read_process_table())),
+            provider_started_at=lambda _target: next(
+                float(row[4]) for row in read_process_table() if int(row[0]) == os.getpid()))
+        ours = {job.pid for job in self.jobs} | set(self.inner)
+        return {holder.pid for holder, _origin in hc.leftovers(gate, self.conn, role, sent_at, TERMINAL, time.time())
+                if holder.pid in ours}
+
     def end_inner(self) -> None:
         for pid in self.inner:
             try:
@@ -168,7 +181,8 @@ class Pane:
             job.wait(timeout=10)
         self.jobs = []
         self.end_inner()
-        self.look()
+        self.look("app")
+        self.look("audit")
         self.board.sql("SET session_replication_role = replica; UPDATE ticket_board.tickets SET state = 'done', assignee = 'unassigned';"
                        "DELETE FROM ticket_board.serial_focus; DELETE FROM ticket_board.ticket_notification_queue;")
 
@@ -322,6 +336,68 @@ def the_active_ticket(pane: Pane) -> None:
     check(len(pane.told(other)) == 1 and f"for {second}, which is now done (unassigned)" in pane.told(other)[0], f"{pane.told(other)}")
 
 
+def reviewer_with_several_tickets(pane: Pane) -> None:
+    """SYRD-1234: a role with no serial slot and several open tickets does not guess the last-changed one;
+    a command started when it had only one, or declaring --ticket, is filed under that ticket."""
+    first = pane.routed("app")
+    pane.submitted(first)  # now in audit, assigned to audit
+    only_one = pane.started()
+    second = pane.routed("ops")
+    pane.did(second, "submit_to_audit_without_commit", "ops", reason="nothing to change")
+    both = pane.started()
+    late = pane.started()
+    declared = pane.started()
+    over_worktree = pane.started(worktree(pane.root, second))
+    foreign = pane.started()
+    other = pane.routed("app")  # still with app, not audit
+    leases = execution_lease.lease_dir(pane.root)
+    execution_lease.declare(leases, declared, execution_lease.start_ticks(declared),
+                            deadline=time.time() + 3600, hard=False, command="sleep 1120", ticket=first.lower())
+    execution_lease.declare(leases, over_worktree, execution_lease.start_ticks(over_worktree),
+                            deadline=time.time() + 3600, hard=False, command="sleep 1120", ticket=first)
+    execution_lease.declare(leases, foreign, execution_lease.start_ticks(foreign),
+                            deadline=time.time() + 3600, hard=False, command="sleep 1120", ticket=other)
+    check(pane.look("audit") == 0, "first look raises no stale alert")
+    check(pane.lease(only_one) == (first, "running"), f"started when audit held only {first}: {pane.lease(only_one)}")
+    check(pane.lease(both) == ("", "running"), f"audit holds both {first} and {second}, no guess: {pane.lease(both)}")
+    check(pane.lease(late) == ("", "running"), f"late starts with no ticket: {pane.lease(late)}")
+    check(pane.lease(declared) == (first, "running"), f"declared --ticket {first}: {pane.lease(declared)}")
+    check(pane.lease(over_worktree) == (first, "running"),
+          f"declared --ticket {first} outranks {second}'s worktree: {pane.lease(over_worktree)}")
+    check(pane.lease(foreign) == ("", "running"), f"declared --ticket {other} (not audit's) is ignored: {pane.lease(foreign)}")
+    check(lp.role_ticket(pane.conn, "audit", TERMINAL) == "", "with no holder and several open tickets, no guess")
+    # Point 2: a late --ticket declaration fills in a lease that had no ticket; once set, a second declaration keeps it.
+    execution_lease.declare(leases, late, execution_lease.start_ticks(late),
+                            deadline=time.time() + 3600, hard=False, command="sleep 1120", ticket=first)
+    pane.look("audit")
+    check(pane.lease(late) == (first, "running"), f"late --ticket fills in empty lease: {pane.lease(late)}")
+    execution_lease.declare(leases, late, execution_lease.start_ticks(late),
+                            deadline=time.time() + 3600, hard=False, command="sleep 1120", ticket=second)
+    pane.look("audit")
+    check(pane.lease(late) == (first, "running"), f"second --ticket does not overwrite existing ticket: {pane.lease(late)}")
+    # Point 1: while audit still holds first and second, handing over a third review must not report `both` as leftover.
+    time.sleep(APART)
+    third = pane.routed("main")
+    pane.did(third, "submit_to_audit_without_commit", "main", reason="nothing to change")
+    check(pane.leftovers("audit", time.time()) == set(),
+          f"undeclared command under open reviews is not a hand-over leftover: {pane.leftovers('audit', time.time())}")
+    # Moving second away from audit must not report `both`, `declared`, `over_worktree`, `late`, or `only_one` as stale.
+    pane.did(second, "audit_sign_off", "audit", problems=0, review_effort="normal")
+    check(pane.look("audit") == 0 and pane.told(both) == [] and pane.told(declared) == []
+          and pane.told(over_worktree) == [] and pane.told(late) == [] and pane.told(only_one) == [],
+          f"moving {second} away raises no false stale alert: {pane.told(both)} {pane.told(declared)}")
+    # Moving first away reports only what was filed under first; and now `both` & `foreign` belong to no open review
+    # assigned before they started, so a new hand-over reports them as leftovers.
+    pane.did(first, "audit_sign_off", "audit", problems=0, review_effort="normal")
+    check(pane.look("audit") == 4 and len(pane.told(only_one)) == 1 and len(pane.told(declared)) == 1
+          and len(pane.told(over_worktree)) == 1 and len(pane.told(late)) == 1
+          and pane.told(both) == [] and pane.told(foreign) == [],
+          f"moving {first} away reports only its leases: {pane.told(only_one)} {pane.told(declared)} {pane.told(both)}")
+    left = pane.leftovers("audit", time.time())
+    check({both, foreign}.issubset(left),
+          f"once both reviews are gone, undeclared commands are reported as leftovers: {left}")
+
+
 def main() -> int:
     for key in [k for k in os.environ if k.startswith(("TICKET_BOARD_", "PGU_TICKET_BOARD_", "DIRECTORCTL"))]:
         os.environ.pop(key)
@@ -331,7 +407,7 @@ def main() -> int:
         pane = Pane(board, Path(tmp))
         try:
             for case in (one_in_review_and_the_next, later_stages_of_the_review, no_trace_of_it, no_guess, a_report_after_a_kick_back, a_session_folded_into_a_lease,
-                         the_active_ticket):
+                         the_active_ticket, reviewer_with_several_tickets):
                 if not chosen or case.__name__ in chosen:
                     case(pane)
                     pane.clear()

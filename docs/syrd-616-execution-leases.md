@@ -53,12 +53,18 @@ the end. A declared budget is a claim by the role, so it is capped
 process group and its leader's start time, SYRD-583's key, so a reused pid is
 a new lease. Each row records:
 - the ticket it was started for, as far as the board can tell when it is first
-  recorded (SYRD-1120):
-  - the role's open ticket whose worktree it runs in or names;
+  recorded (SYRD-1120, SYRD-1234):
+  - the role's open ticket declared by `switchyard-bounded --ticket`;
+  - else the role's open ticket whose worktree it runs in or names;
   - else the role's active ticket;
   - else, when that ticket is in review and only keeps its author's slot: that
     ticket for a command that was running before it was submitted; for a later
-    one, the one other ticket the role had by then, or no ticket;
+    one, or for a role with no serial slot, the one open ticket the role had
+    by then, or no ticket;
+  - if a lease was first recorded with no ticket and a later `switchyard-bounded
+    --ticket` in the same session names an open ticket the role holds, that
+    fills it in; once a lease has a ticket, a later declaration in the same
+    shell does not overwrite it;
 - the turn generation (the hook's `turn_started_at`);
 - pid and process group, and the start time;
 - a command summary that keeps only what is provably safe. Environment and

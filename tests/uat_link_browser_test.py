@@ -153,10 +153,47 @@ def scenario(root: Path, prefix: str) -> dict:
                         page.wait_for_timeout(100)
                     return predicate()
 
+                PANEL_SNAPSHOT = f"""(selector) => {{
+                    const el = document.querySelector(selector);
+                    if (!el) return null;
+                    const decisions = [...el.querySelectorAll('[data-uat-decision]')].map(e => e.getAttribute('data-uat-decision'));
+                    const hasFallback = el.querySelectorAll('.uat-actions .soft-note').length > 0;
+                    if (!decisions.length && !hasFallback) return null;
+                    const anchorsFn = {ANCHORS};
+                    const doEl = el.querySelector("[data-uat-part='do_this'] .uat-part-text");
+                    const labelEl = el.querySelector('.uat-part-label');
+                    const labelColor = labelEl ? getComputedStyle(labelEl).color : '';
+                    return {{
+                        parts: [...el.querySelectorAll('[data-uat-part]')].map(e => e.getAttribute('data-uat-part')),
+                        anchors: anchorsFn(el),
+                        do: doEl ? doEl.textContent : '',
+                        code: [...el.querySelectorAll("[data-uat-part='do_this'] code")].map(e => e.textContent),
+                        markup: el.querySelectorAll('b').length,
+                        decisions,
+                        ask: el.querySelectorAll('.uat-ask').length,
+                        fits: el.scrollWidth <= el.clientWidth,
+                        accent: [...el.querySelectorAll('a')].map(a => getComputedStyle(a).color === labelColor),
+                    }};
+                }}"""
+
                 def panel(page, ticket: str) -> dict:
                     selector = f"[data-uat-panel='{ticket}']"
                     page.locator(selector).wait_for(timeout=15000)
-                    wait_for(page, lambda: page.locator(f"{selector} [data-uat-decision], {selector} .soft-note").count() > 0)
+                    # Read the entire panel atomically in one evaluate so a concurrent /api/board redraw
+                    # cannot split the wait from the read and expose a freshly drawn panel before its
+                    # async uatDecisions() fetch resolves (SYRD-1251).
+                    snapshot: list[dict | None] = [None]
+
+                    def ready() -> bool:
+                        snap = page.evaluate(PANEL_SNAPSHOT, selector)
+                        if snap is not None:
+                            snapshot[0] = snap
+                            return True
+                        return False
+
+                    wait_for(page, ready, seconds=20.0)
+                    if snapshot[0] is not None:
+                        return snapshot[0]
                     return {
                         "parts": page.locator(f"{selector} [data-uat-part]").evaluate_all(
                             "els => els.map(e => e.getAttribute('data-uat-part'))"),
@@ -167,9 +204,7 @@ def scenario(root: Path, prefix: str) -> dict:
                         "decisions": page.locator(f"{selector} [data-uat-decision]").evaluate_all(
                             "els => els.map(e => e.getAttribute('data-uat-decision'))"),
                         "ask": page.locator(f"{selector} .uat-ask").count(),
-                        # Nothing wider than the panel: a long target wraps, on a phone too.
                         "fits": page.locator(selector).evaluate("el => el.scrollWidth <= el.clientWidth"),
-                        # Drawn in the panel's accent, as its labels are: a link reads as one on the dark page.
                         "accent": page.locator(selector).evaluate("""el => [...el.querySelectorAll('a')].map((a) =>
                             getComputedStyle(a).color === getComputedStyle(el.querySelector('.uat-part-label')).color)"""),
                     }

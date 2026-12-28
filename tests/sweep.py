@@ -396,6 +396,12 @@ def _drain_active(grace: float = 2.0) -> None:
                     pass
 
 
+def _reset_suite_signals() -> None:
+    """A sweep started with `&` in a script inherits SIG_IGN for SIGINT and SIGQUIT; a suite gets SIG_DFL (SYRD-1251)."""
+    for sig in (signal.SIGINT, signal.SIGQUIT):
+        signal.signal(sig, signal.SIG_DFL)
+
+
 def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
              reqs: types.ModuleType | None = None, watch: "ReadWatch | None" = None) -> str:
     if _cancel.is_set():
@@ -416,7 +422,7 @@ def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
                 if _cancel.is_set():
                     return "INTERRUPTED"
                 proc = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                        stderr=subprocess.STDOUT)
+                                        stderr=subprocess.STDOUT, preexec_fn=_reset_suite_signals)
                 _active_procs.add(proc)
             try:
                 try:

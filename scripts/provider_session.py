@@ -984,6 +984,10 @@ def run_provider_first_run_session(
                             else:
                                 recent = (recent + chunk)[-4096:]
                             last_drawn = now
+                        elif recent:
+                            # Keep line breaks and other non-drawing bytes that arrive in their own
+                            # read so lines of the current screen do not run together (SYRD-1251).
+                            recent = (recent + chunk)[-4096:]
                         last_output = now
                     if input_fd is not None:
                         session.relay_from(input_fd)

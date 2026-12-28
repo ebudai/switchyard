@@ -788,6 +788,44 @@ def test_an_unrelated_named_entry_keeps_its_bits_and_the_mask_is_not_widened() -
                   f'widened to its r-x: {left}')
 
 
+def test_an_upgrade_does_not_accept_the_old_socket_while_it_is_still_closing() -> None:
+    """SYRD-1251: right after `systemctl --user restart`, the compositor may not have processed the old close_fd EOF
+    yet, so the old socket still accepts connections and the old receipt still matches it. `install_owner` must reject
+    the pre-restart socket identity and wait for the new service's socket and receipt."""
+    raw, h = host()
+    with raw, h.fixtures():
+        p = policy()
+        name = desktop.names(p)[2]
+        h.on_enable = lambda: desktop.apply(p)
+        desktop.install_owner(_payload(p))
+        newer = dict(_payload(p), helper=_payload(p)['helper'] + '\n# SYRD-1251 delayed close\n')
+        stages = []
+
+        def delayed_close_and_start():
+            time.sleep(0.2)
+            for held in list(desktop.HELD_CONTEXTS):
+                desktop.release_context(held)
+            stages.append(('released', time.monotonic()))
+            time.sleep(0.2)
+            desktop.apply(p)
+            stages.append(('recorded', time.monotonic()))
+
+        def hook():
+            if h.systemctl and 'restart' in h.systemctl[-1]:
+                threading.Thread(target=delayed_close_and_start, daemon=True).start()
+
+        h.on_enable = hook
+        started = time.monotonic()
+        desktop.install_owner(newer)
+        returned = time.monotonic()
+        with h.as_tenant():
+            env = desktop.verify(p)
+        check(env['WAYLAND_DISPLAY'] == str(desktop.context_socket(h.grant, name))
+              and dict(stages).get('recorded', returned + 1) <= returned and returned - started >= 0.35,
+              f'install waited past the still-open old socket for the new grant: {stages} {returned - started:.2f}s')
+        h.compositor.close()
+
+
 def test_a_runtime_that_is_not_0700_is_named_with_its_fix() -> None:
     from scripts import desktop_runtime_mode
 

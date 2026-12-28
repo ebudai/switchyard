@@ -1621,6 +1621,35 @@ def test_choose_jobs_alone_under_load_and_override() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_suite_gets_default_sigint_and_sigquit_when_sweep_runs_in_background() -> None:
+    """SYRD-1251: a sweep started with `&` in a shell script inherits SIG_IGN for SIGINT and SIGQUIT; a suite
+    must still receive SIG_DFL for both."""
+    tmp = Path(tempfile.mkdtemp(prefix="sweep-signals."))
+    repo = tmp / "repo"
+    (repo / "tests").mkdir(parents=True)
+    suite = repo / "tests" / "sig_check_test.py"
+    suite.write_text(
+        "import signal, subprocess\n"
+        "assert signal.getsignal(signal.SIGINT) != signal.SIG_IGN, 'SIGINT was ignored'\n"
+        "assert signal.getsignal(signal.SIGQUIT) == signal.SIG_DFL, f'SIGQUIT was {signal.getsignal(signal.SIGQUIT)}'\n"
+        "child = subprocess.Popen(['sleep', '60'])\n"
+        "child.send_signal(signal.SIGQUIT)\n"
+        "assert child.wait(timeout=5) == -signal.SIGQUIT, child.returncode\n",
+        encoding="utf-8",
+    )
+    try:
+        script = (
+            f"python3 {HERE / 'sweep.py'} --root {repo} --out {tmp / 'logs'} "
+            f"--no-sandbox sig_check_test &\nwait $!\n"
+        )
+        done = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=30)
+        check(done.returncode == 0,
+              f"backgrounded sweep gives suite default SIGINT and SIGQUIT: rc={done.returncode} "
+              f"out={done.stdout[-400:]!r} err={done.stderr[-400:]!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> int:
     # Point the whole suite at a temporary XDG_CACHE_HOME so running sweep_test.py by hand
     # never writes to or prunes the account's live sweep-base-cache.

@@ -988,12 +988,17 @@ WantedBy=default.target
         unit_path.write_text(unit)
         run(['systemctl','--user','daemon-reload'])
         run(['systemctl','--user','enable','--now',name+'.service'])
+        restarting = was_installed and previous[helper_path] != payload['helper'].encode()
+        previous_socket_identity = None
+        if restarting:
+            with contextlib.suppress(OSError, ValueError):
+                previous_socket_identity = json.loads((directory / (name + '.json')).read_text()).get('socket_identity')
         # Apply new helper version to the service without touching worker panes.
-        if was_installed and previous[helper_path] != payload['helper'].encode():
+        if restarting:
             run(['systemctl','--user','restart',name+'.service'])
         run(['systemctl','--user','is-active',name+'.service'])
         # The service holds the tenant's security context, so the grant is ready when its receipt says so.
-        wait_for_service_grant(policy, gui, directory, name)
+        wait_for_service_grant(policy, gui, directory, name, exclude_socket_identity=previous_socket_identity)
     except Exception:
         # The previous install is put back and restarted only when it ran this release's helper. An older helper may
         # be from before SYRD-791 and grant the desktop user's runtime and Wayland socket: restarting it after a failed
@@ -1042,7 +1047,8 @@ def live_grant_problem(value, directory, name) -> str | None:
     return None
 
 
-def wait_for_service_grant(policy, gui, directory, name, *, timeout=None, sleep=time.sleep, monotonic=time.monotonic):
+def wait_for_service_grant(policy, gui, directory, name, *, timeout=None, sleep=time.sleep, monotonic=time.monotonic,
+                           exclude_socket_identity=None):
     """Until the owner's service has recorded this tenant's sandboxed socket and listens on it, as `verify` checks
     (SYRD-803); its reason, raised, if not within the bound."""
     timeout = SERVICE_GRANT_TIMEOUT_SECONDS if timeout is None else timeout
@@ -1057,6 +1063,9 @@ def wait_for_service_grant(policy, gui, directory, name, *, timeout=None, sleep=
                     reason = value.get('reason') or 'it is waiting'
                 else:
                     problem = live_grant_problem(value, directory, name)
+                    if problem is None and exclude_socket_identity is not None \
+                            and value.get('socket_identity') == exclude_socket_identity:
+                        problem = 'the restarted service has not recorded a new grant yet'
                     if problem is None:
                         return value
                     reason = problem

@@ -76,6 +76,7 @@ CALLER_ROLE_HEADER = "X-Ticket-Board-Caller-Role"
 START_SECONDS = 120.0
 LISTENER_SECONDS = 180.0
 STEP_SECONDS = 600.0
+CLEANUP_SECONDS = 10.0
 
 
 class NotReady(Exception):
@@ -533,6 +534,34 @@ def as_live(candidate: dict[str, Any], seeded: list[str], live: list[str]) -> tu
                                                        if name not in live and name not in removed]}, omitted
 
 
+def _remove_scratch(scratch: Path, *, timeout: float | None = None) -> None:
+    """Remove `scratch`, retrying briefly while a stopping child finishes writing there.
+
+    A single `shutil.rmtree(..., ignore_errors=True)` can race with a stopping PostgreSQL
+    backend or other child still creating files in `scratch` and silently leave `/tmp/sy-smoke-*`
+    behind (SYRD-1264). If `scratch` still cannot be removed by the deadline, report it with its path.
+    """
+    if not scratch.exists():
+        return
+    deadline = time.monotonic() + (CLEANUP_SECONDS if timeout is None else timeout)
+    last_error: OSError | None = None
+    while True:
+        try:
+            shutil.rmtree(scratch)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            last_error = exc
+            if not scratch.exists():
+                return
+            if time.monotonic() >= deadline:
+                print(f"release smoke: could not remove {scratch}: {last_error}",
+                      file=sys.stderr, flush=True)
+                return
+            time.sleep(0.05)
+
+
 _CLEANING_UP = False
 _TERMINATED = False
 
@@ -707,7 +736,7 @@ def smoke(release: Path, *, project: str, document: dict[str, Any] | None, pytho
                 stop(process)
             if cluster is not None:
                 cluster.stop()
-            shutil.rmtree(scratch, ignore_errors=True)
+            _remove_scratch(scratch)
         finally:
             _CLEANING_UP = False
         if _TERMINATED:

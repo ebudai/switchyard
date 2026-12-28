@@ -295,9 +295,11 @@ WHERE q.id = %s AND q.ticket_id = %s
     @staticmethod
     def delivered_text(kind: str, payload: str, message: str, *, conn: Any = None,
                        notification_id: int | None = None, attempts: int = 1) -> str:
-        """The text a notice is typed with: a release notice names the release that runs now (SYRD-918),
-        and a requeued notice delayed behind a hold carries its queue age (SYRD-1017)."""
+        """The text a notice is typed with: a release notice names the release that runs now (SYRD-918), a hand-off
+        typed during a pause says it can wait (SYRD-1228), and a requeued notice delayed behind a hold carries its
+        queue age (SYRD-1017)."""
         text = release_notice_currency.delivered_text(kind, payload, message)
+        text = work_pause.paused_handoff_text(conn, kind, text)
         return held_notice_currency.annotate_held_text(
             conn, notification_id=notification_id, attempts=attempts, message=text,
         )

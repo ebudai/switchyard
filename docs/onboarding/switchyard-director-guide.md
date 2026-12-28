@@ -1955,6 +1955,10 @@ paused it, when and why; for the User's message, put `--user-asked` straight aft
 asked, the command sends and says it could not check. When the User sets a pause, or changes its mode, you get one
 notice with the mode and the reason; a pause you set queues none. Do not end a pause the User set unless the User says so.
 
+The board does not remind you to act while the pause stands: a hand-off to you still arrives once, saying it can wait;
+its later reminders and the reminders that a ticket of yours is unresolved are held until the resume, and a hand-off's
+reminder clock does not run meanwhile.
+
 Every set, change and resume is recorded with who and when. A set or a change also needs a reason; a resume's reason
 is optional, and one left out reads "no reason given". Only you and the User may do them; the User has the
 same two switches and the resume on the board page. Your pane is exempt whoever set it (see above). A person typing

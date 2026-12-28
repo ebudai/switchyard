@@ -8,7 +8,8 @@ since when. This module does what only the listener can, while one stands:
   what it is about is decided at the resume, once, when the resume makes it due. A check that cannot be made holds,
   as the account hold's does (SYRD-672). Everything else the listener would type --
   a context restore, a resume command, a capacity retry, a submit press, a menu press -- asks `typing_held`, which
-  now says held for a paused role too. An image the desktop owner pastes to a role (image_handoff) is the User's own
+  now says held for a paused role too. The Director is not paused, but a reminder to act waits for the resume as well
+  (SYRD-1228; DIRECTOR_REMINDER_KINDS, and a hand-off after its first notice). An image the desktop owner pastes to a role (image_handoff) is the User's own
   message, as typing into the pane is, and still goes.
 * **Stop now** (`run`, at the start of every pass and between deliveries). For each paused role's pane:
   - a turn that was running when stop was set (the hook's turn start before `stop_since`) is interrupted once, with
@@ -72,6 +73,11 @@ HOLD_ERROR = "work_paused"
 DIRECTOR_NOTICE_KINDS = frozenset({"work_pause_background", "work_resume_not_started", "work_pause_director",
                                    "work_pause_drain_interrupt"})
 NOTICE_KINDS = DIRECTOR_NOTICE_KINDS | {"work_resumed"}
+#: Reminders that the Director has not acted yet (SYRD-1228): held while work is paused, as acting is what the pause
+#: says not to do. A hand-off's first notice is not one; its later steps are.
+DIRECTOR_REMINDER_KINDS = frozenset({"unresolved_turn_repair", "unresolved_turn", "idle_reminder", "nudge"})
+#: What a hand-off typed during a pause says of itself.
+PAUSED_HANDOFF_WORDS = "Work is paused: this can wait until the resume."
 #: How long a role's turn may keep running after handing in a ticket during a drain before the listener interrupts it (SYRD-1225).
 DRAIN_HANDIN_GRACE_SECONDS = 120.0
 #: How far before a drain began a hand-in still counts as "shortly before the drain" (SYRD-1225): older hand-ins
@@ -153,12 +159,13 @@ def paused_seconds(conn: Any, since: float) -> float:
 def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int, kind: str, target_role: str,
                   ticket_id: str, payload: Any, phase: str) -> bool:
     """True when the pause takes this notice: requeued as `work_paused`, to be asked again, never sent now."""
-    if target_role == "director" and kind != batch_testing.NOTICE_KIND:
+    if target_role == "director" and kind != batch_testing.NOTICE_KIND and not _director_reminder(kind, payload):
         return False
     try:
         if not _present(listener, conn):
             return False
-        # SYRD-1221: a batch is work to start, so its notice alone waits for the Director's own resume too.
+        # SYRD-1221, SYRD-1228: a batch is work to start, and a reminder asks for it, so these wait for the Director's
+        # resume too.
         paused = role_paused(conn, target_role) if target_role != "director" else (current(conn) or {}).get("id")
     except Exception as exc:
         why = f"{HOLD_ERROR}: the pause could not be checked ({type(exc).__name__})"
@@ -169,6 +176,34 @@ def hold_delivery(listener: Any, conn: Any, notification_id: int, attempts: int,
     listener.logger.info("Holding %s notification %s for %s at %s: %s", kind, notification_id, target_role, phase, why)
     listener.ledger.requeue(conn, notification_id, attempts, why, delay_seconds=RECHECK_SECONDS)
     return True
+
+
+def paused_handoff_text(conn: Any, kind: str, message: str) -> str:
+    """A hand-off notice typed while work is paused says it can wait (SYRD-1228). Only the Director's first notice is
+    ever typed then: every other one is held. The words go straight after the ticket id, as directorctl types only the
+    first 200 characters of a notice to the Director."""
+    if kind != "awaiting_role" or conn is None:
+        return message
+    try:
+        paused = current(conn)
+    except Exception:  # a board that cannot say is sent the notice as it is
+        return message
+    if paused is None:
+        return message
+    ticket, separator, rest = message.partition(" -- ")
+    if not separator:
+        return f"{PAUSED_HANDOFF_WORDS} {message}"
+    return f"{ticket}{separator}{PAUSED_HANDOFF_WORDS} {rest}"
+
+
+def _director_reminder(kind: str, payload: Any) -> bool:
+    if kind != "awaiting_role":
+        return kind in DIRECTOR_REMINDER_KINDS
+    try:
+        parsed = json.loads(payload) if isinstance(payload, (str, bytes)) else payload
+        return int(parsed["step"]) > 1
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def typing_held(listener: Any, conn: Any, role: str) -> bool:

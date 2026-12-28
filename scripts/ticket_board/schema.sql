@@ -26357,7 +26357,9 @@ BEGIN
                       = 'repair:' || ticket_board.turn_unresolved_identity(
                           candidate.id, candidate.state, candidate.assignee, '')
                   AND tr.ts >= ns.current_assignment_at
-                  AND tr.ts > p_now - p_grace
+                  -- SYRD-1228: the window stands still while work is paused, or a prompt held over a pause
+                  -- would be typed with its window already over and be followed by a second one.
+                  AND ticket_board.unpaused_since(tr.ts, p_now) > p_now - p_grace
                   -- Only a prompt still waiting for the owner, or one that
                   -- reached them, opens an episode: the loop is a DELIVERED
                   -- prompt waking the session. One dropped as stale (a hold,
@@ -41032,3 +41034,49 @@ DO $$ BEGIN
         GRANT EXECUTE ON FUNCTION ticket_board.request_test_batch_run(text, text) TO ticket_board_service;
     END IF;
 END $$;
+
+
+-- SYRD-1228 (pgu1144): see migrations/pgu1144_syrd1228_paused_director_reminders.sql.
+
+CREATE OR REPLACE FUNCTION ticket_board.settle_reminders_after_pause()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    -- enqueue_awaiting_role_handoff's own: step n is due at offsets[n] and current until offsets[n + 1].
+    offsets interval[] := ARRAY[interval '0', interval '5 minutes', interval '15 minutes', interval '30 minutes', interval '4 hours'];
+BEGIN
+    -- Reckoned from the wait's own start over every pause since, so a second pause does not add the first one twice.
+    -- last_error is cleared so that resume_work, which makes held notices due at once, leaves these to their clock.
+    UPDATE ticket_board.ticket_notification_queue q
+       SET next_attempt_at = w.since + offsets[w.step] + w.paused,
+           payload = jsonb_set(q.payload, '{expires_at}', to_jsonb(w.since + offsets[w.step + 1] + w.paused)),
+           last_error = NULL,
+           updated_at = clock_timestamp()
+      FROM (SELECT p.id, (p.payload->>'awaiting_since_at')::timestamptz AS since, (p.payload->>'step')::integer AS step,
+                   ticket_board.unpaused_since((p.payload->>'awaiting_since_at')::timestamptz, NEW.ended_at)
+                       - (p.payload->>'awaiting_since_at')::timestamptz AS paused
+              FROM ticket_board.ticket_notification_queue p
+             WHERE p.kind = 'awaiting_role' AND p.claimed_at IS NULL AND p.dead_lettered_at IS NULL) w
+     WHERE q.id = w.id;
+
+    WITH older AS (
+        SELECT q.id FROM ticket_board.ticket_notification_queue q
+         WHERE q.kind = 'unresolved_turn_repair' AND q.target_role = 'director'
+           AND q.claimed_at IS NULL AND q.dead_lettered_at IS NULL
+           AND EXISTS (SELECT FROM ticket_board.ticket_notification_queue n
+                        WHERE n.ticket_id = q.ticket_id AND n.kind = q.kind AND n.target_role = q.target_role
+                          AND n.claimed_at IS NULL AND n.dead_lettered_at IS NULL AND n.id > q.id)
+    ), traced AS (
+        SELECT q.id, ticket_board.record_notification_trace(
+                   q.ticket_id, q.id, q.target_role, q.kind, 'drop', NULL, 'repeated_while_paused', NULL,
+                   jsonb_build_object('attempts', q.attempts, 'payload', q.payload, 'reason', 'repeated_while_paused'))
+          FROM ticket_board.ticket_notification_queue q JOIN older USING (id)
+    )
+    DELETE FROM ticket_board.ticket_notification_queue q USING traced WHERE q.id = traced.id;
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.settle_reminders_after_pause() FROM PUBLIC;
+DROP TRIGGER IF EXISTS work_pauses_settle_reminders ON ticket_board.work_pauses;
+CREATE TRIGGER work_pauses_settle_reminders AFTER UPDATE OF ended_at ON ticket_board.work_pauses
+    FOR EACH ROW WHEN (OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL)
+    EXECUTE FUNCTION ticket_board.settle_reminders_after_pause();

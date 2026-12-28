@@ -410,6 +410,11 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces balance_review_stage_skipping with the same signature and return value, skipping candidates "
         "whose reviewer already holds a live execution lease for the ticket or wrote a comment or field edit on it "
         "since assignment; older listeners call the same function unchanged"),
+    "pgu1144_syrd1228_paused_director_reminders.sql": OlderCode(
+        True, "adds one trigger on work_pauses, which as a pause ends moves queued hand-off reminders and their expiry "
+        "on by the paused time and drops all but the newest held unresolved-turn prompt to the Director for a ticket, "
+        "and replaces notify_unresolved_turn_end with the same signature, leaving paused time out of its one-prompt "
+        "window; older code reads those rows and calls that function as before"),
 }
 
 

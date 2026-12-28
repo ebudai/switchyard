@@ -907,20 +907,46 @@ def snapshot(home: str, runtime: str) -> dict[str, tuple]:
 #: resume log and its provider state -- each named for the role whose directory it is in.
 _LIVE_RECORD = r"(?:pane-state/{p}-[\w.-]+_\d+\.\d+(?:\.activity)?\.json" \
                r"|pane-sessions/{p}-[\w.-]+_\d+\.\d+\.json(?:\.superseded(?:\.\d+)?)?" \
-               r"|pane-sessions/roles/(?P<role>[\w.-]+)/{p}-(?P=role)_\d+\.\d+\.(?:json(?:\.superseded(?:\.\d+)?)?|resume\.log)" \
-               r"|pane-sessions/roles/(?P<owner>[\w.-]+)/(?P=owner)\.provider-state\.json)"
+               r"|pane-sessions/roles/(?P<role>[\w.-]+)/{p}-(?P=role)_\d+\.\d+\.(?:json(?:\.superseded(?:\.\d+)?|\.startup-exit)?|resume\.log)" \
+               r"|pane-sessions/roles/(?P<owner>[\w.-]+)/(?P=owner)\.provider-state\.json" \
+               r"|pane-sessions/conversation-owners/[\w.-]+" \
+               r"|pane-sessions/session-scratchpads/known\.json)"
 
 
-def live_stores(environ) -> list[str]:
-    """The ticket-board stores the live pane a run was started from writes in: from its pane variables, before
-    they are removed. None when the run was not started from a pane."""
+def live_stores(environ, *, home: str | None = None, runtime: str | None = None, project: str = "syrd") -> list[str]:
+    """The ticket-board stores the live project writes in: read from the pane variables when started from a pane,
+    or this project's own stores (`project`) under `home/.local/state` and `runtime` when started without pane
+    variables (as a batch does, SYRD-1251). Never another project's stores."""
     stores = []
     for name in ("TICKET_BOARD_PANE_SESSION_DIR", "TICKET_BOARD_PANE_STATE_DIR"):
         value = environ.get(name, "")
         match = re.match(r"^(/.+?/([\w.-]+)-ticket-board)(?:/|$)", value)
         if match:
             stores.append(match.group(1))
+    if not stores and project:
+        for root in (f"{home}/.local/state" if home else "", runtime or ""):
+            if root:
+                stores.append(f"{root}/{project}-ticket-board")
     return sorted(set(stores))
+
+
+def lease_stores(runtime: str) -> list[str]:
+    """Every existing `*-ticket-board` store under `runtime`, where live roles create and withdraw execution leases
+    (SYRD-1251). Only `pane-state/leases/` files are excused there, never role records of another project."""
+    if not runtime:
+        return []
+    try:
+        return sorted(f"{runtime}/{entry}" for entry in posix.listdir(runtime) if entry.endswith("-ticket-board"))
+    except OSError:
+        return []
+
+
+#: Execution-budget leases a live role's `switchyard-bounded` or `sweep.py` creates and withdraws on exit (SYRD-1251).
+_LIVE_LEASE = r"pane-state/leases/\d+-\d+\.json"
+
+
+def _live_lease(path: str, stores) -> bool:
+    return any(path.startswith(store + "/") and re.fullmatch(_LIVE_LEASE, path[len(store) + 1:]) for store in stores)
 
 
 def _live_record(path: str, stores) -> bool:
@@ -931,23 +957,28 @@ def _live_record(path: str, stores) -> bool:
     return False
 
 
-def drift(before: dict[str, tuple], after: dict[str, tuple], uid: int, live: tuple | list = ()) -> list[str]:
+def drift(before: dict[str, tuple], after: dict[str, tuple], uid: int, live: tuple | list = (),
+          *, leases: tuple | list = ()) -> list[str]:
     """Every change to what was there -- owner, group, mode, identity, size, change time, contents -- every deletion
     and every addition, whoever owns it.
 
-    The one exception is the live pane's own records in its own project's store (`live`, from `live_stores`), which
-    its hooks rewrite while a suite runs: those may change contents or be added, never owner, group or mode, and never
-    disappear."""
+    Two narrow exceptions for concurrent live activity, neither of which ever excuses an owner, group or mode change:
+    - the live pane's own records (`_LIVE_RECORD`) in its own project's stores (`live`, from `live_stores`), which may
+      change contents or be added, never disappear;
+    - execution-budget leases (`pane-state/leases/<pid>-<ts>.json`) in `live` or any runtime store in `leases` (from
+      `lease_stores`), which may be created, rewritten or withdrawn when a bounded command ends (SYRD-1251)."""
+    lease_roots = (*live, *leases)
     problems = []
     for path in sorted(before):
         if path not in after:
-            problems.append(f"{path}: deleted")
+            if not _live_lease(path, lease_roots):
+                problems.append(f"{path}: deleted")
         elif after[path] != before[path]:
             ownership = after[path][:3] != before[path][:3]
-            if ownership or not _live_record(path, live):
+            if ownership or not (_live_record(path, live) or _live_lease(path, lease_roots)):
                 problems.append(f"{path}: {_describe(before[path], after[path])}")
     for path in sorted(set(after) - set(before)):
-        if after[path][0] != uid or not _live_record(path, live):
+        if after[path][0] != uid or not (_live_record(path, live) or _live_lease(path, lease_roots)):
             problems.append(f"{path}: new, owned by {after[path][0]}:{after[path][1]}")
     return problems
 
@@ -988,8 +1019,9 @@ def tmux_snapshot(tmux_dir: str) -> dict[str, int]:
 
 class Sentinel:
     def __init__(self, home: str, runtime: str, uid: int, *, tmux: str = "", tmux_dir: str | None = None,
-                 live: tuple | list = ()) -> None:
-        self.home, self.runtime, self.uid, self.live = home, runtime, uid, tuple(live)
+                 live: tuple | list = (), leases: tuple | list = ()) -> None:
+        self.home, self.runtime, self.uid = home, runtime, uid
+        self.live, self.leases = tuple(live), tuple(leases)
         self.before = snapshot(home, runtime)
         self.tmux_dir = tmux_dir if tmux_dir is not None else account_tmux_dir(uid)
         self.sockets = tmux_snapshot(self.tmux_dir)
@@ -999,7 +1031,7 @@ class Sentinel:
         self.server = (socket, int(pid), _start_ticks(int(pid))) if socket and pid.isdigit() else None
 
     def problems(self) -> list[str]:
-        problems = drift(self.before, snapshot(self.home, self.runtime), self.uid, self.live)
+        problems = drift(self.before, snapshot(self.home, self.runtime), self.uid, self.live, leases=self.leases)
         now = tmux_snapshot(self.tmux_dir)
         problems += [f"{self.tmux_dir}/{name}: tmux server {'gone' if name not in now else 'replaced'}"
                      for name, inode in sorted(self.sockets.items()) if now.get(name) != inode]
@@ -1010,10 +1042,22 @@ class Sentinel:
         return problems
 
 
+    def server_exiting(self, problems: list[str]) -> bool:
+        """True when the recorded server's socket is already gone/replaced but its pid has not finished exiting yet."""
+        if self.server is None:
+            return False
+        socket, pid, ticks = self.server
+        if not ticks or _start_ticks(pid) != ticks:
+            return False
+        return any(p.startswith(f"{socket}: tmux server ") for p in problems)
+
+
 def _verify_at_exit(sentinel: Sentinel) -> None:
     problems = sentinel.problems()
-    for _ in range(5):
-        if problems:
+    for step in range(25):
+        if problems and not sentinel.server_exiting(problems):
+            break
+        if not problems and step >= 5:
             break
         # A server told to stop exits, and removes its socket, after the client that told it has returned.
         time.sleep(0.2)
@@ -1064,9 +1108,10 @@ def isolate() -> Path | None:
     # Processes started from here on are this run's: a signal to their group is the run's own business.
     os.environ.setdefault(RUN_START_ENV, (_stat_fields(os.getpid()) or [""] * 20)[19])
     live_tmux = os.environ.get("TMUX", "")
-    live = live_stores(os.environ)  # read before the pane variables are removed
     home = pwd.getpwuid(uid).pw_dir
     runtime = f"/run/user/{uid}"
+    live = live_stores(os.environ, home=home, runtime=runtime)  # read before the pane variables are removed
+    leases = lease_stores(runtime)
     roots = [home, runtime]
     resolved = [_realpath(r) for r in roots]
     inherited = os.environ.get("HOME", "")
@@ -1122,7 +1167,7 @@ def isolate() -> Path | None:
     tempfile.tempdir = None
     install_native_guard(root)
     install_guard(roots, writable)
-    sentinel = Sentinel(home, runtime, uid, tmux=live_tmux, live=live)
+    sentinel = Sentinel(home, runtime, uid, tmux=live_tmux, live=live, leases=leases)
     atexit.register(_remove, root)
     atexit.register(_verify_at_exit, sentinel)  # atexit runs last-registered first: verify, then remove
     return root

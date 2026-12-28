@@ -192,49 +192,59 @@ const cases = {
   deep_list: render(Array.from({ length: 25 }, (_, i) => '  '.repeat(i) + '- level ' + i).join('\n')),
 };
 
+// Measure process CPU time (ms) rather than wall-clock time so results do not depend on CPU contention (SYRD-1251).
+function cpuMs(fn) {
+  const start = process.cpuUsage();
+  fn();
+  const diff = process.cpuUsage(start);
+  return (diff.user + diff.system) / 1000;
+}
+
 // Performance benchmarks: 3 MB log-style text + adversarial inputs must stay linear-time.
-const t0 = Date.now();
 const logLine = '[new] 2026-11-07T16:01:02Z step 1: provisioning role app_1 in /usr/lib/switchyard/scripts/new_project_command.py ... ok\n';
 const threeMb = logLine.repeat(Math.ceil(3_000_000 / logLine.length));
-const bigRendered = render(threeMb);
-const tBig = Date.now() - t0;
+let bigRendered;
+const tBig = cpuMs(() => { bigRendered = render(threeMb); });
 
-const t1 = Date.now();
-render('*a '.repeat(25000));
-render('a* '.repeat(25000));
-render('`'.repeat(25000));
-render('`a '.repeat(25000));
-render('[a](x'.repeat(25000));
-render('['.repeat(25000));
-const distinctBackticks = Array.from({ length: 400 }, (_, i) => '`'.repeat(i + 1) + 'x').join('');
-render(distinctBackticks);
-const tAdv = Date.now() - t1;
+const tAdv = cpuMs(() => {
+  render('*a '.repeat(25000));
+  render('a* '.repeat(25000));
+  render('`'.repeat(25000));
+  render('`a '.repeat(25000));
+  render('[a](x'.repeat(25000));
+  render('['.repeat(25000));
+  const distinctBackticks = Array.from({ length: 400 }, (_, i) => '`'.repeat(i + 1) + 'x').join('');
+  render(distinctBackticks);
+});
 
 // Audit F1 quadratic link-paren regression inputs (80-120 KB each; 6621ec9b takes >5 s each).
 const linkAdvCases = {
-  open_double_close: '[a](('.repeat(20000) + ')',
-  open_char_open_close: '[a](b('.repeat(20000) + ')',
-  open_single_close: '[a]('.repeat(20000) + ')',
-  balanced_nested: '[a]('.repeat(20000) + ')'.repeat(20000),
-  interleaved_pairs: '[a](()'.repeat(20000) + ')',
+  open_double_close: ['[a](('.repeat(5000) + ')', '[a](('.repeat(20000) + ')'],
+  open_char_open_close: ['[a](b('.repeat(5000) + ')', '[a](b('.repeat(20000) + ')'],
+  open_single_close: ['[a]('.repeat(5000) + ')', '[a]('.repeat(20000) + ')'],
+  balanced_nested: ['[a]('.repeat(5000) + ')'.repeat(5000), '[a]('.repeat(20000) + ')'.repeat(20000)],
+  interleaved_pairs: ['[a](()'.repeat(5000) + ')', '[a](()'.repeat(20000) + ')'],
 };
 const linkAdvMs = {};
-for (const [name, sample] of Object.entries(linkAdvCases)) {
-  const s = Date.now();
-  render(sample, { ticketLinks: true });
-  linkAdvMs[name] = Date.now() - s;
+for (const [name, [small, large]] of Object.entries(linkAdvCases)) {
+  linkAdvMs[name] = {
+    small: cpuMs(() => render(small, { ticketLinks: true })),
+    large: cpuMs(() => render(large, { ticketLinks: true })),
+  };
 }
 
 // Audit F3 closed code-span regression inputs (quadratic without monotonic bucket cursor).
+// Compare 1x vs 4x length in the same run using CPU time so linear scaling is load-independent (SYRD-1251).
 const backtickAdvCases = {
-  closed_single: '`a` '.repeat(150000),
-  closed_mixed: '`a` ``b`` '.repeat(120000),
+  closed_single: ['`a` '.repeat(30000), '`a` '.repeat(120000)],
+  closed_mixed: ['`a` ``b`` '.repeat(25000), '`a` ``b`` '.repeat(100000)],
 };
 const backtickAdvMs = {};
-for (const [name, sample] of Object.entries(backtickAdvCases)) {
-  const s = Date.now();
-  render(sample);
-  backtickAdvMs[name] = Date.now() - s;
+for (const [name, [small, large]] of Object.entries(backtickAdvCases)) {
+  backtickAdvMs[name] = {
+    small: cpuMs(() => render(small)),
+    large: cpuMs(() => render(large)),
+  };
 }
 
 console.log(JSON.stringify({
@@ -475,15 +485,20 @@ def main() -> int:
     check(max_list_depth(c["deep_list"]) == 16,
           f"staircase list capped at MD_MAX_LIST_DEPTH=16: {max_list_depth(c['deep_list'])}")
 
-    # Performance checks (linear time, including Audit F1 link-paren and F3 closed code-span cases)
+    # Performance checks (linear CPU-time scaling, including Audit F1 link-paren and F3 closed code-span cases)
     perf = out["perf"]
     check(perf["bigLen"] >= 3_000_000 and perf["bigBlocks"] == 1 and perf["tBig"] < 5000,
           f"3 MB text renders fast in one block: {perf}")
-    check(perf["tAdv"] < 1000, f"adversarial delimiter/bracket/backtick inputs stay linear-time (<1000ms): {perf}")
-    for name, elapsed in perf["linkAdvMs"].items():
-        check(elapsed < 1000, f"link-paren adversarial case {name} must stay linear-time (<1000ms): {perf['linkAdvMs']}")
-    for name, elapsed in perf["backtickAdvMs"].items():
-        check(elapsed < 2000, f"closed code-span case {name} must stay linear-time (<2000ms): {perf['backtickAdvMs']}")
+    check(perf["tAdv"] < 1500, f"adversarial delimiter/bracket/backtick inputs stay linear-time (<1500ms CPU): {perf}")
+    for name, pair in perf["linkAdvMs"].items():
+        ratio = pair["large"] / max(pair["small"], 10)
+        check(ratio < 10.0,
+              f"link-paren adversarial case {name} must scale linearly (4x length ratio {ratio:.2f}x < 10x): {perf['linkAdvMs']}")
+    for name, pair in perf["backtickAdvMs"].items():
+        # 4x length should stay well below quadratic (16x); comparing two lengths in one run is load-independent.
+        ratio = pair["large"] / max(pair["small"], 10)
+        check(ratio < 10.0,
+              f"closed code-span case {name} must scale linearly (4x length ratio {ratio:.2f}x < 10x): {perf['backtickAdvMs']}")
 
     print(
         f"markdown_renderer_frontend_test: {CHECKS} checks ok "

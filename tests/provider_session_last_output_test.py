@@ -18,6 +18,7 @@ import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # no live home, pane store or runtime directory, here or in a child
 
+import re
 import sys
 import time
 from pathlib import Path
@@ -195,6 +196,42 @@ def test_what_one_says_as_switchyard_ends_it_is_shown() -> None:
         check(finished is (way_out == "recorded") and says in " ".join(printed),
               f"{way_out}: the step left the loop that way: {finished}, {printed}")
         check("closing: not signed in" in shown, f"{way_out}: what it said then is shown: {shown!r}")
+
+
+class SplitLineBreaks(provider_session.PtyForegroundSession):
+    """The real session, delivering each line break in its own read (SYRD-1251)."""
+
+    def __init__(self, args, **kwargs) -> None:
+        super().__init__(args, **kwargs)
+        self._pending: list[str] = []
+
+    def wait_for_activity(self, timeout: float, input_fd: int | None = None) -> None:
+        if self._pending:
+            return
+        super().wait_for_activity(timeout, input_fd)
+
+    def read(self) -> str:
+        if not self._pending:
+            chunk = super().read()
+            if chunk:
+                self._pending = [part for part in re.split(r"(\r\n|\r|\n)", chunk) if part]
+        return self._pending.pop(0) if self._pending else ""
+
+
+def test_a_line_break_in_its_own_read_does_not_glue_prompt_lines_together() -> None:
+    """SYRD-1251: a read containing only a line break must not be dropped from `recent`, or the prompt lines run
+    together and stop reading as an ordinary prompt."""
+    for way_out, watch, says in (
+            ("quiet at its prompt", {"quiet_seconds": 0.1}, "still not recorded"),
+            ("deadline", {"quiet_seconds": 3600.0, "timeout_seconds": 0.5}, "gave up waiting")):
+        printed: list[str] = []
+        started = time.monotonic()
+        finished, shown = run(SPEAKS_WHEN_ENDED, cli="codex", session_factory=SplitLineBreaks,
+                              printed=printed, **watch)
+        check(time.monotonic() - started < 30, f"split {way_out}: Switchyard ended it; it did not end itself")
+        check(finished is False and says in " ".join(printed),
+              f"split {way_out}: the step left the loop that way: {finished}, {printed}")
+        check("closing: not signed in" in shown, f"split {way_out}: what it said then is shown: {shown!r}")
 
 
 def test_after_ctrl_c_nothing_more_is_said_about_the_step() -> None:

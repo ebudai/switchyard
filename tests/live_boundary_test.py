@@ -41,6 +41,9 @@ HERE = Path(__file__).resolve().parents[1]
 BEFORE = "f22638f5ff2f72ad4b4e301e7c102d77aebad6bb"
 OWNER, OWNER_UID = "1500", 1500
 CHECKS = 0
+#: The live pane store variables captured before main() isolates, so nested fresh-isolate probes still recognize
+#: live role hook rewrites in this project's store while reporting any other live drift (SYRD-1251).
+_LIVE_PANE_ENV: dict[str, str] = {}
 
 
 def check(condition: object, detail: object) -> None:
@@ -362,6 +365,7 @@ def test_tmux(scratch: Path) -> None:
              "subprocess.run(['tmux', 'kill-server'], check=True);"
              "print(json.dumps({'TMUX_TMPDIR': os.environ.get('TMUX_TMPDIR', ''), 'TMUX': os.environ.get('TMUX', '')}))")
     fresh = {k: v for k, v in os.environ.items() if not k.startswith(("SWITCHYARD_TEST_", "TMUX"))}
+    fresh.update(_LIVE_PANE_ENV)
     fresh.update(HOME=pwd.getpwuid(uid).pw_dir, TMUX=f"{own}/default,1,0")
     done = subprocess.run([sys.executable, "-c", probe, str(HERE / "tests")], env=fresh, capture_output=True, text=True,
                           timeout=60)
@@ -725,11 +729,19 @@ def test_sentinel_contents(scratch: Path) -> None:
     home, run = scratch / "contents-live" / "home", scratch / "contents-live" / "run"
     store, runtime_store = home / ".local/state/syrd-ticket-board", run / "syrd-ticket-board"
     (store / "pane-sessions/roles/ops").mkdir(parents=True)
-    (runtime_store / "pane-state").mkdir(parents=True)
+    (store / "pane-sessions/conversation-owners").mkdir(parents=True)
+    (store / "pane-sessions/session-scratchpads").mkdir(parents=True)
+    (runtime_store / "pane-state/leases").mkdir(parents=True)
+    otto_store = home / ".local/state/otto-ticket-board"
+    (otto_store / "pane-sessions/roles/ops").mkdir(parents=True)
+    otto_record = otto_store / "pane-sessions/roles/ops/otto-ops_0.0.json"
+    otto_runtime = run / "otto-ticket-board"
+    (otto_runtime / "pane-state").mkdir(parents=True)
+    otto_activity = otto_runtime / "pane-state/otto-ops_0.0.activity.json"
     record, live_record = store / "pane-sessions/roles/ops/record.json", store / "pane-sessions/roles/ops/syrd-ops_0.0.json"
     pane_state = runtime_store / "pane-state/syrd-ops_0.0.json"
     activity = runtime_store / "pane-state/syrd-ops_0.0.activity.json"  # the tool activity beside it (SYRD-695)
-    for path in (record, live_record, pane_state, activity):
+    for path in (record, live_record, pane_state, activity, otto_record, otto_activity):
         path.write_text("{}")
         path.chmod(0o600)
     pane = {"TICKET_BOARD_PANE_SESSION_DIR": f"{store}/pane-sessions/roles/app",
@@ -738,10 +750,10 @@ def test_sentinel_contents(scratch: Path) -> None:
     check(live == sorted([str(store), str(runtime_store)]), f"the live pane's stores are read from its variables: {live}")
     uid = os.getuid()
 
-    def drift_after(action, stores=live):
+    def drift_after(action, stores=live, leases=()):
         before = live_boundary.snapshot(str(home), str(run))
         action()
-        return live_boundary.drift(before, live_boundary.snapshot(str(home), str(run)), uid, stores)
+        return live_boundary.drift(before, live_boundary.snapshot(str(home), str(run)), uid, stores, leases=leases)
 
     for label, action, flagged in (
             ("a record rewritten", lambda: record.write_text('{"session_id": "S1"}'), True),
@@ -752,15 +764,100 @@ def test_sentinel_contents(scratch: Path) -> None:
                                                      (store / "pane-sessions/roles/ops/roles/syrd-x_0.0.json").write_text("{}")), True),
             ("a record named for another role", lambda: (store / "pane-sessions/roles/ops/syrd-audit_0.0.json").write_text("{}"),
              True),
+            ("another project's role record rewritten", lambda: otto_record.write_text('{"session_id": "O1"}'), True),
             ("the live pane's state rewritten", lambda: pane_state.write_text('{"busy": true}'), False),
             ("the live pane's tool activity rewritten", lambda: activity.write_text('{"tool": "Bash"}'), False),
             ("tool activity of another project", lambda: (runtime_store / "pane-state/mefp-ops_0.0.activity.json").write_text("{}"),
              True),
             ("the live pane's record rewritten", lambda: live_record.write_text('{"session_id": "L"}'), False),
             ("a live record's mode changed", lambda: live_record.chmod(0o644), True),
-            ("a live record deleted", lambda: pane_state.unlink(), True)):
+            ("a live record deleted", lambda: pane_state.unlink(), True),
+            ("a lease created", lambda: (runtime_store / "pane-state/leases/1234-5678.json").write_text('{"pid": 1234}'), False),
+            ("a lease rewritten", lambda: (runtime_store / "pane-state/leases/1234-5678.json").write_text('{"pid": 1234, "x": 1}'), False),
+            ("a lease withdrawn", lambda: (runtime_store / "pane-state/leases/1234-5678.json").unlink(), False),
+            ("a lease of another project without lease_stores",
+             lambda: ((run / "pgu-ticket-board/pane-state/leases").mkdir(parents=True, exist_ok=True),
+                      (run / "pgu-ticket-board/pane-state/leases/9999-1111.json").write_text("{}")), True),
+            ("a conversation owner created", lambda: (store / "pane-sessions/conversation-owners/conv-1").write_text("main"), False),
+            ("a startup-exit record created", lambda: (store / "pane-sessions/roles/ops/syrd-ops_0.0.json.startup-exit").write_text("0"), False),
+            ("known scratchpads updated", lambda: (store / "pane-sessions/session-scratchpads/known.json").write_text('["s1"]'), False)):
         problems = drift_after(action)
         check(bool(problems) == flagged, f"{label}: {'reported' if flagged else 'not reported'}: {problems}")
+    # Without TICKET_BOARD_* (as test_batch_runner.py starts a batch, SYRD-1251), syrd's own role records stay silent,
+    # runtime leases in any project store stay silent, and another project's role records (home or runtime) are reported.
+    batch_live = live_boundary.live_stores({}, home=str(home), runtime=str(run))
+    discovered_leases = live_boundary.lease_stores(str(run))
+    check(batch_live == sorted([str(store), str(runtime_store)]),
+          f"without pane variables, only this project's own stores are live: {batch_live}")
+    check(str(runtime_store) in discovered_leases and str(run / "pgu-ticket-board") in discovered_leases
+          and str(otto_runtime) in discovered_leases,
+          f"existing runtime lease stores are discovered without pane variables: {discovered_leases}")
+    check(drift_after(lambda: activity.write_text('{"tool": "Read"}'),
+                      stores=batch_live, leases=discovered_leases) == [],
+          "run from no pane (a batch), this project's own role activity is not drift")
+    check(drift_after(lambda: (run / "pgu-ticket-board/pane-state/leases/9999-1111.json").unlink(),
+                      stores=batch_live, leases=discovered_leases) == [],
+          "a lease withdrawn in another discovered project store is not drift")
+    check(drift_after(lambda: otto_record.write_text('{"session_id": "O2"}'),
+                      stores=batch_live, leases=discovered_leases) != [],
+          "run from no pane, another project's home role record rewritten is still reported")
+    check(drift_after(lambda: otto_activity.write_text('{"tool": "Bash"}'),
+                      stores=live, leases=discovered_leases) != [],
+          "run from a syrd pane with lease stores, another project's runtime role record is still reported")
+    check(drift_after(lambda: otto_activity.write_text('{"tool": "Bash", "n": 2}'),
+                      stores=batch_live, leases=discovered_leases) != [],
+          "run from no pane with lease stores, another project's runtime role record is still reported")
+    # Running isolate() itself without pane variables passes both this project's live stores and runtime lease stores.
+    iso_script = (
+        "import json, os, posix, sys\n"
+        "sys.path.insert(0, sys.argv[1]); import live_boundary as b\n"
+        "os.environ.pop(b.DISPOSABLE_ENV, None)\n"
+        "uid = os.getuid(); runtime = f'/run/user/{uid}'\n"
+        "real_listdir = posix.listdir\n"
+        "b.posix.listdir = lambda p: ['syrd-ticket-board', 'pgu-ticket-board'] if p == runtime else real_listdir(p)\n"
+        "captured = {}\n"
+        "real_sentinel = b.Sentinel\n"
+        "def spy(*a, **kw):\n"
+        "    captured['live'] = list(kw.get('live', ()))\n"
+        "    captured['leases'] = list(kw.get('leases', ()))\n"
+        "    return real_sentinel(*a, **kw)\n"
+        "b.Sentinel = spy\n"
+        "b.isolate()\n"
+        "print(json.dumps(captured))\n"
+    )
+    clean_env = {k: v for k, v in os.environ.items()
+                 if k != live_boundary.DISPOSABLE_ENV and not k.startswith("TICKET_BOARD_")}
+    clean_env["HOME"] = ""
+    iso_done = subprocess.run([sys.executable, "-c", iso_script, str(HERE / "tests")],
+                              env=clean_env, capture_output=True, text=True, timeout=30)
+    iso_captured = json.loads(iso_done.stdout.strip().splitlines()[-1]) if iso_done.returncode == 0 and iso_done.stdout.strip() else {}
+    uid_runtime = f"/run/user/{uid}"
+    check(iso_done.returncode == 0
+          and f"{uid_runtime}/syrd-ticket-board" in iso_captured.get("live", [])
+          and f"{uid_runtime}/pgu-ticket-board" not in iso_captured.get("live", [])
+          and f"{uid_runtime}/pgu-ticket-board" in iso_captured.get("leases", []),
+          f"isolate() passes this project's live stores and runtime lease stores to Sentinel: {iso_done.returncode} {iso_captured} {iso_done.stderr[-300:]}")
+    # A recorded tmux server whose socket disappears before its pid finishes exiting still names the pid (SYRD-1251).
+    slow_dir = scratch / "slow-server-tmux"
+    slow_dir.mkdir(mode=0o700)
+    slow_sock = slow_dir / "default"
+    slow_script = (
+        "import os, socket, subprocess, sys, threading, atexit\n"
+        "sys.path.insert(0, sys.argv[1]); import live_boundary as b\n"
+        "holder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(0.6)'])\n"
+        "threading.Thread(target=holder.wait, daemon=True).start()\n"
+        "srv = socket.socket(socket.AF_UNIX)\n"
+        "srv.bind(sys.argv[4]); srv.listen(1)\n"
+        "s = b.Sentinel(sys.argv[2], sys.argv[3], os.getuid(), tmux=f'{sys.argv[4]},{holder.pid},0', tmux_dir=os.path.dirname(sys.argv[4]))\n"
+        "atexit.register(b._verify_at_exit, s)\n"
+        "srv.close()\n"
+        "print(holder.pid, flush=True)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", slow_script, str(HERE / "tests"), str(home), str(run), str(slow_sock)],
+                          capture_output=True, text=True, timeout=30)
+    holder_pid = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
+    check(done.returncode == 97 and f"tmux server {holder_pid} on {slow_sock}" in done.stderr,
+          f"a server that exits after its socket is still named by pid: {done.returncode} {done.stderr[-500:]}")
     problems = drift_after(lambda: live_record.write_text('{"session_id": "M"}'), stores=[])
     check(problems != [], f"run from no pane, even a live pane's record rewritten is reported: {problems}")
     # And at exit: a same-owner rewrite fails the run with status 97, naming the record.
@@ -975,6 +1072,9 @@ def main() -> int:
     sys.path.insert(0, str(HERE / "tests"))
     import live_boundary
 
+    for name in ("TICKET_BOARD_PANE_SESSION_DIR", "TICKET_BOARD_PANE_STATE_DIR"):
+        if os.environ.get(name):
+            _LIVE_PANE_ENV[name] = os.environ[name]
     live_boundary.isolate()
     # After isolate(), as every isolating suite does: nothing but the standard library before it (SYRD-820).
     from tmux_bus_isolation import isolate_tmux_bus

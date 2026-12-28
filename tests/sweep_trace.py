@@ -60,6 +60,8 @@ def check_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -
         parser.error("--list goes with --affected")
     if args.wide and not args.affected:
         parser.error("--wide goes with --affected")
+    if getattr(args, "by_function", False) and not args.affected:
+        parser.error("--by-function goes with --affected")
     if args.all and args.suites:
         parser.error("--all cannot be combined with named suites")
     if not args.all and not args.suites and not args.affected:

@@ -221,6 +221,51 @@ def sweep_stale_trees(prefix: str, *, base: Path | None = None, age: float = STA
     return removed
 
 
+def _superuser_from_initdb_args(initdb_args: tuple[str, ...]) -> str | None:
+    for idx, arg in enumerate(initdb_args):
+        if arg.startswith("--username="):
+            return arg.split("=", 1)[1] or None
+        if arg in ("-U", "--username") and idx + 1 < len(initdb_args):
+            return initdb_args[idx + 1] or None
+    return None
+
+
+def _dump_sql_function_stats(socket_dir: Path, port: int, initdb_args: tuple[str, ...], sql_cov_dir: str) -> None:
+    """Record every user SQL function with calls > 0 across non-template databases before shutdown (SYRD-1261)."""
+    user = _superuser_from_initdb_args(initdb_args)
+    base_cmd = ["psql", "-h", str(socket_dir), "-p", str(port), "-X", "-q", "-At"]
+    if user:
+        base_cmd.extend(["-U", user])
+    try:
+        dbs_res = subprocess.run(
+            [*base_cmd, "-d", "postgres", "-c", "SELECT datname FROM pg_database WHERE datistemplate = false;"],
+            capture_output=True, text=True, timeout=5.0,
+        )
+        if dbs_res.returncode != 0:
+            return
+        seen: set[str] = set()
+        for db in (line.strip() for line in dbs_res.stdout.splitlines() if line.strip()):
+            res = subprocess.run(
+                [
+                    *base_cmd, "-d", db, "-c",
+                    "SELECT pg_stat_force_next_flush(); "
+                    "SELECT schemaname || '.' || funcname FROM pg_stat_user_functions WHERE calls > 0;",
+                ],
+                capture_output=True, text=True, timeout=5.0,
+            )
+            if res.returncode != 0:
+                continue
+            for line in res.stdout.splitlines():
+                name = line.strip()
+                if "." in name:
+                    seen.add(name)
+        if seen:
+            target = Path(sql_cov_dir) / f"pg-{os.getpid()}-{port}.txt"
+            target.write_text("\n".join(sorted(seen)) + "\n", encoding="utf-8")
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 @contextmanager
 def temporary_cluster(
     *,
@@ -247,6 +292,10 @@ def temporary_cluster(
         capture_output=True,
         text=True,
     )
+    sql_cov_dir = getattr(sys, "_sweep_cov_sql_dir", "") or ""
+    effective_settings = tuple(settings)
+    if sql_cov_dir and not any(s.startswith("track_functions=") for s in effective_settings):
+        effective_settings = (*effective_settings, "track_functions=all")
     # Kept rather than discarded: `pg_ctl -w start` reported a refusal to start on
     # its own, and a fixture that cannot say why its cluster died is worse than
     # one that leaks (SYRD-56).
@@ -265,7 +314,7 @@ def temporary_cluster(
                 "-h",
                 "",
                 # Server settings as `name=value`, e.g. a preloaded library (SYRD-706's pg_cron).
-                *(arg for setting in settings for arg in ("-c", setting)),
+                *(arg for setting in effective_settings for arg in ("-c", setting)),
             ],
             stdout=log_handle,
             stderr=log_handle,
@@ -311,6 +360,8 @@ def temporary_cluster(
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+        if sql_cov_dir and child.poll() is None:
+            _dump_sql_function_stats(socket_dir, port, initdb_args, sql_cov_dir)
         _shut_down(child, shutdown=shutdown)
         shutil.rmtree(root, ignore_errors=True)
 

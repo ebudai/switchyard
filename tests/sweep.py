@@ -92,6 +92,7 @@ from scripts.ticket_board import execution_lease  # noqa: E402
 from sweep_failures import (  # noqa: E402
     _failure_line, _is_drift_only, _normalize_failure_line, _normalized_failure, _same_failure, folders_header,
 )
+import sweep_coverage  # noqa: E402
 import sweep_failures  # noqa: E402
 import sweep_needs  # noqa: E402
 import sweep_pick  # noqa: E402
@@ -106,8 +107,8 @@ from sweep_queue import (  # noqa: E402
 from sweep_reads import ReadWatch, unread_change  # noqa: E402
 
 #: The tool's own files: a base result saved by another version of any of them is not trusted.
-TOOL_FILES = ("sweep.py", "sweep_failures.py", "sweep_needs.py", "sweep_pick.py", "sweep_queue.py", "sweep_reads.py",
-              "sweep_scratch.py", "sweep_trace.py")
+TOOL_FILES = ("sweep.py", "sweep_coverage.py", "sweep_failures.py", "sweep_needs.py", "sweep_pick.py",
+              "sweep_queue.py", "sweep_reads.py", "sweep_scratch.py", "sweep_trace.py")
 
 PATH = "/usr/local/bin:/usr/bin:/bin"
 LIVE_PANE_STORES = ("TICKET_BOARD_PANE_SESSION_DIR", "TICKET_BOARD_PANE_STATE_DIR")
@@ -347,9 +348,13 @@ def command(plan_: Plan) -> list[str]:
     return ["bash", plan_.suite] if plan_.suite.endswith(".sh") else [sys.executable, "-B", plan_.suite]
 
 
-def sandbox_argv(plan_: Plan, scratch: Path, root: Path, *, bwrap: str = "bwrap") -> list[str]:
+def sandbox_argv(plan_: Plan, scratch: Path, root: Path, *, bwrap: str = "bwrap",
+                 cov: sweep_coverage.CoverageSession | None = None) -> list[str]:
     env = base_env(scratch)
     extra_ro: list[str] = []
+    if cov is not None:
+        extra_ro.extend(cov.bwrap_binds())
+        cov.patch_sandbox_env(env)
     common = _git_common_dir(root)
     if common is not None:
         resolved_root = root.resolve()
@@ -358,7 +363,7 @@ def sandbox_argv(plan_: Plan, scratch: Path, root: Path, *, bwrap: str = "bwrap"
             # When the repository itself lives under /tmp or /run (e.g. a temporary clone), --tmpfs hides the
             # shared .git directory that a linked worktree points to; expose it read-only just as --ro-bind / /
             # already does for repositories outside /tmp.
-            extra_ro = ["--ro-bind", str(common), str(common)]
+            extra_ro.extend(["--ro-bind", str(common), str(common)])
     return [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run", "--tmpfs", "/tmp",
             *extra_ro, "--bind", str(root), str(root), "--bind", str(scratch), str(scratch),
             "--unshare-net", "--unshare-pid", "--die-with-parent", "--new-session", "--chdir", str(root),
@@ -403,15 +408,19 @@ def _reset_suite_signals() -> None:
 
 
 def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
-             reqs: types.ModuleType | None = None, watch: "ReadWatch | None" = None) -> str:
+             reqs: types.ModuleType | None = None, watch: "ReadWatch | None" = None,
+             record_functions: dict[str, object] | None = None) -> str:
     if _cancel.is_set():
         return "INTERRUPTED"
     scratch = _scratch()
+    cov = sweep_coverage.CoverageSession(scratch, root) if record_functions is not None else None
     try:
         if plan_.where == "sandbox":
-            argv, env = sandbox_argv(plan_, scratch, root), {"PATH": PATH}
+            argv, env = sandbox_argv(plan_, scratch, root, cov=cov), {"PATH": PATH}
         else:
             argv, env = command(plan_), host_env(plan_, scratch, root, reqs=reqs)
+            if cov is not None:
+                cov.patch_host_env(env)
         with log.open("w", encoding="utf-8") as out:
             out.write(f"# {plan_.suite}: {plan_.where}{' (' + plan_.why + ')' if plan_.why else ''}\n")
             out.write(folders_header(plan_.suite, scratch, root))
@@ -443,6 +452,9 @@ def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
                     _active_procs.discard(proc)
         if _cancel.is_set():
             return "INTERRUPTED"
+        if cov is not None and proc.returncode == 0:
+            record_functions.clear()
+            record_functions.update(cov.collect())
         return "PASS" if proc.returncode == 0 else "FAIL"
     finally:
         sweep_scratch.discard(scratch)
@@ -450,17 +462,20 @@ def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
 
 def run_suite(plan_: Plan, *, root: Path, out: Path, timeout: float,
               reqs: types.ModuleType | None = None, allow_retry: bool = True,
-              watch: "ReadWatch | None" = None) -> Result:
+              watch: "ReadWatch | None" = None,
+              record_functions: dict[str, object] | None = None) -> Result:
     started = time.monotonic()
     active_reqs = sweep_requirements if reqs is None else reqs
     log = out / f"{Path(plan_.suite).stem}.log"
-    status = run_once(plan_, root=root, log=log, timeout=timeout, reqs=active_reqs, watch=watch)
+    status = run_once(plan_, root=root, log=log, timeout=timeout, reqs=active_reqs, watch=watch,
+                      record_functions=record_functions)
     if allow_retry and status in ("FAIL", "TIMEOUT") and not _cancel.is_set() and _load_sensitive(active_reqs, plan_.suite):
         with _alone:
             if not _cancel.is_set():
                 first = log.read_text(encoding="utf-8", errors="replace")
                 retry = log.with_suffix(".retry.log")
-                retry_status = run_once(plan_, root=root, log=retry, timeout=timeout, reqs=active_reqs, watch=watch)
+                retry_status = run_once(plan_, root=root, log=retry, timeout=timeout, reqs=active_reqs, watch=watch,
+                                        record_functions=record_functions)
                 if retry_status == "PASS":
                     status = "PASS-ON-RETRY"
                     log.write_text(first + "\n# retried alone (load-sensitive): passed; see the .retry.log\n")
@@ -1002,59 +1017,6 @@ def _print_result(result: Result) -> None:
     print(f"{Path(result.plan.suite).stem} {result.status} {where} {result.seconds:.0f}s", flush=True)
 
 
-def _print_summary(*, results: list[Result], excluded: list[tuple[str, str]], out: Path, jobs: int, elapsed: float,
-                   commit: str | None, tree: str | None, dirty: bool, base_commit: str | None,
-                   verdicts: dict[str, list[str]] | None,
-                   different_failures: dict[str, tuple[str, str]] | None = None,
-                   drift_only: list[str] | None = None,
-                   could_not_run: dict[str, list[str]] | None = None, not_run: int = 0,
-                   reused_base: int = 0, reused_earlier: int = 0, waited: float = 0.0) -> None:
-    if commit and tree:
-        dirty_tag = " (dirty)" if dirty else ""
-        base_part = f" base {base_commit}" if base_commit else ""
-        print(f"sweep: commit {commit} tree {tree}{dirty_tag}{base_part} ({len(results)} suites, {jobs} jobs, {elapsed:.0f}s)")
-    counts = {status: sum(r.status == status for r in results) for status in ("PASS", "PASS-ON-RETRY", "FAIL", "TIMEOUT")}
-    counts_text = ", ".join(f"{n} {s.lower()}" for s, n in counts.items() if n) or "0 suites"
-    print(f"sweep: {counts_text}; logs in {out}")
-    if excluded:
-        print(f"sweep: excluded ({len(excluded)}):")
-        for name, reason in excluded:
-            print(f"sweep:   {name}: {reason}")
-    unrunnable = {req: sorted(names) for req, names in (could_not_run or {}).items() if names}
-    total_unrunnable = sum(len(names) for names in unrunnable.values())
-    if unrunnable:
-        print(f"sweep: could not run here ({total_unrunnable}):")
-        for req, names in unrunnable.items():
-            print(f"sweep:   {req} ({len(names)}): {', '.join(names)}")
-    if verdicts is not None and base_commit is not None:
-        drifted = drift_only or []
-        total_red = sum(len(names) for names in verdicts.values()) + len(drifted) + total_unrunnable - not_run
-        headline = ", ".join(f"{len(verdicts[label])} {label}" for label in VERDICTS)
-        if drifted:
-            headline += f", {len(drifted)} drift only"
-        if total_unrunnable:
-            headline += f", {total_unrunnable} could not run here"
-        print(f"sweep: against {base_commit[:12]} ({total_red} red): {headline}")
-        diffs = different_failures or {}
-        for label in VERDICTS:
-            names = verdicts[label]
-            if names:
-                print(f"sweep:   {label} ({len(names)}): {', '.join(names)}")
-                if label == "broken here":
-                    for name in names:
-                        if name in diffs:
-                            here_line, there_line = diffs[name]
-                            print(f"sweep:     {name} (different failure on base):")
-                            print(f"sweep:       here:  {here_line}")
-                            print(f"sweep:       there: {there_line}")
-        if drifted:
-            print(f"sweep:   drift only (checks passed) ({len(drifted)}): {', '.join(drifted)}")
-        earlier = f" ({reused_earlier} measured on an earlier commit of the base)" if reused_earlier else ""
-        print(f"sweep: reused {reused_base} base result{'s' if reused_base != 1 else ''}{earlier}")
-    if waited >= 1:
-        print(f"sweep: waited {waited:.0f}s for its turn before starting")
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("suites", nargs="*")
@@ -1079,6 +1041,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="--all --against COMMIT, and name the commit that broke each broken suite")
     parser.add_argument("--record", action="store_true",
                         help="keep what each passing suite opened, for --affected to pick by")
+    sweep_coverage.add_arguments(parser)
     parser.add_argument("--report", type=Path, default=None, metavar="FILE",
                         help="also write what came of each suite as JSON (sweep_batch reads it)")
     raw_argv = list(sys.argv[1:] if argv is None else argv)
@@ -1092,16 +1055,20 @@ def main(argv: list[str] | None = None) -> int:
     commit, tree, dirty = _git_info(root)
     base_commit = _resolve_commit(root, args.against) if args.against else None
     reqs = _requirements_for(root)
-    if args.record and (commit is None or dirty):
-        raise SystemExit("sweep: --since and --record need a committed tree: what a suite opened is kept by commit")
+    if (args.record or args.record_functions) and (commit is None or dirty):
+        raise SystemExit("sweep: --since, --record and --record-functions need a committed tree")
     since = sweep_trace.commits_since(root, base_commit) if args.since else []
     records_path = default_base_cache_dir().parent / "sweep-reads.json"
-    excluded: list[tuple[str, str]] = []
-    picked = None
+    functions_path = args.functions_file or sweep_coverage.default_functions_path(default_base_cache_dir())
+    excluded, picked, func_picked = [], None, None
     if args.affected:
         everything, excluded = discover_all(root, reqs=reqs)
-        picked = sweep_pick.pick(root, base_commit, everything, sweep_trace.load_records(records_path),
-                                 wide=args.wide)
+        read_records = sweep_trace.load_records(records_path)
+        picked = sweep_pick.pick(root, base_commit, everything, read_records, wide=args.wide)
+        if args.by_function:
+            func_picked = sweep_coverage.pick_by_function(
+                root, base_commit, everything, sweep_coverage.load_function_records(functions_path),
+                read_records, today=picked)
         suite_names = list(picked.taken)
     elif args.all:
         suite_names, excluded = discover_all(root, reqs=reqs)
@@ -1119,8 +1086,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         jobs = max(1, args.jobs)
     if picked is not None:
-        for line in sweep_trace.describe(picked, seconds=load_times(default_times_path()), jobs=jobs,
-                                         untimed=UNTIMED_SECONDS):
+        loaded_times = load_times(default_times_path())
+        lines = sweep_trace.describe(picked, seconds=loaded_times, jobs=jobs, untimed=UNTIMED_SECONDS)
+        if func_picked is not None:
+            lines += sweep_coverage.describe_by_function(func_picked, seconds=loaded_times, jobs=jobs, untimed=UNTIMED_SECONDS)
+        for line in lines:
             print(line, flush=True)
         if args.list or not plans:
             return 0
@@ -1147,7 +1117,7 @@ def main(argv: list[str] | None = None) -> int:
     runnable_failed: list[Result] = []
     not_run: list[str] = []  # missing what only a pane gives
     times_path = default_times_path()
-    recorder, blamed = None, {}
+    recorder, func_recorder, blamed = None, None, {}
     try:
         with host_turn(len(plans), root, argv=raw_argv) if large else contextlib.nullcontext(0.0) as waited:
             own = declare(len(plans), jobs, args.timeout, raw_argv, against=base_commit is not None)
@@ -1174,8 +1144,15 @@ def main(argv: list[str] | None = None) -> int:
                 if comparison is not None:
                     comparison.red(result)
 
+            func_recorder = sweep_coverage.FunctionRecorder(functions_path, commit) if args.record_functions else None
+
             def run_here(plan_: Plan, tree_: Path = root, watch: "ReadWatch | None" = None) -> Result:
-                return run_suite(plan_, root=tree_, out=out, timeout=args.timeout, reqs=reqs, watch=watch)
+                cov_out: dict[str, object] | None = {} if func_recorder is not None else None
+                res = run_suite(plan_, root=tree_, out=out, timeout=args.timeout, reqs=reqs, watch=watch,
+                                record_functions=cov_out)
+                if func_recorder is not None and cov_out is not None and _Comparison._base_passes(res):
+                    func_recorder.record(plan_.suite, cov_out)
+                return res
             if args.record:
                 checkouts = sweep_trace.Checkouts(lambda: _clean_checkout(root, commit))
                 recorder = sweep_trace.Recorder(records_path, commit, checkouts, run_here, _Comparison._base_passes)
@@ -1208,6 +1185,8 @@ def main(argv: list[str] | None = None) -> int:
         if recorder is not None:
             recorder.checkouts.close()
             recorder.save()
+        if func_recorder is not None:
+            func_recorder.save()
         save_times(times_path, results_by_suite.values())
         if own is not None:
             own.withdraw()
@@ -1220,13 +1199,14 @@ def main(argv: list[str] | None = None) -> int:
         names.sort()
     verdicts = comparison.verdicts if comparison is not None else None
     elapsed = time.monotonic() - started
-    _print_summary(results=results, excluded=excluded, out=out, jobs=jobs, elapsed=elapsed,
-                   commit=commit, tree=tree, dirty=dirty, base_commit=base_commit, verdicts=verdicts,
-                   different_failures=comparison.different_failures if comparison else None,
-                   drift_only=comparison.drift_only if comparison else None, could_not_run=could_not_run,
-                   not_run=len(not_run),
-                   reused_base=comparison.reused_base if comparison else 0,
-                   reused_earlier=comparison.reused_earlier if comparison else 0, waited=waited)
+    sweep_failures.print_summary(results=results, excluded=excluded, out=out, jobs=jobs, elapsed=elapsed,
+                                 commit=commit, tree=tree, dirty=dirty, base_commit=base_commit, verdicts=verdicts,
+                                 verdicts_order=VERDICTS,
+                                 different_failures=comparison.different_failures if comparison else None,
+                                 drift_only=comparison.drift_only if comparison else None, could_not_run=could_not_run,
+                                 not_run=len(not_run),
+                                 reused_base=comparison.reused_base if comparison else 0,
+                                 reused_earlier=comparison.reused_earlier if comparison else 0, waited=waited)
     for suite, culprit in blamed.items():
         print(f"sweep: {Path(suite).stem} was broken by {culprit}")
     if args.report is not None:

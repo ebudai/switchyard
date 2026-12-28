@@ -231,7 +231,8 @@ def settle_cases(work_pause: object) -> None:
     gate = SimpleNamespace(
         _working_timer_trace=lambda *a, **k: None, idle_working_timer_sample_delay_seconds=0,
         _open_prompt_trace=lambda _t: None, _target_cursor_state=lambda _t: bool(composer["text"]),
-        state_store=SimpleNamespace(write=lambda _t, state, source: wrote.append(state)))
+        state_store=SimpleNamespace(write=lambda _t, state, source: wrote.append(state),
+                                    read=lambda _t: SimpleNamespace(turn_started_at=5.0)))  # the same turn still (SYRD-1249)
     listener = SimpleNamespace(logger=SimpleNamespace(info=lambda *a: None))
     state = SimpleNamespace(state="busy", turn_started_at=5.0)
 

@@ -32,6 +32,7 @@ import tempfile
 import threading
 import time
 from types import SimpleNamespace
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -638,6 +639,29 @@ def scenario(root: Path) -> dict:
         store.write(TARGETS["app"], "busy", source="codex.UserPromptSubmit")
         run_pass()
         check(panes["app"].keys == ["Escape"] * 6, f"one a person begins after those is still left alone: {panes['app'].keys}")
+        # SYRD-1249: a turn whose hook writes while the interrupted one's screen is looked at keeps its record.
+        store.write(TARGETS["app"], "idle", source="codex.Stop")
+        run_pass()
+        look, looks = nl.work_pause._screen, []
+
+        def begins_meanwhile(gate, target):
+            lines = look(gate, target)
+            if target == TARGETS["app"]:
+                looks.append(target)
+                if len(looks) == 2:  # the first is the interrupt's own, the second the look for how it ended
+                    store.write(target, "busy", source="claude.background.UserPromptSubmit")
+            return lines
+
+        panes["app"].busy()
+        store.write(TARGETS["app"], "busy", source="claude.background.UserPromptSubmit")
+        with mock.patch.object(nl.work_pause, "_screen", begins_meanwhile):
+            run_pass()
+        meanwhile = store.read(TARGETS["app"])
+        check(len(looks) >= 2 and meanwhile.state == "busy" and meanwhile.source == "claude.background.UserPromptSubmit",
+              f"the turn that began during the look is still busy: {looks} {meanwhile}")
+        panes["app"].busy()
+        run_pass()
+        check(panes["app"].keys == ["Escape"] * 8, f"and is interrupted in its turn: {panes['app'].keys}")
         resume("second stop over")
         # A resume notice that waited out a later pause would say work resumed after the wrong one: it is dropped.
         sends.clear()
@@ -872,8 +896,9 @@ def hook_cases(root: Path) -> None:
 
 
 def joined_cases(root: Path) -> None:
-    """SYRD-1169: news that joins a running turn carries a prompt_id the transcript already has, and changes nothing;
-    a turn Claude Code begins itself has one the transcript gets only after this hook."""
+    """SYRD-1169: news that joins a running turn carries the prompt_id of a turn whose opening prompt the transcript
+    has, and changes nothing; a turn Claude Code begins itself is opened only after this hook. What an Esc left of the
+    turn before it may already be under the new id (SYRD-1249, measured on 2.1.358)."""
     news = "<task-notification>\n<task-id>b1</task-id>\n</task-notification>"
     typed, background = "claude.UserPromptSubmit", "claude.background.UserPromptSubmit"
     for state, was, prompt_id, source, kept, *prompt in (
@@ -883,11 +908,19 @@ def joined_cases(root: Path) -> None:
         ("idle", "claude.Stop", "running", typed, False),  # a queued prompt's turn: the one before it had stopped
         ("busy", typed, "new", background, False),  # after an Esc no Stop follows: the record still says busy
         ("busy", typed, "running", typed, False, "go on"),  # only news is judged so: a typed prompt is recorded
+        ("busy", typed, "after-esc", background, False),  # its id holds only the ended turn's last records
+        ("busy", background, "after-esc", background, False),
     ):
         with tempfile.TemporaryDirectory(prefix="syrd1169-joined.") as scratch:
             transcript = Path(scratch, "transcript.jsonl")
-            transcript.write_text('{"type":"user","promptId":"running"}\n{"note":"\\"promptId\\":\\"new\\""}\n',
-                                  encoding="utf-8")
+            refused = [{"type": "tool_result", "content": 'refused "turnOrigin" after-esc', "is_error": True}]
+            stopped = [{"type": "text", "text": "[Request interrupted by user for tool use]"}]
+            transcript.write_text("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in (
+                {"type": "user", "promptId": "running", "turnOrigin": "human", "message": {"content": "go on"}},
+                {"note": '"promptId":"new" "turnOrigin"'},
+                {"type": "user", "promptId": "after-esc", "message": {"content": refused}},
+                {"type": "user", "promptId": "after-esc", "message": {"content": stopped}},
+            )) + '{"promptId":"new","turnOrigin":"hum', encoding="utf-8")  # a line still being written
             record = Path(scratch, "state", "pgu-main_0.0.json")
             hook = [sys.executable, "-B", str(root / "scripts" / "ticket-board-pane-idle-hook"), "busy", "--source", typed,
                     "--target", "pgu-main:0.0", "--state-dir", scratch + "/state", "--session-dir", scratch + "/sessions"]

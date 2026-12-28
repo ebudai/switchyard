@@ -12,6 +12,8 @@ listener's own `work_pause.run` and `PaneActivityGate`:
 * a command that ended before the stop: its running turn is interrupted, and so is the turn of a second command whose
   news waited behind it; the role is then idle on its pane, to the gate and on the board, and stays so;
 * a command that ends during the stop: the turn it starts is interrupted;
+* a command that ended while the running turn's own command ran (SYRD-1249): the stop's Esc leaves that turn's last
+  records under the id of the turn that follows, which is interrupted all the same;
 * a turn typed during the stop is left alone; the news of a command that ended during it is not;
 * news that joins a typed turn instead -- handed over with a tool's result, under that turn's `prompt_id` or, for a
   prompt that waited behind an interrupted turn, under one no hook ever said -- leaves the turn typed.
@@ -57,7 +59,8 @@ INTERRUPTED = work_pause.INTERRUPTED_WORDS["claude"]
 
 
 class Api(real.Api):
-    """`TOOLS-A` runs two commands in the turn's own time and `TOOLS-B` one; a file of the command's name ends each."""
+    """`TOOLS-A` runs two commands in the turn's own time, `TOOLS-B` and `TOOLS-C` one; a file of the command's name
+    ends each."""
 
     def reply(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         last = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
@@ -74,6 +77,7 @@ class Api(real.Api):
                     self.calls += 1  # a message id of its own, or Claude Code folds two answers into one
                     return tool(then) if then.startswith("fa") else [{"type": "text", "text": then}]
         for prompt, first, fresh in (("TOOLS-B", "fb", "TOOL-fb" not in json.dumps(messages)),
+                                     ("TOOLS-C", "fc", "tool_result" not in said),
                                      ("TOOLS-A", "fa1", "tool_result" not in said)):
             if prompt in said and fresh:
                 self.calls += 1
@@ -286,6 +290,16 @@ def stop_pause() -> None:
         rig.shown("TYPED-B-DONE")
         until(lambda: rig.record().get("state") == "idle", lambda: f"it ends: {rig.record()}")
         check(work_pause.run(listener, conn) == 0 and row().get("settled") == "idle", f"nothing left to stop: {row()}")
+        director.execute("SELECT ticket_board.resume_work('done')")
+
+        rig.answered("RUN-TILL-seven")
+        tool_runs(rig, "seven")
+        rig.send("TOOLS-C")
+        tool_runs(rig, "fc")
+        (rig.files / "seven").touch()  # its news waits for the turn, whose own command runs
+        time.sleep(1.5)
+        director.execute("SELECT ticket_board.pause_work('stop', 'again')")
+        stopped("news waited behind a turn that ran a command", turns=2)
         director.execute("SELECT ticket_board.resume_work('done')")
 
         api.hold.set()

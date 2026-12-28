@@ -1274,10 +1274,13 @@ def _record_hermes_run(state_dir: str | Path, target: str, state: str, source: s
 
 def _write_claude_prompt(state_dir: str | Path, target: str, state: str, source: str, payload: object) -> None:
     """A turn Claude Code begins when background work ends says so only in its prompt (SYRD-1169). Such news can also
-    join a running turn, whose prompt_id the transcript has (a new turn's is written later): its record stays."""
+    join a running turn, whose opening prompt (`turnOrigin`) the transcript has, a new turn's only later: its record
+    stays. Other records say nothing: what an Esc leaves of a turn can be written under the next one's id (SYRD-1249)."""
     news = isinstance(payload, dict) and str(payload.get("prompt")).startswith("<task-notification>")
     try:
-        joined = news and f'"promptId":"{payload["prompt_id"]}"'.encode() in Path(str(payload["transcript_path"])).read_bytes()
+        joined = news and any(r.get("turnOrigin") and r.get("promptId") == payload["prompt_id"] for r in map(json.loads, (
+            line for line in Path(str(payload["transcript_path"])).read_bytes().split(b"\n")
+            if b'"turnOrigin"' in line and str(payload["prompt_id"]).encode() in line)))
         if joined and json.loads(_target_path(Path(state_dir), target).read_text(encoding="utf-8"))["state"] != "idle":
             return
     except (KeyError, TypeError, OSError, ValueError):

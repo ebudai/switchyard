@@ -597,6 +597,8 @@ def _settle(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, targe
     returned = runtime in RETURNING_RUNTIMES and composing and not said
     if not (said or returned or turn in cleared):
         return
+    if getattr(gate.state_store.read(target), "turn_started_at", None) != state.turn_started_at:
+        return  # a turn began during this look: writing idle would leave it running, never interrupted (SYRD-1249)
     gate.state_store.write(target, "idle", source=SETTLE_SOURCE)
     how = "prompt_returned" if composing else "idle"  # text in the composer: nothing is typed over it
     if _one(conn, "SELECT ticket_board.note_work_pause_settled(%s, %s, %s)", (pause_id, role, how)):

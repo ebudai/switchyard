@@ -209,7 +209,7 @@ class World:
 
 def terminal(prompt: str = "", *args: object) -> str:
     """Refused, but for SYRD-1092's one question, which is answered with Enter."""
-    return "" if "Could this project make money?" in str(prompt) else refuse("the terminal")(prompt, *args)
+    return "" if "Is this project commercially viable?" in str(prompt) else refuse("the terminal")(prompt, *args)
 
 
 def inputs(tmp: Path, **overrides: object) -> dict:
@@ -620,9 +620,9 @@ def test_the_guided_role_plan() -> None:
         got = run(world, inputs(tmp, project_name="N", slug="s369", agent_name=OWNER, project_path=tmp / "p",
                                 runner=custom, input_func=answer, print_func=said.append))
         plan = next(e[1] for e in world.log if e[0] == "plan")
-        check(any("Could this project make money?" in str(line) for line in said) and got.selected_commercial is True,
-              f"the commercial question is asked before the roles, and Enter is yes: {said[:6]}")
-        check(plan == dict(runner=custom, owner_user=OWNER, owner_home=world.auth_home, input_func=answer, print_func=said.append),
+        check(any("Is this project commercially viable?" in str(line) for line in said) and got.selected_commercial is False,
+              f"the commercial question is asked before the roles, and Enter is no: {said[:6]}")
+        check(plan == dict(runner=custom, owner_user=OWNER, owner_home=world.auth_home, input_func=answer, print_func=said.append, commercial=False),
               f"the plan asked with the runner, the owner's home and the caller's input and output: {plan}")
         check(("auth-home", OWNER, tmp / "homes" / OWNER) in world.log, "the owner's home, falling back under the home base")
         check(("review", world.plan, said.append) in world.log and world.names().index("review") < world.names().index("dedupe"),

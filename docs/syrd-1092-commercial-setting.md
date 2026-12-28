@@ -14,7 +14,7 @@ who hosts it. GLM on an American host is still GLM.
 
 ## For the User
 
-`switchyard new` asks **Could this project make money?** and takes yes unless you say no. `--non-commercial` and
+`switchyard new` asks **Is this project commercially viable?** and takes no unless you say yes. `--non-commercial` and
 `--commercial` answer it without a question, and `--from` takes the artifact's own `project.commercial`, which either
 flag overrides.
 

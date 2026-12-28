@@ -74,7 +74,7 @@ class ProjectDesignArtifact:
     #: every earlier artifact means. Their runtime must be hermes; the profile comes from the service's record.
     local_qwen_roles: tuple[str, ...] = ()
     #: Whether the project could make money (SYRD-1092); None, what every earlier artifact means, leaves
-    #: `switchyard new` to its default, yes.
+    #: `switchyard new` to its default, no.
     commercial: bool | None = None
 
 

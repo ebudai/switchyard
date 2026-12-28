@@ -34,11 +34,11 @@ def _build_switchyard_new_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project-name", help="human project name; prompted when omitted")
     parser.add_argument("--project-path", type=Path, help="project working directory; prompted when omitted")
     parser.add_argument("--from", dest="from_artifact", type=Path, help="project artifact emitted by the design session")
-    # SYRD-1092: asked when neither flag nor artifact says; yes is the default.
+    # SYRD-1092: asked when neither flag nor artifact says; no is the default.
     commercial = parser.add_mutually_exclusive_group()
     commercial.add_argument(
         "--non-commercial", dest="commercial", action="store_false", default=None,
-        help="this project will not make money: it may use Chinese providers and offers that train on its code (default: commercial)")
+        help="this project will not make money: it may use Chinese providers and offers that train on its code (default: non-commercial)")
     commercial.add_argument(
         "--commercial", dest="commercial", action="store_true", default=None,
         help="this project could make money, whatever the --from artifact says")

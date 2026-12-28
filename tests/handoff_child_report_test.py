@@ -413,6 +413,34 @@ def scenario(root: Path, full: bool) -> dict:
                 "wrong": [wrong.returncode, wrong.stdout.strip(), reused != stop_b[0] if stop_b else False] if wrong else None,
                 "alive": {name: alive(*child) for name, child in children.items()},
                 "providers_alive": all(alive(*provider[role]) for role in roles), "registered": registered()}
+            # 8. SYRD-1239: a hand-over held while the pane is busy and delivered late excuses only
+            #    unknown-ticket work started after activation (enqueue); earlier work and a lapsed
+            #    ticket's worktree started before delivery are still reported. End earlier jobs first
+            #    so no stale execution lease from steps 2-6 can hold PGU-651's delivery.
+            for pid in list(jobs):
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            jobs.clear()
+            finish("PGU-650")
+            turn_ends("app")
+            one_pass()
+            late_old = spawn("app", scratch, SLEEPER.format(python=sys.executable, label="before activation"))
+            time.sleep(2.5)
+            store.write(targets["app"], "busy", source="claude.UserPromptSubmit")
+            route("PGU-651", "app")
+            one_pass()  # held while pane is busy
+            time.sleep(2.5)
+            late_own = spawn("app", scratch, SLEEPER.format(python=sys.executable, label="after activation"))
+            late_lapsed = spawn("app", worktrees / "pgu-627-app",
+                                SLEEPER.format(python=sys.executable, label="lapsed worktree after enqueue"))
+            turn_ends("app")
+            for _ in range(3):
+                one_pass()
+            late_told = reports()
+            seen["late"] = {"651": sent_to_app("PGU-651"), "old": about(late_old[0], late_told),
+                            "own": about(late_own[0], late_told), "lapsed": about(late_lapsed[0], late_told)}
             new = "note_handoff_child(text, text, text, text)"
             seen["grantees"] = sql("SELECT coalesce(string_agg(DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' "
                                    "ELSE a.grantee::regrole::text END, '+'), '') "
@@ -562,6 +590,13 @@ def leftovers_at_a_handover() -> None:
               f"{reported}")
         check(hc.leftovers(gate, conn, "main", sent_at, {"done"}, now) == [],
               "a role with no pane is looked at for nothing")
+        # SYRD-1239: when delivery is late (active_at < sent_at), unknown-ticket work started after
+        # active_at is excused, while a lapsed ticket's worktree (40, OLD-2) is still reported up to sent_at.
+        found_late = hc.leftovers(gate, conn, "app", sent_at, {"done", "cancelled"}, now, active_at=800.0)
+        reported_late = {holder.pid: (origin or {}).get("id") for holder, origin in found_late}
+        check(reported_late == {40: "OLD-2", 91: None},
+              f"late delivery excuses unknown-ticket work started after activation (10, 60) but still reports "
+              f"earlier unknown work (91) and a lapsed ticket's worktree (40): {reported_late}")
 
 
 def tree_at(commit: str, into: Path) -> Path:
@@ -667,6 +702,9 @@ def candidate(after: dict) -> None:
     mine = after["director"]
     check(len(mine["handed"]) == 1 and mine["about_it"] == [] and mine["alive"],
           f"a ticket handed to the Director reports nothing about the Director's own pane: {mine}")
+    late = after["late"]
+    check(len(late["651"]) == 1 and len(late["old"]) == 1 and late["own"] == [] and len(late["lapsed"]) == 1,
+          f"a late hand-over reports earlier unknown work and a lapsed worktree, not unknown work started after activation: {late}")
 
     stopped = after["stopped"]
     check(len(after["stop"]) == 1 and after["subreaper"] and stopped["first"] == [0, f"process group {after['children']['vm_a']} stopped"]

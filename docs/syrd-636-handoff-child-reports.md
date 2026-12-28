@@ -90,7 +90,9 @@ other than the Director, in a state that is not terminal. A ticket's own
 
 For that role's pane, it reports each session of its own (the unit a
 provider's tool starts a command in) that started at least a second before
-the hand-over was sent, except:
+the hand-over was sent (or, when the command's ticket is not known, at least
+a second before the hand-over was enqueued, so a late delivery held while the
+pane was busy does not report the new ticket's own commands, SYRD-1239), except:
 - **Work for a ticket the role still owns,** by the origin rule above. That
   includes the ticket just handed over, and the role's queued tickets.
 - **For a role with no serial slot, a command whose ticket is not known while
@@ -116,9 +118,10 @@ Also left out:
 - **A session whose start time cannot be read.**
 - **A group that can no longer be read,** because it ended between the sample
   and the report.
-- **One that started less than a second before the send.** Start times are
-  counted from the kernel's boot time, which `/proc` gives in whole seconds,
-  so such a process may have followed the hand-over.
+- **One that started less than a second before its cutoff** (the send for a
+  lapsed ticket's worktree; the enqueue for a command whose ticket is not
+  known). Start times are counted from the kernel's boot time, which `/proc`
+  gives in whole seconds, so such a process may have followed it.
 - **The Director's own pane.**
 
 Only the Director is told. Each child is reported once, through

@@ -13,7 +13,9 @@ state that is not terminal. For each role's newest it samples that role's pane
 and tells the Director, once per child for as long as the board remembers it
 (SYRD-583's `background_child_alerts`, so a child already named there is not
 named again), about each session of its own under the pane that was already
-running at the hand-over, except:
+running at the hand-over (up to delivery for a lapsed ticket's worktree; up to
+when the hand-over was enqueued for a command whose ticket is not known, so a
+late delivery does not report the new ticket's own commands, SYRD-1239), except:
 * work for a ticket the role still owns, read from a git worktree it runs in
   or names (`background_child.worktree_ticket`);
 * for a role with no serial slot, a command whose ticket is not known while
@@ -106,13 +108,21 @@ def _bounded(sample: Any, holder: background_child.Holder, proc_root: Path, now:
     return False
 
 
-def _rows(listener: Any, conn: Any, terminal: set[str]) -> list[tuple[int, float, str, str]]:
-    """The hand-overs delivered since the last pass: (trace id, when, ticket, role)."""
+def _rows(listener: Any, conn: Any, terminal: set[str]) -> list[tuple[int, float, float, str, str]]:
+    """The hand-overs delivered since the last pass: (trace id, sent_at, active_at, ticket, role).
+
+    `active_at` is when the hand-over was enqueued (when the ticket became the role's active one),
+    bounded above by `sent_at` and falling back to `sent_at` when no enqueue trace exists (SYRD-1239)."""
     mark = getattr(listener, "handoff_children_mark", None)
     since = ("t.id > %s", (mark,)) if mark is not None else (
         "t.ts > clock_timestamp() - make_interval(secs => %s)", (RECENT_SECONDS,))
     rows = conn.execute(
-        "SELECT t.id, extract(epoch FROM t.ts)::float8, t.ticket_id, t.target_role FROM ticket_board.notification_trace t "
+        "SELECT t.id, "
+        "extract(epoch FROM t.ts)::float8, "
+        "extract(epoch FROM LEAST(t.ts, COALESCE("
+        "(SELECT min(en.ts) FROM ticket_board.notification_trace en "
+        "WHERE en.notification_id = t.notification_id AND en.event = 'enqueue'), t.ts)))::float8, "
+        "t.ticket_id, t.target_role FROM ticket_board.notification_trace t "
         f"WHERE {since[0]} AND t.kind = 'transition' AND t.event = 'send' AND t.target_role <> 'director' "
         "AND t.ticket_id IS NOT NULL "
         "AND NOT (t.ticket_state_at_event = ANY(%s::text[])) ORDER BY t.id LIMIT %s",
@@ -125,7 +135,8 @@ def _rows(listener: Any, conn: Any, terminal: set[str]) -> list[tuple[int, float
         listener.handoff_children_mark = int(next(iter(row.values())) if isinstance(row, dict) else row[0])
     # Only each role's newest hand-over: what is current is judged now, so an older one -- re-read after a restart
     # -- would call the work of the ticket it handed over leftovers of earlier work.
-    newest = {_text(role): (int(i), float(at), _text(ticket), _text(role)) for i, at, ticket, role in found}
+    newest = {_text(role): (int(i), float(sent), float(active), _text(ticket), _text(role))
+              for i, sent, active, ticket, role in found}
     return sorted(newest.values())
 
 
@@ -192,7 +203,7 @@ def _open_non_slot_assignments(conn: Any, role: str, terminal: set[str]) -> list
 
 
 def leftovers(gate: Any, conn: Any, role: str, sent_at: float, terminal: set[str],
-              now: float) -> list[tuple[background_child.Holder, dict[str, Any] | None]]:
+              now: float, *, active_at: float | None = None) -> list[tuple[background_child.Holder, dict[str, Any] | None]]:
     """The sessions under `role`'s pane that were running at its hand-over and are no current or bounded work of its."""
     target = gate.role_targets.get(role)
     pane_pid = gate._pane_pid(target) if target else None
@@ -204,11 +215,12 @@ def leftovers(gate: Any, conn: Any, role: str, sent_at: float, terminal: set[str
     proc_root = Path(gate.proc_root)
     # The runtime's own: what its provider started before any turn could (SYRD-589).
     furniture_until = (gate.provider_started_at(target) or 0.0) + gate.LAUNCHER_SEED_STARTUP_SECONDS
-    cutoff = sent_at - START_SLACK_SECONDS
-    before = frozenset(pid for pid, started in sample.starts if 0 < started <= cutoff)
+    delivery_cutoff = sent_at - START_SLACK_SECONDS
+    active_cutoff = (active_at if active_at is not None else sent_at) - START_SLACK_SECONDS
+    before = frozenset(pid for pid, started in sample.starts if 0 < started <= delivery_cutoff)
     holders = [holder for holder in background_child.describe(sample, sample.detached, before, proc_root=proc_root)
                # A group that cannot be read any more has ended since the sample: nothing survives to report.
-               if holder.detached and holder.pgid > 0 and furniture_until < holder.started_at <= cutoff]
+               if holder.detached and holder.pgid > 0 and furniture_until < holder.started_at <= delivery_cutoff]
     origins = background_child.origins(conn, holders)
     non_slot_assigned = _open_non_slot_assignments(conn, role, terminal)
 
@@ -216,6 +228,10 @@ def leftovers(gate: Any, conn: Any, role: str, sent_at: float, terminal: set[str
         origin = origins.get(holder.key)
         if origin is not None:
             return not background_child.lapsed(origin, role, terminal)
+        # A command whose ticket is not known and that started after the hand-over was enqueued
+        # may belong to the newly active ticket when delivery was held (SYRD-1239).
+        if holder.started_at > active_cutoff:
+            return True
         return any(assigned <= holder.started_at for assigned in non_slot_assigned)
 
     # The role's current work, by its worktree, its lease, or an open non-slot review it may belong to;
@@ -241,10 +257,10 @@ def run(listener: Any, conn: Any) -> int:
         if not handovers:
             return 0
         now = time.time()
-        for _id, sent_at, ticket, role in handovers:
+        for _id, sent_at, active_at, ticket, role in handovers:
             identity = getattr(gate, "role_identities", {}).get(role)
             provider = getattr(identity, "pid", None)
-            for holder, origin in leftovers(gate, conn, role, sent_at, terminal, now):
+            for holder, origin in leftovers(gate, conn, role, sent_at, terminal, now, active_at=active_at):
                 ticks = background_child.start_ticks(Path(gate.proc_root), holder.pid)
                 # Checked only against a leader that is still there; otherwise SYRD-583's stop, by hand.
                 stop = (f"run `{background_child.checked_stop(holder.pgid, ticks)}`: it signals process group "

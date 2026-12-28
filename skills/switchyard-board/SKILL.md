@@ -324,7 +324,9 @@ background command an end, and finish it before you move the ticket on.
 - **Start long-lived work from the ticket's worktree**, name a path in it in
   the command, or pass `--ticket <ID>` to `switchyard-bounded`, so the board
   can tell whose it is (especially when your role holds several tickets at
-  once).
+  once). For a reviewer with several reviews, declaring `--ticket <ID>` (or
+  posting a comment on the ticket) is what keeps that review from being moved
+  to another reviewer by the review balancer.
 
 ```bash
 long-command & pid=$!                      # the one process to wait for

@@ -8,8 +8,10 @@ On every listener pass, for each review stage with more than one owner, each own
 now (`pull_pickup.why_not_eligible`: a registered provider process that is live, hook state idle, nothing running)
 is offered the stage's oldest waiting review by `ticket_board.balance_review_stage`. The board decides under its own
 rules what may move: only a review waiting behind its reviewer's current ticket, never that current ticket, never
-held, blocked or awaited work, never a re-review its reviewer began, and only to an owner holding nothing in the
-stage and not provider-held. A moved ticket is recorded on the ticket and handed to its new owner as a reassignment
+held, blocked or awaited work, never a re-review its reviewer began, never a review whose reviewer already holds a
+live execution lease for it or has written a comment or field edit on it since assignment (SYRD-1235), and only to
+an owner holding nothing in the stage and not provider-held. A moved ticket is recorded on the ticket and handed to
+its new owner as a reassignment
 is; the notice still queued for the old owner no longer names the assignee and is dropped.
 
 SYRD-873: live and idle is not enough. A review whose hand-off to that owner would park -- the owner holds the ticket's

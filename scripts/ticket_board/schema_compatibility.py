@@ -406,6 +406,10 @@ DECLARED: dict[str, OlderCode] = {
         "test commands in batch_testing, which older code refuses when it reads the workflow",
         "NOT coalesce(ticket_board.declared_workflow()->'batch_testing' ?| ARRAY['run', 'rerun', 'checks'], false)",
         "the workflow declares no test commands in batch_testing"),
+    "pgu1143_syrd1235_review_balance_active_work.sql": OlderCode(
+        True, "replaces balance_review_stage_skipping with the same signature and return value, skipping candidates "
+        "whose reviewer already holds a live execution lease for the ticket or wrote a comment or field edit on it "
+        "since assignment; older listeners call the same function unchanged"),
 }
 
 

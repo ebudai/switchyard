@@ -29839,6 +29839,16 @@ BEGIN
            AND NOT EXISTS (SELECT FROM ticket_board.notification_trace nt
                             WHERE nt.ticket_id = t.id AND nt.target_role = t.assignee AND nt.ticket_state_at_event = p_stage
                               AND nt.kind = 'transition' AND nt.event = 'send')
+           -- SYRD-1235: a reviewer that already holds a live execution lease for this ticket, or has written
+           -- on it (comment or field edit) since it was assigned, is already working on it.
+           AND NOT EXISTS (SELECT FROM ticket_board.execution_leases el
+                            WHERE el.role = t.assignee AND el.ticket_id = t.id AND el.ended_at IS NULL)
+           AND NOT EXISTS (SELECT FROM ticket_board.ticket_comments c
+                            WHERE c.ticket_id = t.id AND c.who = t.assignee
+                              AND c.ts >= ns.current_assignment_at)
+           AND NOT EXISTS (SELECT FROM ticket_board.ticket_field_audit fa
+                            WHERE fa.ticket_id = t.id AND fa.actor = t.assignee
+                              AND fa.ts >= ns.current_assignment_at)
          ORDER BY ns.entered_current_state_at, t.ticket_number
     LOOP
         busy_with := nullif(ticket_board.finish_current_stage_blocker(candidate.id, candidate.assignee, p_stage, p_now), '');

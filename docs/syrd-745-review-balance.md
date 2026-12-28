@@ -52,7 +52,9 @@ listener.
 - a blocked or awaited ticket;
 - a re-review its reviewer already began, meaning it was handed to that reviewer in this stage before. A returned
   ticket's re-audit stays with the auditor who knows it.
-- a rework with the reviewer that kicked it back, handed over or not yet (SYRD-875).
+- a rework with the reviewer that kicked it back, handed over or not yet (SYRD-875);
+- a review whose reviewer already holds a live execution lease for it, or has written a comment or field edit on it
+  since it was assigned (SYRD-1235).
 
 **What a move does:**
 - It changes only the owner, inside a one-ticket window that `enforce_declared_ticket_update` admits beside Router's.

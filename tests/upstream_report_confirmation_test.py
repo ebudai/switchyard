@@ -353,6 +353,10 @@ REPORT_WHEN_SUSPECTED = ("report a suspected platform defect as soon as you have
                          "and mark what is only suspected")
 WHAT_STAYS_OUT = ("keep anything private, any secret, and anything that belongs on your own board "
                   "out of the report")
+# The Director skill does not repeat the board skill's lines (board_skill_test forbids it); it says
+# to report at once and points to the board skill for what stays out.
+REPORT_AT_ONCE = "report a suspected platform defect at once"
+POINTS_TO_BOARD_SKILL = "the board skill says what stays out of a report"
 SUSPECTED_OR_CONFIRMED = "suspected or confirmed"
 
 
@@ -386,7 +390,7 @@ def test_the_wording_has_every_part_in_every_place() -> None:
         "file-report preview": preview,
     }
     parts = {
-        "director skill": (WHO_CONFIRMS, REPORT_WHEN_SUSPECTED, WHAT_STAYS_OUT),
+        "director skill": (WHO_CONFIRMS, REPORT_AT_ONCE, POINTS_TO_BOARD_SKILL),
         "board skill": (WHO_CONFIRMS, REPORT_WHEN_SUSPECTED, WHAT_STAYS_OUT, SUSPECTED_OR_CONFIRMED),
         "board guide": (WHO_CONFIRMS, REPORT_WHEN_SUSPECTED, WHAT_STAYS_OUT, SUSPECTED_OR_CONFIRMED),
         "file-report help": (WHO_CONFIRMS, REPORT_WHEN_SUSPECTED, WHAT_STAYS_OUT),

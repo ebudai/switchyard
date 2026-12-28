@@ -854,8 +854,7 @@ the live workflow and command help are the current operating contract;
   and issues a credential per ancestor. `ticket-board-read report-ancestors`
   shows the result. Ancestry is not consent: the filing role confirms it itself, with the
   digest from its own preview, and does not ask the User first. Report a suspected platform
-  defect as soon as you have the evidence, and mark what is only suspected. Keep anything
-  private, any secret, and anything that belongs on your own board out of the report.
+  defect at once; the board skill says what stays out of a report.
 - Rollback is a decision with a record: say on the ticket what was deployed,
   what regressed, what you reverted to, and how you confirmed the revert took.
 

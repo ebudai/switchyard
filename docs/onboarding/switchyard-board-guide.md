@@ -438,7 +438,7 @@ independent judgment, not a duplicate computation. Each role's default:
 
 **The implementer runs the suites the ticket touches and records them
 exactly**, on the ticket, so that a later role can tell whether the result still
-applies. Use the project's own picker where it has one (in Switchyard's checkout,
+applies. Use the project's own picker where it has one (the hand-off names it; in Switchyard's checkout,
 `python3 tests/sweep.py --affected --against HEAD^`, which takes the suites that
 name what changed and the guards, and leaves those that only open it to the next
 batch); only without one, choose by

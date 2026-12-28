@@ -789,6 +789,7 @@ def _refresh_upgrade_artifacts(
             dry_run=dry_run,
             runner=runner,
             print_func=print_func,
+            project=config.project,
         )
     launcher.ensure_generated_project_board_skill(
         config,

@@ -7,7 +7,7 @@ import logging
 import subprocess
 from typing import Any, Callable
 
-from . import complexity_session, context_continuation, hermes_ticket_boundary, research_finding, session_context, test_tier, ticket_complexity
+from . import batch_rule, complexity_session, context_continuation, hermes_ticket_boundary, research_finding, session_context, test_tier, ticket_complexity
 from .notification_ledger import NotificationLedger
 
 #: What each supported CLI is told, in its own composer, to start the next
@@ -214,10 +214,11 @@ class NotificationSessionClear:
 
     def announced(self, conn: Any, ticket_id: str, target_role: str, kind: str, message: str) -> str:
         """The notice as it is delivered: a cleared session is told its role first (SYRD-788), and a continued
-        ticket's hand-off says so first (SYRD-626). A hand-off says the ticket's test tier after it (SYRD-836), and a
-        research ticket's brief or finding (SYRD-842). Router hand-offs also include up to 5 similar past complexity
+        ticket's hand-off says so first (SYRD-626). A hand-off says the ticket's test tier after it (SYRD-836), how to
+        test it where the project tests in batches (SYRD-1223), and a research ticket's brief or finding (SYRD-842). Router hand-offs also include up to 5 similar past complexity
         cases when enabled (SYRD-1037)."""
-        message = research_finding.handoff(conn, ticket_id, kind, test_tier.handoff(conn, ticket_id, kind, message))
+        message = batch_rule.handoff(conn, ticket_id, target_role, kind, test_tier.handoff(conn, ticket_id, kind, message))
+        message = research_finding.handoff(conn, ticket_id, kind, message)
         cases_block = _router_similar_cases_block(conn, ticket_id, target_role, kind, self.logger)
         if cases_block:
             message = f"{message}\n\n{cases_block}"

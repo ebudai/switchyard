@@ -17,15 +17,20 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import fcntl
 import io
 import json
 import os
+import pty
+import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 from contextlib import redirect_stderr, redirect_stdout
@@ -37,7 +42,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(KIT))
 sys.dont_write_bytecode = True  # importing the kit, or the stand-in as a module, leaves nothing in the kit
 import vm_kit  # noqa: E402
-from scripts.ticket_board import bounded_exec  # noqa: E402
+from scripts.ticket_board import bounded_exec, pane_composer  # noqa: E402
 
 CHECKS = 0
 
@@ -145,6 +150,53 @@ def test_the_marker_is_roots_exact_text_never_through_a_link() -> None:
             reader.join(10)
             check(answer == [False], f"{label}: a FIFO is refused at once, without hanging: {answer}")
             check(not module.marker_holds(Path(tmp) / "absent"), f"{label}: no marker, no VM")
+
+
+def test_standin_draws_what_is_typed_as_codex_does() -> None:
+    """SYRD-1223: on a terminal, a notice longer than a row is one the listener can read back whole, so it presses Enter."""
+    with tempfile.TemporaryDirectory() as tmp:
+        ours, theirs = pty.openpty()
+        fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 38, 80, 0, 0))
+        code = (f"import sys; sys.path[:0] = [{str(ROOT / 'tests')!r}]; import os; from pathlib import Path; import vm_kit_refusals_test as t\n"
+                f"m = t.load_standin(); m.HOME = Path({tmp!r}); m.MARKER = m.HOME / 'marker'; m.MARKER.write_text(m.MARKER_TEXT)\n"
+                "m.MARKER_OWNER = os.getuid(); raise SystemExit(m.main([]))")
+        pane = subprocess.Popen([sys.executable, "-c", code], stdin=theirs, stdout=theirs, stderr=theirs, cwd=tmp)
+        os.close(theirs)
+        shown = ""
+
+        def until(text: str) -> str:
+            nonlocal shown
+            while text not in shown:
+                ready, _, _ = select.select([ours], [], [], 60)
+                check(ready, f"the pane shows {text!r}: {shown!r}")
+                shown += os.read(ours, 65536).decode()
+            return shown
+
+        try:
+            until("ready (switchyard-test-vm)\r\n> ")
+            for notice in ("VMT-1 -- vm_kit delivery probe entered Implementation. Testing is in batches: " + "run only these " * 8 + "end-1",
+                           "short and " + "x" * 200 + " end-2"):
+                shown = "> "
+                os.write(ours, notice.encode())
+                until("end-" + notice[-1])
+                rows = shown.replace("\r", "").split("\n")
+                check(len(rows) > 1 and all(len(row) < 80 for row in rows), f"further rows are drawn: {rows}")
+                said = pane_composer.verdict("\n".join(rows), len(rows[-1]), len(rows) - 1, notice)
+                check(said == "typed", f"read back whole, not as {said}: {rows}")
+                os.write(ours, b"\r")
+                until(f"received {len(notice)} characters")
+                until("\r\n> ")
+            shown = ""
+            os.write(ours, b"left unsent " * 12 + b"\x15" + "kept \u00e9".encode() + b"\r")
+            until("received 6 characters")
+            os.write(ours, b"!test -t 0 && stty -a | grep -c ' icanon'\r")
+            until("\r\n1\r\n")
+            os.write(ours, b"/exit\r")
+            check(pane.wait(60) == 0, "/exit ends the pane")
+        finally:
+            pane.kill()
+            pane.wait()
+            os.close(ours)
 
 
 def test_standin_inside_a_kit_vm() -> None:

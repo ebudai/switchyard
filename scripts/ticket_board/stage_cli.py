@@ -14,10 +14,11 @@ import sys
 from typing import Any, Callable
 
 try:
-    from . import batch_testing_ops, documentation_gate, model_tries_ops, read_client, research_stage, review_answers, review_trials, ticket_complexity, ticket_size, write_client
+    from . import batch_testing_ops, batch_testing_switch, documentation_gate, model_tries_ops, read_client, research_stage, review_answers, review_trials, ticket_complexity, ticket_size, write_client
 except ImportError:  # pragma: no cover - `python write_client.py` runs outside the package
     import documentation_gate  # type: ignore[no-redef]
     import batch_testing_ops  # type: ignore[no-redef]
+    import batch_testing_switch  # type: ignore[no-redef]
     import model_tries_ops  # type: ignore[no-redef]
     import read_client  # type: ignore[no-redef]
     import research_stage  # type: ignore[no-redef]
@@ -147,17 +148,22 @@ def add_plan_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
     planned.add_argument("--off", action="store_true", help="it is not a plan ticket after all")
 
 
-#: What only the Director is offered: the trials (SYRD-1082), the tries (SYRD-1102) and the test batches (SYRD-1221).
-DIRECTOR_COMMANDS = frozenset({*review_trials.COMMANDS, model_tries_ops.COMMAND, *batch_testing_ops.COMMANDS})
+#: What only the Director is offered: the trials (SYRD-1082), the tries (SYRD-1102), the test batches (SYRD-1221) and
+#: whether the project tests in batches (SYRD-1223).
+DIRECTOR_COMMANDS = frozenset({*review_trials.COMMANDS, model_tries_ops.COMMAND, *batch_testing_ops.COMMANDS,
+                               batch_testing_switch.COMMAND})
 
 
 def add_director_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
     review_trials.add_write_parsers(subparsers)
     model_tries_ops.add_write_parser(subparsers)
     batch_testing_ops.add_write_parsers(subparsers, free_text)
+    batch_testing_switch.add_write_parser(subparsers)
 
 
 def director_command(client: Any, args: argparse.Namespace, command: str) -> dict[str, Any]:
+    if command == batch_testing_switch.COMMAND:
+        return batch_testing_switch.run_write(client, args)
     if command in batch_testing_ops.COMMANDS:
         return batch_testing_ops.run_write(client, args, command)
     return (model_tries_ops if command == model_tries_ops.COMMAND else review_trials).run_write(client, args, command)

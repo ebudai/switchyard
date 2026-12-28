@@ -1195,7 +1195,7 @@ GRANT EXECUTE ON FUNCTION ticket_board.cross_model_notice_is_current(jsonb) TO t
 
 -- SYRD-1221 (pgu1138): test batches: the board service writes and shows the record, the listener asks whether one is due.
 REVOKE ALL ON ticket_board.test_batch_state, ticket_board.test_batches, ticket_board.test_batch_tickets,
-    ticket_board.test_batch_failures FROM PUBLIC;
+    ticket_board.test_batch_failures, ticket_board.guides_left_told FROM PUBLIC;
 REVOKE ALL ON SEQUENCE ticket_board.test_batches_id_seq FROM PUBLIC;
 REVOKE ALL ON FUNCTION
     ticket_board.test_batch_every(jsonb),
@@ -1227,6 +1227,7 @@ GRANT EXECUTE ON FUNCTION
 
 -- SYRD-1230 (pgu1141): the listener starts and records the batches a program runs; the board service asks for one.
 REVOKE ALL ON FUNCTION
+    ticket_board.offer_batch_testing(), ticket_board.ticket_test_rule(text, text), ticket_board.note_guides_left(jsonb, text),  -- SYRD-1223
     ticket_board.test_batch_runs(jsonb),
     ticket_board.next_test_batch_run(),
     ticket_board.test_batch_run_state(),
@@ -1235,6 +1236,7 @@ REVOKE ALL ON FUNCTION
     ticket_board.start_test_batch_run(text, text[]),
     ticket_board.record_test_batch_run(bigint, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
+    ticket_board.ticket_test_rule(text, text), ticket_board.note_guides_left(jsonb, text),  -- SYRD-1223
     ticket_board.test_batch_run_state(),
     ticket_board.note_test_batch_cannot(text),
     ticket_board.test_batch_pending(text),

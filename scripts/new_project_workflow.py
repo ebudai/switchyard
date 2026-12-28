@@ -2,7 +2,8 @@
 
 `compose` is the chain `new_project_command` runs on its plan: the workflow the plan describes (or the one it was
 given), then each option the design chose -- Router, the documentation gate, the research stage, the plan gate and the
-ephemeral benches, in that order. Each step refuses with SystemExit when it cannot compose.
+ephemeral benches, in that order; and batch testing, which every new project has on (SYRD-1223). Each step refuses with
+SystemExit when it cannot compose.
 
 `preflight` runs that same chain on the same choices before `switchyard new` asks "Proceed?". It builds the plan as
 `new_project_command` will -- `build_plan` only computes names and paths -- and prints nothing. Without it, a plan
@@ -14,6 +15,7 @@ onboarding docs, as rlg's was.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -75,7 +77,20 @@ def compose(
 
         plan, bench_record = benches_onboarding.plan_with_benches(
             plan, benches=benches, role_clis=role_clis, repository=repository, print_func=print_func)
-    return plan, bench_record
+    return tested_in_batches(plan, print_func=print_func), bench_record
+
+
+def tested_in_batches(plan: Any, *, print_func: Callable[[str], None] = print) -> Any:
+    """`plan` declaring that the project tests in batches (SYRD-1223), as every new project does; a workflow that says how
+    already is left as it is. The hand-offs then carry the rule, and the Director is told when a batch is due."""
+    from scripts.ticket_board.batch_testing import DECLARED_KEY, DEFAULT_EVERY
+
+    workflow = getattr(plan, "workflow", None)
+    if not isinstance(workflow, dict) or DECLARED_KEY in workflow:
+        return plan
+    print_func(f"switchyard: tests run in batches: a ticket runs only the tests it touches, and main is tested whole once per "
+               f"{DEFAULT_EVERY} tickets (`ticket-board-write batch-testing off` from the Director's pane turns it off)")
+    return replace(plan, workflow={**workflow, DECLARED_KEY: {"every": DEFAULT_EVERY}})
 
 
 def preflight(

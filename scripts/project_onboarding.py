@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from scripts import onboarding_provenance
+from scripts.ticket_board import guides_left
 from scripts.ticket_board.workflow_config import (
     DIRECTOR_ONBOARDING_MIGRATION,
     DIRECTOR_ROLE,
@@ -370,6 +371,11 @@ def _parse_onboarding_snapshot(text: str) -> tuple[str, str] | None:
     return match.group("commit").strip(), match.group("source").strip()
 
 
+def _onboarding_body(text: str) -> str:
+    """An installed guide without its provenance header."""
+    return ONBOARDING_SNAPSHOT_RE.sub("", text, count=1)
+
+
 def _source_is_immutable_release(source_repo: Path) -> bool:
     """Whether the source is an installed release, which carries no Git history of its own."""
     from scripts import team_launcher as launcher
@@ -479,7 +485,10 @@ def upgrade_switchyard_onboarding_docs(
     dry_run: bool,
     runner: Callable[..., subprocess.CompletedProcess[Any]],
     print_func: Callable[[str], None],
+    project: str = "",
 ) -> None:
+    """Refresh each installed guide the project has not edited. One it leaves because it was edited, or because that cannot
+    be told, is named in the output and, for `project`, to its Director with what is new in it (`guides_left`)."""
     from scripts import owner_writes
 
     source_dir = source_repo / "docs" / "onboarding"
@@ -500,6 +509,13 @@ def upgrade_switchyard_onboarding_docs(
             raise SystemExit(f"switchyard: failed to create onboarding docs directory {target_dir} for {owner_user}")
         if not owner_writes.root_writes_for(owner_user) and not target_dir.exists():
             target_dir.mkdir(parents=True, exist_ok=True)
+
+    left: list[dict[str, Any]] = []
+
+    def leave(name: str, why: str, copy: str, before: str | None, now: str) -> None:
+        found = guides_left.change(name, copy=copy, before=before, now=now, why=why)
+        if found is not None:
+            left.append(found)
 
     for name in SWITCHYARD_ONBOARDING_DOC_NAMES:
         source_path = source_dir / name
@@ -540,6 +556,8 @@ def upgrade_switchyard_onboarding_docs(
         provenance = _parse_onboarding_snapshot(existing)
         if provenance is None:
             print_func(f"switchyard: onboarding doc {name}: skipped, no provenance header")
+            if name.startswith("switchyard-"):  # a README.md without the header may be the project's own
+                leave(name, "without the header that says which release it is from", existing, None, current_body)
             continue
         source_commit, source_name = provenance
         if source_name != name:
@@ -553,6 +571,8 @@ def upgrade_switchyard_onboarding_docs(
             if shipped.body is None:
                 print_func(f"switchyard: onboarding doc {name}: skipped, cannot verify source commit {source_commit}: "
                            f"{'; '.join(shipped.problems)}")
+                leave(name, f"from {source_commit[:12]}, whose text cannot be found here",
+                      _onboarding_body(existing), None, current_body)
                 continue
             old_body, history_git_args, checked = shipped.body, shipped.git_args, shipped.source
         else:
@@ -568,10 +588,13 @@ def upgrade_switchyard_onboarding_docs(
             if old_body is None:
                 print_func(f"switchyard: onboarding doc {name}: skipped, cannot verify source commit {source_commit} "
                            f"in source checkout {source_repo}")
+                leave(name, f"from {source_commit[:12]}, whose text cannot be found here",
+                      _onboarding_body(existing), None, current_body)
                 continue
         if existing != _stamp_onboarding_doc(source_name=name, source_commit=source_commit, body=old_body):
             print_func(f"switchyard: onboarding doc {name}: skipped, edited since source commit {source_commit} "
                        f"(compared with {checked})")
+            leave(name, f"edited since {source_commit[:12]}", _onboarding_body(existing), old_body, current_body)
             continue
         if history_git_args is not None:
             # With history, a copy from a commit the selected source does not contain is newer than it; the
@@ -598,6 +621,53 @@ def upgrade_switchyard_onboarding_docs(
             _replace_onboarding_doc(owner_user, target_path, current_snapshot, runner=runner)
         print_func(f"switchyard: onboarding doc {name}: {'would refresh' if dry_run else 'refreshed'} to "
                    f"{current_source_commit}, unedited since {source_commit} (checked against {checked})")
+    if project:
+        _record_guides_left(left, project=project, project_dir=project_dir, docs=target_dir, owner_user=owner_user,
+                            release=current_source_commit, dry_run=dry_run, print_func=print_func)
+
+
+def _record_guides_left(left: list[dict[str, Any]], *, project: str, project_dir: Path, docs: Path, owner_user: str,
+                        release: str, dry_run: bool, print_func: Callable[[str], None]) -> None:
+    """The report and the listener's list of the guides this upgrade left. With none left, a list from an earlier upgrade
+    is emptied. The guides are refreshed whatever comes of this: what cannot be written is said."""
+    from scripts import owner_writes
+
+    report = project_dir / ".switchyard" / "provision" / guides_left.REPORT_NAME
+    names = ", ".join(guide["name"] for guide in left)
+    try:
+        listed = guides_left.list_path(owner_writes.owner_home(owner_user), project)
+        if not left and not owner_writes.owner_entry_present(owner_user, listed):
+            return
+        if dry_run:
+            if left:
+                print_func(f"switchyard: would tell the Director of the guides left as they are ({names}) and what is new, in {report}")
+            return
+        text, for_listener = guides_left.files(
+            left, report=report, docs=docs, release=release,
+            header=lambda name: _stamp_onboarding_doc(source_name=name, source_commit=release, body="").strip())
+        if left:
+            _write_generated(owner_user, report, text, mode=0o644)
+        _write_generated(owner_user, listed, for_listener, mode=0o600)
+        if left:
+            print_func(f"switchyard: guides left as they are: {names}. What is new in them is in {report}; the Director is "
+                       "told once this release's board runs")
+    except (OSError, ValueError, SystemExit) as exc:
+        print_func(f"warning: switchyard: the Director will not be told what is new in the guides left as they are"
+                   f"{f' ({names})' if names else ''}: {exc}")
+
+
+def _write_generated(owner_user: str, path: Path, text: str, *, mode: int) -> None:
+    """One generated file of the owner's, replaced whole, its missing directories made."""
+    from scripts import owner_writes
+
+    if not owner_writes.root_writes_for(owner_user):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staged = path.with_name(f".{path.name}.{os.getpid()}")
+        staged.write_text(text, encoding="utf-8")
+        staged.chmod(mode)
+        os.replace(staged, path)
+        return
+    owner_writes.write_owner_file(owner_user, path, text, mode=mode)
 
 
 def _install_switchyard_onboarding_docs(

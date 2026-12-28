@@ -48,6 +48,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Run a role on GLM with `claude-glm` | [GLM through Claude Code](glm-coding-plan.md) | `/usr/local/lib/switchyard/<project>/claude-glm --check-auth`; `ticket-board-read holds` |
 | Run a role on a free OpenRouter model, and see the requests left today | [Free OpenRouter models through Hermes](openrouter-free-models.md) | `switchyard status`; `ticket-board-read holds` |
 | Share the monthly API credits and the free daily requests between projects | [Shared allowances](shared-allowances.md) | `switchyard-shared-allowances status`; `switchyard status` |
+| Turn testing in batches on, change it or turn it off | [Turn it on](onboarding/switchyard-director-guide.md#turn-batch-testing-on) | `ticket-board-write batch-testing --help` |
 | Test main in batches, by a program or by hand | [Testing in batches](onboarding/switchyard-director-guide.md#testing-in-batches) | `ticket-board-read batches`; `ticket-board-write batch-run --help` |
 | See what fills `/tmp`, and what Switchyard removes there | [What sessions and sweeps leave in /tmp](temporary-space.md) | `switchyard status` |
 | Diagnose an incident | [Fresh-machine incident settings](fresh-machine-install.md#host-settings-for-diagnosing-an-incident), then the affected service guide | `switchyard status --json`; `switchyard release-status`; service journals |

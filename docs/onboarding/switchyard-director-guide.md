@@ -271,9 +271,33 @@ Else run all of it yourself on one commit of main, from a checkout of that commi
 - After a fix, rerun what failed and what the fix touches, or the whole batch if other tickets
   have landed since.
 
-**When one is due.** A project tests in batches when its workflow document declares
-`"batch_testing": {"every": 5}`: the number of tickets is 5 unless you give another, and
-without the declaration the board counts nothing. A batch is due when that many tickets are Done
+<a id="turn-batch-testing-on"></a>
+**Turn it on, change it, turn it off.** `switchyard new` turns it on. A project from an older
+release has it off until you or the User decide: you are told of it once, after the upgrade, and
+it is recommended. One command, for a workflow document kept by hand too:
+
+```sh
+ticket-board-write batch-testing on --dry-run     # what changes, and what each role will be told
+ticket-board-write batch-testing on [--every 5] [--pick "<command>"] [--run "<command>"]
+ticket-board-write batch-testing off
+```
+
+- It changes `batch_testing` in the document and nothing else. With the next hand-off the board
+  itself tells the implementer to run only the suites the ticket touches, and Audit to review the
+  recorded runs; on a ticket of test tier `full` it says that instead. No role is restarted, and a
+  guide you have edited needs no change for it.
+- `--pick` is the project's command for picking a ticket's suites, and `--run` the one that runs
+  them all. The hand-off names only commands you declare; without them it says the rule in words.
+- `on` again changes what you give and keeps the rest; an empty value takes a command out. `off`
+  keeps the record and shows the command that turns it on again as it was.
+- **The first batch.** Look for the last complete test run. A project that never had one starts with
+  one, now, not after five tickets: run everything on main as it is, and record it
+  (`batch-start`, or `batch-run` with `--run` declared). Its red suites are old, not a ticket's
+  fault: file each as a ticket before you compare anything with that commit. Until they are
+  mended or judged, a later red suite is news only if it was green in that run.
+
+**When one is due.** The declaration is `"batch_testing": {"every": 5}`: the number of tickets is 5
+unless you give another, and without it the board counts nothing. A batch is due when that many tickets are Done
 with a commit since the last batch was started. If you run the batches, the board then tells you
 once, which tickets they are and which commit to compare with. While work is paused it waits for
 the resume.
@@ -313,7 +337,8 @@ the resume.
   here, anything else failed. `rerun` should end with 66 for a suite the commit does not have, or a
   new test that is red counts as red on the base too. `scripts/test_batch_runner.py` begins with the rest: what is in the environment, and
   the report a command can write to name its suites. Change the commands with
-  `ticket-board-workflow apply`, as anything in the document.
+  `ticket-board-write batch-testing on` ([above](#turn-batch-testing-on)), whose `--check NAME=<command>`
+  is one of `checks`.
 - A step the commands leave out, such as the release smoke, is still yours before a release.
 - Where a batch cannot be started, such as an account without a user service manager, `batches` and
   `batch-run` say why. You are told once for a run you asked for, and that a batch is due as on a

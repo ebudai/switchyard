@@ -678,7 +678,9 @@ its test command, a program runs a due batch by itself and records it, and
 `ticket-board-write batch-run --reason release` has it run one before a
 release: you only judge what it left over (`batch-judge`, then `batch-result`).
 Otherwise you run it, and write the record with `batch-start` and
-`batch-failure` too. The board tells you once when a ticket's testing passes the
+`batch-failure` too. `ticket-board-write batch-testing on` turns it on for a
+project that has it off (`--dry-run` shows what each role is told), changes it,
+and `off` turns it off. The board tells you once when a ticket's testing passes the
 project's limit.
 
 The implementer runs the suites the ticket touches and records them exactly: commit

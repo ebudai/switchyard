@@ -415,6 +415,13 @@ DECLARED: dict[str, OlderCode] = {
         "on by the paused time and drops all but the newest held unresolved-turn prompt to the Director for a ticket, "
         "and replaces notify_unresolved_turn_end with the same signature, leaving paused time out of its one-prompt "
         "window; older code reads those rows and calls that function as before"),
+    "pgu1145_syrd1223_batch_testing_offered.sql": OlderCode(
+        True, "adds a column to test_batch_state, the guides_left_told table and functions only the new listener calls, and "
+        "replaces the trigger function, the due notice and its currency check with the same signatures: an older listener "
+        "asks for the due notice and may offer batch testing with it, and judges that notice as any Director ticket update; the "
+        "workflow validator accepts batch_testing.pick, which older code refuses when it reads the workflow",
+        "NOT coalesce(ticket_board.declared_workflow()->'batch_testing' ? 'pick', false)",
+        "the workflow declares no batch_testing.pick"),
 }
 
 

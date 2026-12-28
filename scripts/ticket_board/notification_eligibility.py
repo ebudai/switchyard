@@ -493,7 +493,7 @@ WHERE id = %s
                     "provider_fallback_failure",
                     "autonomous_mode_summary", "agy_menu_recovery",
                     "complexity_streak", "model_choice", "provider_fallback_return", "test_time",
-                    "api_credits_key_refused"}:  # SYRD-539..1205
+                    "api_credits_key_refused", "guides_left"}:  # SYRD-539..1223
             return target_role == "director"
         # SYRD-1157: a cross-model flag only while its ticket is still the flagged role's and, for one about a fallback,
         # the role is still on that fallback.

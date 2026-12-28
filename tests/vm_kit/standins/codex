@@ -8,6 +8,8 @@ It answers what `switchyard new` and a role pane ask of a signed-in Codex accoun
 - a pane: it stays the foreground process and fires the hooks Switchyard installed in ~/.codex/hooks.json as Codex
   does -- SessionStart once, then UserPromptSubmit and Stop around every line it reads -- so the board sees the pane
   go busy and idle, and the listener's deliveries are real;
+- what is typed is drawn as Codex draws its composer, further rows indented under the prompt: the listener presses Enter
+  only on a notice it can read back whole (SYRD-1223);
 - a line starting with `!` runs as a shell command in the pane, as a CLI's shell escape does, so it is the pane's own
   child: what the board requires of a role's write (tests/vm_kit/role_run.py types such lines).
 
@@ -15,11 +17,13 @@ It refuses everywhere else. It runs only where the kit's first-boot seed wrote /
 kit's text, which nothing else writes. Copied onto a real host it exits 3, says why, and records nothing.
 """
 
+import codecs
 import json
 import os
 import stat
 import subprocess
 import sys
+import termios
 import time
 import uuid
 from pathlib import Path
@@ -84,6 +88,47 @@ def fire(event: str, session: str, **extra: str) -> None:
                     pass
 
 
+def typed_lines():
+    """Each line typed after the "> " prompt; Ctrl-U clears it. While a line is worked on, the terminal is as it was found."""
+    if not sys.stdin.isatty():
+        for raw in sys.stdin:
+            yield raw.rstrip("\n")
+        return
+    found = termios.tcgetattr(0)
+    drawing = termios.tcgetattr(0)
+    drawing[3] &= ~(termios.ICANON | termios.ECHO)
+    decoder, pending = codecs.getincrementaldecoder("utf-8")("replace"), ""
+    try:
+        while True:
+            termios.tcsetattr(0, termios.TCSADRAIN, drawing)
+            line, rows, column = "", 0, 2
+            while "\n" not in pending[:1]:
+                if not pending:
+                    data = os.read(0, 4096)
+                    if not data:
+                        return
+                    pending = decoder.decode(data)
+                    continue
+                typed, pending = pending[0], pending[1:]
+                if typed == "\x15":
+                    sys.stdout.write("\r" + "\x1b[A" * rows + "\x1b[J> ")
+                    line, rows, column = "", 0, 2
+                elif typed.isprintable():
+                    if column >= os.get_terminal_size(1).columns - 1:  # the last column stays free for the cursor
+                        sys.stdout.write("\n  ")
+                        rows, column = rows + 1, 2
+                    sys.stdout.write(typed)
+                    line, column = line + typed, column + 1
+                if not pending:
+                    sys.stdout.flush()
+            pending = pending[1:]
+            print(flush=True)
+            termios.tcsetattr(0, termios.TCSADRAIN, found)
+            yield line
+    finally:
+        termios.tcsetattr(0, termios.TCSADRAIN, found)
+
+
 def main(argv: list[str]) -> int:
     refuse_outside_a_kit_vm()
     first = argv[0] if argv else ""
@@ -104,8 +149,7 @@ def main(argv: list[str]) -> int:
     session = str(uuid.uuid4())
     fire("SessionStart", session, source="startup")
     print("codex stand-in ready (switchyard-test-vm)\n> ", end="", flush=True)
-    for raw in sys.stdin:
-        line = raw.rstrip("\n")
+    for line in typed_lines():
         if line == "/exit":
             return 0
         fire("UserPromptSubmit", session, prompt=line)

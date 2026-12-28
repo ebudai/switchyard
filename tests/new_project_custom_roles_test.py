@@ -55,6 +55,13 @@ sys.path.append(tests)
 from team_launcher_test_helpers import FakeRunner
 assert str(Path(L.__file__).resolve()).startswith(str(Path(root).resolve())), L.__file__
 
+def composer():
+    """This tree's own composer. `scripts` has no __init__.py, so a tree from before there was one would find today's."""
+    from scripts import new_project_workflow as nw
+    if not str(Path(nw.__file__).resolve()).startswith(str(Path(root).resolve())):
+        raise ImportError("this tree composes inline")
+    return nw
+
 def compose(roles, *, router=(), documentation=(), plan_gate=(), audit_roles=("audit",)):
     from scripts import router_onboarding as ro
     plan = L.build_plan(project="rlg", owner_user="rlg-agent", implementer_roles=roles, include_designer=True,
@@ -63,7 +70,7 @@ def compose(roles, *, router=(), documentation=(), plan_gate=(), audit_roles=("a
             *((r, "codex") for r in roles))
     try:
         try:
-            from scripts import new_project_workflow as nw
+            nw = composer()
         except ImportError:
             nw = None
         if nw is None:  # main: the chain new_project_command ran, inline
@@ -83,7 +90,7 @@ def compose(roles, *, router=(), documentation=(), plan_gate=(), audit_roles=("a
 def chain():
     """Which composers `compose` runs, in order: every option chosen, and only those (Audit's RESEARCHOFF and kin)."""
     try:
-        from scripts import new_project_workflow as nw
+        nw = composer()
     except ImportError:
         return None
     from scripts import (benches_onboarding, documentation_onboarding, plan_onboarding, research_onboarding,
@@ -118,7 +125,7 @@ def chain():
 def handed():
     """What the preflight hands the chain: every option chosen, the plan built from the choices."""
     try:
-        from scripts import new_project_workflow as nw
+        nw = composer()
     except ImportError:
         return None
     seen = {}

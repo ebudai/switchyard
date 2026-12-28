@@ -43,6 +43,8 @@ from . import commit_cache, commit_cache_reader, commit_refresh, file_size_polic
 PROGRAM = Path(__file__).resolve().parents[1] / "test_batch_runner.py"
 WHOLE_RUN = "the whole run"
 COMMAND_KEYS = frozenset({"run", "rerun", "checks"})
+#: What an implementer picks a ticket's suites with (SYRD-1223). No program runs it, so it goes without `run` too.
+PICK_KEY = "pick"
 MAX_COMMAND = 1000
 MAX_CHECKS = 10
 #: The branches a batch is taken from, the first there is: the Publisher's mark, then main as published, then local.
@@ -55,14 +57,14 @@ RETRY_SECONDS = 60.0
 
 
 def declared_commands(declared: dict[str, Any], need: Any) -> None:
-    """The test commands of `batch_testing`: one shell line each, `rerun` and `checks` only beside `run`."""
+    """The test commands of `batch_testing`: one shell line each, `rerun` and `checks` only beside `run`, `pick` by itself."""
     def line(value: Any, what: str) -> None:
         need(isinstance(value, str) and value.strip() and len(value) <= MAX_COMMAND and value.isprintable(),
              f"batch_testing {what} must be one shell line of at most {MAX_COMMAND} characters")
 
     given = COMMAND_KEYS & set(declared)
     need(not given or "run" in declared, "batch_testing rerun and checks go with run, the command that runs all tests")
-    for key in sorted(given - {"checks"}):
+    for key in sorted((given - {"checks"}) | ({PICK_KEY} & set(declared))):
         line(declared[key], key)
     checks = declared.get("checks", [])
     need(isinstance(checks, list) and len(checks) <= MAX_CHECKS

@@ -1304,7 +1304,7 @@ def test_u3_in_order_with_an_unchanged_layout() -> None:
           f"runtime artifacts from the effective source whenever a source was given: {art.log[2]}")
     check(art.log[4] == ("onboarding", dict(source_repo=SOURCE, project_dir=PROJECT_DIR, owner_user="syrd349-owner",
                                             commit_git_dir="syrd349-commit", dry_run=False, runner=refusing_runner,
-                                            print_func=said.append)),
+                                            print_func=said.append, project=PROJECT)),
           f"the given commit cache wins, and the plan is never read for it: {art.log[4]}")
     check(art.log[5] == ("board-skill", config, dict(config_path=CONFIG_PATH, script_path=SOURCE / "scripts" / "team-launcher",
                                                     source_repo=SOURCE, dry_run=False, runner=refusing_runner,

@@ -554,13 +554,14 @@ def declaration(cluster, root: Path) -> None:
         return ""
 
     line = {"name": "vm", "run": "x"}
-    for good in ({"run": "make test"}, {"every": 3, "run": "a", "rerun": "b", "checks": []}, {"run": "a", "checks": [line, {"name": "VM 2", "run": "y"}]}):
+    for good in ({"run": "make test"}, {"every": 3, "run": "a", "rerun": "b", "checks": []}, {"run": "a", "checks": [line, {"name": "VM 2", "run": "y"}]},
+                 {"pick": "p"}, {"run": "a", "pick": "p"}):  # SYRD-1223: `pick` is an implementer's, so it needs no `run`
         check(refused(good) == "", (good, refused(good)))
     for bad in ({"rerun": "b"}, {"checks": [line]}, {"run": ""}, {"run": " "}, {"run": 1}, {"run": "a\nb"}, {"run": "a" * 1001}, {"run": "a", "rerun": None},
                 {"run": "a", "checks": line}, {"run": "a", "checks": [line, {"name": "VM", "run": "y"}]}, {"run": "a", "checks": [{"name": "vm"}]},
                 {"run": "a", "checks": [{**line, "x": 1}]}, {"run": "a", "checks": [{"name": "the whole run", "run": "x"}]},
                 {"run": "a", "checks": [{"name": "", "run": "x"}]}, {"run": "a", "checks": [{"name": f"c{n}", "run": "x"} for n in range(11)]},
-                {"run": "a", "pick": "b"}, {"run": "a", "checks": [{"name": "vm", "run": "x\ny"}]}):
+                {"run": "a", "picks": "b"}, {"pick": ""}, {"pick": "a\nb"}, {"pick": 1}, {"run": "a", "checks": [{"name": "vm", "run": "x\ny"}]}):
         check("batch_testing" in refused(bad), (bad, refused(bad)))
 
 

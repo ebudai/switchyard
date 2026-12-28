@@ -252,7 +252,7 @@ def describe(payload: dict[str, Any]) -> str:
         return "This board keeps no record of test batches yet."
     every, passed, current = payload["every"], payload["last_passed"], payload["open"]
     lines = [f"Batch testing: on, every {_count(every, 'ticket')}" if every else
-             "Batch testing: off (the workflow declares no batch_testing); a batch can still be recorded"]
+             "Batch testing: off (`ticket-board-write batch-testing on` turns it on); a batch can still be recorded"]
     if every:
         lines.append(f"Done since the last batch was started: {len(payload['since_started'])} of {every}"
                      + (" -- a batch is DUE" if payload["due"] else ""))

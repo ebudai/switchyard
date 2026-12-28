@@ -12,6 +12,10 @@ waits for the resume (`work_pause.hold_delivery`), and one for a batch started m
 
 A project that also declares its test command (`run`) is not told that a batch is due: the listener runs it, and the
 Director is told what came of it (`batch_runs`, SYRD-1230).
+
+A project that does not declare it is offered it once, in the same pass (`ticket_board.offer_batch_testing`, SYRD-1223).
+`ticket-board-write batch-testing` turns it on, changes it or turns it off (`batch_testing_switch`), and where it is on
+every hand-off says how to test the ticket (`batch_rule`).
 """
 
 from __future__ import annotations
@@ -25,8 +29,9 @@ DECLARED_KEY = "batch_testing"
 DEFAULT_EVERY = 5
 EVERY_RANGE = (1, 99)
 NOTICE_KIND = "test_batch_due"
-#: The same, what came of a batch the program ran, and that one asked for cannot start: whether one is still current is asked of the board.
-NOTICE_KINDS = frozenset({NOTICE_KIND, "test_batch_result", "test_batch_cannot"})
+#: The same, what came of a batch the program ran, that one asked for cannot start, and the one offer of batch testing to a
+#: project without it (SYRD-1223): whether one is still current is asked of the board.
+NOTICE_KINDS = frozenset({NOTICE_KIND, "test_batch_result", "test_batch_cannot", "test_batch_offer"})
 
 
 def validate_declared(cfg: dict[str, Any], need: Any) -> None:
@@ -34,9 +39,9 @@ def validate_declared(cfg: dict[str, Any], need: Any) -> None:
     if DECLARED_KEY not in cfg:
         return
     declared = cfg[DECLARED_KEY]
-    need(isinstance(declared, dict) and set(declared) <= {"every"} | batch_runs.COMMAND_KEYS,
-         'batch_testing must be {"every": <tickets>}, with run, rerun and checks for a program to run the batches; '
-         "leave it out to turn batch testing off")
+    need(isinstance(declared, dict) and set(declared) <= {"every", batch_runs.PICK_KEY} | batch_runs.COMMAND_KEYS,
+         'batch_testing must be {"every": <tickets>}, with run, rerun and checks for a program to run the batches and pick '
+         "for the command that picks a ticket's suites; leave it out to turn batch testing off")
     every = declared.get("every", DEFAULT_EVERY)
     need(type(every) is int and EVERY_RANGE[0] <= every <= EVERY_RANGE[1],
          f"batch_testing every must be a whole number of tickets from {EVERY_RANGE[0]} to {EVERY_RANGE[1]}, not {every!r}")
@@ -48,7 +53,8 @@ def _value(row: Any) -> Any:
 
 
 def run(listener: Any, conn: Any) -> int | None:
-    """One pass: the board tells the Director when a batch is due. Returns the notice's number, or None."""
+    """One pass: the board tells the Director when a batch is due, or offers batch testing once where it is off. Returns
+    the notice's number, or None."""
     try:
         if batch_runs.run(listener, conn):
             return None
@@ -61,7 +67,7 @@ def run(listener: Any, conn: Any) -> int | None:
         listener.logger.warning("test batch evaluation failed: %s", str(exc).splitlines()[0] if str(exc) else exc)
         return None
     if queued is not None:
-        listener.logger.info("a test batch is due: Director told (notification %s)", queued)
+        listener.logger.info("test batches: Director told (notification %s)", queued)
     return queued
 
 

@@ -38,13 +38,15 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import onboarding_provenance  # noqa: E402
-from scripts import project_onboarding  # noqa: E402
+from scripts import owner_writes, project_onboarding  # noqa: E402
+from scripts.ticket_board import guides_left  # noqa: E402
 
 CHECKS = 0
 NAMES = project_onboarding.SWITCHYARD_ONBOARDING_DOC_NAMES
@@ -205,6 +207,72 @@ def test_untouched_docs_refresh_from_the_installed_old_release(world: World) -> 
     check(all(outcome.startswith(f"refreshed to {NEW}") for outcome in other.values())
           and all(world.doc("otto", n).read_text(encoding="utf-8") == stamp(NEW, n, body("new", n)) for n in NAMES),
           f"a second tenant, whose control.git holds only its own commits, refreshes too: {other}")
+
+
+def test_what_is_new_in_an_edited_guide_is_reported(world: World) -> None:
+    """SYRD-1223: the report of what is new, and the list the listener tells the Director from."""
+    home, project = world.tmp / "home", world.tenants["pie"]
+    listed, report = guides_left.list_path(home, "pie"), project / ".switchyard" / "provision" / "guides-left.md"
+    guide, director = world.doc("pie", "switchyard-board-guide.md"), world.doc("pie", "switchyard-director-guide.md")
+
+    def upgrade(*, dry_run: bool = False) -> list[str]:
+        out: list[str] = []
+        with mock.patch.object(owner_writes, "owner_home", lambda _user: str(home)):
+            project_onboarding.upgrade_switchyard_onboarding_docs(
+                source_repo=world.new, project_dir=project, owner_user=current_user(), commit_git_dir=None, dry_run=dry_run,
+                runner=world.runner, print_func=out.append, project="pie")
+        return [line for line in out if "Director" in line]
+
+    guide.write_text(guide.read_text(encoding="utf-8") + "\nOur own rule.\n", encoding="utf-8")
+    director.write_text("# Ours, from nobody's release\n", encoding="utf-8")
+    world.doc("pie", "README.md").write_text("# Our own docs\n", encoding="utf-8")
+    kept = guide.read_bytes(), director.read_bytes()
+    check(any("would tell the Director" in line and guide.name in line for line in upgrade(dry_run=True)), "a dry run says it")
+    check(not listed.exists() and not report.exists(), "and writes neither file")
+    said = upgrade()
+    check(len(said) == 1 and str(report) in said[0] and guide.name in said[0] and director.name in said[0], said)
+    check((guide.read_bytes(), director.read_bytes()) == kept, "the guides are as they were")
+    names = {g["name"]: g["digest"] for g in json.loads(listed.read_text())["guides"]}
+    check(set(names) == {guide.name, director.name}, f"every edited guide, and not a README.md of the project's own: {names}")
+    text = report.read_text(encoding="utf-8")
+    part = text.split(f"## {guide.name}")[1].split("\n## ")[0]
+    check("+- another rule, new" in part and "-- another rule, old" in part and "Our own rule" not in part,
+          f"what the release has new, without what the project changed: {part}")
+    check("compares with the copy itself" in text.split(f"## {director.name}")[1], "one from nobody's release is compared with itself")
+    opening = text.split("\n## ")[0]
+    check(f"Edited here, so the upgrade did not replace them: {guide.name}." in opening
+          and f"was not found: {director.name}. If nobody here changed a copy, deleting it is enough" in opening,
+          f"the report calls only that one edited of which it is known: {opening}")
+    check((report.stat().st_mode & 0o777, listed.stat().st_mode & 0o777) == (0o644, 0o600), "readable by the roles; the account's own")
+    first = listed.read_bytes()
+    check(upgrade() == said and listed.read_bytes() == first, "the same upgrade again lists the same texts")
+    # Brought in by hand, its header moved on as the report says: it is compared with the new release from then on.
+    check(f"    {stamp(NEW, guide.name, '').strip()}\n" in part, f"the report has the line its copy is to begin with: {part}")
+    guide.write_text(stamp(NEW, guide.name, body("new", guide.name)) + "\nOur own rule.\n", encoding="utf-8")
+    director.unlink()
+    check(upgrade() == [] and json.loads(listed.read_text())["guides"] == [], "with nothing new left the list is emptied")
+    # Nobody touched this one, but no release here has the commit it names: it is listed, and not called edited.
+    guide.write_text(stamp("f" * 40, guide.name, body("old", guide.name)), encoding="utf-8")
+    said = upgrade()
+    check(len(said) == 1 and guide.name in said[0], f"a guide from a release that cannot be found is told of: {said}")
+    check([(g["name"], g["edited"]) for g in json.loads(listed.read_text())["guides"]] == [(guide.name, False)], listed.read_text())
+    opening = report.read_text(encoding="utf-8").split("\n## ")[0]
+    check(guide.name in opening and "cannot be told" in opening and "Edited here" not in opening, opening)
+    guide.unlink()
+    check(upgrade() == [] and guide.read_text(encoding="utf-8") == stamp(NEW, guide.name, body("new", guide.name)),
+          "deleting it is enough: the next upgrade installs it")
+    other = listed.with_name("otto.json")
+    with mock.patch.object(owner_writes, "owner_home", lambda _user: str(home)):
+        project_onboarding.upgrade_switchyard_onboarding_docs(
+            source_repo=world.new, project_dir=world.tenants["otto"], owner_user=current_user(), commit_git_dir=None,
+            dry_run=False, runner=world.runner, print_func=lambda _line: None, project="otto")
+    check(not other.exists(), "a project that edited none gets no list")
+    # What cannot be written is said; the guides are refreshed all the same.
+    guide.write_text(stamp(OLD, guide.name, body("old", guide.name)) + "\nOurs.\n", encoding="utf-8")
+    report.unlink()
+    report.mkdir()
+    said = upgrade()
+    check(len(said) == 1 and said[0].startswith("warning:") and guide.name in said[0], said)
 
 
 def test_only_the_exact_shipped_copy_is_refreshed(world: World) -> None:
@@ -469,7 +537,8 @@ def main() -> int:
         namespace_part()
         print(f"namespace part: ok ({CHECKS} checks)")
         return 0
-    for test in (test_untouched_docs_refresh_from_the_installed_old_release, test_only_the_exact_shipped_copy_is_refreshed,
+    for test in (test_untouched_docs_refresh_from_the_installed_old_release, test_what_is_new_in_an_edited_guide_is_reported,
+                 test_only_the_exact_shipped_copy_is_refreshed,
                  test_a_release_shipping_crlf_is_compared_as_installation_read_it,
                  test_an_unusable_old_release_is_named_and_nothing_is_written,
                  test_unknown_commits_and_planted_copies_are_refused, test_the_real_default_trusts_root_alone,

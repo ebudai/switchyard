@@ -19,9 +19,10 @@ from itertools import combinations
 from typing import Any, Callable, Iterable
 
 try:
-    from . import review_comparison, review_trials, write_client
+    from . import review_comparison, review_trials, ticket_causes, write_client
     from .review_comparison import ENOUGH
 except ImportError:  # pragma: no cover - `python write_cli.py` runs outside the package
+    import ticket_causes  # type: ignore[no-redef]
     import review_comparison  # type: ignore[no-redef]
     import review_trials  # type: ignore[no-redef]
     import write_client  # type: ignore[no-redef]
@@ -39,6 +40,8 @@ NOT_RECORDED = "not recorded"
 _AGY_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _PLANS = frozenset({"claude", "claude-glm", "codex", "agy"})
 _DOCS = "documentation"
+#: The figures of what a ticket cost. A repair's count with the ticket that caused it (SYRD-1232).
+COST_FIGURES = ("tokens", "audit_tokens", "credits_usd")
 #: Where work goes from Implementation without being handed in: another owner, back to triage or a queue, or closed.
 _NOT_HANDED_IN = frozenset({"implementation", "stage:draft", "stage:system", ""})
 
@@ -194,7 +197,8 @@ def read(ticket: dict[str, Any]) -> dict[str, Any]:
     audits = _own(r for r in ticket["rounds"] if r["audits"])
     by, unknown = _built_by(built), ""
     seconds = first = looks = sent = None
-    audited_from_start = False
+    audited_from_start = reviewed = False
+    whole_work = path is not None  # nobody's work on it is missing from the record
     if path is None:
         unknown = "the board's record of its stages is not whole"
     else:
@@ -206,6 +210,7 @@ def read(ticket: dict[str, Any]) -> dict[str, Any]:
         # By its verdict too: the older record shows no approval among the moves.
         first_review = min([at for where, _to, at in path if where == "review"] + [v["at"] for v in verdicts], default=None)
         audited_from_start = bool(audits) and first_review is not None and audits[0]["at"] <= first_review + SKEW_SECONDS
+        reviewed = first_review is not None
         workers = ({s["role"] for s in ticket["stays"] if s["kind"] == "implementation"
                     and (s["handed"] is not None or s["to"] not in _NOT_HANDED_IN)}
                    if ticket["measured"] else {h["role"] for h in ticket["history"]["handed"]})
@@ -214,6 +219,7 @@ def read(ticket: dict[str, Any]) -> dict[str, Any]:
             unknown = "its first work was before the board recorded models"
         elif silent:
             unknown = f"no model is recorded for {', '.join(silent)}, who worked on it"
+        whole_work = not unknown
     if not unknown and any(r["partial"] and r["models"] is None for r in built):
         unknown = "one of its rounds went on in a second conversation, and its models could not be read"
     if not unknown and any(not model for _runtime, model, _effort in by):
@@ -224,6 +230,15 @@ def read(ticket: dict[str, Any]) -> dict[str, Any]:
     # so does none: nobody has said that a ticket that never came back has no problem.
     missed = [a["missed"] for a in ticket["answers"] if a["missed"] is not None]
     costs = [r["cost_usd"] for r in built]
+    # Audit's part is whole where its rounds are, or where nobody looked at the ticket at all.
+    audit_whole = (audited_from_start and not any(r["partial"] and r["models"] is None for r in audits)) or not (audits or reviewed)
+    # What the ticket itself used of each cost, none being zero: Audit's where nobody looked at it, dollars where no round
+    # drew on the credits. A repair's cost is added to this (`charge`), since the figures below say nothing there instead.
+    spent = {
+        "tokens": _tokens(built, True),
+        "audit_tokens": 0 if path is not None and not (audits or reviewed) else _tokens(audits, audited_from_start),
+        "credits_usd": ticket_causes.total(r["cost_usd"] for r in built if r["runtime"] == "claude-sdk"),
+    }
     return {
         "id": ticket["id"], "level": ticket["level"], "done_at": ticket["done_at"], "by": by, "unknown": unknown,
         "family": built[0]["family"], "fallback": any(r["fallback"] for r in built), "auditors": auditors,
@@ -233,7 +248,30 @@ def read(ticket: dict[str, Any]) -> dict[str, Any]:
         "credits_usd": None if any(c is None for c in costs) else sum(costs),
         "rating": next((r["verdict"] for r in reversed(ticket["ratings"])
                         if r["rated"] == ticket["level"] and r["rated"] is not None), None),
+        "whole_work": whole_work, "whole_audit": audit_whole,
+        "spent": spent, "on_credits": any(r["runtime"] == "claude-sdk" for r in built),
     }
+
+
+def charge(tickets: list[dict[str, Any]], repaired: ticket_causes.Repairs, read_of: dict[str, dict[str, Any]]) -> None:
+    """Put a repair's cost with the first ticket of its chain (SYRD-1232): that ticket's cost figures become its own and
+    its repairs', unknown if one of them is, and the repair is marked so that no figure counts it a second time."""
+    for t in tickets:
+        if t["id"] in repaired.counted_with:
+            t["counted_with"] = repaired.counted_with[t["id"]]
+        its = repaired.of.get(t["id"])
+        if not its:
+            continue
+        theirs = [read_of[repair] if state == "done" and repair in read_of else None for repair, state in its]
+        t["repairs"] = [repair for repair, _state in its]
+        t["own"] = {figure: t[figure] for figure in COST_FIGURES}
+        if any(one and one["on_credits"] for one in theirs):
+            t["repair_on_credits"] = True
+        for figure in COST_FIGURES:
+            added = ticket_causes.total(one["spent"][figure] if one and one["whole_work"] else None for one in theirs)
+            t["spent"][figure] = ticket_causes.total([t["spent"][figure], added])
+            if added != 0:  # repairs that used none of it leave the figure as it is: a ticket on a plan says no dollars
+                t[figure] = t["spent"][figure]
 
 
 # Whether two models differ.
@@ -277,6 +315,8 @@ def _alike(ones: list[dict[str, Any]], twos: list[dict[str, Any]], figure: str) 
     strata: dict[Any, tuple[list[float], list[float]]] = {}
     for number, side in enumerate((ones, twos)):
         for t in side:
+            if figure in COST_FIGURES and t.get("counted_with"):
+                continue
             if begin <= t["done_at"] <= end and t[figure] is not None and NOT_RECORDED not in t["auditors"]:
                 strata.setdefault((tuple(t["auditors"]), t["measured"]), ([], []))[number].append(float(t[figure]))
     return [pair for pair in strata.values() if pair[0] and pair[1]]
@@ -325,27 +365,51 @@ def _figure(values: list[Any], middle: Callable[[list[float]], float]) -> dict[s
 
 def _line(level: int | None, by: Combo, tickets: list[dict[str, Any]]) -> dict[str, Any]:
     of = lambda key, middle: _figure([t[key] for t in tickets], middle)  # noqa: E731
+    # A repair's cost is in the figures of the ticket that caused it, so not in these.
+    costed = [t for t in tickets if not t.get("counted_with")]
+    cost = lambda key, middle: _figure([t[key] for t in costed], middle)  # noqa: E731
+    # A block built on a plan shows dollars where a repair used some, and then says what each ticket used, none being $0.
+    repaid = by[0] != "claude-sdk" and any(t.get("repair_on_credits") for t in costed)
+    repairs = {name: count for name, count in (("repairs", sum(bool(t.get("counted_with")) for t in tickets)),
+                                               ("repaired", sum(bool(t.get("repairs")) for t in tickets)),
+                                               ("repairs_in_no_line", sum(bool(t.get("in_no_line")) for t in tickets))) if count}
     return {
         "level": level, "by": by, "family": tickets[0]["family"], "read": tickets, "tickets": len(tickets),
         "enough": len(tickets) >= ENOUGH, "paid_by": paid_by(by), "before_measuring": sum(not t["measured"] for t in tickets),
         "on_fallback": sum(t["fallback"] for t in tickets),
         "figures": {"first": of("first", statistics.fmean), "rounds": of("rounds", statistics.fmean),
                     "sent_back": _figure([None if t["sent_back"] is None else t["sent_back"] > 0 for t in tickets], statistics.fmean),
-                    "seconds": of("seconds", statistics.median), "tokens": of("tokens", statistics.median),
-                    "audit_tokens": of("audit_tokens", statistics.median), "credits_usd": of("credits_usd", statistics.median)},
+                    "seconds": of("seconds", statistics.median), "tokens": cost("tokens", statistics.median),
+                    "audit_tokens": cost("audit_tokens", statistics.median),
+                    "credits_usd": _figure([t["spent"]["credits_usd"] if repaid else t["credits_usd"] for t in costed], statistics.median)},
+        **repairs, **({"repair_credits": True} if repaid else {}),
         "ratings": dict(Counter(t["rating"] or NOT_RECORDED for t in tickets)),
         "auditors": dict(Counter(" and ".join(t["auditors"]) for t in tickets)),
     }
 
 
+#: What `read` and `charge` keep for working the figures out, and no reader is told.
+_INSIDE = ("id", "by", "whole_work", "whole_audit", "spent", "on_credits", "repair_on_credits")
+
+
 def report(facts: dict[str, Any]) -> dict[str, Any]:
-    tickets = [read(t) for t in facts["tickets"] if t["commit"]]
+    every = {t["id"]: read(t) for t in facts["tickets"]}
+    tickets = [every[t["id"]] for t in facts["tickets"] if t["commit"]]
+    repaired = ticket_causes.repairs(facts.get("causes"))
+    charge(tickets, repaired, every)
     unknown = [t for t in tickets if t["unknown"]]
     apart = [t for t in tickets if not t["unknown"] and len(t["by"]) > 1]
     groups: dict[tuple[int | None, Combo], list[dict[str, Any]]] = {}
     for t in tickets:
         if not t["unknown"] and len(t["by"]) == 1:
             groups.setdefault((t["level"], t["by"][0]), []).append(t)
+    # A repair whose first ticket is in no line, being unfinished, built by several models or by one that is not known:
+    # its cost is in no line at all.
+    in_a_line = {t["id"] for group in groups.values() for t in group}
+    lost = {repair for repair, first in repaired.counted_with.items() if repair in every and first not in in_a_line}
+    for t in tickets:
+        if t["id"] in lost:
+            t["in_no_line"] = True
     lines = [_line(level, by, group) for (level, by), group in
              sorted(groups.items(), key=lambda item: (item[0][0] is None, item[0][0] or 0, -len(item[1]), item[0][1]))]
     compared = _compare(lines)
@@ -367,8 +431,9 @@ def report(facts: dict[str, Any]) -> dict[str, Any]:
                        "came_back": sum(bool(t["sent_back"]) for t in group),
                        "missed": _figure([t["missed"] for t in group if t["sent_back"]], sum)} for who, group in sorted(reviewers.items())],
         "left_out": {"no_session": facts["finished"] - len(facts["tickets"]), "cancelled": facts["cancelled"],
-                     "no_commit": sum(not t["commit"] for t in facts["tickets"])},
-        "figures": {t["id"]: {k: v for k, v in t.items() if k not in ("id", "by")} for t in tickets},
+                     "no_commit": sum(not t["commit"] for t in facts["tickets"]),
+                     **({"repair_in_no_line": len(lost)} if lost else {})},
+        "figures": {t["id"]: {k: v for k, v in t.items() if k not in _INSIDE} for t in tickets},
     }
 
 
@@ -393,7 +458,7 @@ _RATINGS = (("too_low", "too low"), ("fit", "right"), ("too_high", "too high"), 
 
 def _said(figure: dict[str, Any], show: Callable[[float], str]) -> str:
     if not figure["tickets"]:
-        return f"not known ({figure['not_known']} left out)"
+        return f"not known ({figure['not_known']} left out)" if figure["not_known"] else ticket_causes.NONE_HERE
     left = f", {figure['not_known']} not known and left out" if figure["not_known"] else ""
     return f"{show(figure['value'])} of {figure['tickets']}{left}{'' if figure['enough'] else '; too few to judge'}"
 
@@ -412,12 +477,19 @@ def describe(result: dict[str, Any]) -> str:
         out.append(f"  {line['name']}: {line['tickets']} ticket{'' if line['tickets'] == 1 else 's'}"
                    + ("" if line["enough"] else f"; too few to judge ({ENOUGH} are needed)"))
         rows = [(title, _said(line["figures"][key], show)) for key, title, show in _ROWS
-                if key != "credits_usd" or line["cli"] == "claude-sdk"]
+                if key != "credits_usd" or line["cli"] == "claude-sdk" or line.get("repair_credits")]
         rows += [("Paid by", line["paid_by"]),
                  ("Audit on the rating", ", ".join(f"{line['ratings'][k]} {title}" for k, title in _RATINGS if line["ratings"].get(k))),
                  ("Audited by", ", ".join(f"{who} ({n})" for who, n in sorted(line["auditors"].items())))]
         if line["on_fallback"]:
             rows.append(("Of these on a fallback", str(line["on_fallback"])))
+        if line.get("repairs"):
+            nowhere = line.get("repairs_in_no_line", 0)
+            rows.append(("Of these repairs", f"{line['repairs']}, " + (
+                f"{nowhere} of a ticket in no block: that cost is in none" if nowhere else
+                "cost counted with the ticket that caused each")))
+        if line.get("repaired"):
+            rows.append(("Of these repaired later", f"{line['repaired']}, whose costs include their repairs'"))
         if line["before_measuring"]:
             rows.append(("Before rebases were told apart", str(line["before_measuring"])))
         out += [f"    {title:<34}{text}" for title, text in rows]
@@ -456,6 +528,9 @@ def describe(result: dict[str, Any]) -> str:
     left = result["left_out"]
     out += ["", f"Left out: {left['cancelled']} cancelled, {left['no_commit']} finished without a commit, {left['no_session']} finished "
                 "tickets no implementer's session is recorded for."]
+    nowhere = left.get("repair_in_no_line", 0)
+    if nowhere:
+        out.append(f"{nowhere} repair{'' if nowhere == 1 else 's'} of a ticket that is in no block above: the cost is in none.")
     return "\n".join(out)
 
 

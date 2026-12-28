@@ -30,6 +30,19 @@ SCRIPT_DETAIL = """    function selectedTicket() {
         (job.state === 'running' ? '' : ` - ${job.record_dir}, stdout sha256 ${((job.artifacts || {})['stdout.log'] || '?').slice(0, 12)}`));
     }
 
+    function causeLines(cause) {
+      const lines = [];
+      const by = cause && cause.caused_by;
+      if (by) {
+        const at = by.commit ? ` at ${String(by.commit).slice(0, 12)}` : '';
+        lines.push(`Caused by ${by.ticket}${at} (set by ${by.set_by})`);
+        if (by.first && by.first !== by.ticket) lines.push(`First ticket of that chain: ${by.first}`);
+      }
+      const caused = (cause && cause.caused) || [];
+      if (caused.length) lines.push(`Caused ${caused.map((one) => `${one.id} (${one.state})`).join(', ')}`);
+      return lines;
+    }
+
     function sizeReviewText(review) {
       if (!review) {
         return '';
@@ -310,6 +323,12 @@ SCRIPT_DETAIL = """    function selectedTicket() {
         planLine.className = 'detail-plan-scope';
         planLine.textContent = planText;
         meta.appendChild(planLine);
+      }
+      for (const causeText of causeLines(ticket.cause)) {  // SYRD-1232: what caused it, and what it caused
+        const causeLine = document.createElement('div');
+        causeLine.className = 'detail-cause';
+        causeLine.textContent = causeText;
+        meta.appendChild(causeLine);
       }
       const sizeText = sizeReviewText(ticket.size_review);
       if (sizeText) {

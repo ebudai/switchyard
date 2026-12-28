@@ -11,9 +11,10 @@ from collections import Counter
 from typing import Any, Mapping, Sequence
 
 try:
-    from . import model_choice, model_cost, model_results, review_comparison
+    from . import model_choice, model_cost, model_results, review_comparison, ticket_causes
     from .model_choice import Setting
 except ImportError:  # pragma: no cover - `python write_cli.py` runs outside the package
+    import ticket_causes  # type: ignore[no-redef]
     import model_choice  # type: ignore[no-redef]
     import model_cost  # type: ignore[no-redef]
     import model_results  # type: ignore[no-redef]
@@ -66,12 +67,59 @@ def outcome(ticket: dict[str, Any], decision: Mapping[str, Any], *, plan: str) -
         "rounds": read["rounds"], "sent_back": read["sent_back"], "missed": read["missed"], "seconds": read["seconds"],
         "used": used, "kinds": kinds, "requests": _sum(rounds, "calls") if whole else None, "usd": _sum(_paid(built, model_cost.CREDITS), "rated_usd"),
         "waited": _sum(_paid(built, model_cost.FREE), "waited_seconds"),
+        # The same with none as zero, for a repair's to be added to: a ticket not paid that way says nothing above.
+        "spent": {"usd": ticket_causes.total(one["rated_usd"] for one in _paid(built, model_cost.CREDITS)),
+                  "waited": ticket_causes.total(one["waited_seconds"] for one in _paid(built, model_cost.FREE))},
     }
+
+
+def _repair_use(ticket: Mapping[str, Any], *, plan: str) -> dict[str, Any] | None:
+    """What a done repair used, as part of the ticket it is counted with; None where the record is not whole."""
+    read = model_results.read(ticket)
+    if not (read["whole_work"] and read["whole_audit"]):
+        return None
+    rounds = model_results._own(ticket["rounds"])
+    built = model_results._own(r for r in ticket["rounds"] if not r["audits"])
+    part = lambda way, key: ticket_causes.total(one[key] for one in _paid(built, way))  # noqa: E731
+    return {"used": model_cost.together([model_cost.used(r, plan=plan) for r in rounds]),
+            "kinds": {title: _sum(rounds, key) for key, title in _KINDS}, "requests": _sum(rounds, "calls"),
+            "usd": part(model_cost.CREDITS, "rated_usd"), "waited": part(model_cost.FREE, "waited_seconds")}
+
+
+def _with_repairs(one: dict[str, Any], uses: Sequence[dict[str, Any] | None]) -> None:
+    """The ticket's cost is its own and its repairs', and not known where one of them is not (SYRD-1232)."""
+    whole = [use for use in uses if use is not None]
+    known = len(whole) == len(uses)
+    sum_of = lambda key, own: ticket_causes.total([own, *(use[key] for use in whole)]) if known else None  # noqa: E731
+    one["used"] = model_cost.together([one["used"], *(use["used"] for use in whole)]) if known else model_cost.UNKNOWN
+    one["kinds"] = {title: ticket_causes.total([own, *(use["kinds"][title] for use in whole)]) if known else None
+                    for title, own in one["kinds"].items()}
+    one["requests"] = sum_of("requests", one["requests"])
+    for key in ("usd", "waited"):
+        added = ticket_causes.total(use[key] for use in whole) if known else None
+        one["spent"][key] = ticket_causes.total([one["spent"][key], added])
+        if added != 0:  # repairs that used none leave the figure as it is: a ticket on a plan says no dollars
+            one[key] = one["spent"][key]
 
 
 def outcomes(facts: Mapping[str, Any], *, plan: str) -> list[dict[str, Any]]:
     decided = {one["ticket_id"]: one for one in facts["decisions"]}
-    return [outcome(ticket, decided[ticket["id"]], plan=plan) for ticket in facts["tickets"]]
+    repaired = ticket_causes.repairs(facts.get("causes"))
+    entries = {t["id"]: t for t in [*(facts.get("repairs") or []), *facts["tickets"]]}
+    found = []
+    for ticket in facts["tickets"]:
+        one = outcome(ticket, decided[ticket["id"]], plan=plan)
+        its = repaired.of.get(one["id"])
+        if its:
+            one["repairs"] = [repair for repair, _state in its]
+            one["repair_ways"] = sorted({model_cost.way_of(r["runtime"], r["counted_model"] or r["model"]) for repair in one["repairs"]
+                                         if repair in entries for r in entries[repair]["rounds"] if not r["audits"]})
+            _with_repairs(one, [_repair_use(entries[repair], plan=plan) if state == "done" and repair in entries else None
+                                for repair, state in its])
+        if one["id"] in repaired.counted_with:  # its cost is the ticket's that caused it, so no comparison counts it here too
+            one["counted_with"], one["used"] = repaired.counted_with[one["id"]], model_cost.UNKNOWN
+        found.append(one)
+    return found
 
 
 def evidence(found: Sequence[dict[str, Any]], level: int) -> list[dict[str, Any]]:
@@ -100,8 +148,16 @@ def _points(value: float) -> str:
     return f"{value:.2f}% of a week's allowance"
 
 
+def _costed(tickets: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Without the repairs: their cost is counted with the tickets that caused them (SYRD-1232)."""
+    return [t for t in tickets if not t.get("counted_with")]
+
+
 def _use(setting: Setting, tickets: Sequence[dict[str, Any]], measure: str) -> str:
     """The use in the measure it was judged by."""
+    if tickets and not _costed(tickets):
+        return ticket_causes.NONE_HERE
+    tickets = _costed(tickets)
     if measure == "tokens":
         return _said([_total(t["used"].tokens) for t in tickets], lambda v: f"{v:,.0f} weighted tokens")
     if measure == "costs_us":
@@ -148,6 +204,9 @@ def report(facts: Mapping[str, Any]) -> dict[str, Any]:
     plan = next((one["state"].get("plan") for one in levels.values() if one["state"].get("plan")), "")
     found = outcomes(facts, plan=plan)
     open_now = [d for d in facts["decisions"] if d["state"] not in ("done", "cancelled")]
+    # The finished repairs of a ticket that is no evidence, or not among these: their cost is in no row.
+    evidenced = {t["id"] for t in found if not t["why"]}
+    nowhere = ticket_causes.outside(ticket_causes.repairs(facts.get("causes")), evidenced)
     out = []
     for level in (1, 2, 3):
         state = (levels.get(str(level)) or {}).get("state") or {}
@@ -163,21 +222,34 @@ def report(facts: Mapping[str, Any]) -> dict[str, Any]:
             now = best.get(setting.way, offer.get("normal")) == key
             if not mine and not now:
                 continue
+            costed = _costed(mine)
+            only_repairs = bool(mine) and not costed
+            # Dollars and waiting show for the way they are paid, and where a repair was paid that way.
+            paid = lambda way, key, show: (  # noqa: E731
+                (ticket_causes.NONE_HERE if only_repairs else _said([t[key] for t in costed], show)) if setting.way == way else
+                _said([t["spent"][key] for t in costed], show) if any(way in t.get("repair_ways", ()) for t in costed) else None)
             rows.append({
                 "setting": setting.said(), "way": setting.way, "normal": offer.get("normal") == key, "now": now,
                 "tickets": len(mine), "enough": len(mine) >= review_comparison.ENOUGH,
                 "use": _use(setting, mine, model_choice.measure_of(setting.way)), "costs_us": _use(setting, mine, "costs_us"),
-                "credits_usd": _said([t["usd"] for t in mine], "${:.2f}".format) if setting.way == model_cost.CREDITS else None,
-                "tokens": {kind: _average([t["kinds"][kind] for t in mine])[0] for _key, kind in _KINDS},
-                "tokens_not_known": _average([t["kinds"]["input"] for t in mine])[2],
-                "requests": _said([t["requests"] for t in mine], "{:.0f}".format),
+                "credits_usd": paid(model_cost.CREDITS, "usd", "${:.2f}".format),
+                "tokens": {kind: _average([t["kinds"][kind] for t in costed])[0] for _key, kind in _KINDS},
+                "tokens_not_known": _average([t["kinds"]["input"] for t in costed])[2],
+                "requests": ticket_causes.NONE_HERE if only_repairs else _said([t["requests"] for t in costed], "{:.0f}".format),
                 "rounds": _said([t["rounds"] for t in mine], "{:.1f}".format),
                 "sent_back": _said([t["sent_back"] for t in mine], "{:.2f}".format),
                 "missed": _said([t["missed"] for t in mine if t["sent_back"]], "{:.1f}".format) if any(t["sent_back"] for t in mine) else "",
                 "seconds": _said([t["seconds"] for t in mine], review_comparison._time),
-                "waited": _said([t["waited"] for t in mine], review_comparison._time) if setting.way == model_cost.FREE else None,
+                "waited": paid(model_cost.FREE, "waited", review_comparison._time),
                 "ids": [t["id"] for t in mine]})
+            for name, count in (("repairs", len(mine) - len(costed)), ("repaired", sum(bool(t.get("repairs")) for t in costed)),
+                                ("repairs_in_no_row", sum(t["id"] in nowhere for t in mine))):
+                if count:
+                    rows[-1][name] = count
+        ids = {t["id"] for t in here}
+        lost = sum(repair in ids or first in ids for repair, first in nowhere.items())
         out.append({
+            **({"repairs_in_no_row": lost} if lost else {}),
             "level": level, "pinned": level in (facts["settings"].get("pinned") or []), "rows": rows,
             "cheaper": [[model_cost.WAYS[one], model_cost.WAYS[two]] for one, two, _key in state.get("cheaper") or []],
             "best_not_free": _named(state["not_free"]) if state.get("not_free") else "",
@@ -192,7 +264,7 @@ def report(facts: Mapping[str, Any]) -> dict[str, Any]:
         "tries_now": [tried(d) for d in open_now if d["tried"]],
         "tries_done": [tried(d) for d in facts["decisions"] if d["tried"] and d["state"] in ("done", "cancelled")],
         "decided": len(facts["decisions"]),
-        "no_rate": sorted({r["counted_model"] for t in facts["tickets"] for r in t["rounds"]
+        "no_rate": sorted({r["counted_model"] for t in [*facts["tickets"], *(facts.get("repairs") or [])] for r in t["rounds"]
                            if r["runtime"] in ("claude", "claude-sdk") and r["counted_model"] and not model_cost.has_rate(r["counted_model"])}),
     }
 
@@ -213,13 +285,21 @@ def describe(result: Mapping[str, Any]) -> str:
             if not row["tickets"]:
                 continue
             kinds = ", ".join(f"{review_comparison._tokens(round(value))} {kind}" for kind, value in row["tokens"].items() if value is not None)
+            unsaid = ticket_causes.NONE_HERE if row.get("repairs") == row["tickets"] else "not known"
+            lost = row.get("repairs_in_no_row")
             lines = [("Paid with", model_cost.WAYS.get(row["way"], "not known")), ("Used, whole ticket", row["use"]), ("Costs us", row["costs_us"]),
                      ("API credits used", row["credits_usd"]),
-                     ("Tokens by kind", (kinds or "not known") + (f" ({row['tokens_not_known']} not known and left out)" if kinds and row["tokens_not_known"] else "")),
+                     ("Tokens by kind", (kinds or unsaid) + (f" ({row['tokens_not_known']} not known and left out)" if kinds and row["tokens_not_known"] else "")),
                      ("Requests", row["requests"]), ("Review rounds", row["rounds"]), ("Sent back after sign-off", row["sent_back"]),
                      ("Problems found afterwards", row["missed"]), ("Time to first submission", row["seconds"]),
-                     ("Of it, waited for the provider", row["waited"])]
+                     ("Waited, repairs included" if row.get("repaired") else "Of it, waited for the provider", row["waited"]),
+                     ("Repairs, counted with their cause", None if not row.get("repairs") else str(row["repairs"]) + (
+                         f", but {lost} of a ticket in no row: that cost is in none" if lost else "")),
+                     ("Repaired later, repairs included", str(row["repaired"]) if row.get("repaired") else None)]
             out += [f"    {title:<32}{text}" for title, text in lines if text]
+        lost = level.get("repairs_in_no_row")
+        if lost:
+            out.append(f"  {lost} repair{'' if lost == 1 else 's'} of a ticket that is in no row: the cost is in none.")
         out += [f"  Where a role can use both, {one} come before {two}." for one, two in level["cheaper"]]
         if level["best_not_free"]:
             out.append(f"  Best that is not free: {level['best_not_free']}.")

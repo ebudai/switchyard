@@ -39287,6 +39287,7 @@ BEGIN
     END IF;
     RETURN jsonb_build_object(
         'tickets', ticket_board.model_results_tickets(NULL),
+        'causes', ticket_board.repair_causes(),
         'finished', (SELECT count(*) FROM ticket_board.tickets t WHERE t.state = 'done'),
         'cancelled', (SELECT count(*) FROM ticket_board.tickets t WHERE t.state = 'cancelled'));
 END;
@@ -39560,7 +39561,13 @@ BEGIN
                           ORDER BY y.decided_at, y.ticket_id), '[]'::jsonb)
                         FROM ticket_board.model_try_tickets y JOIN ticket_board.tickets t ON t.id = y.ticket_id),
         'tickets', ticket_board.model_results_tickets(ARRAY(
-            SELECT y.ticket_id FROM ticket_board.model_try_tickets y WHERE y.decided_at > clock_timestamp() - interval '180 days')));
+            SELECT y.ticket_id FROM ticket_board.model_try_tickets y WHERE y.decided_at > clock_timestamp() - interval '180 days')),
+        'causes', ticket_board.repair_causes(),
+        'repairs', ticket_board.model_results_tickets(ARRAY(
+            SELECT c.ticket_id FROM ticket_board.ticket_causes c
+             WHERE ticket_board.ticket_first_cause(c.ticket_id) IN (
+                   SELECT y.ticket_id FROM ticket_board.model_try_tickets y
+                    WHERE y.decided_at > clock_timestamp() - interval '180 days'))));
 END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.model_try_facts() FROM PUBLIC;
@@ -40831,7 +40838,8 @@ BEGIN
                             ELSE 'Filed: ' || repairs END);
     ELSE
         SELECT string_agg(format('%s of %s', left(r.cause_commit, 12), coalesce(r.cause_ticket_id, 'no ticket')), ', ' ORDER BY r.ticket_id)
-          INTO undo FROM ticket_board.test_batch_repairs r WHERE r.batch_id = b.id AND r.undo <> '';
+          INTO undo FROM ticket_board.test_batch_repairs r
+         WHERE r.batch_id = b.id AND r.undo <> '' AND r.cause_commit IS NOT NULL;  -- cleared: nothing to undo
         said := CASE WHEN undo IS NOT NULL
                      THEN format('TEST BATCH FAILED: decide whether to undo %s, as recommended (`ticket-board-read batches`).', undo)
                      WHEN repairs LIKE '% (to route%'
@@ -40958,6 +40966,7 @@ DECLARE
     wrong text;
     broke text;
     found_cause text;
+    at_commit text;
     owner text := '';
     pull text := ticket_board.declared_scheduling()->>'ready_stage';
     new_state text := 'analysis';
@@ -41016,6 +41025,10 @@ BEGIN
         RAISE EXCEPTION '% is the commit of %, not of %', left(broke, 12), found_cause, cause;
     END IF;
     cause := coalesce(cause, found_cause);
+    -- The cause's commit: the judged one, else the one that ticket records. Where neither is known the cause stands
+    -- without a commit, and the repair's cost counts with that ticket all the same.
+    at_commit := coalesce(broke, (SELECT lower(btrim(t.commit_hash)) FROM ticket_board.tickets t
+                                   WHERE t.id = cause AND lower(btrim(t.commit_hash)) ~ '^[0-9a-f]{7,40}$'));
     SELECT ns.last_implementer_assignee INTO owner FROM ticket_board.ticket_notification_state ns
      WHERE ns.ticket_id = cause AND ticket_board.ticket_is_implementer_assignee(ns.last_implementer_assignee);
     owner := coalesce(owner, '');
@@ -41026,9 +41039,10 @@ BEGIN
 
     SELECT format(E'Found by test batch %s on %s%s.\n%s\n\n%s\n\nWhat the batch found:\n', b.id, b.commit_hash,
                   coalesce(', compared with ' || b.base_commit, ''),
-                  CASE WHEN cause IS NOT NULL THEN format('Caused by %s%s.', cause, coalesce(', commit ' || broke, ''))
-                       WHEN broke IS NOT NULL THEN format('Caused by commit %s, which no ticket records.', broke)
-                       ELSE 'No commit is known to have caused it.' END, btrim(p_body))
+                  CASE WHEN cause IS NOT NULL THEN format('At filing the batch traced it to %s%s. `Caused by` on this ticket is the record.',
+                                                          cause, coalesce(', commit ' || broke, ''))
+                       WHEN broke IS NOT NULL THEN format('At filing the batch traced it to commit %s, which no ticket records.', broke)
+                       ELSE 'At filing no commit was known to have caused it.' END, btrim(p_body))
            || string_agg(format('- %s: %s at fault%s%s', f.suite, f.fault,
                   coalesce('; runs: ' || (SELECT string_agg(format('%s@%s', r->>'outcome', left(r->>'commit', 12)), ', ' ORDER BY n)
                                             FROM jsonb_array_elements(f.runs) WITH ORDINALITY a(r, n)), ''),
@@ -41051,11 +41065,18 @@ BEGIN
                                                'updated', ticket_board.utc_text(now_at)), new_id || '.json');  -- written anew below
     INSERT INTO ticket_board.first_in_queue (ticket_id, placed_by) VALUES (new_id, actor);
     INSERT INTO ticket_board.test_batch_repairs (ticket_id, batch_id, cause_ticket_id, cause_commit, undo, filed_by)
-    VALUES (new_id, b.id, cause, broke, undo_reason, actor);
+    VALUES (new_id, b.id, cause, at_commit, undo_reason, actor);
+    IF cause IS NOT NULL THEN  -- so that its cost counts with that ticket; the Director corrects it (set-caused-by)
+        INSERT INTO ticket_board.ticket_causes (ticket_id, cause_ticket_id, cause_commit, set_by)
+        VALUES (new_id, cause, at_commit, actor);
+        INSERT INTO ticket_board.ticket_field_audit (ticket_id, actor, reason, field, old_value, new_value)
+        VALUES (new_id, actor, format('Filed by test batch %s', b.id), 'caused_by', 'null'::jsonb,
+                jsonb_build_object('ticket', cause, 'commit', at_commit));
+    END IF;
     UPDATE ticket_board.test_batch_failures SET ticket_id = new_id WHERE batch_id = b.id AND suite = ANY (suites);
     IF ticket_board.plan_policy() IS NOT NULL THEN
         INSERT INTO ticket_board.ticket_deliverables (ticket_id, unplanned_reason, set_by)
-        VALUES (new_id, format('It repairs what test batch %s found%s.', b.id, coalesce(', caused by ' || cause, '')), actor)
+        VALUES (new_id, format('It repairs what test batch %s found.', b.id), actor)
         ON CONFLICT (ticket_id) DO NOTHING;
     END IF;
     PERFORM ticket_board.refresh_ticket_source_json(new_id);
@@ -41629,5 +41650,159 @@ DO $$ BEGIN
     IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_listener') THEN
         GRANT SELECT ON ticket_board.first_in_queue TO ticket_board_listener;
         GRANT EXECUTE ON FUNCTION ticket_board.check_test_batch_hand_off(timestamptz) TO ticket_board_listener;
+    END IF;
+END $$;
+
+-- SYRD-1232: a ticket says what caused it, and the repair's cost counts with that ticket.
+CREATE TABLE IF NOT EXISTS ticket_board.ticket_causes (
+    ticket_id text PRIMARY KEY REFERENCES ticket_board.tickets(id) ON DELETE CASCADE,
+    cause_ticket_id text NOT NULL REFERENCES ticket_board.tickets(id) ON DELETE CASCADE,
+    cause_commit text CHECK (cause_commit ~ '^[0-9a-f]{7,40}$'),  -- none: a batch filed it and no commit is known
+    set_by text NOT NULL,
+    set_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK (cause_ticket_id <> ticket_id)
+);
+CREATE INDEX IF NOT EXISTS ticket_causes_cause ON ticket_board.ticket_causes (cause_ticket_id);
+REVOKE ALL ON ticket_board.ticket_causes FROM PUBLIC;
+
+-- The repairs test batches filed before this: carried over. One cleared since is not brought back, because clearing
+-- empties the batch's record of it too (set_ticket_cause).
+INSERT INTO ticket_board.ticket_causes (ticket_id, cause_ticket_id, cause_commit, set_by, set_at)
+SELECT r.ticket_id, r.cause_ticket_id,
+       coalesce(r.cause_commit, CASE WHEN lower(btrim(t.commit_hash)) ~ '^[0-9a-f]{7,40}$' THEN lower(btrim(t.commit_hash)) END),
+       r.filed_by, r.filed_at
+  FROM ticket_board.test_batch_repairs r JOIN ticket_board.tickets t ON t.id = r.cause_ticket_id
+    ON CONFLICT (ticket_id) DO NOTHING;
+UPDATE ticket_board.test_batch_repairs r SET cause_commit = c.cause_commit FROM ticket_board.ticket_causes c
+ WHERE c.ticket_id = r.ticket_id AND r.cause_commit IS NULL AND c.cause_commit IS NOT NULL;
+
+-- The first ticket of a chain of causes; p_ticket itself where it has none. Circles are refused when a cause is set,
+-- and the depth is bounded all the same.
+CREATE OR REPLACE FUNCTION ticket_board.ticket_first_cause(p_ticket text)
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    WITH RECURSIVE chain(id, depth) AS (
+        SELECT p_ticket, 0
+        UNION ALL
+        SELECT c.cause_ticket_id, h.depth + 1 FROM chain h JOIN ticket_board.ticket_causes c ON c.ticket_id = h.id
+         WHERE h.depth < 1000
+    )
+    SELECT id FROM chain ORDER BY depth DESC LIMIT 1;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.ticket_first_cause(text) FROM PUBLIC;
+
+-- Every ticket that has a cause: its first ticket and where it stands. For the figures.
+CREATE OR REPLACE FUNCTION ticket_board.repair_causes()
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+               'id', c.ticket_id, 'first', ticket_board.ticket_first_cause(c.ticket_id), 'state', t.state)
+               ORDER BY t.ticket_number), '[]'::jsonb)
+      FROM ticket_board.ticket_causes c JOIN ticket_board.tickets t ON t.id = c.ticket_id;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.repair_causes() FROM PUBLIC;
+
+-- One ticket's causes in both directions, as the ticket shows them. NULL where there are none.
+CREATE OR REPLACE FUNCTION ticket_board.ticket_cause_status(p_ticket text)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT nullif(jsonb_strip_nulls(jsonb_build_object(
+        'caused_by', (SELECT jsonb_build_object(
+                          'ticket', c.cause_ticket_id, 'commit', c.cause_commit, 'set_by', c.set_by,
+                          'first', ticket_board.ticket_first_cause(c.ticket_id))
+                        FROM ticket_board.ticket_causes c WHERE c.ticket_id = p_ticket),
+        'caused', (SELECT jsonb_agg(jsonb_build_object('id', c.ticket_id, 'commit', c.cause_commit, 'state', t.state)
+                                    ORDER BY t.ticket_number)
+                     FROM ticket_board.ticket_causes c JOIN ticket_board.tickets t ON t.id = c.ticket_id
+                    WHERE c.cause_ticket_id = p_ticket))), '{}'::jsonb);
+$$;
+REVOKE ALL ON FUNCTION ticket_board.ticket_cause_status(text) FROM PUBLIC;
+
+-- Who may say what caused a ticket. A role that finds causes is admitted here.
+CREATE OR REPLACE FUNCTION ticket_board.cause_writer()
+RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE actor text := ticket_board.current_app_actor();
+BEGIN
+    IF NOT ticket_board.actor_is_director(actor) THEN
+        RAISE EXCEPTION '% cannot say what caused a ticket: the Director does',
+            coalesce(nullif(actor, ''), 'this caller') USING ERRCODE = '42501';
+    END IF;
+    RETURN actor;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.cause_writer() FROM PUBLIC;
+
+-- Say, correct or clear (p_cause NULL) what caused a ticket. With no p_commit, the commit the causing ticket records.
+CREATE OR REPLACE FUNCTION ticket_board.set_ticket_cause(p_ticket text, p_cause text, p_commit text)
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    v_actor text := ticket_board.cause_writer();
+    v_cause text := nullif(upper(btrim(coalesce(p_cause, ''))), '');
+    v_commit text := nullif(lower(btrim(coalesce(p_commit, ''))), '');
+    v_old ticket_board.ticket_causes%ROWTYPE;
+    v_said text;
+BEGIN
+    -- One change of a cause at a time, so two cannot close a circle between them.
+    LOCK TABLE ticket_board.ticket_causes IN SHARE ROW EXCLUSIVE MODE;
+    IF NOT EXISTS (SELECT FROM ticket_board.tickets t WHERE t.id = p_ticket) THEN
+        RAISE EXCEPTION 'ticket not found: %', p_ticket;
+    END IF;
+    SELECT * INTO v_old FROM ticket_board.ticket_causes c WHERE c.ticket_id = p_ticket;
+    IF v_cause IS NULL THEN
+        IF v_old.ticket_id IS NULL THEN
+            RETURN ticket_board.ticket_cause_status(p_ticket);
+        END IF;
+        DELETE FROM ticket_board.ticket_causes c WHERE c.ticket_id = p_ticket;
+        v_said := 'Cleared caused by (was ' || v_old.cause_ticket_id || ')';
+    ELSE
+        IF NOT EXISTS (SELECT FROM ticket_board.tickets t WHERE t.id = v_cause) THEN
+            RAISE EXCEPTION 'ticket not found: %', v_cause;
+        END IF;
+        IF v_cause = p_ticket OR EXISTS (
+                WITH RECURSIVE chain(id, depth) AS (
+                    SELECT v_cause, 0
+                    UNION ALL
+                    SELECT c.cause_ticket_id, h.depth + 1
+                      FROM chain h JOIN ticket_board.ticket_causes c ON c.ticket_id = h.id WHERE h.depth < 1000
+                )
+                SELECT FROM chain WHERE id = p_ticket) THEN
+            RAISE EXCEPTION '% cannot be caused by %: that is a circle', p_ticket, v_cause;
+        END IF;
+        IF v_commit IS NULL THEN
+            SELECT nullif(lower(btrim(t.commit_hash)), '') INTO v_commit FROM ticket_board.tickets t WHERE t.id = v_cause;
+        END IF;
+        IF v_commit IS NULL OR v_commit !~ '^[0-9a-f]{7,40}$' THEN
+            RAISE EXCEPTION 'name the commit that broke it: % records none', v_cause;
+        END IF;
+        INSERT INTO ticket_board.ticket_causes (ticket_id, cause_ticket_id, cause_commit, set_by)
+        VALUES (p_ticket, v_cause, v_commit, v_actor)
+        ON CONFLICT (ticket_id) DO UPDATE
+           SET cause_ticket_id = EXCLUDED.cause_ticket_id, cause_commit = EXCLUDED.cause_commit,
+               set_by = EXCLUDED.set_by, set_at = clock_timestamp();
+        v_said := 'Set caused by ' || v_cause || ' at ' || left(v_commit, 12)
+               || coalesce(' (was ' || v_old.cause_ticket_id || coalesce(' at ' || left(v_old.cause_commit, 12), '') || ')', '');
+    END IF;
+    -- A test batch's record of its repair keeps a copy of this for the batches' views: the same after every change.
+    UPDATE ticket_board.test_batch_repairs
+       SET cause_ticket_id = v_cause, cause_commit = CASE WHEN v_cause IS NOT NULL THEN v_commit END
+     WHERE ticket_id = p_ticket;
+    INSERT INTO ticket_board.ticket_field_audit (ticket_id, actor, reason, field, old_value, new_value)
+    VALUES (p_ticket, v_actor, v_said, 'caused_by',
+            CASE WHEN v_old.ticket_id IS NULL THEN 'null'::jsonb
+                 ELSE jsonb_build_object('ticket', v_old.cause_ticket_id, 'commit', v_old.cause_commit) END,
+            CASE WHEN v_cause IS NULL THEN 'null'::jsonb
+                 ELSE jsonb_build_object('ticket', v_cause, 'commit', v_commit) END);
+    PERFORM ticket_board.append_ticket_comment(p_ticket, v_actor, v_said || '.');
+    RETURN ticket_board.ticket_cause_status(p_ticket);
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.set_ticket_cause(text, text, text) FROM PUBLIC;
+
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_service') THEN
+        GRANT SELECT ON ticket_board.ticket_causes TO ticket_board_service;
+        GRANT EXECUTE ON FUNCTION ticket_board.set_ticket_cause(text, text, text), ticket_board.repair_causes(),
+            ticket_board.ticket_cause_status(text) TO ticket_board_service;
+    END IF;
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_listener') THEN
+        GRANT SELECT ON ticket_board.ticket_causes TO ticket_board_listener;
+        GRANT EXECUTE ON FUNCTION ticket_board.ticket_cause_status(text) TO ticket_board_listener;
     END IF;
 END $$;

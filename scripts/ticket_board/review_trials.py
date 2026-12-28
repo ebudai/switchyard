@@ -51,13 +51,19 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
             # Not app._pg_set_caller_role: a Director's write there also ends autonomous mode, which everybody sees.
             conn.execute("SELECT set_config('ticket_board.caller_role', %s, true)", (caller_role,))
             row = conn.execute(f"SELECT ticket_board.{sql} AS result", values).fetchone()
-    result = row["result"] if isinstance(row, dict) else row[0]
-    if isinstance(result, (bytes, bytearray, memoryview)):
-        result = bytes(result).decode("utf-8", errors="replace")
-    result = json.loads(result) if isinstance(result, str) else result
+            causes = conn.execute("SELECT ticket_board.repair_causes() AS result").fetchone() if action == "report" else None
+    result = _json(row)
     if action == "report":
+        result = {**result, "causes": _json(causes)}
         return {"report": review_comparison.compare(result, name) if name else review_comparison.baseline(result)}
     return {"trial": result}
+
+
+def _json(row: Any) -> Any:
+    value = row["result"] if isinstance(row, dict) else row[0]
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        value = bytes(value).decode("utf-8", errors="replace")
+    return json.loads(value) if isinstance(value, str) else value
 
 
 def offered() -> bool:

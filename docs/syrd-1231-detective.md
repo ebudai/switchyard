@@ -29,7 +29,8 @@ Every other function of the database refuses this role. A test tries each of the
 the board service may call, and this role can do exactly these three more than a role with no capability.
 
 **A repair.** `file_test_batch_ticket` takes the suites of one cause, which must be judged, broken by the same commit and
-without a ticket. The board finds the ticket behind the commit and who built it, routes the repair there and puts it first in
+without a ticket. The board finds the ticket behind the commit and who built it, records it as the repair's `caused by`
+(SYRD-1232, so the repair's cost counts with that ticket), routes the repair there and puts it first in
 that queue (`first_in_queue`): behind the work under way, before everything that waits, and still first when the Director
 reassigns it. Without a known commit or an active implementer it goes to the Director's triage. The finished ticket is not
 touched. `--undo` records a recommendation, and the one line to the Director then begins with it.

@@ -1243,7 +1243,8 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.note_test_batch_cannot(text),
     ticket_board.test_batch_pending(text),
     ticket_board.start_test_batch_run(text, text[]),
-    ticket_board.record_test_batch_run(bigint, jsonb) TO ticket_board_listener;
-GRANT EXECUTE ON FUNCTION ticket_board.request_test_batch_run(text, text) TO ticket_board_service;
+    ticket_board.record_test_batch_run(bigint, jsonb), ticket_board.ticket_cause_status(text) TO ticket_board_listener;  -- SYRD-1232
+GRANT EXECUTE ON FUNCTION ticket_board.request_test_batch_run(text, text), ticket_board.set_ticket_cause(text, text, text), ticket_board.repair_causes(), ticket_board.ticket_cause_status(text) TO ticket_board_service;  -- SYRD-1232
+REVOKE ALL ON ticket_board.ticket_causes FROM director, "user", ops, app, audit, inspector, perf, research, main;  -- SYRD-1232: read through the board
 
 COMMIT;

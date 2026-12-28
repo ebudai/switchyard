@@ -433,6 +433,10 @@ DECLARED: dict[str, OlderCode] = {
         "it reads the workflow",
         "NOT EXISTS (SELECT FROM ticket_board.workflow_roles r WHERE r.definition->'capabilities' ? 'test_batch')",
         "the workflow declares no Detective"),
+    "pgu1149_syrd1232_ticket_causes.sql": OlderCode(
+        True, "adds the ticket_causes table and its functions, which older code never names, and replaces "
+        "model_results_facts and model_try_facts with the same signatures, their answers gaining keys that older code "
+        "does not read"),
 }
 
 

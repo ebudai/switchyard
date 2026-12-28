@@ -34,6 +34,7 @@ names the credential's file, never its contents.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import sys
@@ -45,7 +46,7 @@ from typing import Any, Callable, Mapping
 from . import report_ancestry as ra
 from . import report_confirmation as rc
 from . import report_follow_up as rf
-from .write_client import TicketBoardWriteError, _normalize_api_url
+from .write_client import TicketBoardWriteError, UncertainReportWriteError, _normalize_api_url
 
 RECEIPTS_ENV = "TICKET_BOARD_REPORT_RECEIPTS_DIR"
 RECEIPT_SCHEMA = "switchyard.report-receipt.v1"
@@ -199,17 +200,30 @@ def _chain_or_refuse(project: str, environ: Mapping[str, str], what: str) -> lis
     return links
 
 
-def _summary(kind: str, results: list[dict[str, Any]]) -> tuple[str, int]:
+def _summary(kind: str, results: list[dict[str, Any]]) -> tuple[str, int, int]:
     failed = sum(1 for result in results if result["outcome"] == "failed")
-    lines = [f"{kind}: {len(results) - failed} of {len(results)} destination(s) took it" + (
-        f"; {failed} FAILED" if failed else "")]
+    uncertain = sum(1 for result in results if result["outcome"] == "uncertain")
+    confirmed = len(results) - failed - uncertain
+    notes = []
+    if uncertain:
+        notes.append(f"{uncertain} may have been filed (answer cut short)")
+    if failed:
+        notes.append(f"{failed} FAILED")
+    if uncertain:
+        header = f"{kind}: {confirmed} of {len(results)} destination(s) confirmed; {'; '.join(notes)}"
+    else:
+        header = f"{kind}: {confirmed} of {len(results)} destination(s) took it" + (
+            f"; {failed} FAILED" if failed else ""
+        )
+    lines = [header]
     for result in results:
         said = {"created": f"created {result.get('ticket_id')}",
                 "added": f"follow-up added to {result.get('ticket_id')}",
                 "already": f"already there as {result.get('ticket_id')} (nothing new)",
+                "uncertain": f"may have been filed (answer cut short: {result.get('error')})",
                 "failed": f"FAILED: {result.get('error')}"}[result["outcome"]]
         lines.append(f"  {result['name']} ({result['project']}): {said}")
-    return "\n".join(lines), failed
+    return "\n".join(lines), failed, uncertain
 
 
 # ------------------------------------------------------------------ file-report --to
@@ -267,6 +281,11 @@ def file_report_to(args: Any, client: Any, environ: Mapping[str, str], *,
                  "credential_file": str(d.credential), "digest": d.digest, "group_recorded": d.identity.report_groups}
         try:
             response = _client_for(client, d)._post_report(payload)
+        except (UncertainReportWriteError, http.client.HTTPException) as exc:
+            receipt["destinations"][d.link.project] = {
+                **held, **entry, "uncertain_at": _now(), "error": str(exc)[:500],
+            }
+            results.append({**base, "outcome": "uncertain", "error": str(exc)[:500]})
         except (TicketBoardWriteError, OSError, ValueError) as exc:
             receipt["destinations"][d.link.project] = {**held, **entry, "failed_at": _now(), "error": str(exc)[:500]}
             results.append({**base, "outcome": "failed", "error": str(exc)[:500]})
@@ -280,13 +299,20 @@ def file_report_to(args: Any, client: Any, environ: Mapping[str, str], *,
         if kept:
             print(f"file-report: WARNING: {kept}; each board still answers a retry with the ticket it created.",
                   file=sys.stderr)
-    said, failed = _summary("file-report", results)
+    said, failed, uncertain = _summary("file-report", results)
     print(said, file=sys.stderr)
+    if uncertain and not failed:
+        raise TicketBoardWriteError(
+            f"file-report: {uncertain} of {len(results)} destination(s) cut off their answer for report group "
+            f"{group} (the report may have been filed there). Run the same command again with --submit-upstream "
+            f"--expect {digest}: it skips boards with a receipt, and a board that already took it answers with its "
+            "ticket. Nothing was filed twice.")
     if failed:
         raise TicketBoardWriteError(
-            f"file-report: {failed} of {len(results)} destination(s) did not take report group {group}. Run the same "
-            f"command again with --submit-upstream --expect {digest}: it files only where the report is missing, and "
-            "a board that took it answers with its ticket. Nothing was filed twice.")
+            f"file-report: {failed + uncertain} of {len(results)} destination(s) did not take report group {group}"
+            + (f" ({uncertain} may have been filed; {failed} failed)" if uncertain else "")
+            + f". Run the same command again with --submit-upstream --expect {digest}: it files only where the report "
+            "is missing, and a board that took it answers with its ticket. Nothing was filed twice.")
     return {"report_group": group, "destinations": results}
 
 
@@ -410,6 +436,8 @@ def report_follow_up_to(args: Any, client: Any, environ: Mapping[str, str], *,
             response = _client_for(client, d)._post_report(
                 {"ticket_id": str(d.ticket["id"]), "kind": args.kind, "text": args.text, "confirmation": d.digest},
                 action="report_follow_up")
+        except (UncertainReportWriteError, http.client.HTTPException) as exc:
+            results.append({**base, "outcome": "uncertain", "error": str(exc)[:500]})
         except (TicketBoardWriteError, OSError, ValueError) as exc:
             results.append({**base, "outcome": "failed", "error": str(exc)[:500]})
         else:
@@ -421,13 +449,19 @@ def report_follow_up_to(args: Any, client: Any, environ: Mapping[str, str], *,
         kept = save_receipt(directory, receipt)
         if kept:
             print(f"report-follow-up: WARNING: {kept}", file=sys.stderr)
-    said, failed = _summary("report-follow-up", results)
+    said, failed, uncertain = _summary("report-follow-up", results)
     print(said, file=sys.stderr)
+    if uncertain and not failed:
+        raise TicketBoardWriteError(
+            f"report-follow-up: {uncertain} of {len(results)} destination(s) cut off their answer (the follow-up may "
+            f"have been added there). Run the same command again with --submit-upstream --expect {digest}: a board "
+            "that took it answers that it already has it, and adds nothing.")
     if failed:
         raise TicketBoardWriteError(
-            f"report-follow-up: {failed} of {len(results)} destination(s) did not take it. Run the same command again "
-            f"with --submit-upstream --expect {digest}: a board that took it answers that it already has it, and adds "
-            "nothing.")
+            f"report-follow-up: {failed + uncertain} of {len(results)} destination(s) did not take it"
+            + (f" ({uncertain} may have been added; {failed} failed)" if uncertain else "")
+            + f". Run the same command again with --submit-upstream --expect {digest}: a board that took it answers "
+            "that it already has it, and adds nothing.")
     return {"report_group": group, "destinations": results}
 
 

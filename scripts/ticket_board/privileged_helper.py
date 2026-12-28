@@ -594,10 +594,16 @@ _run_command.streams_output = True  # type: ignore[attr-defined]
 
 
 def _board_get(board_url: str, path: str) -> Any:
+    import http.client
+    import urllib.error
     import urllib.request
 
-    with urllib.request.urlopen(f"{board_url.rstrip('/')}{path}", timeout=15) as response:
-        return json.loads(response.read().decode("utf-8"))
+    url = f"{board_url.rstrip('/')}{path}"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+        raise Refused(f"cannot reach {url}: {exc}") from None
 
 
 if __name__ == "__main__":  # pragma: no cover - the installed entry point

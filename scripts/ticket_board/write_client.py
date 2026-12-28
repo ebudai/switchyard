@@ -70,6 +70,10 @@ class TicketBoardWriteError(RuntimeError):
     """Raised when the board rejects a write request."""
 
 
+class UncertainReportWriteError(TicketBoardWriteError):
+    """Raised when a report was sent to a board whose answer was cut short; it may have been filed."""
+
+
 class UnixHTTPConnection(http.client.HTTPConnection):
     def __init__(self, socket_path: str, timeout: float) -> None:
         super().__init__("localhost", timeout=timeout)
@@ -544,9 +548,29 @@ class TicketBoardWriteClient(ProjectCompletionWrites, ProviderAccountHoldWrites,
             with request.urlopen(req, timeout=self.timeout) as response:
                 response_body = response.read().decode("utf-8", errors="replace")
         except urllib_error.HTTPError as exc:
-            response_body = exc.read().decode("utf-8", errors="replace")
+            try:
+                response_body = exc.read().decode("utf-8", errors="replace")
+            except (http.client.HTTPException, OSError) as read_exc:
+                raise UncertainReportWriteError(
+                    f"the board's HTTP {exc.code} answer was cut short ({type(read_exc).__name__}); "
+                    "the report may have been filed. Run the same command again safely: a board that already took it answers with its ticket."
+                ) from read_exc
             raise TicketBoardWriteError(response_body or f"HTTP {exc.code}") from exc
-        parsed = json.loads(response_body)
+        except urllib_error.URLError:
+            raise
+        except (http.client.HTTPException, OSError) as exc:
+            detail = type(exc).__name__ if isinstance(exc, http.client.BadStatusLine) else f"{type(exc).__name__}: {exc}"
+            raise UncertainReportWriteError(
+                f"the board's answer was cut short ({detail}); the report may have been filed. "
+                "Run the same command again safely: a board that already took it answers with its ticket."
+            ) from exc
+        try:
+            parsed = json.loads(response_body)
+        except ValueError as exc:
+            raise UncertainReportWriteError(
+                f"the board's answer was not complete JSON ({exc}); the report may have been filed. "
+                "Run the same command again safely: a board that already took it answers with its ticket."
+            ) from exc
         if not isinstance(parsed, dict):
             raise TicketBoardWriteError("ticket board response was not an object")
         return parsed

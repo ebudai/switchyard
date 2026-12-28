@@ -436,10 +436,16 @@ def load_runtime_assignments(*, board_url: str, assignments_json: str) -> Any:
         raise SystemExit(
             "ticket notify listener: --verify-pane-state-authority needs --board-url or TICKET_BOARD_URL"
         )
+    import http.client
+    import urllib.error
     import urllib.request
 
-    with urllib.request.urlopen(board_url.rstrip("/") + "/api/runtime-assignments", timeout=10) as response:
-        return json.loads(response.read().decode("utf-8"))
+    url = board_url.rstrip("/") + "/api/runtime-assignments"
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+        raise SystemExit(f"ticket notify listener: cannot read {url}: {exc}") from None
 
 
 def verify_pane_state_authority(args: argparse.Namespace) -> int:

@@ -19,6 +19,8 @@ import logging
 import os
 import random
 import subprocess
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -356,7 +358,7 @@ def main() -> int:
 
     def child(tree: Path) -> dict:
         env = {k: v for k, v in os.environ.items() if not k.startswith(PANE_ENV_PREFIXES)}
-        done = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree)], cwd=tree, env=env,
+        done = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree)], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM), cwd=tree, env=env,
                               text=True, capture_output=True)
         assert done.returncode == 0, f"{tree}: {done.stderr[-4000:]}"
         return json.loads(done.stdout.splitlines()[-1])

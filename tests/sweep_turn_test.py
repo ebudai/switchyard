@@ -19,6 +19,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import fixture_processes  # SYRD-1252: the scenario child dies with this test
 import sys
 import tempfile
 import threading
@@ -311,7 +312,8 @@ def _stopped_run(scenario: str, point: str, mode: str, tmp: Path | None = None) 
         with (tmp / "scenario.txt").open("w") as out:
             proc = subprocess.Popen([sys.executable, "-B", str(HERE / "sweep_turn_test.py"), "--scenario", scenario,
                                      str(tmp), str(os.getpid())],
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env, start_new_session=True)
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env, start_new_session=True,
+                                    preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM))  # SYRD-1252
         deadline = time.monotonic() + 60
         while not mark.exists() and proc.poll() is None and time.monotonic() < deadline:
             time.sleep(0.02)

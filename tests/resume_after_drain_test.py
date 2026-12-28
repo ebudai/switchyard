@@ -18,6 +18,7 @@ import json
 import sys
 import time
 from pathlib import Path
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 
 ROOT = Path(__file__).resolve().parents[1]
 for extra in (str(ROOT), str(ROOT / "tests")):
@@ -357,7 +358,7 @@ def scenario() -> dict:
 
             runtime = board.sql("SELECT r->>'runtime' FROM jsonb_array_elements(ticket_board.declared_workflow()->'roles') r "
                                 "WHERE r->>'name' = 'main';") or "claude"
-            sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
+            sleeper = fixture_processes.standin([sys.executable, "-c", "import time; time.sleep(3600)"])
             try:
                 ticks = int(Path(f"/proc/{sleeper.pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
                 row = board.app.register_runtime_assignment(

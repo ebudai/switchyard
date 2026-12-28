@@ -33,6 +33,7 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import tempfile
 from pathlib import Path
 
@@ -427,7 +428,7 @@ def exercise_boards(cluster, state: dict) -> None:
 
         t.seed_postgres_ticket(board.admin, "PGU-951", title="first", state="analysis", assignee="director",
                                commit_exempt=True)
-        sleeper = subprocess.Popen(["sleep", "3600"])
+        sleeper = fixture_processes.standin(["sleep", "3600"])
         try:
             t.psql(board.admin, "INSERT INTO ticket_board.role_runtime_assignments (role, runtime, actual_target, "
                                 "worktree, session_dir, process_pid, process_start_time, process_uid) VALUES ('router', "
@@ -476,7 +477,7 @@ def exercise_boards(cluster, state: dict) -> None:
 
         t.seed_postgres_ticket(board.admin, "PGU-952", title="custom", state="analysis", assignee="director",
                                commit_exempt=True)
-        sleeper = subprocess.Popen(["sleep", "3600"])
+        sleeper = fixture_processes.standin(["sleep", "3600"])
         try:
             t.psql(board.admin, "INSERT INTO ticket_board.role_runtime_assignments (role, runtime, actual_target, "
                                 "worktree, session_dir, process_pid, process_start_time, process_uid) VALUES ('router', "

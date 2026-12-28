@@ -44,6 +44,8 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -252,7 +254,7 @@ def scenario(root: Path, prefix: str, before_root: Path | None = None) -> dict:
 
         sleepers = []
         for role in ("director", "main", "app", "ops", *CUSTOM):
-            sleeper = subprocess.Popen(["sleep", "3600"])
+            sleeper = fixture_processes.standin(["sleep", "3600"])
             sleepers.append(sleeper)
             sql(admin, "INSERT INTO ticket_board.role_runtime_assignments (role, runtime, actual_target, worktree, session_dir, "
                        f"process_pid, process_start_time, process_uid) VALUES ('{role}', 'claude', 'pgu-{role}:0.0', '/w/{role}', "
@@ -354,7 +356,7 @@ def main() -> int:
         return 0
     with tempfile.TemporaryDirectory(prefix="syrd549.") as tmp:
         before_root = tree_at(BEFORE, Path(tmp) / "before")
-        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(before_root)],
+        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(before_root)], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                                capture_output=True, text=True, env={**clean_env(), "PYTHONDONTWRITEBYTECODE": "1"})
         assert child.returncode == 0, child.stderr[-3000:]
         before = json.loads(child.stdout.strip().splitlines()[-1])

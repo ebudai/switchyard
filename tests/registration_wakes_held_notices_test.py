@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import threading
@@ -109,7 +110,7 @@ class Rig:
 
     def register(self, role: str) -> subprocess.Popen:
         """The role's pane starts and registers, as `ticket-board-register-runtime` does, for a live process."""
-        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
+        process = fixture_processes.standin([sys.executable, "-c", "import time; time.sleep(3600)"])
         self.processes.append(process)
         generation = int(self.sql("SELECT coalesce((SELECT generation FROM ticket_board.role_runtime_assignments "
                                   f"WHERE role = '{role}'), 0);"))

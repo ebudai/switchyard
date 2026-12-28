@@ -16,11 +16,14 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
 from pathlib import Path
+
+import fixture_processes  # SYRD-1252: a scenario child dies with this test, its cleanup first
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Main's commit this ticket is cut from: the before-run's tree.
@@ -342,7 +345,7 @@ def tree_at(commit: str, into: Path) -> Path:
                               "skills", "docs"], check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(into, filter="data")
-    return into
+    return fixture_processes.keep_historical_panes_with_their_child(into)  # SYRD-1252
 
 
 def run(tree: Path, upgrade_from: Path | None = None) -> dict:
@@ -351,7 +354,8 @@ def run(tree: Path, upgrade_from: Path | None = None) -> dict:
     child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree),
                             *([str(upgrade_from)] if upgrade_from else [])],
                            capture_output=True, text=True, env={**env, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=900,
-                           stdin=subprocess.DEVNULL, cwd=str(tree))
+                           stdin=subprocess.DEVNULL, cwd=str(tree),
+                           preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM))  # SYRD-1252
     assert child.returncode == 0, child.stdout[-2000:] + child.stderr[-4000:]
     return json.loads(child.stdout.strip().splitlines()[-1])
 

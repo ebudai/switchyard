@@ -51,6 +51,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 
 from scripts.ticket_board.project_provision import (  # noqa: E402
     TENANT_SOURCE_MODE,
@@ -105,7 +107,7 @@ def in_namespace(scenario: str, payload: dict | None = None) -> dict:
         [
             "unshare", "--user", "--map-auto", "--map-root-user", "--mount",
             sys.executable, str(Path(__file__).resolve()), "--scenario", scenario,
-        ],
+        ], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
         input=json.dumps(payload or {}),
         text=True,
         capture_output=True,

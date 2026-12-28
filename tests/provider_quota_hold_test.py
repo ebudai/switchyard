@@ -51,6 +51,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import threading
@@ -123,7 +124,7 @@ class Provider:
 
     def __init__(self, root: Path) -> None:
         self.ctl = Path(tempfile.mkdtemp(prefix="pane.", dir=root))
-        self.server = subprocess.Popen([sys.executable, "-c", TMUX_SERVER, json.dumps([sys.executable, "-c", PANE, str(self.ctl)]),
+        self.server = fixture_processes.standin([sys.executable, "-c", TMUX_SERVER, json.dumps([sys.executable, "-c", PANE, str(self.ctl)]),
                                         str(self.ctl / "pid")])
         end = time.time() + 10
         while not (self.ctl / "pid").exists() or not (self.ctl / "pid").read_text().strip():
@@ -419,7 +420,7 @@ def test_a_held_worker_is_neither_pulled_for_nor_idle_capacity() -> None:
         fixture.TEST_WRITE_TOKEN = server.write_token
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_port}"
-        provider = subprocess.Popen(["sleep", "600"])
+        provider = fixture_processes.standin(["sleep", "600"])
         try:
             def sql(statement: str) -> str:
                 return fixture.psql(admin, statement).strip()
@@ -861,6 +862,15 @@ def test_main_nags_an_unavailable_provider_and_this_tree_holds_it() -> None:
 
 
 def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="syrd-quota-own.") as own:
+        with fixture_processes.owned(own) as run:
+            code = _main()
+        left = run.sentinel()
+    check(left == [], f"every fixture process this suite started is gone, by pid and start time: {left}")
+    return code
+
+
+def _main() -> int:
     only = set(sys.argv[1:])
     for name, case in sorted(globals().items()):
         if name.startswith("test_") and callable(case) and (not only or name in only):

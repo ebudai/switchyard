@@ -36,6 +36,8 @@ from pathlib import Path
 import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # SYRD-627: this suite wrote otto-role0 records into the invoking account's live home
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
+import signal
 
 ROOT = Path(__file__).resolve().parents[1]
 BEFORE = "9f762d180e572e21c8c5ab807384ab066f433b9c"  # main when SYRD-595 was cut (SYRD-594 merged)
@@ -60,7 +62,7 @@ class Provider:
     """One runtime generation of the worker's pane: a live process the board registers, and how its turns go."""
 
     def __init__(self) -> None:
-        self.process = subprocess.Popen(["sleep", "900"])
+        self.process = fixture_processes.standin(["sleep", "900"])
         self.pid = self.process.pid
         self.ticks = int(Path(f"/proc/{self.pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
         self.started = time.time()
@@ -950,7 +952,7 @@ def main() -> int:
     else:
         with tempfile.TemporaryDirectory(prefix="syrd595.") as tmp:
             child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario",
-                                    str(tree_at(BEFORE, Path(tmp) / "before"))],
+                                    str(tree_at(BEFORE, Path(tmp) / "before"))], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                                    capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=1200)
             assert child.returncode == 0, child.stderr[-3000:]
             before = json.loads(child.stdout.strip().splitlines()[-1])

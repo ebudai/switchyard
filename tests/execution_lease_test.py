@@ -167,7 +167,7 @@ def scenario(root: Path, full: bool) -> dict:
                   "--session-dir", str(sessions), "--", sys.executable, str(tmp_path / "provider.py"),
                   str(tmp_path / f"ctl-{role}")] + (["app-server-daemon-616"] if role == "app" else []) for role in roles]
         tmux_server = fixture_processes.current.popen(
-            [sys.executable, "-c", TMUX_SERVER, json.dumps(panes), str(tmp_path / "panes.json")], stdin=subprocess.DEVNULL)
+            [sys.executable, "-c", TMUX_SERVER, json.dumps(panes), str(tmp_path / "panes.json")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
 
         def registered() -> dict:
             return json.loads(sql("SELECT coalesce(json_object_agg(role, json_build_array(process_pid, process_start_time, "
@@ -360,7 +360,7 @@ def scenario(root: Path, full: bool) -> dict:
                                     command="forged")  # a wrapper that claims a hard deadline and never enforces it
             director_loop = spawn("director", scratch, "while :; do sleep 0.5; done # director-616")
             decoy = spawn("app", scratch, "while :; do sleep 0.5; done # decoy-616")
-            service_proc = fixture_processes.current.popen(["sleep", "1000.6179"], start_new_session=True)
+            service_proc = fixture_processes.standin(["sleep", "1000.6179"], start_new_session=True)
             jobs.append(service_proc.pid)
             spawned_at = time.time()
             children = {"loop": loop, "quiet": quiet, "short": short, "stubborn": stubborn, "hard": hard, "forged": forged,

@@ -170,7 +170,7 @@ def scenario(root: Path, full: bool) -> dict:
                   "--session-dir", str(sessions), "--", sys.executable, str(tmp_path / "provider.py"),
                   str(tmp_path / f"ctl-{role}")] + (["app-server-daemon"] if role == "app" else []) for role in roles]
         tmux_server = fixture_processes.current.popen(
-            [sys.executable, "-c", TMUX_SERVER, json.dumps(panes), str(tmp_path / "panes.json")], stdin=subprocess.DEVNULL)
+            [sys.executable, "-c", TMUX_SERVER, json.dumps(panes), str(tmp_path / "panes.json")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
 
         def registered() -> dict:
             return json.loads(sql("SELECT coalesce(json_object_agg(role, json_build_array(process_pid, process_start_time, "

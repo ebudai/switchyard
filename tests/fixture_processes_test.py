@@ -130,7 +130,7 @@ def start_harness(work: Path, mode: str, log) -> subprocess.Popen:
 def start_decoy() -> subprocess.Popen:
     """The busy loop's exact command line (sleeping, not spinning), outside every harness's run -- but this suite's:
     a harness's cleanup must leave it alone, and the suite's own end must not."""
-    return fp.current.popen(["bash", "-c", BUSY.replace(":; done", "sleep 0.2; done")], start_new_session=True)
+    return fp.standin(["bash", "-c", BUSY.replace(":; done", "sleep 0.2; done")], start_new_session=True)
 
 
 def run_harness(mode: str, end: int | None, guardian_too: bool = False,
@@ -229,7 +229,7 @@ def test_the_sentinel_names_a_marked_process_the_ledger_missed() -> None:
 def test_a_ledger_that_cannot_be_written_never_stops_a_cleanup() -> None:
     """A guardian whose test's directory is already gone still stops what carries the mark."""
     run_id = "syrd681-noledger-" + os.urandom(4).hex()
-    marked = fp.current.popen(["sleep", "30"], start_new_session=True, env={**os.environ, fp.RUN_ENV: run_id})
+    marked = fp.standin(["sleep", "30"], start_new_session=True, env={**os.environ, fp.RUN_ENV: run_id})
     deadline = time.monotonic() + 10
     while marked.pid not in fp.marked(run_id) and time.monotonic() < deadline:
         time.sleep(0.02)
@@ -248,7 +248,7 @@ def test_a_ledger_that_cannot_be_written_never_stops_a_cleanup() -> None:
 
 def test_identity_not_name() -> None:
     """A pid whose start time does not match is never signalled: a reused number is another process."""
-    sleeper = fp.current.popen(["sleep", "30"])
+    sleeper = fp.standin(["sleep", "30"])
     try:
         start = fp.start_time(sleeper.pid)
         check(fp.signal_identity(sleeper.pid, start + 1, signal.SIGKILL) is False and fp.start_time(sleeper.pid) == start,

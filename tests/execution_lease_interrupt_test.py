@@ -43,6 +43,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.ticket_board import execution_lease, execution_lease_pass as lp  # noqa: E402
 from scripts.ticket_board.pane_activity_gate import read_process_table  # noqa: E402
+import fixture_processes  # noqa: E402  SYRD-1252: the command is started through it
 
 CHECKS = 0
 
@@ -129,8 +130,8 @@ def spawn(script: str) -> subprocess.Popen:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
-    return subprocess.Popen(["bash", "-c", script], start_new_session=True, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=defaults)
+    return fixture_processes.standin(["bash", "-c", script], start_new_session=True, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=defaults)  # SYRD-1252
 
 
 def lease_of(lease_id: int, pid: int, *, ticks: int | None = None, stage: str = "requested") -> dict:

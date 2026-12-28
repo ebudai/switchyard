@@ -36,6 +36,7 @@ import os
 import re
 import signal
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tarfile
 import tempfile
@@ -176,8 +177,7 @@ def scenario(root: Path, full: bool) -> dict:
                   "--runtime", "claude", "--target", targets[role], "--worktree", str(worktrees / f"{role}-home"),
                   "--session-dir", str(sessions), "--", sys.executable, str(tmp_path / "provider.py"),
                   str(tmp_path / f"ctl-{role}")] for role in roles]
-        tmux_server = subprocess.Popen([sys.executable, "-c", TMUX_SERVER, json.dumps(panes), str(tmp_path / "panes.json")],
-                                       stdin=subprocess.DEVNULL)
+        tmux_server = fixture_processes.standin([sys.executable, "-c", TMUX_SERVER, json.dumps(panes), str(tmp_path / "panes.json")], stdin=subprocess.DEVNULL)
 
         def registered() -> dict:
             return json.loads(sql("SELECT coalesce(json_object_agg(role, json_build_array(process_pid, process_start_time, "
@@ -586,6 +586,15 @@ def tree_at(commit: str, into: Path) -> Path:
 def main() -> int:
     for key in [k for k in os.environ if k.startswith(PANE_ENV_PREFIXES)]:
         os.environ.pop(key)
+    with tempfile.TemporaryDirectory(prefix="syrd-pane-own.") as own:
+        with fixture_processes.owned(own) as run:
+            code = _main()
+        left = run.sentinel()
+    check(left == [], f"every fixture process this suite started is gone, by pid and start time: {left}")
+    return code
+
+
+def _main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--scenario":
         print(json.dumps(scenario(Path(sys.argv[2]), full=False), default=str))
         return 0
@@ -604,7 +613,7 @@ def main() -> int:
 def before_run() -> None:
     with tempfile.TemporaryDirectory(prefix="syrd633.") as tmp:
         before_root = tree_at(BEFORE, Path(tmp) / "before")
-        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(before_root)],
+        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(before_root)], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                                capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=900)
         assert child.returncode == 0, child.stderr[-3000:]
         before = json.loads(child.stdout.strip().splitlines()[-1])

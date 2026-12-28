@@ -32,6 +32,8 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -110,7 +112,7 @@ def scenario(root: Path) -> dict:
         sql("DO $$ BEGIN IF to_regclass('ticket_board.project_completion') IS NOT NULL THEN "
             "UPDATE ticket_board.project_completion SET completed = true; END IF; END $$;")
 
-        sleeper = subprocess.Popen(["sleep", "3600"])
+        sleeper = fixture_processes.standin(["sleep", "3600"])
         from scripts.ticket_board.peer_identity import read_process
 
         def register(generation: int) -> None:
@@ -619,7 +621,7 @@ def tree_at(commit: str, into: Path) -> Path:
 def run(tree: Path, *extra: str) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TICKET_BOARD_", "PGU_TICKET_BOARD_", "DIRECTORCTL",
                                                                      "TMUX"))}
-    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree), *extra],
+    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree), *extra], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                            capture_output=True, text=True, env={**env, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=580,
                            stdin=subprocess.DEVNULL, cwd=str(tree))
     assert child.returncode == 0, child.stdout[-2000:] + child.stderr[-4000:]

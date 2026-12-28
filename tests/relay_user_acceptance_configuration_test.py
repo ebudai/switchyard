@@ -30,6 +30,8 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 import sys
 import tempfile
 import threading
@@ -239,7 +241,8 @@ def main() -> int:
         try:
             # The scenario is this file's; the code and SQL it drives are main's.
             (before_tree / "tests" / Path(__file__).name).write_text(Path(__file__).read_text(encoding="utf-8"), encoding="utf-8")
-            proc = subprocess.run([sys.executable, str(before_tree / "tests" / Path(__file__).name), "--scenario", str(before_tree)],
+            (before_tree / "tests" / "fixture_processes.py").write_text(Path(fixture_processes.__file__).read_text(encoding="utf-8"), encoding="utf-8")  # SYRD-1252
+            proc = subprocess.run([sys.executable, str(before_tree / "tests" / Path(__file__).name), "--scenario", str(before_tree)], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                                   text=True, capture_output=True, env={**clean_env(), "PYTHONDONTWRITEBYTECODE": "1"})
         finally:
             subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(before_tree)], check=False)

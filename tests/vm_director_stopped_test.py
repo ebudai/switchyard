@@ -21,6 +21,7 @@ import json
 import os
 import pwd
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -233,7 +234,7 @@ def test_the_supervisors_run_asks(tmp: Path) -> None:
                 sup.stop_signal = 15
 
         def start_qemu() -> None:
-            sup.qemu = subprocess.Popen(sleeper)
+            sup.qemu = fixture_processes.standin(sleeper)
             sup.record.update(state="running", qemu_pid=sup.qemu.pid)
 
         def power_off() -> str:
@@ -242,7 +243,7 @@ def test_the_supervisors_run_asks(tmp: Path) -> None:
             sup.qemu.wait()
             return "the guest powered off when asked"
 
-        sup.passt = subprocess.Popen(sleeper)
+        sup.passt = fixture_processes.standin(sleeper)
         deadline = time.time() + 30
 
         def observe(now: float) -> None:
@@ -325,7 +326,7 @@ class Host:
 
 
 def test_the_bridge_tells_the_user(tmp: Path) -> None:
-    alive = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "_supervise", SLUG])
+    alive = fixture_processes.standin([sys.executable, "-c", "import time; time.sleep(120)", "_supervise", SLUG])
     Host.alive = alive
     try:
         for moved in (False, True):
@@ -363,7 +364,7 @@ def test_the_bridge_tells_the_user(tmp: Path) -> None:
             host.says(director)
             check(host.passes() == [], f"{label}: nothing")
         # Another project's live supervisor and record under this one's name: only the slug refuses it.
-        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "_supervise", "another"])
+        other = fixture_processes.standin([sys.executable, "-c", "import time; time.sleep(120)", "_supervise", "another"])
         try:
             host.says(third, supervisor_pid=other.pid)
             path.write_text(json.dumps({**json.loads(path.read_text()), "slug": "another"}))

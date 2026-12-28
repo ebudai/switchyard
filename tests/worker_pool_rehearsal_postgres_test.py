@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import time
 from pathlib import Path
@@ -120,7 +121,7 @@ class Bench:
 
     def live_pid(self) -> tuple[int, int]:
         """A real process this test owns, so a runtime assignment reads as live."""
-        helper = subprocess.Popen(["sleep", "300"])
+        helper = fixture_processes.standin(["sleep", "300"])
         self.helpers.append(helper)
         for _ in range(200):
             process = read_process(helper.pid)

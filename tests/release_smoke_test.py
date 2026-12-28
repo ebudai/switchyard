@@ -44,7 +44,9 @@ live_boundary.isolate()  # no live home, pane store or runtime directory, here o
 import getpass
 import json
 import shutil
+import signal
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 from pathlib import Path
@@ -301,7 +303,7 @@ smoke._dies_with_parent = late
 smoke.start([sys.executable, "-c", "import time; time.sleep(300)", str(scratch / "sleeper")], env=dict(os.environ),
             cwd=scratch, log=scratch / "sleeper.log")
 """
-    smoke = subprocess.Popen([sys.executable, "-I", "-B", "-c", stand_in], stdin=subprocess.DEVNULL)
+    smoke = subprocess.Popen([sys.executable, "-I", "-B", "-c", stand_in], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM), stdin=subprocess.DEVNULL)  # SYRD-1252: its finally runs on SIGTERM
     def running(pid: int) -> str:
         """The child's command line while it runs -- the stand-in's before its exec, the sleeper's after -- and ""
         once it is gone or a zombie: decided by the child itself, never by a name only its exec would show (Audit)."""

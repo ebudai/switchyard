@@ -22,6 +22,7 @@ import json
 import os
 import re
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 from pathlib import Path
@@ -224,7 +225,7 @@ def exercise_an_ephemeral_router(cluster, board: rrc.Board) -> None:
         return t.psql(board.admin, f"SELECT state || '/' || assignee FROM ticket_board.tickets WHERE id = '{ticket}';")
 
     from scripts.ticket_board.peer_identity import read_process
-    sleeper = subprocess.Popen(["sleep", "3600"])
+    sleeper = fixture_processes.standin(["sleep", "3600"])
     tickets = ("PGU-971", "PGU-972", "PGU-973")
     try:
         t.psql(board.admin, "INSERT INTO ticket_board.role_runtime_assignments (role, runtime, actual_target, worktree, "

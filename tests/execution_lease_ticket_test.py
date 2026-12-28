@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -86,7 +87,7 @@ class Pane:
     def started(self, cwd: Path | None = None) -> int:
         """A command started now, a moment after whatever happened before, and before whatever happens next."""
         time.sleep(APART)
-        job = subprocess.Popen(["sleep", "1120"], cwd=cwd or self.root, start_new_session=True, stdin=subprocess.DEVNULL)
+        job = fixture_processes.standin(["sleep", "1120"], cwd=cwd or self.root, start_new_session=True, stdin=subprocess.DEVNULL)
         self.jobs.append(job)
         time.sleep(APART)
         return job.pid
@@ -95,7 +96,7 @@ class Pane:
         """A command which, when told to, starts a session of its own: the command, and the telling."""
         go, said = self.root / f"go-{len(self.jobs)}", self.root / f"inner-{len(self.jobs)}"
         time.sleep(APART)
-        job = subprocess.Popen(
+        job = fixture_processes.standin(
             [sys.executable, "-c", "import os, subprocess, sys, time\n"
              "while not os.path.exists(sys.argv[1]): time.sleep(0.05)\n"
              "child = subprocess.Popen(['sleep', '1152'], start_new_session=True, stdout=subprocess.DEVNULL, "

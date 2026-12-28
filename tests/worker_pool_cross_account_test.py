@@ -38,6 +38,7 @@ import re
 import shutil
 import stat
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tarfile
 import tempfile
@@ -243,7 +244,7 @@ def inner(root: Path, work: Path) -> dict:
 
     register(config_path)
     # luna-2's process: live, the owner's. luna-3's: one that ran and exited.
-    live = subprocess.Popen(["sleep", "600"], user=OWNER_UID, group=OWNER_UID, extra_groups=[])
+    live = fixture_processes.standin(["sleep", "600"], user=OWNER_UID, group=OWNER_UID, extra_groups=[])
     gone = subprocess.Popen(["sleep", "0.1"], user=OWNER_UID, group=OWNER_UID, extra_groups=[])
     gone_start = start_time(gone.pid)
     gone.wait()

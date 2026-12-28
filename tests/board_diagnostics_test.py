@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import threading
 import urllib.error
@@ -202,7 +203,7 @@ def test_board(cluster) -> None:
         if sleeper.pid == ops_pid:
             sleeper.kill()
             sleeper.wait()
-    modelled = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)", "--model", MODEL])
+    modelled = fixture_processes.standin([sys.executable, "-c", "import time; time.sleep(3600)", "--model", MODEL])
     board.sleepers.append(modelled)
     board.sql(f"UPDATE ticket_board.role_runtime_assignments SET process_pid = {modelled.pid}, "
               f"process_start_time = {read_process(modelled.pid).start_time} WHERE role = 'main';")

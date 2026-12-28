@@ -24,6 +24,7 @@ import os
 import shutil
 import signal
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import threading
@@ -150,7 +151,7 @@ def check(cond: object, detail: object) -> None:
 
 
 def _spawn_dummy_pane(model: str) -> tuple[subprocess.Popen[Any], int, int]:
-    proc = subprocess.Popen(
+    proc = fixture_processes.standin(
         [sys.executable, "-c", "import time; time.sleep(300)", "--model", model],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

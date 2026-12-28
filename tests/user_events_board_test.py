@@ -25,6 +25,8 @@ import json
 import os
 import re
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -273,7 +275,7 @@ def director_notices(board: Board, fixture, cluster) -> dict:
     from scripts.ticket_board.server import ProcessRoleAuthority, TicketBoardUnixServer
 
     me, start = os.getpid(), read_process(os.getpid()).start_time
-    sleeper = subprocess.Popen(["sleep", "600"])
+    sleeper = fixture_processes.standin(["sleep", "600"])
     register = ("DELETE FROM ticket_board.role_runtime_assignments WHERE role IN ('director', 'app'); "
                 "INSERT INTO ticket_board.role_runtime_assignments (role, runtime, actual_target, worktree, session_dir, "
                 "process_pid, process_start_time, process_uid) VALUES ('{role}', 'claude', 'pgu-{role}:0.0', '/w', '/s', "
@@ -476,7 +478,7 @@ def tree_at(commit: str, into: Path) -> Path:
 
 def run(root: Path, prefix: str) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(PANE_ENV_PREFIXES)}
-    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(root), prefix],
+    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(root), prefix], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                            capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL,
                            env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
     assert child.returncode == 0, child.stdout[-2000:] + child.stderr[-4000:]
@@ -663,7 +665,8 @@ def main() -> int:
         env = {k: v for k, v in os.environ.items() if not k.startswith(PANE_ENV_PREFIXES)}
         child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--upgrade", str(before_root), "s714u"],
                                capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL,
-                               env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
+                               env={**env, "PYTHONDONTWRITEBYTECODE": "1"},
+                               preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM))  # SYRD-1252
         assert child.returncode == 0, child.stdout[-2000:] + child.stderr[-4000:]
         upgraded(json.loads(child.stdout.strip().splitlines()[-1]))
     got = run(ROOT, "s714a")

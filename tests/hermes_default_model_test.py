@@ -22,6 +22,7 @@ import os
 import shutil
 import socket
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import threading
@@ -646,7 +647,7 @@ def test_the_board_tells_the_director() -> None:
         role = next(entry for entry in document["roles"] if entry["name"] == "main")
         role["runtime"] = "hermes"
         app.apply_workflow(document, expected_revision=0, dry_run=False, caller_role="director")
-        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
+        process = fixture_processes.standin([sys.executable, "-c", "import time; time.sleep(3600)"])
         ticks = int(Path(f"/proc/{process.pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
 
         def registered(given: Any) -> dict[str, Any]:

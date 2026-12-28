@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -181,7 +182,7 @@ def unfinished(tmp: Path) -> None:
             (folder / "late").write_text("written by a process of the suite")
 
     folder = sweep_scratch.make(sweep_scratch.SUITE, tmp)
-    child = subprocess.Popen(["sleep", "600"], cwd=folder)
+    child = fixture_processes.standin(["sleep", "600"], cwd=folder)
     try:
         sweep_scratch.discard(folder)
         check(not folder.exists(), "a sweep's own folder goes although a suite left a process in it")
@@ -256,7 +257,7 @@ def others(tmp: Path) -> None:
     used.mkdir()
     (used / sweep_scratch.LOCK).write_text("")
     looked_at: list[Path] = []
-    child = subprocess.Popen(["sleep", "600"], cwd=used)
+    child = fixture_processes.standin(["sleep", "600"], cwd=used)
     try:
         removed = sweep_scratch.remove_left_behind(sweep_scratch.SUITE, tmp, before=looked_at.append)
     finally:

@@ -11,6 +11,7 @@ import os
 import shutil
 import socket
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -79,7 +80,7 @@ def in_use(base: Path) -> None:
 
     def used(what: str, said: str, **how: object) -> None:
         argv = how.pop("argv", ["sleep", "600"])
-        child = subprocess.Popen(argv, **{"cwd": "/", "env": {"PATH": "/usr/bin:/bin"}, "stdin": subprocess.DEVNULL, **how})
+        child = fixture_processes.standin(argv, **{"cwd": "/", "env": {"PATH": "/usr/bin:/bin"}, "stdin": subprocess.DEVNULL, **how})
         try:
             deadline = time.monotonic() + 20
             while said not in (use := fr.users(one, [WORD])) and time.monotonic() < deadline:
@@ -114,7 +115,7 @@ def in_use(base: Path) -> None:
         check("socket" in fr.users(one), fr.users(one))
     check(fr.users(one) == "", "nothing uses it now")
     steers = "import time\nopen('/proc/self/comm', 'wb').write(b'\\x1b]0;x\\x07\\ny\\xe9')\ntime.sleep(600)"
-    child = subprocess.Popen([*code, steers, str(one)], cwd="/")
+    child = fixture_processes.standin([*code, steers, str(one)], cwd="/")
     try:
         deadline = time.monotonic() + 20
         while "0;x" not in (use := fr.users(one)) and time.monotonic() < deadline:
@@ -125,7 +126,7 @@ def in_use(base: Path) -> None:
         child.wait()
     beside = folder(base, "beside")
     (longer := beside.with_name("scratchpad-2")).mkdir()
-    neighbour = subprocess.Popen(["sleep", "600"], cwd=longer)
+    neighbour = fixture_processes.standin(["sleep", "600"], cwd=longer)
     try:
         check(fr.remove(beside).outcome == fr.REMOVED, "the use of one whose name only begins alike is not its own")
     finally:

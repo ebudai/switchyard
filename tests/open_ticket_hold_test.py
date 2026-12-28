@@ -26,6 +26,7 @@ import json
 import os
 import signal
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -92,7 +93,7 @@ class Rig(Board):
         self.ctl.mkdir(parents=True)
         (tmp / "provider.py").write_text(PROVIDER)
         self.jobs: list[int] = []
-        provider = subprocess.Popen([sys.executable, str(tmp / "provider.py"), str(self.ctl)], stdin=subprocess.DEVNULL)
+        provider = subprocess.Popen([sys.executable, str(tmp / "provider.py"), str(self.ctl)], preexec_fn=fixture_processes.child_dies_with_this_process(), stdin=subprocess.DEVNULL)
         self.sleepers.append(provider)
         self.sql(f"UPDATE ticket_board.role_runtime_assignments SET process_pid = {provider.pid}, "
                  f"process_start_time = {read_process(provider.pid).start_time} WHERE role = 'audit';")
@@ -824,6 +825,15 @@ def run_case(name: str, socket_dir: str, port: str, root: str) -> int:
 
 
 def main(names: list[str]) -> int:
+    with tempfile.TemporaryDirectory(prefix="syrd-ticket-own.") as own:
+        with fixture_processes.owned(own) as run:
+            code = _main(names)
+        left = run.sentinel()
+    check(left == [], f"every fixture process this suite started is gone, by pid and start time: {left}")
+    return code
+
+
+def _main(names: list[str]) -> int:
     """Each case in a process of its own, on its own copy of one board as production builds it: a pass is mostly waiting."""
     names = names or list(CASES)
     with temporary_cluster(prefix="s1132", shutdown="immediate") as cluster:

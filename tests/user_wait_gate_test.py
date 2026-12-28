@@ -46,6 +46,8 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -495,7 +497,7 @@ def scenario(root: Path, prefix: str, before_root: Path | None = None) -> dict:
                 # The real listener delivers the Director's notice, once.
                 from scripts.ticket_board.notify_listener import TicketBoardNotifyListener
                 from scripts.ticket_board.peer_identity import read_process
-                sleeper = subprocess.Popen(["sleep", "3600"])
+                sleeper = fixture_processes.standin(["sleep", "3600"])
                 u.sleepers.append(sleeper)
                 u.sql("INSERT INTO ticket_board.role_runtime_assignments (role, runtime, actual_target, worktree, session_dir, "
                       f"process_pid, process_start_time, process_uid) VALUES ('director', 'claude', 'pgu-director:0.0', "
@@ -557,7 +559,7 @@ def tree_at(commit: str, into: Path) -> Path:
                              check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(into, filter="data")
-    return into
+    return fixture_processes.keep_historical_panes_with_their_child(into)  # SYRD-1252
 
 
 def base_commit() -> str:
@@ -576,7 +578,7 @@ def main() -> int:
         return 0
     with tempfile.TemporaryDirectory(prefix="syrd662.") as tmp:
         before_root = tree_at(base_commit(), Path(tmp) / "before")
-        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(before_root)],
+        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(before_root)], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                                capture_output=True, text=True, env={**clean_env(), "PYTHONDONTWRITEBYTECODE": "1"})
         assert child.returncode == 0, child.stderr[-3000:]
         before = json.loads(child.stdout.strip().splitlines()[-1])

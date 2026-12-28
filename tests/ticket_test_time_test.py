@@ -25,6 +25,7 @@ import re
 import shutil
 import signal
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import threading
@@ -242,7 +243,7 @@ def main() -> int:
               "a ticket with no run shows no line")
         # ---- the real lease pass over a real switchyard-bounded command ----------------------------------------------
         # The session starts three seconds before the run declares itself: they are not test time.
-        proc = subprocess.Popen(["bash", "-c", 'sleep 3; exec "$0" --expect 5m --label "real run" -- sleep 60',
+        proc = fixture_processes.standin(["bash", "-c", 'sleep 3; exec "$0" --expect 5m --label "real run" -- sleep 60',
                                  str(ROOT / "scripts/switchyard-bounded")], start_new_session=True, cwd=str(tmp_path),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         jobs.append(proc)

@@ -42,6 +42,8 @@ ROOT = Path(__file__).resolve().parents[1]
 #: Main's commit this ticket is cut from: the before-run's tree.
 BEFORE = "e7215ca81d11c0e650f903cac2f4ecf9c38ca9de"
 from review_pane_rig import PANE_ENV_PREFIXES  # noqa: E402  (beside this file)
+import fixture_processes  # noqa: E402  SYRD-1252: the scenario child dies with this test
+import signal
 
 CANDIDATE = "c875" + "0" * 36
 CHECKS = 0
@@ -423,7 +425,8 @@ def tree_at(commit: str, into: Path) -> Path:
                              check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(into, filter="data")
-    for name in (Path(__file__).name, "review_pane_rig.py"):  # this scenario and its rig, on that tree
+    # this scenario, its rig and the fixture module the rig starts its stand-ins with (SYRD-1252), on that tree
+    for name in (Path(__file__).name, "review_pane_rig.py", "fixture_processes.py"):
         shutil.copy2(Path(__file__).resolve().parent / name, into / "tests" / name)
     return into
 
@@ -432,7 +435,8 @@ def run(root: Path, which: str = "--scenario") -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(PANE_ENV_PREFIXES)}
     child = subprocess.run([sys.executable, str(root / "tests" / Path(__file__).name), which, str(root)],
                            capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL,
-                           env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
+                           env={**env, "PYTHONDONTWRITEBYTECODE": "1"},
+                           preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM))  # SYRD-1252
     assert child.returncode == 0, child.stdout[-2000:] + child.stderr[-4000:]
     return json.loads(child.stdout.strip().splitlines()[-1])
 

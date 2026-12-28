@@ -40,6 +40,8 @@ from pathlib import Path
 import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Main's commit this ticket is cut from: the before-run's tree.
@@ -338,7 +340,7 @@ def tree_at(commit: str, into: Path) -> Path:
 
 def run(root: Path, prefix: str) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(PANE_ENV_PREFIXES)}
-    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(root), prefix],
+    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(root), prefix], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                            capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL,
                            env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
     assert child.returncode == 0, child.stdout[-2000:] + child.stderr[-4000:]

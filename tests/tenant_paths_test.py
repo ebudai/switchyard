@@ -40,6 +40,7 @@ for entry in (ROOT, Path(__file__).resolve().parent):
 import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 
 from scripts import tenant_paths  # noqa: E402
 
@@ -326,7 +327,7 @@ def concurrent_swaps(root: Path) -> None:
     pipe = foreign / "pipe"
     os.mkfifo(pipe)
     os.lchown(pipe, FOREIGN_UID, FOREIGN_UID)
-    writer = subprocess.Popen([sys.executable, "-c", f"open({str(pipe)!r}, 'w').close()"])
+    writer = subprocess.Popen([sys.executable, "-c", f"open({str(pipe)!r}, 'w').close()"], preexec_fn=fixture_processes.child_dies_with_this_process())
     deadline = time.time() + 10
     while time.time() < deadline and "wait_for_partner" not in Path(f"/proc/{writer.pid}/wchan").read_text(errors="replace"):
         time.sleep(0.05)  # until the writer is waiting in open() for a reader

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -75,8 +76,8 @@ SESSIONS: set[int] = set()
 
 def tool(argv: list[str], state_dir: Path, log: Path, environ: dict[str, str] | None = None) -> subprocess.Popen:
     """A command in a session of its own, as a provider's tool starts one, with the pane-state directory a pane has."""
-    proc = subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=log.open("w"),
-                            stderr=subprocess.STDOUT, preexec_fn=defaults,
+    proc = fixture_processes.standin(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=log.open("w"),
+                                     stderr=subprocess.STDOUT, preexec_fn=defaults,
                             env={**os.environ, "TICKET_BOARD_PANE_STATE_DIR": str(state_dir), **(environ or {})})
     SESSIONS.add(proc.pid)  # start_new_session: the command leads its own session, and its orphans keep that id
     return proc
@@ -226,7 +227,7 @@ def budget_of(record: dict | None) -> float:
 def main() -> int:
     # A decoy: a marker process outside this run, in a session of its own, as another role's run or an older tree's
     # leak would be. It must neither fail the suite nor be stopped by it.
-    decoy = subprocess.Popen(["sleep", "882.7"], start_new_session=True, stdin=subprocess.DEVNULL,
+    decoy = fixture_processes.standin(["sleep", "882.7"], start_new_session=True, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         return run_suite(decoy)

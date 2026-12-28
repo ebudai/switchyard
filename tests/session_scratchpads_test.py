@@ -18,6 +18,8 @@ import json
 import logging
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
+import signal
 import sys
 import tempfile
 import time
@@ -177,7 +179,7 @@ def goes(desk: Desk) -> None:
         for sid, _folder in held + free:
             desk.ticket("done", sid)
         desk.session()
-        users = [subprocess.Popen(["sleep", "600"], cwd=folder) for _sid, folder in held]
+        users = [fixture_processes.standin(["sleep", "600"], cwd=folder) for _sid, folder in held]
         try:
             for left in (3, 1, 0):
                 desk.clean()
@@ -220,7 +222,7 @@ def stays(desk: Desk) -> None:
     sid, folder = desk.session()
     desk.ticket("done", sid)
     desk.session()
-    child = subprocess.Popen(["sleep", "600"], cwd=folder / "clone")
+    child = fixture_processes.standin(["sleep", "600"], cwd=folder / "clone")
     try:
         desk.clean()
         check((folder / "clone" / "big").exists(), "a process works in it")
@@ -236,7 +238,7 @@ def stays(desk: Desk) -> None:
     sid, folder = desk.session()
     desk.ticket("done", sid)
     desk.session()
-    child = subprocess.Popen(["sleep", "600"], cwd="/", env={"PATH": "/usr/bin:/bin", "CLAUDE_CODE_SESSION_ID": sid})
+    child = fixture_processes.standin(["sleep", "600"], cwd="/", env={"PATH": "/usr/bin:/bin", "CLAUDE_CODE_SESSION_ID": sid})
     try:
         desk.clean()
         check(folder.exists(), "a command the session started still runs, elsewhere")
@@ -451,7 +453,7 @@ def main(argv: list[str]) -> int:
     """Each part has its own cluster and process, all at once; one is run alone by its name."""
     if argv:
         return run(next(part for part in PARTS if part.__name__ == argv[0]))
-    children = [subprocess.Popen([sys.executable, "-B", __file__, part.__name__]) for part in PARTS]
+    children = [subprocess.Popen([sys.executable, "-B", __file__, part.__name__], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM)) for part in PARTS]
     return 1 if any([child.wait() for child in children]) else 0
 
 

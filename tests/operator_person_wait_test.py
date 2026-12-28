@@ -27,6 +27,8 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -217,7 +219,7 @@ def scenario(root: Path, prefix: str, setting_only: bool = False, before_root: P
         listener.idle_stall_nudge_cadence_seconds = GRACE
         sleepers = []
         for role in PANES:
-            sleeper = subprocess.Popen(["sleep", "3600"])
+            sleeper = fixture_processes.standin(["sleep", "3600"])
             sleepers.append(sleeper)
             sql(admin, "INSERT INTO ticket_board.role_runtime_assignments (role, runtime, actual_target, worktree, session_dir, "
                        f"process_pid, process_start_time, process_uid) SELECT '{role}', r.definition->>'runtime', "
@@ -329,7 +331,7 @@ def main() -> int:
         runs = {}
         for name, commit, extra in (("before", BEFORE, []), ("pre_operator", f"{BEFORE_OPERATOR_WAITS}^", ["--setting-only"])):
             tree = tree_at(commit, Path(tmp) / name)
-            child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree), *extra],
+            child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree), *extra], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                                    capture_output=True, text=True, env={**clean_env(), "PYTHONDONTWRITEBYTECODE": "1"})
             assert child.returncode == 0, child.stderr[-3000:]
             runs[name] = json.loads(child.stdout.strip().splitlines()[-1])

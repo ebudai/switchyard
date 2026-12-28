@@ -22,6 +22,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import threading
@@ -305,7 +306,7 @@ def _a_refused_registration(live: Live, *, forked: bool) -> None:
     sessions = launcher.role_session_dir(config, role)
     live.record_conversation(config, "app-conversation")
     tag = "forking shell: " if forked else ""
-    holder = subprocess.Popen(["sleep", "600"])
+    holder = fixture_processes.standin(["sleep", "600"])
     try:
         held = read_process(holder.pid)
         live.board.store.assignment = {"role": "app", "runtime": "claude", "target": role.target,

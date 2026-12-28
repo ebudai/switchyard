@@ -22,6 +22,7 @@ import dataclasses
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 from pathlib import Path
@@ -415,7 +416,7 @@ class LivePane:
     """A running process standing in for a pane's worker, with its identity."""
 
     def __enter__(self) -> "LivePane":
-        self.child = subprocess.Popen(["sleep", "300"])
+        self.child = fixture_processes.standin(["sleep", "300"])
         info = read_process(self.child.pid)
         assert info is not None, self.child.pid
         self.pid, self.start_time = self.child.pid, info.start_time

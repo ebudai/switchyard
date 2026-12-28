@@ -42,6 +42,8 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -118,8 +120,8 @@ def scenario(root: Path, prefix: str) -> dict:
         fixture.seed_postgres_ticket(admin, "PGU-1", title="PGU-1", state="in_progress", assignee="app", commit_exempt=True)
 
         # The Director's pane, and a sibling's: two live processes; the board registers the first as the controller.
-        director = subprocess.Popen(["sleep", "600"])
-        sibling = subprocess.Popen(["sleep", "600"])
+        director = fixture_processes.standin(["sleep", "600"])
+        sibling = fixture_processes.standin(["sleep", "600"])
         identities = {name: ph.CallerIdentity(proc.pid, peer_identity.read_process(proc.pid).start_time, os.getuid())
                       for name, proc in (("director", director), ("sibling", sibling))}
         fixture.psql(admin, "INSERT INTO ticket_board.role_runtime_assignments (role, runtime, actual_target, worktree, "
@@ -225,7 +227,7 @@ def checked_main() -> int:
         with tempfile.TemporaryDirectory(prefix="syrd808r.") as stand_in:
             for name in ("projects", "provision"):
                 (Path(stand_in) / name).mkdir()
-            proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree)], text=True,
+            proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree)], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM), text=True,
                                   capture_output=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
                                                             "SWITCHYARD_PROJECT_REGISTRY_DIR": f"{stand_in}/projects",
                                                             "SWITCHYARD_PRIVILEGED_PROVISION_ROOT": f"{stand_in}/provision"})

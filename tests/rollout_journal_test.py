@@ -41,6 +41,7 @@ if str(ROOT / "tests") not in sys.path:
 import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
+import fixture_processes  # SYRD-1252: the recorder is started through it
 
 from scripts.ticket_board.rollout_journal import (  # noqa: E402
     JOURNAL_ROOT_ENV,
@@ -204,7 +205,7 @@ def main() -> int:
         # 5. INTERRUPTED EXECUTION. The recorder is killed outright, so it
         #    cannot write its own ending -- and the journal still shows the
         #    attempt, because the start was recorded before the run began.
-        killed = subprocess.Popen(
+        killed = fixture_processes.standin(
             ["unshare", "--user", "--map-root-user", sys.executable, str(RECORDER), PROJECT,
              "--label", "interrupted", "--", "sleep", "30"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

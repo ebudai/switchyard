@@ -44,6 +44,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.ticket_board import execution_lease, execution_lease_pass as lp, notify_listener as nl  # noqa: E402
 from scripts.ticket_board.pane_activity_gate import read_process_table  # noqa: E402
+import fixture_processes  # noqa: E402  SYRD-1252: the stand-ins are started through it
 
 WRAPPER = ROOT / "scripts" / "switchyard-bounded"
 PROC = Path("/proc")
@@ -168,7 +169,7 @@ def defaults() -> None:
 
 def tool_command(argv: list[str], state_dir: Path) -> subprocess.Popen:
     """A command in a session of its own, as a provider's tool starts one, with the pane-state directory a pane has."""
-    return subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    return fixture_processes.standin(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, preexec_fn=defaults,
                             env={**os.environ, "TICKET_BOARD_PANE_STATE_DIR": str(state_dir)})
 

@@ -30,13 +30,14 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 RUN_ENV = "SWITCHYARD_TEST_FIXTURE_RUN"
 LEDGER_ENV = "SWITCHYARD_TEST_FIXTURE_LEDGER"
@@ -206,6 +207,77 @@ def stop_marked(run: str, ledger: str | os.PathLike, *, spare: set[int] = frozen
     return living()
 
 
+def child_dies_with_this_process(sig: int = signal.SIGKILL) -> Callable[[], None]:
+    """For a Popen call of the test's own: the child is sent `sig` (SIGKILL by default) when this process ends.
+
+    SIGKILL is the default because it cannot be caught: a child that would keep running on SIGTERM, a handler that
+    writes and goes on, would outlive the test. Pass SIGTERM only for a child that exits on it and runs its own cleanup
+    then (its `finally`, its handler): a SIGKILL there would skip that cleanup.
+
+    The kernel's parent-death signal is sent when the *thread* that started the child exits, so start a child from the
+    thread that must keep it, which is the test's main thread for every stand-in in the suites.
+    """
+    parent = os.getpid()
+
+    def die_with_test() -> None:
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(1, int(sig), 0, 0, 0)
+        if os.getppid() != parent:
+            os._exit(1)
+    return die_with_test
+
+
+def standin(argv: list[str], **kwargs: Any) -> subprocess.Popen:
+    """SYRD-1252: a stand-in process a test keeps alive as a pane's live process, for as long as the test runs.
+
+    It is a direct child of the test, as a plain Popen would make it, so a suite that needs it as one still has it. Its
+    streams are /dev/null unless the caller names them, so it never holds the test's output open: a pipe that reads the
+    test's output (`timeout 100 python3 tests/x_test.py | tail`) ends with the test, not an hour after it. It is
+    SIGKILLed when the test process ends, however that happens, a kill included. Inside `owned()` it is also recorded
+    in the run's ledger, as `Run.popen` does. Other Popen arguments (cwd, env, start_new_session, preexec_fn: run before
+    the one that ends it with the test) pass through.
+    """
+    for stream in ("stdin", "stdout", "stderr"):
+        kwargs.setdefault(stream, subprocess.DEVNULL)
+    dies_with_test = child_dies_with_this_process()
+    before = kwargs.pop("preexec_fn", None)  # a caller's own preexec runs first, in the child, then this one
+
+    def preexec() -> None:
+        if before is not None:
+            before()
+        dies_with_test()
+    process = subprocess.Popen(argv, preexec_fn=preexec, **kwargs)
+    if current is not None:
+        current.track(process.pid)
+    return process
+
+
+OLD_PANE_SLEEPER = 'subprocess.Popen(["sleep", "3600"])'
+
+
+def keep_historical_panes_with_their_child(tree: Path) -> Path:
+    """SYRD-1252: a historical tree's pane sleepers die with the child that starts them, as this module's stand-ins do.
+
+    A tree that is main as it stood before a ticket carries the router helper as it was then, which starts its pane
+    stand-ins with a plain Popen: no parent-death signal, so they outlive a scenario child killed by a time limit or
+    by a kill of the test. This gives that one copy of the helper the stand-in, and this module beside it. Any other
+    text is left as it was; a helper that carries the old call more than once is refused, not guessed at.
+    """
+    helper = tree / "tests" / "router_role_board_test.py"
+    if not helper.exists():
+        return tree
+    text = helper.read_text()
+    count = text.count(OLD_PANE_SLEEPER)
+    assert count in (0, 1), f"{helper}: {count} old pane sleepers, expected at most one"
+    if count == 1:
+        text = text.replace(OLD_PANE_SLEEPER, 'fixture_processes.standin(["sleep", "3600"])', 1)
+        text = text.replace("import subprocess\n", "import subprocess\nimport fixture_processes  # SYRD-1252\n", 1)
+        assert "import fixture_processes  # SYRD-1252" in text, f"{helper}: no subprocess import to follow"
+        helper.write_text(text)
+    shutil.copy2(Path(__file__).resolve(), tree / "tests" / "fixture_processes.py")
+    return tree
+
+
 class Run:
     """One owned run: its mark, its ledger, its guardian."""
 
@@ -216,14 +288,7 @@ class Run:
 
     def preexec(self):
         """For the test's own Popen calls: the child dies with this process."""
-        parent = os.getpid()
-
-        def die_with_test() -> None:
-            import ctypes
-            ctypes.CDLL(None, use_errno=True).prctl(1, int(signal.SIGKILL), 0, 0, 0)
-            if os.getppid() != parent:
-                os._exit(1)
-        return die_with_test
+        return child_dies_with_this_process()
 
     def popen(self, argv: list[str], **kwargs: Any) -> subprocess.Popen:
         """A fixture process of the test's own, recorded by identity the moment it exists."""

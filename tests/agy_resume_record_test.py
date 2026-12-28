@@ -44,6 +44,8 @@ import os
 import re
 import shutil
 import subprocess
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 import sys
 import tempfile
 import time
@@ -426,7 +428,7 @@ def run_child(root: Path) -> dict:
         env = {k: v for k, v in os.environ.items() if not k.startswith(PANE_ENV_PREFIXES) and k not in ("TMUX", "TMUX_PANE")}
         env.update(HOME=str(work / "home"), PYTHONDONTWRITEBYTECODE="1")
         child = subprocess.run(["unshare", "--map-current-user", "--net", sys.executable, str(Path(__file__).resolve()),
-                                "--scenario", str(root), str(work)], capture_output=True, text=True, env=env, timeout=900)
+                                "--scenario", str(root), str(work)], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM), capture_output=True, text=True, env=env, timeout=900)
         assert child.returncode == 0, child.stderr[-4000:]
         return json.loads(child.stdout.strip().splitlines()[-1])
 

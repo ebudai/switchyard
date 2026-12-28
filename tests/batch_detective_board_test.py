@@ -14,6 +14,7 @@ import os
 import re
 import shlex
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -66,7 +67,7 @@ class Judged(Batches):
     def start(self, role: str, runtime: str) -> None:
         """A process for the role's pane, as its launcher registers one: a new one replaces the last."""
         from scripts.ticket_board.peer_identity import read_process
-        sleeper = subprocess.Popen(["sleep", "3600"])
+        sleeper = fixture_processes.standin(["sleep", "3600"])
         self.sleepers.append(sleeper)
         self.sql("INSERT INTO ticket_board.role_runtime_assignments AS a (role, runtime, actual_target, worktree, session_dir, process_pid, "
                  f"process_start_time, process_uid) VALUES ('{role}', '{runtime}', 'pgu-{role}:0.0', '/w/{role}', '/s/{role}', {sleeper.pid}, "

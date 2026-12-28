@@ -20,6 +20,7 @@ import os
 import shutil
 import socket
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import threading
@@ -320,7 +321,7 @@ def board_scenario() -> dict:
         fixture.seed_postgres_ticket(admin, "PGU-1", title="PGU-1", state="in_progress", assignee="main",
                                      commit_exempt=True)
         fixture.psql(admin, "DELETE FROM ticket_board.ticket_notification_queue;")
-        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
+        process = fixture_processes.standin([sys.executable, "-c", "import time; time.sleep(3600)"])
         ticks = int(Path(f"/proc/{process.pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
         generation = [0]
 

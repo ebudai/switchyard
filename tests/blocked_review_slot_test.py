@@ -37,6 +37,8 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -387,7 +389,7 @@ def tree_at(commit: str, into: Path) -> Path:
 
 def child(commit: str, tmp: Path, *extra: str) -> dict:
     tree = tree_at(commit, tmp / commit[:7])
-    result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree), *extra],
+    result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree), *extra], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                             capture_output=True, text=True, env={**clean_env(), "PYTHONDONTWRITEBYTECODE": "1"})
     assert result.returncode == 0, result.stderr[-3000:]
     return json.loads(result.stdout.strip().splitlines()[-1])

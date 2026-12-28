@@ -29,6 +29,8 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -327,14 +329,14 @@ def tree_at(commit: str, into: Path) -> Path:
                               "skills", "docs"], check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(into, filter="data")
-    return into
+    return fixture_processes.keep_historical_panes_with_their_child(into)  # SYRD-1252
 
 
 def run(tree: Path, upgrade_from: Path | None = None) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TICKET_BOARD_", "PGU_TICKET_BOARD_", "DIRECTORCTL",
                                                                      "TMUX"))}
     child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(tree),
-                            *([str(upgrade_from)] if upgrade_from else [])],
+                            *([str(upgrade_from)] if upgrade_from else [])], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                            capture_output=True, text=True, env={**env, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=500,
                            stdin=subprocess.DEVNULL, cwd=str(tree))
     assert child.returncode == 0, child.stdout[-2000:] + child.stderr[-4000:]

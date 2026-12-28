@@ -35,6 +35,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
 import sys
 import tarfile
 import tempfile
@@ -397,7 +398,7 @@ def tree_at(commit: str, into: Path) -> Path:
 def run(root: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="syrd632.") as tmp:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("TICKET_BOARD_", "DIRECTORCTL", "TMUX"))}
-        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(root), tmp],
+        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(root), tmp], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                                capture_output=True, text=True, env={**env, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=600)
         assert child.returncode == 0, child.stderr[-3000:]
         return json.loads(child.stdout.strip().splitlines()[-1])

@@ -55,6 +55,8 @@ from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 isolate_tmux_bus()
 
 import psycopg  # noqa: E402
+import fixture_processes  # noqa: E402  SYRD-1252: the before-run's panes are started through it
+import signal
 from router_role_board_test import Board, fixture, temporary_cluster, to  # noqa: E402
 
 CHECKS = 0
@@ -205,12 +207,14 @@ def run_before(document: dict) -> dict:
         tree.mkdir()
         archive = subprocess.run(["git", "-C", str(HERE), "archive", BEFORE], check=True, capture_output=True)
         subprocess.run(["tar", "-x", "-C", str(tree)], input=archive.stdout, check=True)
+        fixture_processes.keep_historical_panes_with_their_child(tree)  # SYRD-1252
         check(not (tree / "scripts/ticket_board/documentation_gate.py").exists(), "main has no documentation gate")
         doc = Path(tmp) / "document.json"
         doc.write_text(json.dumps(document))
         out = Path(tmp) / "out.json"
         done = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--tree", str(tree), "--probe",
-                               str(doc), str(out)], capture_output=True, text=True, timeout=900)
+                               str(doc), str(out)], capture_output=True, text=True, timeout=900,
+                              preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM))  # SYRD-1252
         check(done.returncode == 0, f"the before probe ran in main's tree: {done.stderr[-2000:]}")
         return json.loads(out.read_text())
 

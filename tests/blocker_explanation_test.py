@@ -29,6 +29,8 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -320,7 +322,7 @@ def refusals(board: Board) -> dict:
     board.register("director")
     seen["own_triage"] = [board.explain("PGU-905", "the Director's own", role="director"), board.state("PGU-905")]
     # A replaced runtime: app's registration moves to another process, then comes back as generation 2.
-    sleeper = subprocess.Popen(["sleep", "600"])
+    sleeper = fixture_processes.standin(["sleep", "600"])
     try:
         board.register("app", sleeper.pid)
         seen["replaced"] = [board.explain("PGU-901", "from the old pane"), board.state("PGU-901")]
@@ -554,7 +556,8 @@ def child(flag: str, root: Path, prefix: str) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(PANE_ENV_PREFIXES)}
     done = subprocess.run([sys.executable, str(Path(__file__).resolve()), flag, str(root), prefix],
                           capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL,
-                          env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
+                          env={**env, "PYTHONDONTWRITEBYTECODE": "1"},
+                          preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM))  # SYRD-1252
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-4000:]
     return json.loads(done.stdout.strip().splitlines()[-1])
 

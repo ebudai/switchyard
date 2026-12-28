@@ -38,6 +38,7 @@ import pwd
 import shlex
 import shutil
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -146,7 +147,7 @@ def test_the_final_copy_waits_for_a_role_still_exiting_after_the_stop() -> None:
             def stop(side, slug):
                 steps.append(f"stop:{side.name}")
                 if side is host:  # `switchyard stop` returned; a role's CLI is still writing its state
-                    writer.append(subprocess.Popen([sys.executable, "-c", WRITER, str(home / ".claude.json")]))
+                    writer.append(subprocess.Popen([sys.executable, "-c", WRITER, str(home / ".claude.json")], preexec_fn=fixture_processes.child_dies_with_this_process()))
 
             def copy(ssh, tenant, **_k):
                 there = guest.root / "home"

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -197,7 +198,7 @@ def test_the_compaction_limit_asked_for_goes_with_the_switch() -> None:
 
 
 def test_what_is_not_an_interrupted_switch_is_left_alone() -> None:
-    other = subprocess.Popen(["sleep", "600"])
+    other = fixture_processes.standin(["sleep", "600"])
     try:
         with project() as p:
             p.cut_off("workflow", "projection", "worker_stopped", writer=interrupted_switch.writer_identity(other.pid))
@@ -700,7 +701,7 @@ def test_a_successor_puts_back_only_what_the_files_alone_say() -> None:
 
 def test_a_successor_that_gave_up_no_longer_holds_the_journal() -> None:
     """SYRD-1144: it said "stopped, run this" while still in flight, and a start run then skipped the journal."""
-    other = subprocess.Popen(["sleep", "600"])
+    other = fixture_processes.standin(["sleep", "600"])
     try:
         with project() as p:
             p.cut_off("projection", "workflow", runtime="codex", model="gpt-6-luna",

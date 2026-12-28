@@ -20,6 +20,7 @@ import logging
 import os
 import shutil
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import threading
@@ -64,7 +65,7 @@ def review_board(root: Path, prefix: str, *, extra_reviewers: tuple[str, ...] = 
     by_target = {target: role for role, target in targets.items()}
     # Every role a live stand-in provider process, registered as a pane registers it (the listener types into none
     # that is not); the gate and the hook records name the same process.
-    sleepers = {role: subprocess.Popen(["sleep", "3600"]) for role in roles}
+    sleepers = {role: fixture_processes.standin(["sleep", "3600"]) for role in roles}
     identities = {role: (p.pid, read_process(p.pid).start_time) for role, p in sleepers.items()}
     with temporary_cluster(prefix=prefix, shutdown="immediate") as cluster:
         admin = build(cluster, "board", "fresh")

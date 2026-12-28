@@ -19,6 +19,7 @@ import re
 import signal
 import shutil
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -299,11 +300,11 @@ def test_the_running_cluster_keeps_its_log_where_a_fixture_can_read_it() -> None
 def test_the_named_shutdown_is_the_signal_the_cluster_gets() -> None:
     """A fixture that asked `pg_ctl -m immediate` must not quietly get fast."""
     for mode, expected in (("fast", signal.SIGINT), ("immediate", signal.SIGQUIT)):
-        child = subprocess.Popen(["sleep", "60"])
+        child = fixture_processes.standin(["sleep", "60"])
         tc._shut_down(child, shutdown=mode)
         assert child.returncode == -expected, (mode, child.returncode)
     # An unknown mode is not a crash and not silence: it takes the safe default.
-    child = subprocess.Popen(["sleep", "60"])
+    child = fixture_processes.standin(["sleep", "60"])
     tc._shut_down(child, shutdown="nonsense")
     assert child.returncode == -signal.SIGINT, child.returncode
 

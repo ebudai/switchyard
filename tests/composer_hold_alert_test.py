@@ -24,6 +24,8 @@ import json
 import os
 import re
 import subprocess
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -560,7 +562,7 @@ def main() -> int:
 def before_run() -> None:
     with tempfile.TemporaryDirectory(prefix="syrd570.") as tmp:
         before_root = tree_at(BEFORE, Path(tmp) / "before")
-        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(before_root)],
+        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(before_root)], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                                capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=900)
         assert child.returncode == 0, child.stderr[-3000:]
         before = json.loads(child.stdout.strip().splitlines()[-1])

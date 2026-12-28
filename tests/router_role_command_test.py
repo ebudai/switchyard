@@ -24,6 +24,7 @@ import json
 import os
 import re
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import threading
 from pathlib import Path
@@ -346,7 +347,7 @@ def exercise_cli(board: Board) -> None:
                  "dry_run": False}, caller="director")
     # Router's pane registers its runtime as any pane does; without it the plain route is refused.
     from scripts.ticket_board.peer_identity import read_process
-    sleeper = subprocess.Popen(["sleep", "3600"])
+    sleeper = fixture_processes.standin(["sleep", "3600"])
     router = role(board.document(), "router")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "TICKET_BOARD_URL": board.base,
            "TICKET_BOARD_CALLER_ROLE": "router", "TICKET_BOARD_WRITE_TOKEN": board.server.write_token}

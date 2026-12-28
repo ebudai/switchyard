@@ -11,6 +11,7 @@ import shlex
 import shutil
 import threading
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -1366,7 +1367,7 @@ def test_non_session_start_hook_with_existing_session_does_not_block_or_rewrite_
                 str(session_dir),
                 "--stdin-timeout",
                 "5",
-            ],
+            ], preexec_fn=fixture_processes.child_dies_with_this_process(),
             stdin=subprocess.PIPE,
             text=True,
             env=_hook_env(),
@@ -1440,7 +1441,7 @@ def test_state_write_is_not_blocked_by_hung_stdin_pipe() -> None:
                 str(session_dir),
                 "--stdin-timeout",
                 "2",
-            ],
+            ], preexec_fn=fixture_processes.child_dies_with_this_process(),
             stdin=subprocess.PIPE,
             text=True,
             env=_hook_env(),
@@ -1485,7 +1486,7 @@ def test_hung_stdin_pipe_exits_after_bounded_read() -> None:
                 str(session_dir),
                 "--stdin-timeout",
                 "0.05",
-            ],
+            ], preexec_fn=fixture_processes.child_dies_with_this_process(),
             stdin=subprocess.PIPE,
             text=True,
             env=_hook_env(),

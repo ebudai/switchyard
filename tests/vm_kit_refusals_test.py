@@ -28,6 +28,7 @@ import signal
 import socket
 import struct
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import termios
@@ -887,7 +888,7 @@ def test_down_waits_when_the_directory_goes_just_before_its_mark() -> None:
         directory, info = fake_vm(root, "fading", lifetime=3600)
         bin_dir = fake_bin(root)
         record = root / "signals"
-        fading = subprocess.Popen([sys.executable, "-c", FADING_SUPERVISOR, str(directory), str(record)],
+        fading = subprocess.Popen([sys.executable, "-c", FADING_SUPERVISOR, str(directory), str(record)], preexec_fn=fixture_processes.child_dies_with_this_process(),
                                   stdin=subprocess.DEVNULL)
         info["supervisor"] = fading.pid
         (directory / "vm.json").write_text(json.dumps(info))

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import threading
 import urllib.request
@@ -122,7 +123,7 @@ class Board:
         self.sleepers = []
         for role in document["roles"]:
             if role.get("active") and role.get("runtime") and role.get("target"):
-                sleeper = subprocess.Popen(["sleep", "3600"])
+                sleeper = fixture_processes.standin(["sleep", "3600"])
                 self.sleepers.append(sleeper)
                 self.sql("INSERT INTO ticket_board.role_runtime_assignments (role, runtime, actual_target, worktree, "
                          f"session_dir, process_pid, process_start_time, process_uid) VALUES ('{role['name']}', "

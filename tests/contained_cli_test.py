@@ -16,6 +16,7 @@ import os
 import shutil
 import signal
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -174,7 +175,7 @@ def test_what_this_process_already_had_is_not_touched(bench: Path) -> None:
     """Ownership is ancestry within the run: an earlier child, and an earlier orphan, are left alone."""
     script = standin(bench)
     check(contained_cli.containment_available(), "this host cannot contain a CLI at all")
-    earlier = subprocess.Popen(["sleep", "60"])
+    earlier = fixture_processes.standin(["sleep", "60"])
     # An orphan that was reparented here BEFORE the run: a daemon started outside any contained run.
     first = subprocess.run([sys.executable, str(script), str(bench), "exit"], capture_output=True, text=True,
                            timeout=30)
@@ -204,7 +205,7 @@ def test_what_this_process_already_had_is_not_touched(bench: Path) -> None:
 def test_something_left_in_the_home_is_reported_and_the_home_kept(bench: Path) -> None:
     home = contained_cli.ContainedHome("syrd524.", grace=GRACE)
     # Started outside any contained run, so no sweep reaches it: the check must.
-    stray = subprocess.Popen(["sleep", "60"], cwd=home.root)
+    stray = fixture_processes.standin(["sleep", "60"], cwd=home.root)
     try:
         try:
             home.close()

@@ -26,6 +26,8 @@ from pathlib import Path
 import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 
 ROOT = Path(__file__).resolve().parents[1]
 BEFORE = "e986c4964f2aa8f1fa10a11c0bc3f8135bfc4190"  # main when SYRD-598 was cut
@@ -821,7 +823,7 @@ def main() -> int:
     else:
         with tempfile.TemporaryDirectory(prefix="syrd598.") as tmp:
             child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario",
-                                    str(tree_at(BEFORE, Path(tmp) / "before"))],
+                                    str(tree_at(BEFORE, Path(tmp) / "before"))], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                                    capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=900)
             assert child.returncode == 0, child.stderr[-3000:]
             before = json.loads(child.stdout.strip().splitlines()[-1])

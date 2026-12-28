@@ -15,6 +15,8 @@ import io
 import json
 import os
 import subprocess
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -145,7 +147,7 @@ def scenario(root: Path, shots: Path | None = None) -> dict:
 
 def run(root: Path) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(PANE_ENV_PREFIXES)}
-    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(root)], capture_output=True,
+    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(root)], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM), capture_output=True,
                            text=True, stdin=subprocess.DEVNULL, env={**env, "PYTHONDONTWRITEBYTECODE": "1"}, check=False)
     assert child.returncode == 0, f"the scenario ran in {root}: " + child.stdout[-2000:] + child.stderr[-4000:]
     return json.loads(child.stdout.strip().splitlines()[-1])

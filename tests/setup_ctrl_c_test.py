@@ -24,6 +24,7 @@ import pty
 import select
 import signal
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -204,11 +205,11 @@ def test_the_session_passes_on_what_came_before_and_raises() -> None:
 
 
 def test_stopping_a_group_that_ignores_sigint() -> None:
-    proc = subprocess.Popen([sys.executable, "-c",
-                             "import signal, subprocess, time\n"
+    proc = fixture_processes.standin([sys.executable, "-c",
+                             f"import signal, sys, time\nsys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r})\nimport fixture_processes as fp\n"
                              "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
                              "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-                             "subprocess.Popen(['sleep', '300']); time.sleep(300)\n"],
+                             "fp.standin(['sleep', '300']); time.sleep(300)\n"],
                             start_new_session=True)
     time.sleep(0.3)
     began = time.monotonic()

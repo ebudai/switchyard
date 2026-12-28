@@ -32,6 +32,8 @@ import json
 import os
 import shutil
 import subprocess
+import fixture_processes  # SYRD-1252: a child that runs this suite dies with it
+import signal
 import sys
 import tarfile
 import tempfile
@@ -327,7 +329,7 @@ def tree_at(commit: str, into: Path, *paths: str) -> Path:
     into.mkdir(parents=True)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(into, filter="data")
-    return into
+    return fixture_processes.keep_historical_panes_with_their_child(into)  # SYRD-1252
 
 
 def before_plan_gate(into: Path) -> Path:
@@ -341,7 +343,7 @@ def before_plan_gate(into: Path) -> Path:
 
 def run(root: Path, prefix: str, start: Path) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(PANE_ENV_PREFIXES)}
-    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(root), prefix, str(start)],
+    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario", str(root), prefix, str(start)], preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM),
                            capture_output=True, text=True, stdin=subprocess.DEVNULL,
                            env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
     assert child.returncode == 0, child.stdout[-2000:] + child.stderr[-4000:]

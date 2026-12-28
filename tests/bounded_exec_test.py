@@ -14,6 +14,7 @@ import os
 import re
 import signal
 import subprocess
+import fixture_processes  # SYRD-1252: the stand-ins are started through it
 import sys
 import tempfile
 import time
@@ -130,7 +131,7 @@ def main() -> int:
               f"{first[0]} {second[0]} {second[3]:.1f}s {third[0]} {third[2]!r}")
 
         # 8. The Director's interrupt: a signal to the wrapper, and the board's marker naming who and why.
-        proc = subprocess.Popen([sys.executable, str(WRAPPER), "--expect", "1h", "--grace", "1", "--", "bash", "-c",
+        proc = fixture_processes.standin([sys.executable, str(WRAPPER), "--expect", "1h", "--grace", "1", "--", "bash", "-c",
                                  "trap '' INT; sleep 1000.6164"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 env={**os.environ, "TICKET_BOARD_PANE_STATE_DIR": str(state)}, start_new_session=True)
         time.sleep(1.0)

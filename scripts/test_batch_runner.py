@@ -30,6 +30,11 @@ only when the one before it was seen to be green, or does not have the suite: a 
 Red and green on one commit is a test that fails now and then, and no commit is blamed. Nothing that was red once is
 dropped because it was green later, also not what only a repeat of the whole command showed.
 
+**Only so many are looked into** (SYRD-1248), since one commit can break a hundred suites. After LIMIT failures, each of the
+others runs once more on the tested commit, and once on each commit one of those was blamed on and on the one before. Where
+that fits, red on the commit and not on the one before, it is blamed; the rest is left over with no commit, and the note says
+so. None is dropped.
+
 **What came to no result** is run once more, and the batch's note says so. If it comes to none again it is left over, as is
 what could not be run here.
 **Noise**, which the project's own command must show to be noise, is listed and not left over.
@@ -56,6 +61,8 @@ RESULTS = ("failed", "by_chance", "noise", "not_run", "no_result")
 #: Runs of one suite on one commit, the first among them. A test that fails every second time is red five times in a row
 #: once in 32, and the commit before gives it five more to show itself.
 TIMES = 5
+#: Failures of one batch that are looked into as above. Each costs some fifteen reruns.
+LIMIT = 10
 NO_RESULT, CANNOT_RUN = 75, 125
 #: What `rerun` says of a commit that does not have the suite. Not 125, which says nothing of the commit.
 NO_SUCH_SUITE = 66
@@ -146,6 +153,9 @@ class Batch:
         self.noise: list[dict] = []
         self.said: list[str] = []
         self.steps = 0
+        self.looked = 0  # failures looked into, up to LIMIT
+        self.culprits: list[str] = []  # the commits those were blamed on
+        self.briefly: list[dict] = []  # what was left over beyond the limit
 
     # -- clones
 
@@ -205,6 +215,12 @@ class Batch:
 
     # -- one command, once
 
+    def note_current(self, command: str, line: str, log: Path) -> None:
+        """What runs now, for the listener to name when the batch runs long (SYRD-1248)."""
+        written = self.folder / "current.new"
+        written.write_text(json.dumps(clean({"command": command, "line": line, "log": str(log)})), encoding="utf-8")
+        written.replace(self.folder / "current.json")
+
     def execute(self, line: str, label: str, commit: str, suite: str = "") -> Outcome:
         self.steps += 1
         name = re.sub(r"[^A-Za-z0-9._-]+", "-", suite or label)[:80]
@@ -223,6 +239,7 @@ class Batch:
         say(f"{label}{f': {suite}' if suite else ''} on {commit[:12]} ({log})")
         started = time.monotonic()
         argv = ["/bin/sh", "-c", f'{line} "$@"' if suite else line, "sh", *([suite] if suite else [])]
+        self.note_current(f"{label}: {suite}" if suite else label, f"{line} {suite}" if suite else line, log)
         with log.open("wb") as out:
             process = subprocess.Popen(argv, cwd=tree, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                        stderr=subprocess.STDOUT, start_new_session=True)
@@ -330,10 +347,16 @@ class Batch:
             self.step(self.job["run"], WHOLE_RUN, self.job.get("rerun") or "")
             for check in self.job.get("checks") or []:
                 self.step(check["run"], check["name"])
-        note = "; ".join([*self.said, f"{len(self.left)} left over, {len(self.noise)} noise",
+        beyond = []
+        if self.briefly:  # first, since the board keeps only so much of a note
+            blamed = sum(1 for entry in self.briefly if entry["blamed"])
+            unblamed = sum(1 for entry in self.briefly if not entry["blamed"])
+            beyond = [f"{len(self.briefly)} failures after the first {LIMIT} were not looked into: {blamed} blamed on a commit "
+                      f"found for those, {unblamed} left with no commit"]
+        note = "; ".join([*beyond, *self.said, f"{len(self.left)} left over, {len(self.noise)} noise",
                           f"took {(time.monotonic() - started) / 60:.0f} min"])
         return {"started_at": self.job["started_at"], "complete": True, "failures": self.left, "noise": self.noise,
-                "note": note, "log": str(self.logs)}
+                "note": note, "log": str(self.logs), "seconds": round(time.monotonic() - started, 3)}
 
     def behind(self, base: str) -> bool:
         try:
@@ -412,12 +435,16 @@ class Failure:
         self.passed_over = len(silent)
         return commits[bad]
 
+    def leave(self, finding: str, *more: str, blamed: str = "") -> None:
+        self.batch.leave(self.suite, finding, runs=self.order, log=self.log, blamed=blamed,
+                         why="; ".join(filter(None, [self.entry["why"][:600], *more])))
+
     def settle(self) -> None:
-        batch, why = self.batch, self.entry["why"]
-
-        def leave(finding: str, *more: str, blamed: str = "") -> None:
-            batch.leave(self.suite, finding, runs=self.order, log=self.log, blamed=blamed, why="; ".join(filter(None, [why[:600], *more])))
-
+        batch, leave = self.batch, self.leave
+        if batch.looked >= LIMIT:
+            self.at_a_glance()
+            return
+        batch.looked += 1
         here = self.look(batch.commit)
         if here in ("none", "absent"):
             leave("no_result")
@@ -439,6 +466,7 @@ class Failure:
                 continue
             silent = blamed if self.silent(blamed) else parent if before == "none" or self.silent(parent) else ""
             if not silent:
+                batch.culprits.append(blamed)
                 leave("break", "the commit before does not have it" if parent and before == "absent" else "", blamed=blamed)
                 return
             unsure = (f"no commit blamed: it is red on {blamed[:12]}, but "
@@ -449,6 +477,53 @@ class Failure:
             leave("red_before")
         else:
             leave("break", unsure, f"{self.passed_over} commits between came to no result" if self.passed_over else "")
+
+    def at_a_glance(self) -> None:
+        """Beyond the limit: once more on the tested commit, and on each commit one of the others was blamed on, with the
+        one before it. A commit it is red on and not on the one before is blamed; otherwise it is left with none."""
+        batch = self.batch
+        unsearched = f"not looked into: the batch looks into {LIMIT} failures"
+
+        def leave(finding: str, *more: str, blamed: str = "") -> None:
+            self.leave(finding, *more, blamed=blamed)
+            batch.briefly.append(batch.left[-1])
+
+        def once(commit: str) -> str:
+            if not self.runs.get(commit):
+                self.another(commit)
+            return self.runs[commit][-1]
+
+        if not self.mixed():
+            self.another(batch.commit)
+        here = self.runs[batch.commit]
+        if self.mixed():
+            leave("by_chance", unsearched)
+            return
+        if "red" not in here:
+            if here[-1] == "green":  # it was never red
+                batch.said.append(f"{self.suite} passed once it came to a result")
+            else:
+                leave("no_result", unsearched)
+            return
+        if here[-1] != "red":
+            leave("break", unsearched, "run once more on this commit it came to no result")
+            return
+        commits = batch.commits()
+        named = batch.whole_number(self.entry["blamed"]) if self.entry["blamed"] else ""
+        candidates = dict.fromkeys(filter(None, [named, *batch.culprits]))
+        for commit in sorted(candidates, key=lambda commit: commits.index(commit) if commit in commits else -1):
+            if once(commit) != "red":
+                continue
+            parent = batch.before(commit)
+            before = once(parent) if parent else "absent"
+            if before in ("green", "absent") and not self.mixed():
+                leave("break", "the commit before does not have it" if parent and before == "absent" else "", blamed=commit)
+                return
+            break  # red before the oldest of them that it is red on, or nothing could be told
+        if self.mixed():
+            leave("by_chance", unsearched)
+        else:
+            leave("break", unsearched, "it fits no commit found for those")
 
 
 def main(argv: list[str] | None = None) -> int:

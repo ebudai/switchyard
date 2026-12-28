@@ -450,6 +450,11 @@ DECLARED: dict[str, OlderCode] = {
         "notice, and another ticket's confirmed restore of a different conversation also counts as superseding and "
         "records its confirming SessionStart checkout as left_checkout; an older listener restores the saved "
         "conversation for that hand-off or parks it as any other"),
+    "pgu1153_syrd1248_long_batches_and_old_logs.sql": OlderCode(
+        True, "adds three columns with defaults or none to test_batches, three functions only a new listener or another of "
+        "these calls, and replaces what the listener asks of batches, records of a run, and reads and checks of them with the "
+        "same signatures: an older listener tells of no batch that runs long and removes no logs, and ignores the new "
+        "answers"),
 }
 
 

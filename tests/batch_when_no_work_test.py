@@ -474,7 +474,9 @@ def upgraded(cluster, root: Path) -> None:
     for name in ("test_batch_work_left", "test_batch_due_reason", "test_batch_counted", "note_test_batch_ahead", "start_test_batch", "note_test_batch_due", "next_test_batch_run",
                  "test_batch_run_state", "test_batch_status"):
         assert_no_drift(name)
-        check(owning_migration(name).name == MIGRATION.name, name)
+        # SYRD-1248 replaced one of them in place since (test_batch_runs_board_test).
+        owner = "pgu1153_syrd1248_long_batches_and_old_logs.sql" if name == "test_batch_run_state" else MIGRATION.name
+        check(owning_migration(name).name == owner, name)
     said = "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'test_batches_reason_check';"
     fresh = rig.build_board(cluster, "fresh")
     check(board.sql(said) == fixture.psql(fresh, said).strip() != "", "and the same reasons")

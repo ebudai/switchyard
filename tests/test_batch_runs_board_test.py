@@ -34,9 +34,11 @@ from test_batches_board_test import Board, Batches, check, fixture_post, rig  # 
 from schema_function_drift import assert_no_drift, owning_migration  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
 from test_batch_runner_test import TOOL  # noqa: E402
+from test_batches_board_test import fixture  # noqa: E402
 from scripts.ticket_board import batch_runs, schema_compatibility, workflow_config  # noqa: E402
 
 MIGRATION = ROOT / "scripts/ticket_board/migrations/pgu1141_syrd1230_test_batch_runs.sql"
+LATER = ROOT / "scripts/ticket_board/migrations/pgu1153_syrd1248_long_batches_and_old_logs.sql"
 SYSTEMD_RUN = '''#!/usr/bin/env python3
 import json, os, subprocess, sys
 state, argv = os.environ["STAND_IN_SYSTEMD"], sys.argv[1:]
@@ -158,10 +160,9 @@ class Runs(Batches):
     def over(self, number: int):
         return lambda: self.state(number) not in ("", "running")
 
-    def quiet(self, passes: int = 3) -> None:
-        """Some passes with their work done."""
-        for _ in range(passes):
-            self.passes(lambda: True)
+    def quiet(self, passes: int = 3) -> list[str]:
+        """Some passes with their work done: what the Director was told of a batch in them."""
+        return [text for _ in range(passes) for text in self.passes(lambda: True)]
 
     def pid(self, number: int) -> int:
         return int((self.home / "systemd" / batch_runs.unit("pgu", number)).read_text())
@@ -178,6 +179,16 @@ def running(pid: int) -> bool:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
     except OSError:
         return False
+
+
+def age(board: Batches, minutes: float) -> None:
+    """That many minutes pass for what makes a batch due (as `batch_when_no_work_test` has it)."""
+    past = f"interval '{minutes * 60} seconds'"
+    board.sql("BEGIN; SET LOCAL session_replication_role = replica; "
+              f"UPDATE ticket_board.test_batch_state SET idle_since = idle_since - {past}, on_since = on_since - {past}, "
+              f"counting_since = counting_since - {past}; "
+              f"UPDATE ticket_board.ticket_notification_state SET entered_current_state_at = entered_current_state_at - {past}; "
+              f"UPDATE ticket_board.test_batch_tickets SET done_at = done_at - {past}; COMMIT;")
 
 
 def all_pass(cluster, root: Path) -> None:
@@ -600,6 +611,11 @@ def who_may_write(cluster, root: Path) -> None:
         left = '{"complete": true, "failures": [{"suite": "x", "finding": "not_run"}]}'
         admin = f"BEGIN; SET LOCAL SESSION AUTHORIZATION ticket_board_listener; SELECT ticket_board.record_test_batch_run(2, '{left}'); ROLLBACK;"
         check("to_judge" in board.sql(admin), "a suite that was not run keeps it from passing")
+        # The job's own time is kept, not the time until the listener came to record it.
+        admin = ("BEGIN; SET LOCAL SESSION AUTHORIZATION ticket_board_listener; SELECT ticket_board.record_test_batch_run(2, "
+                 "'{\"complete\": true, \"seconds\": 7.5}'); RESET SESSION AUTHORIZATION; "
+                 "SELECT 'ran=' || ran_seconds FROM ticket_board.test_batches WHERE id = 2; ROLLBACK;")
+        check("ran=7.5" in board.sql(admin), board.sql(admin))
     finally:
         board.shut()
 
@@ -639,31 +655,294 @@ def stale_notice(cluster, root: Path) -> None:
         board.shut()
 
 
+def long_line(board: Runs, number: int) -> str:
+    return f"TEST BATCH {number} RUNS LONG"
+
+
+def long_told(board: Runs, number: int) -> bool:
+    return bool(board.batch(number)["long_told_at"])
+
+
+def aged(board: Runs, number: int, seconds: float) -> None:
+    """The batch started that long ago. Only for one that is ended by hand: its job's own start time no longer fits."""
+    board.sql(f"UPDATE ticket_board.test_batches SET started_at = clock_timestamp() - interval '{seconds} seconds' WHERE id = {number};")
+
+
+def runs_long(cluster, root: Path) -> None:
+    """A command that hangs: the Director is told once, and nothing is stopped."""
+    hang = f"[ -e {root}/go ] || {{ echo started; sleep 600; }}"
+    declared = {"every": 99, "run": "true", "checks": [{"name": "check-vm", "run": hang}]}
+    board = Runs(cluster, "long", root, declared=declared)
+    try:
+        board.close()  # a Director notice hangs on a ticket
+        # A batch passed by hand says nothing of how long the program's take.
+        board.passed(board.base_commit)
+
+        def hung(number: int) -> Path:
+            board.ok(board.write("batch-run"))
+            current = board.folder(number) / "current.json"
+            board.passes(lambda: current.exists() and '"check-vm"' in current.read_text())
+            return Path(json.loads(current.read_text())["log"])
+
+        log = hung(2)
+        aged(board, 2, 6 * 3600 - 60)
+        check(board.quiet() == [] and not long_told(board, 2), "not before six hours, while none of the program's has passed")
+        os.utime(log, (time.time() - 3 * 3600, time.time() - 3 * 3600))
+        aged(board, 2, 6 * 3600 + 60)
+        told = board.passes(lambda: long_told(board, 2)) + board.quiet()
+        check(len(told) == 1 and told[0].startswith(long_line(board, 2) + " (6 h 1 min)"), told)
+        typed = told[0][:200]  # directorctl cuts the Director's notice there
+        check("`ticket-board-write batch-result failed`" in typed and "No new line for 3 h 0 min in `check-vm`" in typed
+              and "`ticket-board-read batches`" in typed, ("how to end it, where the log is named, what hangs", typed))
+        check(told[0].endswith(f"`check-vm`: ~/{log.relative_to(board.home)}"), told)
+        shown = board.read("batches")
+        check(f"runs long: after 6 h 1 min, `check-vm` had written no new line for 3 h 0 min. It runs `{hang}` and writes {log}." in shown and "Nothing was stopped." in shown, shown)
+        check(board.state(2) == "running" and running(board.pid(2)), "nothing is stopped")
+        check("refused" not in board.write("batch-result", "failed"), "and the command it names ends it")
+        board.passes(lambda: not running(board.pid(2)))
+        check("runs long" not in board.read("batches"), "not said of one that is over")
+        # With one passed: three times as long as the longest of those.
+        (root / "go").touch()
+        board.ok(board.write("batch-run"))
+        board.passes(board.over(3))
+        ran = float(board.sql("SELECT ran_seconds FROM ticket_board.test_batches WHERE id = 3;"))
+        check(board.state(3) == "passed" and 0 < ran < 60, ("the job's own time is kept", ran))
+        # Only one that passed says how long they take.
+        board.sql("UPDATE ticket_board.test_batches SET ran_seconds = 100 WHERE id = 3; "
+                  "UPDATE ticket_board.test_batches SET ran_seconds = 10000 WHERE id = 2;")
+        (root / "go").unlink()
+        hung(4)
+        aged(board, 4, 240)
+        check(board.quiet() == [], "not before three times that")
+        # Not while work is paused; after the resume.
+        board.ok(board.write("pause-work", "--mode", "drain", "--reason", "x"))
+        aged(board, 4, 310)
+        check(board.quiet() == [] and not long_told(board, 4), "nothing while work is paused")
+        board.ok(board.write("resume-work", "--reason", "x"))
+        told = board.passes(lambda: long_told(board, 4)) + board.quiet()
+        check(len(told) == 1 and told[0].startswith(long_line(board, 4) + " (5 min)"), told)
+        # A notice still waiting when the batch is over is not given.
+        board.ok(board.write("batch-result", "failed"))
+        hung(5)
+        gate = board.listener.activity_gate
+        board.listener.activity_gate = lambda _target: True
+        aged(board, 5, 310)
+        board.passes(lambda: long_told(board, 5))
+        board.ok(board.write("batch-result", "failed"))
+        board.listener.activity_gate = gate
+        check(board.quiet() == [], "it is over, so there is nothing to end")
+    finally:
+        board.shut()
+
+
+def old_logs(cluster, root: Path) -> None:
+    """The logs of the last ten batches, of the last that passed and of every unjudged failure stay; no others do."""
+    board = Runs(cluster, "logs", root, declared={"every": 99, "run": f"[ ! -e {root}/red ]"})
+    try:
+        kept = lambda: sorted(int(path.name) for path in board.folder(1).parent.iterdir() if path.name.isdigit() and len(path.name) <= 18)
+
+        def run(number: int, judged: bool = False) -> None:
+            board.ok(board.write("batch-run"))
+            board.passes(board.over(number))
+            if judged:
+                board.ok(board.write("batch-judge", "the whole run", "--fault", "surroundings", "--commit", "none"))
+                board.ok(board.write("batch-result", "failed"))
+
+        run(1)
+        (root / "red").touch()
+        run(2)  # its failure is never judged
+        for number in range(3, 9):
+            run(number, judged=True)
+        for number in range(9, 13):
+            run(number)
+        check(kept() == [1, *range(2, 13)], ("removed when a batch starts: the eleventh from last has gone by then", kept()))
+        check([board.state(n) for n in (1, 2, 11)] == ["passed", "replaced", "replaced"], board.read("batches"))
+        base = board.folder(1).parent
+        # Folders that are not this program's own, under numbers that would go.
+        job = json.loads((board.folder(4) / "job.json").read_text())
+        (board.folder(4) / "job.json").write_text(json.dumps({**job, "project": "another"}))
+        job = json.loads((board.folder(5) / "job.json").read_text())
+        (board.folder(5) / "job.json").write_text(json.dumps({**job, "started_at": "1.0"}))
+        elsewhere = root / "elsewhere"
+        board.folder(6).rename(elsewhere)
+        board.folder(6).symlink_to(elsewhere)
+        (elsewhere / "job.json").chmod(0o400)
+        (board.folder(7) / "job.json").unlink()
+        (base / "notes").mkdir()
+        (base / ("9" * 25)).mkdir()  # more than the board's numbers hold
+        (base / "3.before-123").mkdir()
+        # One a suite left nobody may write to still goes.
+        closed = board.folder(3) / "logs" / "closed"
+        closed.mkdir()
+        (closed / "file").write_text("x")
+        closed.chmod(0)
+        for number in range(13, 19):
+            run(number)
+        # 1 passed last, 2 has a failure to judge, 4 to 7 are not the program's own; 9 to 18 are the last ten.
+        check(kept() == [1, 2, 4, 5, 6, 7, *range(9, 19)], ("kept", kept()))
+        check((elsewhere / "job.json").exists() and (base / "notes").is_dir() and (base / "3.before-123").is_dir() and (base / ("9" * 25)).is_dir(), "left alone")
+        check((elsewhere / "job.json").stat().st_mode & 0o777 == 0o400, "nor anything behind a link changed, as making it removable would")
+        (root / "red").unlink()
+        run(19)
+        run(20)  # 19 passed, so 1 is no longer the last that did
+        check(board.state(19) == "passed" and 1 not in kept() and 2 in kept() and 8 not in kept(), ("the last that passed", kept()))
+    finally:
+        board.shut()
+
+
+def cannot_gone(cluster, root: Path) -> None:
+    """A due batch could not be started, and the Director ran it by hand: that it cannot is not said for ever."""
+    board = Runs(cluster, "gone", root, every=1)
+    try:
+        good = dict(board.environ)
+        board.environ["TICKET_BOARD_COMMIT_GIT_DIR"] = str(root / "nowhere")
+        board.close()
+        board.passes(lambda: board.record()["cannot"])
+        check("no main branch" in board.read("batches"), board.read("batches"))
+        board.passed(board.git("rev-parse", "HEAD"))
+        board.environ.update(good)
+        board.quiet()
+        check(board.record()["cannot"] is None, ("nothing waits to be started, so nothing is said to stop it", board.record()["cannot"]))
+        check("cannot" not in board.read("batches") and "A program runs the batches" in board.read("batches"), board.read("batches"))
+        check("cannot" not in board.write("batch-run")["ok"]["starts"].split(",")[0], "nor by batch-run")
+        board.passes(board.over(2))
+        check(board.state(2) == "passed", board.read("batches"))
+    finally:
+        board.shut()
+
+
+def paused_cannot(cluster, root: Path) -> None:
+    """A run that was asked for cannot start, and the Director has not been free to read so: it is told once, also when
+    work was paused meanwhile or the listener was started again."""
+    board = Runs(cluster, "paused_cannot", root, every=9)
+    try:
+        board.close()
+        good = dict(board.environ)
+        board.environ["TICKET_BOARD_COMMIT_GIT_DIR"] = str(root / "nowhere")
+        free = board.listener.activity_gate
+
+        def busy() -> None:
+            """A run is asked for in a turn of the Director's, so the notice waits."""
+            board.listener.activity_gate = lambda _target: True
+            board.ok(board.write("batch-run"))
+            board.passes(lambda: not board.sql("SELECT 1 FROM ticket_board.test_batch_state WHERE asked_told_at IS NULL;"))
+
+        def freed() -> list[str]:
+            board.listener.activity_gate = free
+            return board.quiet(4)
+
+        def pause() -> None:
+            board.ok(board.write("pause-work", "--mode", "drain", "--reason", "x"))
+
+        def resume() -> None:
+            board.ok(board.write("resume-work", "--reason", "x"))
+
+        for order in ("paused, then free, then resumed", "paused and resumed, then free", "listener started again"):
+            busy()
+            told = []
+            if order == "listener started again":
+                for name in [name for name in vars(board.listener) if name.startswith("_batch_runs")]:
+                    delattr(board.listener, name)
+                board.quiet()
+            else:
+                pause()
+                board.quiet()
+                check("no main branch" in str(board.record()["cannot"]), (order, "still waits, for the same reason", board.record()["cannot"]))
+                if order.endswith("then resumed"):
+                    told += freed()
+                resume()
+                board.quiet()
+            told += freed()
+            told += board.quiet()
+            check(len(told) == 1 and told[0].startswith("TEST BATCH CANNOT START") and "no main branch" in told[0], (order, told))
+        board.environ.update(good)
+        board.passes(board.over(1))
+        check(board.state(1) == "passed" and board.record()["cannot"] is None, board.read("batches"))
+    finally:
+        board.shut()
+
+
+def ahead_note(cluster, root: Path) -> None:
+    """A finished ticket main does not have yet is noted; once main has it the note goes, whatever else is on the board."""
+    board = Runs(cluster, "ahead", root, every=5)
+    try:
+        board.passed(board.base_commit)
+        board.git("checkout", "-q", "-b", "side")
+        later = board.commit("not in main yet")
+        board.git("checkout", "-q", "main")
+        ticket = board.close(commit=later)
+        board.quiet()  # nothing left to work on, seen
+        age(board, 11)
+        board.passes(lambda: board.record()["ahead"] == [ticket])
+        check("Done since the last batch was started: 0 of 5" in board.read("batches") and f"board's copy of the repository has it: {ticket}" in board.read("batches"), board.read("batches"))
+        # Other work comes: no batch could be due now, and main then gets the commit.
+        fixture.seed_postgres_ticket(board.admin, "PGU-90", title="work", state="in_progress", assignee="main")
+        board.quiet()
+        check(board.record()["idle_since"] is None and board.record()["ahead"] == [ticket], board.record())
+        board.git("merge", "-q", "--ff-only", "side")
+        board.passes(lambda: board.record()["ahead"] == [])
+        shown = board.read("batches")
+        check("Done since the last batch was started: 1 of 5" in shown and "not in main" not in shown, shown)
+    finally:
+        board.shut()
+
+
+def upgraded_again(cluster, root: Path) -> None:
+    """A board of the release before SYRD-1248, upgraded: its migration alone, and what it makes of the batches there are."""
+    with mock.patch.object(record, "MIGRATION", LATER):
+        (root / "tree").mkdir()
+        before = record.release_before(root / "tree")
+    admin = rig.build_board(cluster, "older2", before=before)
+    for number, (state, by, by_program) in enumerate((("passed", "the program", "true"), ("failed", "the program", "true"),
+                                                      ("passed", "director", "true"), ("passed", "director", "false")), 1):
+        rig.fixture.psql(admin, "INSERT INTO ticket_board.test_batches (commit_hash, reason, started_by, state, recorded_by, by_program, "
+                         "started_at, finished_at) VALUES ('abcdef1', 'by_hand', 'x', "
+                         f"'{state}', '{by}', {by_program}, clock_timestamp() - interval '100 seconds', clock_timestamp());")
+    rig.fixture.psql(admin, LATER.read_text())
+    ran = rig.fixture.psql(admin, "SELECT string_agg(coalesce(round(ran_seconds)::text, '-'), ' ' ORDER BY id) FROM ticket_board.test_batches;").strip()
+    check(ran == "100 - - -", ("only one the program passed by itself says how long its job ran", ran))
+    new = "('test_batch_runs_long', 'note_test_batch_long', 'test_batch_logs_old')"
+    found = rig.fixture.psql(admin, "SELECT count(*), count(*) FILTER (WHERE has_function_privilege('public', p.oid, 'EXECUTE')) FROM pg_proc p "
+                             f"WHERE p.pronamespace = 'ticket_board'::regnamespace AND p.proname IN {new};").strip()
+    check(found.split("|") == ["3", "0"], ("the migration alone leaves none open to everybody", found))
+    fresh = rig.build_board(cluster, "fresh2")
+    rig.migrate(admin)
+    for question in FACTS:
+        check(rig.fixture.psql(admin, question) == rig.fixture.psql(fresh, question), ("an upgraded board is as a fresh one", question))
+    for name in ("test_batch_run_state", "record_test_batch_run", "test_batch_notice_is_current", "test_batch_facts",
+                 "test_batch_runs_long", "note_test_batch_long", "test_batch_logs_old"):
+        check(owning_migration(name).name == LATER.name, name)
+        assert_no_drift(name)
+
+
+NAMES = "AND p.proname ~ 'test_batch|batch_testing|provisioned_workflow'"
+FACTS = ("SELECT string_agg(md5(pg_get_functiondef(p.oid)) || p.proname || coalesce(p.proacl::text, ''), ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p "
+         f"JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'ticket_board' {NAMES};",
+         "SELECT string_agg(conname || pg_get_constraintdef(oid), ',' ORDER BY conname) FROM pg_constraint WHERE conrelid::regclass::text ~ 'test_batch';",
+         "SELECT string_agg(table_name || column_name || data_type || is_nullable || coalesce(column_default, ''), ',' ORDER BY table_name, column_name) "
+         "FROM information_schema.columns WHERE table_name ~ 'test_batch';")
+
+
 def upgraded(cluster, root: Path) -> None:
     """A board of the release before, upgraded: the same as a fresh one."""
     with mock.patch.object(record, "MIGRATION", MIGRATION):
         before = record.release_before(root / "tree") if (root / "tree").mkdir() is None else None
     admin = rig.build_board(cluster, "older", before=before)
-    names = ("AND p.proname ~ 'test_batch|batch_testing|provisioned_workflow'")
     listener_url = rig.fixture.conninfo(cluster.socket_dir, cluster.port, "older", "ticket_board_listener")
     with rig.psycopg.connect(listener_url, autocommit=True) as conn:
         check(batch_runs.run(mock.Mock(_batch_runs_present=False, project="pgu"), conn, {}) is False, "the new listener on a board not migrated yet")
     rig.fixture.psql(admin, MIGRATION.read_text())
     open_to_all = rig.fixture.psql(admin, "SELECT string_agg(p.proname, ',') FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-                                   f"WHERE n.nspname = 'ticket_board' {names} AND has_function_privilege('public', p.oid, 'EXECUTE');").strip()
+                                   f"WHERE n.nspname = 'ticket_board' {NAMES} AND has_function_privilege('public', p.oid, 'EXECUTE');").strip()
     check(open_to_all in ("", "provisioned_workflow"), ("the migration alone leaves no function open to everybody", open_to_all))
     fresh = rig.build_board(cluster, "fresh")
     rig.migrate(admin)
-    facts = ("SELECT string_agg(md5(pg_get_functiondef(p.oid)) || p.proname || coalesce(p.proacl::text, ''), ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p "
-             f"JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'ticket_board' {names};",
-             "SELECT string_agg(conname || pg_get_constraintdef(oid), ',' ORDER BY conname) FROM pg_constraint WHERE conrelid::regclass::text ~ 'test_batch';",
-             "SELECT string_agg(table_name || column_name || data_type || is_nullable || coalesce(column_default, ''), ',' ORDER BY table_name, column_name) "
-             "FROM information_schema.columns WHERE table_name ~ 'test_batch';")
-    for question in facts:
+    for question in FACTS:
         check(rig.fixture.psql(admin, question) == rig.fixture.psql(fresh, question), ("an upgraded board is as a fresh one", question))
     for name in ("test_batch_runs", "next_test_batch_run", "record_test_batch_run", "test_batch_writer", "test_batch_status", "provisioned_workflow"):
-        # SYRD-1231 replaced two of these in place (batch_detective_board_test), SYRD-1244 two more (batch_when_no_work_test).
-        later = {"record_test_batch_run": "syrd1231_detective", "test_batch_writer": "syrd1231_detective",
+        # SYRD-1231 replaced two of these in place (batch_detective_board_test), SYRD-1244 two more (batch_when_no_work_test),
+        # SYRD-1248 one of the first two again.
+        later = {"record_test_batch_run": "syrd1248_long_batches_and_old_logs", "test_batch_writer": "syrd1231_detective",
                  "test_batch_status": "syrd1244_batch_when_no_work", "next_test_batch_run": "syrd1244_batch_when_no_work"}
         check(owning_migration(name).name.endswith(f"_{later[name]}.sql") if name in later else owning_migration(name).name == MIGRATION.name, name)
         assert_no_drift(name)
@@ -674,7 +953,8 @@ def upgraded(cluster, root: Path) -> None:
 
 
 PARTS = {part.__name__: part for part in (all_pass, told_apart, never_passed, restarted, paused, cannot, asked_in_vain, as_declared, main_of, declaration, who_may_write,
-                                          stale_notice, upgraded)}
+                                          stale_notice, runs_long, old_logs, cannot_gone, paused_cannot,
+                                          ahead_note, upgraded, upgraded_again)}
 
 
 TEMPLATE, SIDE_BY_SIDE = "s1230_template", 4

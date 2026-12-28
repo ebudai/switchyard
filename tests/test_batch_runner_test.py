@@ -38,7 +38,9 @@ for name in here:
     if code == 0:
         passed += 1
     else:
-        suites.append({"suite": name, "result": words.get(code, "failed"), "why": "exit %s" % code, "blamed": blame})
+        own = "blame-" + name
+        suites.append({"suite": name, "result": words.get(code, "failed"), "why": "exit %s" % code,
+                       "blamed": open(own).read().strip() if os.path.exists(own) else blame})
 json.dump({"passed": passed, "suites": suites}, open(os.environ["BATCH_REPORT"], "w"))
 sys.exit(1 if any(s["result"] != "noise" for s in suites) else 0)
 '''
@@ -387,7 +389,90 @@ def side_by_side(root: Path) -> None:
     check(set(done["left"]) == {"b"} and runs(done["left"]["b"]) == {top: ["red"] * 5} and "again: passed" in done["note"], done["said"])
 
 
-PARTS = {part.__name__: part for part in (all_pass, told_apart, blame, unsure, crashes, words, later_repeat, no_result, no_clone, as_root, killed, side_by_side)}
+def broken_project(root: Path, name: str, broken: int, **extra: str) -> tuple[Project, str, str, str]:
+    """`broken` suites (s00, s01, ...) that one commit of four breaks, and `extra` ones beside them."""
+    p = Project(root, name)
+    suites = {f"s{number:02d}": '[ "$(cat value)" = 1 ]\n' for number in range(broken)}
+    base = p.commit(tool=TOOL, value="1\n", fine="exit 0\n", **suites, **extra)
+    first = p.commit("one")
+    p.commit("two")
+    return p, base, first, p.commit("the break", value="2\n")
+
+
+def counted(p: Project, **more: object) -> tuple[dict, str, str]:
+    """A run of the newest commit, and how often the whole command and the command for one suite were started."""
+    whole, one = p.root / "whole-runs", p.root / "one-suite-runs"
+    for path in (whole, one):
+        path.write_text("")
+    words = {"run": f"echo >> {whole}; python3 tool", "rerun": f"echo >> {one}; python3 tool", **more}
+    done = p.run(p.git("rev-parse", "HEAD"), p.git("rev-list", "--max-parents=0", "HEAD"), **words)
+    return done, len(whole.read_text().splitlines()), len(one.read_text().splitlines())
+
+
+def many_broken(root: Path) -> None:
+    """One commit that breaks 40 suites: ten are looked into, the others run once more where one of those was blamed."""
+    p, base, first, culprit = broken_project(root, "many", 40)
+    top = p.commit("after")
+    done, whole, one = counted(p)
+    check(set(done["left"]) == {f"s{number:02d}" for number in range(40)}, ("every failure is left over", sorted(done["left"])))
+    check({entry["blamed"] for entry in done["left"].values()} == {culprit}, done["left"]["s39"])
+    check({entry["finding"] for entry in done["left"].values()} == {"break"}, done["left"]["s39"])
+    looked, others = runs(done["left"]["s09"]), runs(done["left"]["s10"])
+    check(looked[culprit] == ["red"] * 5 and len(looked[top]) == 5, looked)
+    check(others == {top: ["red", "red"], culprit: ["red"], p.git("rev-parse", f"{culprit}^"): ["green"]}, others)
+    # Ten as before, fifteen reruns each; thirty with three: once on the tested commit, on the blamed one and the one before.
+    check((whole, one) == (1, 10 * 15 + 30 * 3), ("runs", whole, one))
+    check("30 failures after the first 10" in done["note"] and "30 blamed" in done["note"], done["note"])
+    # Without a command for one suite, the others cost no run of their own.
+    done, whole, one = counted(p, rerun="")
+    check(len(done["left"]) == 40 and {entry["blamed"] for entry in done["left"].values()} == {culprit} and one == 0, done["left"])
+    q = broken_project(root, "ten", 10)[0]
+    q.commit("after")
+    check(counted(q, rerun="")[1] == whole, ("the runs of the whole command are those of ten", whole))
+
+
+def beyond_the_limit(root: Path) -> None:
+    """Three commits break suites, the ten looked into find two of them: a suite beyond that fits one is blamed on it, the
+    oldest first, and one that does not is left over with no commit, never dropped."""
+    count, seen = root / "beyond-count", root / "beyond-seen"
+    p = Project(root, "beyond")
+    value, other, third = ('[ "$(cat %s)" = 1 ]\n' % name for name in ("value", "other", "third"))
+    for name in ("other", "third"):
+        (p.repo / name).write_text("1\n")
+    suites = {f"s{number:02d}": value for number in range(11)}
+    extra = {"z_by_other": other, "z_earlier": third, "z_flaky": "exit 0\n", "z_named": third, "z_never": "exit 4\n", "z_old": "exit 1\n",
+             # Red on the base and the oldest commit found for the others, green after it, red again since "the break".
+             "z_again": 'if [ "$(cat third)" = 1 ] || [ "$(cat value)" = 2 ]; then exit 1; fi\n',
+             "z_once": f"[ -e {seen} ] && exit 4; touch {seen}; exit 1\n"}
+    # The ten looked into are a_late and b_early, then s00 to s07: the later commit is found before the earlier one.
+    base = p.commit(tool=TOOL, value="1\n", a_late=value, b_early=other, **suites, **extra)
+    (p.repo / "other").write_text("2\n")
+    first = p.commit("breaks two")
+    (p.repo / "third").write_text("2\n")
+    second = p.commit("breaks two more")
+    (p.repo / "blame-z_named").write_text(second)
+    culprit = p.commit("the break", value="2\n", z_flaky=f'n=$(cat {count} 2>/dev/null || echo 0); echo $((n+1)) > {count}; [ $((n % 2)) -eq 1 ]\n',
+                       z_new="exit 1\n")
+    p.commit("after")
+    done, _whole, _one = counted(p)
+    left = done["left"]
+    check(set(left) == {"a_late", "b_early", *suites, *extra, "z_new"}, sorted(left))
+    check((left["a_late"]["blamed"], left["b_early"]["blamed"]) == (culprit, first), done["said"])
+    check(left["s10"]["blamed"] == culprit and left["s10"]["finding"] == "break", left["s10"])
+    check(left["z_by_other"]["blamed"] == first, ("the oldest of them it is red on", left["z_by_other"]))
+    check(left["z_new"]["blamed"] == culprit and "absent" not in runs(left["z_new"]), ("one the commit before does not have", left["z_new"]))
+    check(left["z_named"]["blamed"] == second, ("the commit the project's own report names is tried too", left["z_named"]))
+    for name in ("z_earlier", "z_old"):
+        check((left[name]["finding"], left[name]["blamed"]) == ("break", "") and "not looked into" in left[name]["why"], left[name])
+    check((left["z_flaky"]["finding"], left["z_flaky"]["by_chance"], left["z_flaky"]["blamed"]) == ("by_chance", True, ""), left["z_flaky"])
+    check(left["z_never"]["finding"] == "no_result", left["z_never"])
+    check(left["z_again"]["blamed"] == "" and "fits no commit" in left["z_again"]["why"], ("no further than the oldest it is red on", left["z_again"]))
+    check(left["z_once"]["blamed"] == "" and "once more on this commit it came to no result" in left["z_once"]["why"], left["z_once"])
+    check("12 failures after the first 10" in done["note"] and "6 blamed" in done["note"] and "6 left with no commit" in done["note"], done["note"])
+
+
+PARTS = {part.__name__: part for part in (all_pass, told_apart, blame, unsure, crashes, words, later_repeat, no_result, no_clone, as_root, killed, side_by_side,
+                                          many_broken, beyond_the_limit)}
 
 
 def main() -> int:

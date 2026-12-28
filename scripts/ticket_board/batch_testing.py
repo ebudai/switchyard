@@ -31,9 +31,9 @@ DECLARED_KEY = "batch_testing"
 DEFAULT_EVERY = 5
 EVERY_RANGE = (1, 99)
 NOTICE_KIND = "test_batch_due"
-#: The same, what came of a batch the program ran, that one asked for cannot start, and the one offer of batch testing to a
-#: project without it (SYRD-1223): whether one is still current is asked of the board.
-NOTICE_KINDS = frozenset({NOTICE_KIND, "test_batch_result", "test_batch_cannot", "test_batch_offer"})
+#: The same, what came of a batch the program ran, that one asked for cannot start, that one runs long (SYRD-1248), and the
+#: one offer of batch testing to a project without it (SYRD-1223): whether one is still current is asked of the board.
+NOTICE_KINDS = frozenset({NOTICE_KIND, "test_batch_result", "test_batch_cannot", "test_batch_long", "test_batch_offer"})
 #: The one notice that is the Detective's, where a project has one (`batch_detective`, SYRD-1231).
 JUDGE_KIND = batch_detective.NOTICE_KIND
 

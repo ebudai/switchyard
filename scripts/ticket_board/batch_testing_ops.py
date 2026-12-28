@@ -297,6 +297,8 @@ def _batch_lines(batch: dict[str, Any], *, whole: bool = True, known: dict[str, 
              f"{batch['started_by']} ({_reason(batch['reason'])}), compared with "
              f"{batch['base'][:12] if batch['base'] else 'nothing'}; covers {tickets}"]
     lines += [f"    {key}: {batch[key]}" for key in ("note", "log") if batch[key]]
+    if batch["state"] == "running" and batch.get("long_about"):  # SYRD-1248: what the Director was told, whole
+        lines.append(f"    runs long: {batch['long_about']}")
     if whole and batch.get("noise"):
         lines.append(f"    noise, sorted out and not left over ({len(batch['noise'])}):")
         lines += [f"      {noise.get('suite')}: {noise.get('why')}" for noise in batch["noise"]]

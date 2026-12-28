@@ -335,6 +335,12 @@ compare with. While work is paused it waits for the resume.
 - A batch whose job was killed, or ended with the machine, is recorded as failed, and the same
   commit is run once more. Cut short twice, it is yours to judge.
 - An unjudged batch keeps the next due one waiting; `batch-run` replaces it. `batch-result failed` stops a running one.
+- A batch that has run three times as long as the longest that passed (six hours while none has) is
+  told to you once, with the command, its log and how long that has had no new line; nothing is stopped.
+- After ten failures of one batch are looked into, each further one runs once more on the tested
+  commit and where one of those was blamed; it is blamed there if it fits, and else left over with no commit.
+- The program keeps the logs of the last ten batches, of the last that passed and of every batch with a
+  failure not yet judged, and removes its older folders when a batch starts.
 - `run`, `rerun` and each check are one shell line, started in a clone of the commit, with the PATH
   of the account's user service manager (often only `/usr/local/bin:/usr/bin`), not a role's.
   `rerun` gets the name of one suite at its end; without it the whole of `run` is repeated. A

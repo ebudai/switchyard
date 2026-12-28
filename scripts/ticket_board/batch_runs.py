@@ -19,7 +19,11 @@ pgu1141) what to do; what takes time is done on a thread of its own, so no notic
 - **A job that is gone and left no result** -- killed, or ended by a restart of the machine -- was cut short, and the board
   is told that. It runs the same commit once more, as a new batch.
 - **Take away.** The clones of a batch that is over go, and its job is stopped if it still runs: the Director ended the
-  batch, or started another. The logs stay.
+  batch, or started another. Its logs stay.
+- **Runs long** (SYRD-1248). Once the board says so, the Director is told once what the job is running, where it writes
+  and how long it has written nothing. Nothing is stopped.
+- **Old logs** (SYRD-1248). When a batch starts, the folders of the batches the board no longer needs are removed: not
+  the last ten, the last that passed, or one with a failure not yet judged, and only folders this program made.
 
 The project must be the listener's own account (`TICKET_BOARD_PROCESS_AUTHORITY`), with a user manager to start the job.
 Where it is not, or a batch cannot be started for another reason, the board is given that reason (`note_cannot`): `batches`
@@ -202,7 +206,14 @@ def run(listener: Any, conn: Any, environ: Any = None) -> bool:
         return False
     worker = getattr(listener, "_batch_runs_worker", None)
     trouble = getattr(listener, "_batch_runs_trouble", None)  # (when to try again, what was wrong)
-    note_cannot(conn, state, trouble[1] if trouble else "")
+    if trouble and not (state["next"] or state["running"]):
+        # Nothing may be started now, say because the Director ran the due batch: the cause is not known to stand, and
+        # the next run that is due or asked for finds out again (SYRD-1248).
+        trouble = listener._batch_runs_trouble = None
+    # A run that was asked for still waits through a pause, and the notice of why it cannot start stands on that cause: it
+    # is left as it is until a start says otherwise, as by a listener that was just started and has not tried yet.
+    if trouble or not state.get("asked"):
+        note_cannot(conn, state, trouble[1] if trouble else "")
     due = state["next"] and (trouble is None or time.monotonic() >= trouble[0])
     if (worker is None or not worker.is_alive()) and (due or state["running"] or left):
         listener._batch_runs_worker = threading.Thread(target=work, args=(listener, state, left, environ),
@@ -275,6 +286,7 @@ def work(listener: Any, state: dict[str, Any], left: list[int], environ: Any) ->
             except Exception as exc:
                 listener._batch_runs_trouble = (time.monotonic() + RETRY_SECONDS, _first_line(exc))
                 raise
+            remove_old_logs(listener, conn, environ)  # folders come with a start, so this keeps them bounded
     except Exception as exc:  # logged, never fatal to the listener
         listener.logger.warning("Test batches: %s", _first_line(exc))
 
@@ -366,6 +378,8 @@ def watch(listener: Any, conn: Any, batch: dict[str, Any], environ: Any) -> str:
     if not found:
         not_started = _read(kept / "job.json").get("started_at") == batch["started_at"] and (kept / "not-started").exists()
         if not not_started and (batch["age"] < START_SECONDS or alive(environ, unit(listener.project, number)) is not False):
+            if batch.get("long"):
+                tell_long(listener, conn, batch, kept, environ)
             return ""
         found = result_of(kept, batch["started_at"])  # written just before it ended
     if not found:
@@ -384,6 +398,59 @@ def watch(listener: Any, conn: Any, batch: dict[str, Any], environ: Any) -> str:
     return str(ended)
 
 
+def _span(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds} s"
+    return f"{seconds // 60} min" if seconds < 3600 else f"{seconds // 3600} h {seconds % 3600 // 60} min"
+
+
+def tell_long(listener: Any, conn: Any, batch: dict[str, Any], kept: Path, environ: Any) -> None:
+    """Give the board what the job of a batch that runs long is doing, for the Director's one notice."""
+    now = _read(kept / "current.json")  # what the runner started last; nothing while it is still cloning
+    log = str(now.get("log") or kept / "logs" / "job.log")
+    try:
+        quiet = _span(time.time() - os.stat(log).st_mtime)
+    except OSError:
+        quiet = "an unknown time"
+    home = str(environ.get("HOME") or "").rstrip("/")
+    about = {"age": _span(batch["age"]), "command": str(now.get("command") or "the clean clone"),
+             "line": str(now.get("line") or "git")[:600], "log": log, "quiet": quiet,
+             "short_log": "~" + log[len(home):] if home and log.startswith(home + "/") else log}
+    told = _value(conn.execute("SELECT ticket_board.note_test_batch_long(%s, %s::jsonb)",
+                               (batch["id"], json.dumps(about, ensure_ascii=False))).fetchone())
+    if told is not None:
+        listener.logger.info("Test batch %s runs long: %s, quiet for %s", batch["id"], about["command"], quiet)
+
+
+def remove_old_logs(listener: Any, conn: Any, environ: Any) -> None:
+    """Remove the folders of the batches the board no longer needs the logs of. A folder goes only when it is this program's
+    own: a folder of this account, not a link, whose job file names this project and this very batch."""
+    root = folder(environ, listener.project, 0).parent
+    try:
+        numbers = [int(name) for name in os.listdir(root)  # longer than the board's numbers go: not a batch's folder
+                   if name.isascii() and name.isdigit() and len(name) <= 18 and str(int(name)) == name]
+        if not numbers:
+            return
+        old = _value(conn.execute("SELECT ticket_board.test_batch_logs_old(%s::bigint[])", (numbers,)).fetchone()) or {}
+        for number, started_at in old.items():
+            kept = root / number
+            job = _read(kept / "job.json")
+            if (kept.is_symlink() or os.stat(kept).st_uid != os.geteuid() or job.get("project") != listener.project
+                    or job.get("batch") != int(number) or job.get("started_at") != started_at):
+                continue
+            remove(kept)
+            listener.logger.info("Test batch %s: its logs are removed", number)
+    except Exception as exc:  # old logs stay; the batch that was started runs either way
+        listener.logger.warning("Test batches: old logs not removed: %s", _first_line(exc))
+
+
+def remove(folder_: Path) -> None:
+    # A suite may leave folders nobody may write to.
+    subprocess.run(["chmod", "-R", "u+rwX", "--", str(folder_)], stdin=subprocess.DEVNULL, capture_output=True)
+    shutil.rmtree(folder_, ignore_errors=True)
+
+
 def take_away(listener: Any, number: int, environ: Any) -> None:
     """Stop what is left of a batch's job and remove its clones. Its logs stay."""
     name = unit(listener.project, number)
@@ -393,6 +460,4 @@ def take_away(listener: Any, number: int, environ: Any) -> None:
             return  # the next pass asks again; its clones may still be in use
     work_folder = clones(environ, listener.project, number)
     if work_folder.exists():
-        # A suite may leave folders nobody may write to.
-        subprocess.run(["chmod", "-R", "u+rwX", "--", str(work_folder)], stdin=subprocess.DEVNULL, capture_output=True)
-        shutil.rmtree(work_folder, ignore_errors=True)
+        remove(work_folder)

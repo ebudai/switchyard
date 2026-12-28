@@ -469,7 +469,7 @@ def upgraded_as_fresh(cluster, root: Path) -> None:
     for name in ("note_batch_testing_declared", "offer_batch_testing", "note_test_batch_due", "test_batch_notice_is_current",
                  "ticket_test_rule", "note_guides_left"):
         assert_no_drift(name)
-        later = {"test_batch_notice_is_current": "syrd1231_detective", "note_test_batch_due": "syrd1244_batch_when_no_work"}
+        later = {"test_batch_notice_is_current": "syrd1248_long_batches_and_old_logs", "note_test_batch_due": "syrd1244_batch_when_no_work"}
         check(owning_migration(name).name.endswith(f"_{later[name]}.sql") if name in later else owning_migration(name).name == MIGRATION.name, name)
     offered = "SELECT offered_at IS NOT NULL FROM ticket_board.test_batch_state;"
     clear = "UPDATE ticket_board.test_batch_state SET offered_at = NULL, on_since = NULL;"

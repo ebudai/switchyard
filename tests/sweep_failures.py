@@ -177,3 +177,56 @@ def write_report(path: Path, results: list[Result], comparison: typing.Any, coul
     passed = sum(result.status == "PASS" for result in results)
     path.write_text(json.dumps({"passed": passed, "suites": list(suites.values()), "could_not_run": could_not_run,
                                 "excluded": list(excluded)}, indent=1), encoding="utf-8")
+
+
+def print_summary(*, results: list, excluded: list[tuple[str, str]], out: Path, jobs: int, elapsed: float,
+                  commit: str | None, tree: str | None, dirty: bool, base_commit: str | None,
+                  verdicts: dict[str, list[str]] | None, verdicts_order: tuple[str, ...],
+                  different_failures: dict[str, tuple[str, str]] | None = None,
+                  drift_only: list[str] | None = None,
+                  could_not_run: dict[str, list[str]] | None = None, not_run: int = 0,
+                  reused_base: int = 0, reused_earlier: int = 0, waited: float = 0.0) -> None:
+    if commit and tree:
+        dirty_tag = " (dirty)" if dirty else ""
+        base_part = f" base {base_commit}" if base_commit else ""
+        print(f"sweep: commit {commit} tree {tree}{dirty_tag}{base_part} ({len(results)} suites, {jobs} jobs, {elapsed:.0f}s)")
+    counts = {status: sum(r.status == status for r in results) for status in ("PASS", "PASS-ON-RETRY", "FAIL", "TIMEOUT")}
+    counts_text = ", ".join(f"{n} {s.lower()}" for s, n in counts.items() if n) or "0 suites"
+    print(f"sweep: {counts_text}; logs in {out}")
+    if excluded:
+        print(f"sweep: excluded ({len(excluded)}):")
+        for name, reason in excluded:
+            print(f"sweep:   {name}: {reason}")
+    unrunnable = {req: sorted(names) for req, names in (could_not_run or {}).items() if names}
+    total_unrunnable = sum(len(names) for names in unrunnable.values())
+    if unrunnable:
+        print(f"sweep: could not run here ({total_unrunnable}):")
+        for req, names in unrunnable.items():
+            print(f"sweep:   {req} ({len(names)}): {', '.join(names)}")
+    if verdicts is not None and base_commit is not None:
+        drifted = drift_only or []
+        total_red = sum(len(names) for names in verdicts.values()) + len(drifted) + total_unrunnable - not_run
+        headline = ", ".join(f"{len(verdicts[label])} {label}" for label in verdicts_order)
+        if drifted:
+            headline += f", {len(drifted)} drift only"
+        if total_unrunnable:
+            headline += f", {total_unrunnable} could not run here"
+        print(f"sweep: against {base_commit[:12]} ({total_red} red): {headline}")
+        diffs = different_failures or {}
+        for label in verdicts_order:
+            names = verdicts[label]
+            if names:
+                print(f"sweep:   {label} ({len(names)}): {', '.join(names)}")
+                if label == "broken here":
+                    for name in names:
+                        if name in diffs:
+                            here_line, there_line = diffs[name]
+                            print(f"sweep:     {name} (different failure on base):")
+                            print(f"sweep:       here:  {here_line}")
+                            print(f"sweep:       there: {there_line}")
+        if drifted:
+            print(f"sweep:   drift only (checks passed) ({len(drifted)}): {', '.join(drifted)}")
+        earlier = f" ({reused_earlier} measured on an earlier commit of the base)" if reused_earlier else ""
+        print(f"sweep: reused {reused_base} base result{'s' if reused_base != 1 else ''}{earlier}")
+    if waited >= 1:
+        print(f"sweep: waited {waited:.0f}s for its turn before starting")

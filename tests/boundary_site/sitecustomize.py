@@ -8,6 +8,13 @@ variable it reads is unset and it does nothing.
 
 import os
 
+if os.environ.get("SWITCHYARD_SWEEP_COV_HOOK"):
+    import importlib.util as _cov_util
+
+    _cov_spec = _cov_util.spec_from_file_location("_sweep_cov_hook", os.environ["SWITCHYARD_SWEEP_COV_HOOK"])
+    if _cov_spec and _cov_spec.loader:
+        _cov_spec.loader.exec_module(_cov_util.module_from_spec(_cov_spec))
+
 if os.environ.get("SWITCHYARD_TEST_LIVE_ROOTS"):
     import sys
 

@@ -38,8 +38,20 @@ HOLD_SECONDS = 5.0
 #: A longer gap between two looks and nothing is known about what happened meanwhile: the hold starts again.
 GAP_SECONDS = 10.0
 JOIN_SECONDS = 30.0
-#: Background tasks that are processes, which the process walk finds and judges by their ticket.
-PROCESS_TASKS = frozenset({"local_bash", "shell"})
+#: Background tasks that do not hold a drain back (SYRD-1229): process tasks (`local_bash`, `shell`) are judged by
+#: the process walk in `_commands`; watches (`monitor`, `monitor_mcp`, `monitor_ws`) and housekeeping (`dream`,
+#: `post_turn_memory`, `auto_mode_scan`) are idle. Any other task type -- including `subagent`, `workflow`, `MCP task`,
+#: `agy_not_fully_idle`, or an unknown type -- holds the drain and is named in the reason.
+NON_HOLDING_TASKS = frozenset({
+    "local_bash",
+    "shell",
+    "monitor",
+    "monitor_mcp",
+    "monitor_ws",
+    "dream",
+    "post_turn_memory",
+    "auto_mode_scan",
+})
 
 
 def observe(listener: Any, conn: Any, gate: Any) -> dict[str, Any]:
@@ -103,10 +115,12 @@ def _turn(conn: Any, gate: Any, role: str, target: str, pane_pid: int, table: li
             say("working", f"in a turn since {since}")
         return
     work = background_work.BackgroundWork.parse(state.background_work)
-    if work is not None and work.pane_pid == pane_pid and any(
-            str(task.get("type") or "") not in PROCESS_TASKS for task in state.background_work["tasks"]):
-        say("working", "its turn ended with background work still running")
-        return
+    if work is not None and work.pane_pid == pane_pid:
+        active = sorted({str(task.get("type") or "") or "unknown" for task in state.background_work["tasks"]
+                         if isinstance(task, dict) and str(task.get("type") or "") not in NON_HOLDING_TASKS})
+        if active:
+            say("working", f"its turn ended with background work still running ({', '.join(active)})")
+            return
     if gate.turnless_since(target, state) is not None:
         return  # it has begun no turn since it started
     if state.source in TRUSTED_IDLE_SOURCES or state.source.startswith("listener."):

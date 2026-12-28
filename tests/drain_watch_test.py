@@ -410,10 +410,27 @@ def scenario(r: Rig) -> None:
 
         background("subagent")
         seen = settled()
-        check(seen["state"] == "draining" and "background work" in named(seen, "working", "app")[0]["why"],
-              f"a sub-agent still running is work: {seen}")
-        background("local_bash")
+        check(seen["state"] == "draining" and "background work" in named(seen, "working", "app")[0]["why"]
+              and "subagent" in named(seen, "working", "app")[0]["why"],
+              f"a sub-agent still running is work and names its type: {seen}")
+        background("workflow")
+        seen = settled()
+        check(seen["state"] == "draining" and "workflow" in named(seen, "working", "app")[0]["why"],
+              f"a workflow still running is work and names its type: {seen}")
+        background("MCP task")
+        seen = settled()
+        check(seen["state"] == "draining" and "MCP task" in named(seen, "working", "app")[0]["why"],
+              f"an MCP task still running is work and names its type: {seen}")
+        background("unexpected_future_task")
+        seen = settled()
+        check(seen["state"] == "draining" and "unexpected_future_task" in named(seen, "working", "app")[0]["why"],
+              f"an unknown task type holds the drain and is named: {seen}")
+        background("monitor")
+        check(settled()["state"] == "drained", "a monitor watch does not hold a drain back")
+        background("shell")
         check(settled()["state"] == "drained", "a shell it names is judged by the process walk, which finds none")
+        background("local_bash")
+        check(settled()["state"] == "drained", "a local_bash it names is judged by the process walk, which finds none")
 
         r.no_pane("app")
         check(settled()["state"] == "drained", "with its pane gone, app has no session and is idle")

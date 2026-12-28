@@ -222,6 +222,10 @@ def router_board(board: Board, seen: dict) -> None:
         fixture.seed_postgres_ticket(board.admin, t, title=f"Fixture {t}", state="analysis", assignee="director",
                                      commit_exempt=True)
     board.one_pass()
+    # SYRD-1266: the creation notices of the fixture are not what this test does. One was delivered above;
+    # the rest wait in the Director's queue, and on a slow run they come due before the hand-off and take it.
+    board.sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = ANY(ARRAY["
+              + ", ".join(f"'{t}'" for t in T) + "]::text[]);")
     board.sent.clear()
     board.busy.clear()
 
@@ -272,6 +276,11 @@ def router_board(board: Board, seen: dict) -> None:
 
     # 3. An ambiguous ticket goes back to the Director, with its reason, once.
     board.busy.clear()
+    # SYRD-1266: make the Director's leftover notices due before the hand-off is queued, so a leftover that
+    # survives the setup would take the hand-off, as on a slow run. The hand-off is queued after this line and
+    # keeps its own due time, so a hand-off queued late is still missed.
+    board.sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() "
+              "WHERE target_role = 'director' AND dead_lettered_at IS NULL;")
     seen["return"] = board.act(T[4], "router_return", "router", reason="Spans app and ops; needs the Director.",
                                revision=revisions[T[4]])
     seen["returned"] = board.where(T[4])

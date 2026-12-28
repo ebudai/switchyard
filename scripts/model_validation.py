@@ -77,6 +77,7 @@ def _model_field(
     current: str = "",
     back_label: str = "Go back",
     typed_refusal: Callable[[str], str] | None = None,
+    label: str = "",
 ) -> Field:
     """The models for whichever runtime was chosen a moment ago.
 
@@ -132,7 +133,7 @@ def _model_field(
     return Field(
         name="model",
         kind=KIND_SINGLE,
-        title=f"{role} model",
+        title=f"{label or role} model",
         choices=choices,
         depends_on=("runtime",),
         default=configured or None,
@@ -143,7 +144,7 @@ def _model_field(
     )
 
 
-def _effort_field(role: str, *, configured: str = "") -> Field:
+def _effort_field(role: str, *, configured: str = "", label: str = "") -> Field:
     def choices(answers: Mapping[str, Any]) -> tuple[Choice, ...]:
         found = runtime_catalog.effort_catalog(str(answers.get("runtime") or ""))
         return with_existing_value(found.choices, configured)
@@ -151,7 +152,7 @@ def _effort_field(role: str, *, configured: str = "") -> Field:
     return Field(
         name="effort",
         kind=KIND_SINGLE,
-        title=f"{role} effort",
+        title=f"{label or role} effort",
         choices=choices,
         depends_on=("runtime",),
         default=configured or None,

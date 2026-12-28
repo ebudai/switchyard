@@ -654,7 +654,7 @@ def test_switchyard_new(records: Records, tmp: Path) -> None:
     with mock.patch.object(launcher, "_prompt_role_runtime_plan", one), \
             mock.patch.object(launcher, "_prompt_bool", lambda *a, **k: True), \
             mock.patch.object(launcher.terminal_select, "select_many", lambda *a, **k: ("main",)):
-        why = raised(lambda: role_plan_prompt._prompt_switchyard_role_plan(print_func=lines.append))
+        why = raised(lambda: role_plan_prompt._prompt_switchyard_role_plan(input_func=lambda _p: "", print_func=lines.append))
     check(taken[:2] == ["designer", "designer"] and any("free offer" in line for line in lines),
           f"asked again: {taken} {lines} {why}")
 

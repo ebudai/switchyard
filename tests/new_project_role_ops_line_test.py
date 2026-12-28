@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SYRD-930: `ops` typed on the role picker's numbered line is accepted silently, and `cancel` in the custom entry cancels.
 
-SYRD-929 made ops a role every new project has, and took it off the "Other implementer roles" list. Typing it on the
+SYRD-929 made ops a role every new project has, and took it off the implementer roles list. Typing it on the
 numbered line anyway -- `main ops`, as someone used to the old `[main, ops]` default will -- was then refused as "no
 choice matches 'ops'" and cost an attempt, under a description saying ops is always included.
 
@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BEFORE = "59fc1bb258f6115f582e94ffdc1ff2e95f674a6d"
 CHECKS = 0
 ONLY = "switchyard: ops only -- always included, and nothing else was chosen"
-PICKER = "Other implementer roles [main]: "
+PICKER = "Implementer roles [main]: "
 
 PROBE = r'''
 import json, sys
@@ -49,6 +49,8 @@ def scripted(answers):
         transcript.append(["ask", prompt])
         if len(transcript) > 300:
             raise AssertionError("the prompt did not stop asking")
+        if prompt.startswith("Ephemeral benches"):
+            return ""
         return script.pop(0) if script else ""
     def show(line):
         transcript.append(["show", line])
@@ -137,7 +139,8 @@ def before(got: dict) -> None:
     for label in ("main ops", "main,ops", "main OPS"):
         check("switchyard: no choice matches 'ops'" in shown(got[label]) or "switchyard: no choice matches 'OPS'"
               in shown(got[label]), f"main, {label}: ops is refused as unlisted: {shown(got[label])[-12:]}")
-        check(asks(got[label]).count(PICKER) == 2, f"main, {label}: and the question is asked again")
+        check(sum(1 for p in asks(got[label]) if p.lower().endswith("implementer roles [main]: ")) == 2,
+              f"main, {label}: and the question is asked again")
     check(got["ops"]["plan"] == ["director", "main", "ops"] and ONLY not in shown(got["ops"]),
           f"main: ops alone is refused, and Enter then takes the default, main: {got['ops']['plan']}")
     check(got["four refused, then main ops"]["plan"] == {"refused": "switchyard: too many invalid answers for "
@@ -146,10 +149,10 @@ def before(got: dict) -> None:
 
 
 def _without_the_detective(case: dict) -> dict:
-    """A transcript without the Detective's question (SYRD-1231), which was not asked before."""
+    """A transcript without the Detective's question (SYRD-1231) or Ephemeral benches' position (SYRD-1259)."""
     out, inside = [], False
     for kind, line in case["transcript"]:
-        inside = inside or line == "Detective (optional):"
+        inside = inside or line in ("Detective (optional):", "Ephemeral benches (optional):")
         if not inside:
             out.append([kind, line])
         elif kind == "ask":
@@ -207,6 +210,10 @@ def _normalize_catalog(case: dict) -> dict:
             )
             if line.endswith(") planner -- the plan owned by a dedicated Planner, as one more model session"):
                 continue
+            if line.lower().endswith("implementer roles:"):
+                line = "Implementer roles:"
+            elif line.lower().endswith("implementer roles [main]: "):
+                line = "Implementer roles [main]: "
         out.append([kind, line])
     return {**case, "transcript": out}
 
@@ -230,7 +237,8 @@ def candidate(got: dict, base: dict) -> None:
     mixed = got["three refused, ops among unknowns, then main"]
     check(mixed["plan"] == ["director", "main", "ops"] and "switchyard: no choice matches 'zz'" in shown(mixed),
           f"a line refused for an unknown name is one attempt, not one more for the ops on it: {mixed['plan']}")
-    check(_without_model_screens(_normalize_catalog(_without_the_detective(got["main director"]))) == _without_model_screens(base["main director"])
+    check(_without_model_screens(_normalize_catalog(_without_the_detective(got["main director"])))
+          == _without_model_screens(_normalize_catalog(_without_the_detective(base["main director"])))
           and "switchyard: no choice matches 'director'" in shown(got["main director"]),
           f"director on the numbered line is answered as on main: {shown(got['main director'])[-12:]}")
     check(got["plain field"] == base["plain field"] and "switchyard: no choice matches 'ops'" in shown(got["plain field"]),

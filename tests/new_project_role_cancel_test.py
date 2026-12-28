@@ -40,8 +40,8 @@ OFF = {"Include designer role": ["n"], "Include audit role": ["n"]}
 
 # Each case: answers by prompt prefix, taken in order per prefix; Enter for anything else.
 CASES = {
-    "picker": {**OFF, "Other implementer roles": ["cancel"]},
-    "custom entry": {**OFF, "Other implementer roles": ["c"], "Your roles": ["cancel"]},
+    "picker": {**OFF, "Implementer roles": ["cancel"]},
+    "custom entry": {**OFF, "Implementer roles": ["c"], "Your roles": ["cancel"]},
     "director runtime": {**OFF, "director runtime": ["cancel"]},
     "main model": {**OFF, "main model": ["cancel"]},
     "Router": {**OFF, "Router (optional)": ["cancel"]},
@@ -51,13 +51,13 @@ CASES = {
     "researcher runtime": {**OFF, "Research stage (optional)": ["researcher"], "researcher runtime": ["cancel"]},
     "plan gate": {**OFF, "Plan gate (optional)": ["cancel"]},
     "ephemeral benches": {**OFF, "Ephemeral benches (optional)": ["cancel"]},
-    "picker attempts": {**OFF, "Other implementer roles": ["zz"] * 5},
+    "picker attempts": {**OFF, "Implementer roles": ["zz"] * 5},
     "runtime attempts": {**OFF, "director runtime": ["vim"] * 5},
     "Router attempts": {**OFF, "Router (optional)": ["maybe"] * 5},
-    "gameplay cancel": {**OFF, "Other implementer roles": ["c"], "Your roles": ["gameplay cancel"]},
-    "Cancel, graphics": {**OFF, "Other implementer roles": ["c"], "Your roles": ["Cancel, graphics"]},
-    "main ops": {**OFF, "Other implementer roles": ["main ops"]},
-    "ops": {**OFF, "Other implementer roles": ["ops"]},
+    "gameplay cancel": {**OFF, "Implementer roles": ["c"], "Your roles": ["gameplay cancel"]},
+    "Cancel, graphics": {**OFF, "Implementer roles": ["c"], "Your roles": ["Cancel, graphics"]},
+    "main ops": {**OFF, "Implementer roles": ["main ops"]},
+    "ops": {**OFF, "Implementer roles": ["ops"]},
 }
 ATTEMPTS = {"picker attempts": "switchyard: too many invalid answers for implementer roles",
             "runtime attempts": "switchyard: too many invalid answers for director runtime",
@@ -76,7 +76,7 @@ def plan(answers):
         if len(transcript) > 400:
             raise AssertionError("the prompt did not stop asking")
         for key, values in pending.items():
-            if prompt.startswith(key) and values:
+            if (prompt.startswith(key) or key.lower() in prompt.lower()) and values:
                 return values.pop(0)
         return ""
     try:
@@ -129,7 +129,7 @@ def cancelled_at(case: dict, prefix: str) -> bool:
     return bool(asks(case)) and asks(case)[-1].startswith(prefix)
 
 
-PREFIX = {"picker": "Other implementer roles", "custom entry": "Your roles", "director runtime": "director runtime",
+PREFIX = {"picker": "Implementer roles", "custom entry": "Your roles", "director runtime": "director runtime",
           "main model": "main model", "Router": "Router (optional)", "router runtime": "router runtime",
           "documentation gate": "Documentation gate (optional)", "research stage": "Research stage (optional)",
           "researcher runtime": "researcher runtime", "plan gate": "Plan gate (optional)",
@@ -176,9 +176,18 @@ def _normalize_catalog(case: dict) -> dict:
     from scripts.ticket_board import runtime_catalog as rc
 
     current_note = f"recorded {rc.CATALOG_RECORDED} (catalog v{rc.CATALOG_VERSION})"
-    out = []
+    out, inside_benches = [], False
     for kind, line in case["transcript"]:
         if isinstance(line, str):
+            inside_benches = inside_benches or line == "Ephemeral benches (optional):"
+            if inside_benches:
+                if kind == "ask":
+                    inside_benches = False
+                continue
+            if line.lower().endswith("implementer roles:"):
+                line = "Implementer roles:"
+            elif line.lower().endswith("implementer roles [main]: "):
+                line = "Implementer roles [main]: "
             if line == "  2) Opus 5.5 -- the previous default, still chosen explicitly":
                 continue
             if line == "  2) Claude Agent SDK -- API-key-only pane runtime for monthly API credits; takes an --effort flag":
@@ -209,7 +218,7 @@ def candidate(got: dict, base: dict) -> None:
     for label, message in ATTEMPTS.items():
         check(got[label]["plan"] == {"refused": message},
               f"{label}: running out of attempts keeps its message: {got[label]['plan']}")
-        check(_without_model_screens(_normalize_catalog(got[label])) == _without_model_screens(base[label])
+        check(_without_model_screens(_normalize_catalog(got[label])) == _without_model_screens(_normalize_catalog(base[label]))
               or label == "runtime attempts",
               f"{label}: and is answered as on main")
     gameplay = got["gameplay cancel"]

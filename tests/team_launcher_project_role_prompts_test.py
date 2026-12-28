@@ -36,7 +36,7 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
         # custom entry rather than typed into one comma-separated line, and
         # every runtime chosen from its list (SYRD-115).
         answers = iter([
-            "n", "n",                                  # no designer, no audit
+            "n", "", "n",                              # no designer, ephemeral off, no audit
             "c", "code-review", "c", "runtime", "",    # two roles of one's own
             "claude", "", "",                          # director: runtime, model, effort
             "agy", "",                                 # code-review: agy renders no effort
@@ -47,7 +47,6 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
             "",                                        # documentation gate: Enter keeps it off (SYRD-624)
             "",                                        # research stage: Enter keeps it off (SYRD-842)
             "",                                        # plan gate: Enter keeps it off (SYRD-843)
-            "",                                        # ephemeral benches: Enter keeps it off (SYRD-1040)
         ])
         runner = PromptedRoleRunner()
         process_launcher = RecordingProcessLauncher()
@@ -93,12 +92,13 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
 
     assert prompts == [
         "Include designer role [Y/n]: ",
+        "Ephemeral benches (optional) [off]: ",  # SYRD-1259
         "Include audit role [Y/n]: ",
-        "Other implementer roles [main]: ",
+        "Implementer roles [main]: ",
         "Your roles (one or more names, separated by commas or spaces): ",
-        "Other implementer roles [code-review]: ",
+        "Implementer roles [code-review]: ",
         "Your roles (one or more names, separated by commas or spaces): ",
-        "Other implementer roles [code-review, runtime]: ",
+        "Implementer roles [code-review, runtime]: ",
         "director runtime [Claude Code]: ",
         "director model [Opus 5.6]: ",
         "director effort [high]: ",
@@ -115,7 +115,6 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
         "Documentation gate (optional) [off]: ",
         "Research stage (optional) [off]: ",  # SYRD-842
         "Plan gate (optional) [off]: ",  # SYRD-843
-        "Ephemeral benches (optional) [off]: ",  # SYRD-1040
     ], prompts
     # agy renders no effort level, so it is not asked for one.
     assert not any(prompt.startswith("code-review effort") for prompt in prompts)
@@ -231,8 +230,9 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
 
     assert prompts == [
         "Include designer role [Y/n]: ",
+        "Ephemeral benches (optional) [off]: ",
         "Include audit role [Y/n]: ",
-        "Other implementer roles [main]: ",
+        "Implementer roles [main]: ",
         "designer runtime [Claude Code]: ",
         "designer model [Opus 5.6]: ",
         "designer effort [high]: ",
@@ -253,13 +253,12 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
         "Documentation gate (optional) [off]: ",
         "Research stage (optional) [off]: ",
         "Plan gate (optional) [off]: ",
-        "Ephemeral benches (optional) [off]: ",
     ], prompts
     assert "switchyard: project name: Porter System" in output
     assert "switchyard: slug: porter" in output
     assert "switchyard: owner user: otto-agent" in output
     assert f"switchyard: project path: {project_dir}" in output
-    assert "Other implementer roles:" in output
+    assert "Implementer roles:" in output
     assert "  1) main -- core/domain implementation and integration  [default]" in output
     assert "  2) app -- application/UI work" in output
     assert "  3) research -- investigation, design support, and unknowns" in output
@@ -380,6 +379,8 @@ def test_switchyard_role_choices_caps_unmatched_implementer_retries() -> None:
             raise AssertionError("prompt retry cap did not terminate")
         if prompt.startswith("Include "):
             return "n"
+        if prompt.startswith("Ephemeral benches"):
+            return ""
         return "no-such-role"
 
     with redirect_stdout(stdout):

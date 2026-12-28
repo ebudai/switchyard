@@ -11,7 +11,7 @@ refused as one bad name, with the role pattern for a reason, and each try used u
   finish the question.
 - **A single-value field's custom entry is unchanged:** one exact value, the same transcript as main's.
 - **Ops is fixed, like the Director:** the picker no longer offers it and its default is `main` alone; the question is
-  "Other implementer roles" and says ops and the Director are always included. Whatever is chosen -- the defaults, only
+  "Implementer roles" and says ops and the Director are always included. Whatever is chosen -- the defaults, only
   roles of one's own, or `ops` typed as well -- the plan has exactly one ops, after the others, asked its runtime,
   model and effort like any role.
 
@@ -55,6 +55,8 @@ def scripted(answers):
         transcript.append(["ask", prompt])
         if len(transcript) > 300:
             raise AssertionError("the prompt did not stop asking")
+        if prompt.startswith("Ephemeral benches"):
+            return ""
         return script.pop(0) if script else ""
     def show(line):
         transcript.append(["show", line])
@@ -210,11 +212,11 @@ def candidate(got: dict, base: dict) -> None:
     field = got["field"]
     check(field["choices"] == ["main", "app", "research", "perf"] and field["default"] == ["main"],
           f"ops is not in the picker, and main alone is the default: {field}")
-    check(field["title"] == "Other implementer roles"
+    check(field["title"] == "Implementer roles"
           and field["description"] == "ops and the Director are always included; choose any others"
           and field["custom_title"] == "Your roles",
-          f"the question is the other roles, and says ops and the Director are always included: {field}")
-    check("Other implementer roles [main]: " in asks(defaults)
+          f"the question is the implementer roles, and says ops and the Director are always included: {field}")
+    check("Implementer roles [main]: " in asks(defaults)
           and "  ops and the Director are always included; choose any others" in shown(defaults)
           and not any(") ops" in line for line in shown(defaults)[:shown(defaults).index("  c) Your roles")]),
           f"as it is shown: {shown(defaults)[:8]}")

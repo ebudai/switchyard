@@ -4,8 +4,8 @@
 implementers and N ephemeral auditors (`ephemeral_benches.py`) in place of persistent ones. The persistent Director
 stays, and so does every other role the project has.
 
-* **Chosen** by `switchyard new --ephemeral [--concurrency N]`, or by the interactive question after the role plan,
-  whose default is off.
+* **Chosen** by `switchyard new --ephemeral [--concurrency N]`, or by the interactive question right after the
+  designer role, whose default is off (SYRD-1259).
 * **Recorded** in the project design artifact as `project.benches = {"ephemeral": true, "concurrency": N}`. No
   field, or `{"ephemeral": false}`, is off. Preview, apply and a retry from the artifact all read this record.
 * **Applied** by `new_project_command` last, after the other optional stages. The project's persistent implementer
@@ -42,7 +42,7 @@ def benches_field() -> Any:
             "to it, resize it or switch back later with `switchyard ephemeral`."
         ),
         choices=(
-            launcher.Choice("off", "off", "persistent implementers and auditor, as chosen above"),
+            launcher.Choice("off", "off", "persistent implementers and auditor"),
             *(launcher.Choice(f"n:{n}", f"ephemeral, concurrency {n}", f"{n} implementer(s) and {n} auditor(s)")
               for n in CHOICES),
         ),
@@ -51,86 +51,6 @@ def benches_field() -> Any:
 
 
 MARKER = "ephemeral-benches"
-
-
-def prompt_selection(
-    *,
-    implementers: Sequence[str] = (),
-    research: Any = None,
-    plan_gate: Any = None,
-    ask_research: Callable[[], Any],
-    ask_plan: Callable[[], Any],
-    ask_audit: Callable[[], None] | None = None,
-    input_func: Callable[[str], str],
-    print_func: Callable[[str], None],
-) -> tuple[Any, Any, Any]:
-    """(research, plan gate, benches) as the guided role plan settles them. The benches' selection is one
-    `RoleSelection`, `MARKER` with the concurrency in place of a runtime, which `split_role_plan` takes out before any
-    role is created; None is off.
-
-    Benches that cannot compose with the audit, research or plan answer are refused and asked about again, never
-    ending the wizard (SYRD-1077, SYRD-1088): the person asks the benches question again, or changes the answer in
-    the way first. `ask_research` and `ask_plan` may replace theirs; `ask_audit`, given only when the role plan has
-    no audit role, adds it."""
-    from scripts import team_launcher as launcher
-
-    while True:
-        chosen = prompt_benches(input_func=input_func, print_func=print_func)
-        if not chosen:
-            return research, plan_gate, None
-        conflict = _wizard_conflict(chosen, include_audit=ask_audit is None, implementers=implementers,
-                                    research=research, plan_gate=plan_gate)
-        if conflict is None:
-            return research, plan_gate, launcher.RoleSelection(MARKER, str(concurrency(chosen)))
-        answer, why = conflict
-        print_func(why)
-        try:
-            change = launcher.terminal_select.select_one(
-                change_field(answer), input_func=input_func, print_func=print_func)
-        except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
-            raise SystemExit(exc.refusal("the ephemeral benches")) from None
-        if change == "research":
-            research = ask_research()
-        elif change == "plan":
-            plan_gate = ask_plan()
-        elif change == "audit":
-            ask_audit()
-            ask_audit = None
-
-
-def _wizard_conflict(benches: Sequence[tuple[str, str]], *, include_audit: bool, implementers: Sequence[str],
-                     research: Any, plan_gate: Any) -> tuple[str, str] | None:
-    from scripts import plan_onboarding, research_onboarding
-
-    if not include_audit:
-        return "audit", NEEDS_AUDIT
-    _, plan_record = plan_onboarding.split_role_plan((plan_gate,) if plan_gate is not None else ())
-    _, research_record = research_onboarding.split_role_plan((research,) if research is not None else ())
-    return owner_conflict(benches, implementer_roles=implementers, plan=plan_record, research=research_record)
-
-
-def change_field(answer: str) -> Any:
-    """What to change after a refusal: the benches, or the `audit`, `research` or `plan` answer in their way."""
-    from scripts import team_launcher as launcher
-
-    named, kept, again = {
-        "audit": ("the audit role", "the role plan without audit",
-                  "include it: choose its runtime, model and effort, then the benches"),
-        "research": ("the research stage", "the research stage as chosen",
-                     "answer the research stage again, then the benches"),
-        "plan": ("the plan gate", "the plan gate as chosen", "answer the plan gate again, then the benches"),
-    }[answer]
-    return launcher.Field(
-        name="benches-conflict",
-        kind=launcher.KIND_SINGLE,
-        title="Which answer to change",
-        description="Your other answers are kept.",
-        choices=(
-            launcher.Choice("benches", "the benches", f"ask about them again; off keeps {kept}"),
-            launcher.Choice(answer, named, again),
-        ),
-        default="benches",
-    )
 
 
 def split_role_plan(role_plan: Sequence[Any]) -> tuple[tuple[Any, ...], tuple[tuple[str, str], ...]]:
@@ -189,41 +109,6 @@ NEEDS_AUDIT = ("switchyard: ephemeral benches need Audit: the auditor bench is m
 def require_audit(benches: Sequence[tuple[str, str]], *, include_audit: bool) -> None:
     if benches and not include_audit:
         raise SystemExit(NEEDS_AUDIT)
-
-
-def owner_conflict(
-    benches: Sequence[tuple[str, str]],
-    *,
-    implementer_roles: Sequence[str],
-    plan: Sequence[tuple[str, str]] = (),
-    research: Sequence[tuple[str, str]] = (),
-) -> tuple[str, str] | None:
-    """Which answer, `research` or `plan`, ephemeral benches cannot compose with, and why; None when they can:
-    - research owned by the *only* implementer leaves nobody for the implementer bench to replace (pointing to a
-      dedicated Researcher); with two or more implementers, the research owner stays active and the bench replaces
-      the others;
-    - a plan gate owned by an implementer the bench will deactivate (pointing to the dedicated Planner or designer);
-      an implementer that also owns research stays active and keeps the plan."""
-    if not benches:
-        return None
-    impls = set(implementer_roles)
-    res_choice = dict(research)
-    res_owner = res_choice.get("role") if res_choice.get("stage") == "role" and res_choice.get("role") in impls else None
-    replaced = impls - ({res_owner} if res_owner else set())
-    if res_owner is not None and not replaced:
-        return "research", (
-            f"switchyard: ephemeral benches cannot run when research is owned by {res_owner!r}, the only implementer: "
-            "no implementer is left for the bench to replace. Choose a dedicated Researcher (or add another "
-            "implementer), or leave the benches off"
-        )
-    plan_owner = dict(plan).get("owner", "off")
-    if plan_owner in replaced:
-        return "plan", (
-            f"switchyard: ephemeral benches cannot run with a plan gate owned by implementer {plan_owner!r}: "
-            "the benches deactivate persistent implementers. Choose the dedicated Planner (or designer) to own the "
-            "plan, or leave the benches off"
-        )
-    return None
 
 
 def artifact_benches(raw: object, *, path: Path) -> tuple[tuple[str, str], ...]:

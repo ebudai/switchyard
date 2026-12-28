@@ -1,15 +1,20 @@
 """The interactive role plan `switchyard new` asks for, and what it turns the answers into.
 
-`_prompt_switchyard_role_plan` asks whether to include the designer and audit
-roles, lets the operator pick the other implementer roles from the conventional
-list (`NEW_PROJECT_CONVENTIONAL_IMPLEMENTER_ROLES`, defaulting to
-`NEW_PROJECT_DEFAULT_IMPLEMENTER_ROLES`, through `_implementer_roles_field`) or
-name their own, adds `ops`, which every new project has as it has a Director
-(SYRD-929), and then walks every role through runtime, model and
-effort (`_prompt_role_runtime_plan`). Model lists are read as the owner account
-only when that account exists (`_owner_account_exists`); otherwise nobody is
-asked and the operator is told the choice is confirmed later.
-`_prompt_switchyard_role_choices` returns just the role/runtime pairs.
+`_prompt_switchyard_role_plan` asks whether to include the designer role and
+whether to use ephemeral benches (SYRD-1259). When ephemeral benches are chosen
+(interactively or via `--ephemeral`), it skips the audit and implementer-list
+questions, uses the default template roles underneath, asks one runtime, model
+and effort for all auditors and one for all implementers, skips Router, and
+offers no implementer owners for research or the plan gate. Otherwise it asks
+whether to include the audit role, lets the operator pick implementer roles
+from the conventional list (`NEW_PROJECT_CONVENTIONAL_IMPLEMENTER_ROLES`,
+defaulting to `NEW_PROJECT_DEFAULT_IMPLEMENTER_ROLES`, through
+`_implementer_roles_field`) or name their own, adds `ops`, which every new
+project has as it has a Director (SYRD-929), and walks every role through
+runtime, model and effort (`_prompt_role_runtime_plan`). Model lists are read as
+the owner account only when that account exists (`_owner_account_exists`);
+otherwise nobody is asked and the operator is told the choice is confirmed
+later. `_prompt_switchyard_role_choices` returns just the role/runtime pairs.
 
 Moved out of `scripts/team_launcher.py` unchanged (SYRD-422), in their original
 order. The launcher imports this module and re-exports all seven names;
@@ -73,7 +78,7 @@ def _implementer_roles_field() -> Field:
     return launcher.Field(
         name="roles",
         kind=launcher.KIND_MULTI,
-        title="Other implementer roles",
+        title="Implementer roles",
         description="ops and the Director are always included; choose any others",
         choices=tuple(
             launcher.Choice(role, role, description)
@@ -97,6 +102,7 @@ def _prompt_role_runtime_plan(
     interactive: bool = True,
     input_func: Callable[[str], str] = input,
     print_func: Callable[[str], None] = print,
+    label: str = "",
 ) -> RoleSelection:
     """One guided path for a role: runtime, then model, then effort.
 
@@ -109,15 +115,16 @@ def _prompt_role_runtime_plan(
     from scripts import team_launcher as launcher
 
     held = configured or launcher.RoleSelection(role=role, cli="")
+    label_kw = {"label": label} if label else {}
     schema = launcher.Schema(
         (
-            launcher._runtime_field(role, default=default_cli, configured=held.cli),
+            launcher._runtime_field(role, default=default_cli, configured=held.cli, **label_kw),
             launcher._model_field(
                 role, configured=held.model, runner=runner,
                 owner_args=owner_args, unverified_because=unverified_because,
-                print_func=print_func,
+                print_func=print_func, **label_kw,
             ),
-            launcher._effort_field(role, configured=held.effort),
+            launcher._effort_field(role, configured=held.effort, **label_kw),
         )
     )
     answers: dict[str, Any] = {}
@@ -194,7 +201,20 @@ def _prompt_switchyard_role_plan(
     # just marked "recorded" -- not the whole sentence again for every role (SYRD-783).
     unverified_because = launcher.runtime_catalog.SAID_ONCE if owner_user and not owner_exists else ""
     include_designer = launcher._prompt_bool("Include designer role", default=True, input_func=input_func)
-    include_audit = launcher._prompt_bool("Include audit role", default=True, input_func=input_func)
+    from scripts import benches_onboarding
+
+    # SYRD-1259: ask about ephemeral workers before audit and the implementer list, so choosing them skips both.
+    benches = None
+    if ask_benches:
+        chosen_benches = benches_onboarding.prompt_benches(input_func=input_func, print_func=print_func)
+        if chosen_benches:
+            benches = launcher.RoleSelection(benches_onboarding.MARKER, str(benches_onboarding.concurrency(chosen_benches)))
+    ephemeral = not ask_benches or benches is not None
+    if ephemeral:
+        include_audit = True
+        implementers: tuple[str, ...] = (*launcher.NEW_PROJECT_DEFAULT_IMPLEMENTER_ROLES, "ops")
+    else:
+        include_audit = launcher._prompt_bool("Include audit role", default=True, input_func=input_func)
     fixed: list[str] = []
     if include_designer:
         fixed.append("designer")
@@ -202,59 +222,71 @@ def _prompt_switchyard_role_plan(
     if include_audit:
         fixed.append("audit")
 
-    try:
-        implementers = launcher.terminal_select.select_many(
-            launcher._implementer_roles_field(), input_func=input_func, print_func=print_func
-        )
-    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
-        raise SystemExit(exc.refusal("implementer roles")) from None
-    if not implementers:
-        raise SystemExit("switchyard: at least one implementer role is required")
-    # Every new project has ops, as it has a Director: added after the others, once, however it was also named (SYRD-929).
-    implementers = (*(role for role in implementers if role != "ops"), "ops")
+    if not ephemeral:
+        try:
+            implementers = launcher.terminal_select.select_many(
+                launcher._implementer_roles_field(), input_func=input_func, print_func=print_func
+            )
+        except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+            raise SystemExit(exc.refusal("implementer roles")) from None
+        if not implementers:
+            raise SystemExit("switchyard: at least one implementer role is required")
+        # Every new project has ops, as it has a Director: added after the others, once, however it was also named (SYRD-929).
+        implementers = (*(role for role in implementers if role != "ops"), "ops")
 
     # Every model question below lists only what this project may use (SYRD-1096).
     with model_menu.project_policy(model_policy.Policy(commercial=commercial, declared=True)):
         if unverified_because:
             print_func(launcher.runtime_catalog.recorded_catalog_note(owner_user))
-        plan: list[RoleSelection] = []
+        plan: list[Any] = []
 
-        def ask_role(role: str, default_cli: str) -> RoleSelection:
+        def ask_role(role: str, default_cli: str, *, label: str = "") -> Any:
             policy = model_policy.Policy(commercial=commercial, declared=True)
+            who = label or role
             while True:
                 try:
                     chosen = launcher._prompt_role_runtime_plan(
                         role, default_cli=default_cli, runner=catalog_runner, owner_args=owner_args,
                         unverified_because=unverified_because,
                         input_func=input_func, print_func=print_func,
+                        **({"label": label} if label else {}),
                     )
                 except launcher.terminal_select.Cancelled as exc:
                     # A cancel at a runtime, model or effort question used to escape as a traceback (SYRD-931).
-                    raise SystemExit(exc.refusal(f"{role} {exc}")) from None
-                refused = model_policy.refusal(policy, chosen.cli, chosen.model, where=f"role {role}")
+                    raise SystemExit(exc.refusal(f"{who} {exc}")) from None
+                refused = model_policy.refusal(policy, chosen.cli, chosen.model, where=f"role {who}")
                 if not refused:
                     return chosen
                 print_func(f"switchyard: {refused}")  # SYRD-1092: asked again, rather than refused at the end
 
-        for role in fixed:
-            plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude")))
-        for role in implementers:
-            plan.append(ask_role(role, "codex"))
-
-        def ask_audit() -> None:
-            """The audit role after all, where answering yes would have put it: after the Director (SYRD-1088)."""
-            plan.insert(fixed.index("director") + 1,
-                        ask_role("audit", launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get("audit", "claude")))
+        if ephemeral:
+            for role in fixed:
+                if role == "audit":
+                    plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude"),
+                                         label="ephemeral auditors"))
+                else:
+                    plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude")))
+            impl_choice = ask_role(implementers[0], "codex", label="ephemeral implementers")
+            for role in implementers:
+                plan.append(launcher.RoleSelection(role=role, cli=impl_choice.cli, model=impl_choice.model,
+                                                   effort=impl_choice.effort))
+        else:
+            for role in fixed:
+                plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude")))
+            for role in implementers:
+                plan.append(ask_role(role, "codex"))
 
         # Optional and off by default; inside the same owner-catalog guard (SYRD-599).
-        from scripts import router_onboarding
+        # With ephemeral benches, any free implementer takes the next admitted ticket, so Router is not offered.
+        if not ephemeral:
+            from scripts import router_onboarding
 
-        router = router_onboarding.prompt_router(
-            implementers, runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
-            input_func=input_func, print_func=print_func,
-        )
-        if router is not None:
-            plan.append(router)
+            router = router_onboarding.prompt_router(
+                implementers, runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
+                input_func=input_func, print_func=print_func,
+            )
+            if router is not None:
+                plan.append(router)
         # The Detective, likewise (SYRD-1231).
         from scripts import detective_onboarding
 
@@ -274,38 +306,22 @@ def _prompt_switchyard_role_plan(
         if documentation is not None:
             plan.append(documentation)
         # The research stage, likewise optional and off by default (SYRD-842).
+        # With ephemeral benches, only off or a dedicated Researcher is offered (SYRD-1259).
         from scripts import research_onboarding
 
-        def ask_research() -> Any:
-            return research_onboarding.prompt_research(
-                implementers, runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
-                input_func=input_func, print_func=print_func,
-            )
-
-        research = ask_research()
+        research = research_onboarding.prompt_research(
+            () if ephemeral else implementers, runner=catalog_runner, owner_args=owner_args,
+            unverified_because=unverified_because, input_func=input_func, print_func=print_func,
+        )
         # The plan gate, likewise optional and off by default: owned by the designer, an implementer, or a Planner (SYRD-843, SYRD-1030).
+        # With ephemeral benches, implementers are not offered (SYRD-1259).
         from scripts import plan_onboarding
 
-        def ask_plan() -> Any:
-            return plan_onboarding.prompt_plan(
-                [entry.role for entry in plan if entry.role == "designer"] + list(implementers),
-                runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
-                input_func=input_func, print_func=print_func,
-            )
-
-        gate = ask_plan()
-        from scripts import benches_onboarding
-
-        # SYRD-915: not asked when `--ephemeral [--concurrency N]` already chose. Benches the research or plan answer
-        # cannot compose with are asked about again, and that answer may change with them (SYRD-1077), as they are when
-        # the role plan has no audit role (SYRD-1088).
-        benches = None
-        if ask_benches:
-            research, gate, benches = benches_onboarding.prompt_selection(
-                implementers=implementers, research=research, plan_gate=gate,
-                ask_research=ask_research, ask_plan=ask_plan, ask_audit=None if include_audit else ask_audit,
-                input_func=input_func, print_func=print_func,
-            )
+        gate = plan_onboarding.prompt_plan(
+            [entry.role for entry in plan if entry.role == "designer"] + ([] if ephemeral else list(implementers)),
+            runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
+            input_func=input_func, print_func=print_func,
+        )
         plan.extend(entry for entry in (research, gate, benches) if entry is not None)
     return tuple(plan)
 

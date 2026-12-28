@@ -25,15 +25,13 @@ from typing import Any, Callable, Mapping, Sequence
 from scripts.ticket_board import model_policy
 
 SERVICE_USER = "boardsvc"
-QUESTION = "Could this project make money?"
-FOLLOWS = ("switchyard: a project that could make money is commercial: it uses no Chinese provider, and no model or "
-           "account that trains on its code.")
+QUESTION = "Is this project commercially viable?"
 BOARD_TIMEOUT_SECONDS = 5.0
 
 
 def chosen_for_new(flag: bool | None, from_artifact: bool | None, *, ask: bool,
                    input_func: Callable[[str], str], print_func: Callable[[str], None]) -> bool:
-    """`switchyard new`'s answer: the flag, else the artifact's, else the question, else yes."""
+    """`switchyard new`'s answer: the flag, else the artifact's, else the question, else no."""
     from scripts import team_launcher as launcher
 
     if flag is not None:
@@ -41,9 +39,8 @@ def chosen_for_new(flag: bool | None, from_artifact: bool | None, *, ask: bool,
     if from_artifact is not None:
         return from_artifact
     if not ask:
-        return True
-    print_func(FOLLOWS)
-    return launcher._prompt_bool(QUESTION, default=True, input_func=input_func)
+        return False
+    return launcher._prompt_bool(QUESTION, default=False, input_func=input_func)
 
 
 def role_endpoint(role: Any, document: Mapping[str, Any] | None = None, role_name: str = "") -> str:

@@ -1861,7 +1861,7 @@ Run new-project setup through the zero-parameter surface:
 sudo switchyard new
 ```
 
-`new` also asks **Could this project make money?** (default yes; `--non-commercial` answers no). A commercial project
+`new` also asks **Is this project commercially viable?** (default no; `--commercial` answers yes, `--non-commercial` answers no). A commercial project
 uses no Chinese provider, and only the User changes the setting afterwards, with
 `pkexec switchyard set-commercial <project> yes|no --reason "..."`
 ([the commercial setting](syrd-1092-commercial-setting.md)). For one, `new` also asks, once per account and after the

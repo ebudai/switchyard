@@ -9,7 +9,7 @@
   are gone from `model_policy`;
 * the setting is root's record: missing, unreadable or not root's alone counts as commercial;
 * every way a model is chosen refuses on a commercial project and accepts on another: `switchyard new` (asked, default
-  yes, flag, `--from`), `set-role-runtime`, `add-role`, the fallback/level switch helper, a stopped role's repair,
+  no, flag, `--from`), `set-role-runtime`, `add-role`, the fallback/level switch helper, a stopped role's repair,
   `reconcile-role-models`, a projected workflow change, the board's workflow apply and complexity levels, the
   listener's listed and ranked fallbacks, and a role's start;
 * a project that records nothing keeps running what it has, and `status` and `upgrade` say so;
@@ -590,24 +590,23 @@ def _new(records: Records, tmp: Path, *, commercial: bool | None = None, role_cl
 def test_switchyard_new(records: Records, tmp: Path) -> None:
     roles = [("director", "claude"), ("ops", "hermes")]
     why, chosen, said = _new(records, tmp, role_clis=roles)
-    check("role ops: hermes with no model named" in why and "Nothing was created" in why, f"commercial by default: {why}")
-    why, chosen, said = _new(records, tmp, role_clis=roles, commercial=False)
-    check(not why and chosen.selected_commercial is False and "commercial: no" in said, f"{why or said}")
+    check(not why and chosen.selected_commercial is False and "commercial: no" in said, f"non-commercial by default: {why or said}")
+    why, chosen, said = _new(records, tmp, role_clis=roles, commercial=True)
+    check("role ops: hermes with no model named" in why and "Nothing was created" in why, f"--commercial checks roles: {why}")
     why, chosen, _said = _new(records, tmp, role_clis=[("director", "claude"), ("ops", "codex")])
-    check(not why and chosen.selected_commercial is True, f"yes unless said otherwise: {why}")
-
-    # The question, when somebody is there to ask: before the role questions, default yes.
+    check(not why and chosen.selected_commercial is False, f"no unless said otherwise: {why}")
+    # The question, when somebody is there to ask: before the role questions, default no, nothing printed before it.
+    printed: list[str] = []
+    check(project_commercial.chosen_for_new(None, None, ask=True, input_func=lambda _p: "", print_func=printed.append) is False and not printed, f"prints nothing: {printed}")
     why, _chosen, said = _new(records, tmp, yes=False, answers=[""])
-    check(why == "role plan True" and "Could this project make money?" in said
-          and "switchyard: a project that could make money is commercial: it uses no Chinese provider, and no model or account that trains on its code." in said,
-          f"asked, default yes: {why} / {said}")
-    why, _chosen, _said = _new(records, tmp, yes=False, answers=["n"])
-    check(why == "role plan False", f"answered no: {why}")
-    why, _chosen, said = _new(records, tmp, yes=False, commercial=False)
-    check(why == "role plan False" and "Could this project make money?" not in said, "a flag is the answer")
+    check(why == "role plan False" and "Is this project commercially viable? [y/N]:" in said, f"asked, default no: {why} / {said}")
+    check(_new(records, tmp, yes=False, answers=["y"])[0] == "role plan True", "answered yes")
+    why, _chosen, said = _new(records, tmp, yes=False, commercial=True)
+    check(why == "role plan True" and "Is this project commercially viable?" not in said, "a flag is the answer")
 
     # --from: the artifact's own answer, which a flag overrides.
     from scripts import team_launcher as launcher
+    import dataclasses
 
     artifact = launcher.ProjectDesignArtifact(
         project="sapling", project_name="Sapling", ticket_prefix="SAPL", owner_user="sapling-agent-nobody",
@@ -617,14 +616,15 @@ def test_switchyard_new(records: Records, tmp: Path) -> None:
         push_policy="director-main-only", gates={}, capability_grants={}, role_models=(("ops", FREE_OFFER),))
     payload = launcher.project_design_artifact_payload(artifact)
     check("commercial" not in payload["project"], "an artifact that does not say leaves it out")
-    why, _chosen, _said = _new(records, tmp, artifact=payload)
-    check("role ops:" in why and "free offer" in why, f"--from is checked too: {why}")
-    import dataclasses
-
-    payload = launcher.project_design_artifact_payload(dataclasses.replace(artifact, commercial=False))
-    check(payload["project"]["commercial"] is False, "part of the artifact")
     why, chosen, _said = _new(records, tmp, artifact=payload)
-    check(not why and chosen.selected_commercial is False, f"the artifact's no is taken: {why}")
+    check(not why and chosen.selected_commercial is False, f"--from without commercial defaults to no: {why}")
+    payload = launcher.project_design_artifact_payload(dataclasses.replace(artifact, commercial=True))
+    check(payload["project"]["commercial"] is True, "part of the artifact")
+    why, _chosen, _said = _new(records, tmp, artifact=payload)
+    check("role ops:" in why and "free offer" in why, f"the artifact's yes is checked: {why}")
+    why, chosen, _said = _new(records, tmp, artifact=payload, commercial=False)
+    check(not why and chosen.selected_commercial is False, f"--non-commercial overrides it: {why}")
+    payload = launcher.project_design_artifact_payload(dataclasses.replace(artifact, commercial=False))
     why, _chosen, _said = _new(records, tmp, artifact=payload, commercial=True)
     check("free offer" in why, f"--commercial overrides it: {why}")
     bad = copy.deepcopy(payload)

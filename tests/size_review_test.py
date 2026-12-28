@@ -609,7 +609,7 @@ def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--scenario":
         print(json.dumps(scenario(Path(sys.argv[2]), "syrd541b-")))
         return 0
-    before_commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "7c573c7"], check=True,
+    before_commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "7c573c71f15bfe7f53e9f18acb1cc173d3703b7c"], check=True,
                                    capture_output=True, text=True).stdout.strip()
     with tempfile.TemporaryDirectory(prefix="syrd541.") as tmp:
         before_root = tree_at(before_commit, Path(tmp) / "before")

@@ -189,7 +189,7 @@ def assert_commit_passes(commit: str) -> None:
 
 
 def test_pgu649_known_defect_is_caught() -> None:
-    result = check_commit("97b852f")
+    result = check_commit("b41bae15a2700712b2acad965ed294e21df38d88")
     # PGU-649 did not edit route/force_move directly; it made the already-stale
     # live definitions observable by adding user to the assignee domain.
     assert "ticket_board.route" in result.activated_stale_functions, result
@@ -199,7 +199,7 @@ def test_pgu649_known_defect_is_caught() -> None:
 
 
 def test_pgu599_direct_schema_function_change_without_migration_is_caught() -> None:
-    result = check_commit("608ae70")
+    result = check_commit("bcecff942ddefbf307a759e3fd136fed59dddcb5")
     assert "ticket_board.route" in result.changed_functions, result
     assert "ticket_board.force_move" in result.changed_functions, result
     assert "ticket_board.route" in result.missing_functions, result
@@ -207,7 +207,7 @@ def test_pgu599_direct_schema_function_change_without_migration_is_caught() -> N
 
 
 def test_pgu652_same_commit_migration_satisfies_guard() -> None:
-    result = check_commit("856fd15")
+    result = check_commit("9bb55f6efb2b93685a554670522004a14d40bfbb")
     assert "ticket_board.route" in result.migrated_functions, result
     assert "ticket_board.force_move" in result.migrated_functions, result
     assert not result.missing_functions, result

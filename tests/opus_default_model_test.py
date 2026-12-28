@@ -152,7 +152,9 @@ def test_new_configures_claude_and_agy_roles_from_recorded_and_live_catalogs() -
     # Researcher -> Neon Low, Router -> Haiku 5.5 at high.
     for mode, runner in (("recorded", None), ("live", live_runner)):
         answers = iter([
-            "n", "n",              # no designer, no audit
+            "n",                   # no designer
+            "off",                 # ephemeral benches: off (SYRD-1259)
+            "n",                   # no audit
             "1",                   # main (+ ops)
             "", "", "",            # director: claude, Enter (Opus 5.6), high
             "agy", "",             # main: agy, Enter (Neon Medium)
@@ -162,7 +164,6 @@ def test_new_configures_claude_and_agy_roles_from_recorded_and_live_catalogs() -
             "off",                 # documentation gate: off
             "researcher", "", "",  # research stage: researcher, agy, Enter (Neon Low)
             "off",                 # plan gate: off
-            "off",                 # ephemeral benches: off
         ])
         with mock.patch.object(team_launcher, "_owner_account_exists", return_value=(runner is not None)):
             full_plan = team_launcher._prompt_switchyard_role_plan(

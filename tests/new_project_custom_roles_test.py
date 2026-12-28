@@ -213,7 +213,7 @@ print(json.dumps({
     "own auditors": compose(("ops",), audit_roles=("qa", "bravo")),
     "own auditor beside own implementers": compose(("gameplay", "ops"), audit_roles=("qa",)),
     "picker": new(answers={"Include designer role": ["n"], "Include audit role": ["n"],
-                           "Other implementer roles": ["c", ""], "Your roles": ["gameplay graphics generalist"]}),
+                           "Implementer roles": ["c", ""], "Your roles": ["gameplay graphics generalist"]}),
     "unusable artifact": new(artifact_roles=("gameplay",)),
     "unusable artifact, workflow given": new(artifact_roles=("gameplay",), workflow=True),
     "handed": handed(),

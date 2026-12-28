@@ -345,42 +345,6 @@ def test_implementer_owned_plan_and_research_refused_with_benches() -> None:
             return str(exc)
         return ""
 
-    # What the question refuses, and which answer is in the way.
-    def conflict(**kwargs):
-        return benches_onboarding.owner_conflict((("concurrency", "1"),), **kwargs)
-
-    answer, why = conflict(implementer_roles=("main", "ops"), plan=(("owner", "main"),)) or ("", "")
-    check(answer == "plan" and "Planner" in why and "main" in why, f"an implementer's plan is in the way: {why!r}")
-    answer, why = conflict(implementer_roles=("main",), research=(("stage", "role"), ("role", "main"))) or ("", "")
-    check(answer == "research" and "Researcher" in why and "main" in why,
-          f"the only implementer's research is in the way: {why!r}")
-    # Compatible: Planner + Researcher; designer-owned plan; multi-impl research (with or without same-owner plan);
-    # benches off.
-    check(conflict(implementer_roles=("main", "ops"), plan=(("owner", "planner"), ("runtime", "claude")),
-                   research=(("stage", "researcher"), ("runtime", "agy"))) is None, "Planner and Researcher")
-    check(conflict(implementer_roles=("main", "ops"), plan=(("owner", "designer"),)) is None, "designer's plan")
-    check(conflict(implementer_roles=("main", "ops"), research=(("stage", "role"), ("role", "main"))) is None,
-          "research by one of two implementers")
-    check(conflict(implementer_roles=("main", "ops"), research=(("stage", "role"), ("role", "main")),
-                   plan=(("owner", "main"),)) is None, "research and plan by one of two implementers")
-    check(benches_onboarding.owner_conflict(
-        (), implementer_roles=("main",), plan=(("owner", "main"),),
-        research=(("stage", "role"), ("role", "main"))) is None, "benches off")
-
-    # Selecting "off" (default, Enter) does not refuse even with implementer-owned plan/research.
-    off_answers = iter([""])
-    held_plan = team_launcher.RoleSelection(plan_onboarding.GATE_MARKER, "main")
-    held_research = team_launcher.RoleSelection(research_onboarding.STAGE_MARKER, "main")
-    check(benches_onboarding.prompt_selection(
-        implementers=("main",), plan_gate=held_plan, research=held_research,
-        ask_research=lambda: None, ask_plan=lambda: None,
-        input_func=lambda _p: next(off_answers), print_func=lambda _s: None,
-    ) == (held_research, held_plan, None), "choosing off at the benches question accepts implementer-owned plan and research")
-
-    wiz_ok, _said = run_wizard(implementers="", tail=["2", "2", "2"])  # main owns both, ops feeds the bench
-    check(any(s.role == benches_onboarding.MARKER and s.cli == "1" for s in wiz_ok),
-          f"wizard accepts research+plan by main when ops feeds the bench: {wiz_ok}")
-
     # preflight matches enable: refuses impl plan and single-impl research, composes multi-impl research.
     with tempfile.TemporaryDirectory(prefix="syrd1040-refuse.") as tmp:
         base_pf = dict(
@@ -405,104 +369,136 @@ def test_implementer_owned_plan_and_research_refused_with_benches() -> None:
               "preflight composes two-implementer research by main with benches")
 
 
-def run_wizard(*, implementers: str, tail: list[str], audit: str = "y", ask_benches: bool = True,
-               ends: bool = False) -> tuple[tuple | str, list[str]]:
-    """The real wizard: designer=n, `audit` as answered, `implementers` ("" for main and ops, "ops" for ops alone),
-    defaults for every role's runtime, model and effort, router, detective and documentation off, then `tail` from the research
-    question on. Returns the plan and what was printed. Every answer must be asked for: the wizard ending is a failed
-    check, unless `ends`, which returns what it ended with in place of the plan."""
-    from scripts import role_plan_prompt
+def test_ephemeral_wizard_skips_implementers_and_audit_and_matches_default_files() -> None:
+    """SYRD-1259: choosing ephemeral concurrency 2 skips the implementer list and audit question, asks one runtime
+    plan for all auditors and one for all implementers, offers no conflicting later choices, and produces the same
+    composed workflow and launcher record as today's default roles."""
+    from scripts import benches_onboarding, new_project_workflow, role_plan_prompt
+    from scripts.ticket_board.project_provision import build_plan
 
-    single = implementers == "ops"
-    fixed = 2 if audit == "y" else 1  # director, and audit
-    scripted = iter([
-        "n", audit, implementers,
-        *(["", "", ""] * (fixed + (1 if single else 2))),  # then ops, or main and ops
-        *([] if single else [""]), "", "",  # router (only asked with two implementers), detective (SYRD-1231), documentation
-        *tail,
-    ])
+    prompts: list[str] = []
     said: list[str] = []
+    # designer=y, ephemeral=concurrency 2 ("3"), then Enter for designer/director/auditors/implementers
+    # (4 roles * 3 = 12 Enters), then Detective/Documentation/Research/Plan off (4 Enters).
+    scripted = iter(["", "3", *([""] * 12), "", "", "", ""])
 
     def answer(prompt: str) -> str:
+        prompts.append(prompt)
+        return next(scripted)
+
+    plan = role_plan_prompt._prompt_switchyard_role_plan(input_func=answer, print_func=said.append)
+    check(not list(scripted), "every scripted answer was consumed")
+    check(prompts[:2] == ["Include designer role [Y/n]: ", "Ephemeral benches (optional) [off]: "],
+          f"ephemeral asked right after designer: {prompts[:4]}")
+    check(not any("as chosen above" in line for line in said), "benches text no longer says 'as chosen above'")
+    check(not any("Include audit role" in p or "Implementer roles" in p for p in prompts),
+          f"no audit or implementer list question: {prompts}")
+    check("ephemeral auditors runtime [Claude Code]: " in prompts
+          and "ephemeral implementers runtime [Codex]: " in prompts,
+          f"two worker runtime questions, named for all auditors and all implementers: {prompts}")
+    check(not any(p.startswith(("audit ", "main ", "ops ", "Router (optional)")) for p in prompts),
+          f"no template role names or Router asked: {prompts}")
+    check(not any("Which answer to change" in p for p in prompts), "no conflict loop needed")
+    # Research offers only off and researcher; Plan gate offers only off, designer and planner.
+    check(not any("research done by main" in line or "research done by ops" in line for line in said),
+          "research does not offer implementers")
+    check(not any("the plan owned by main" in line or "the plan owned by ops" in line for line in said),
+          "plan gate does not offer implementers")
+    roles, bench_record = benches_onboarding.split_role_plan(plan)
+    check([e.role for e in roles] == ["designer", "director", "audit", "main", "ops"]
+          and bench_record == (("concurrency", "2"),),
+          f"same default roles and concurrency 2: {roles} {bench_record}")
+
+    # File-level parity: the composed workflow and launcher record match today's default roles with concurrency 2.
+    with tempfile.TemporaryDirectory(prefix="syrd1259-parity.") as tmp:
+        p = build_plan(project=PROJECT, project_name="V2 Gap", workflow=None, owner_user=f"{PROJECT}-agent",
+                       project_repository=Path(tmp), implementer_roles=("main", "ops"), include_designer=True,
+                       include_audit=True, audit_roles=("audit",))
+        wf_ephemeral, rec_ephemeral = new_project_workflow.compose(
+            p, repository=Path(tmp), role_clis=tuple((e.role, e.cli) for e in roles),
+            benches=bench_record, print_func=lambda _line: None)
+        wf_default, rec_default = new_project_workflow.compose(
+            p, repository=Path(tmp),
+            role_clis=(("designer", "claude"), ("director", "claude"), ("audit", "claude"),
+                       ("main", "codex"), ("ops", "codex")),
+            benches=(("concurrency", "2"),), print_func=lambda _line: None)
+    check(wf_ephemeral.workflow == wf_default.workflow and rec_ephemeral == rec_default,
+          "composed workflow and launcher record match default roles byte-for-byte")
+
+    # Non-default runtime, model and effort for auditors and implementers: both template implementers (main and ops)
+    # receive the full choice (role, cli, model, effort), and a commercial-policy refusal names "ephemeral implementers".
+    custom_said: list[str] = []
+    # designer=n, ephemeral=concurrency 2 ("3"), director=default (3 Enters),
+    # auditors=codex / gpt-5.5 ("2") / low ("3"),
+    # implementers=first attempt refused (hermes + custom deepseek-r1), then claude / sonnet 5.6 ("5") / medium ("2"),
+    # then Detective/Documentation/Research/Plan off (4 Enters).
+    custom_scripted = iter([
+        "n", "3",
+        "", "", "",
+        "codex", "2", "3",
+        "hermes", "c", "deepseek/deepseek-r1:free", "",
+        "claude", "5", "2",
+        "", "", "", "",
+    ])
+    custom_plan = role_plan_prompt._prompt_switchyard_role_plan(
+        input_func=lambda _p: next(custom_scripted), print_func=custom_said.append, commercial=True)
+    check(not list(custom_scripted), "every non-default scripted answer was consumed")
+    custom_roles, custom_bench = benches_onboarding.split_role_plan(custom_plan)
+    by_role = {e.role: (e.cli, e.model, e.effort) for e in custom_roles}
+    check(by_role["audit"] == ("codex", "gpt-5.5", "low")
+          and by_role["main"] == ("claude", "claude-sonnet-5-6", "medium")
+          and by_role["ops"] == ("claude", "claude-sonnet-5-6", "medium")
+          and custom_bench == (("concurrency", "2"),),
+          f"non-default worker choices propagate to audit, main and ops: {by_role} {custom_bench}")
+    check(any("role ephemeral implementers" in line for line in custom_said)
+          and not any("role main" in line for line in custom_said),
+          f"policy refusal names ephemeral implementers, not template role main: {custom_said}")
+
+
+def test_ephemeral_flag_skips_benches_question_and_matches_interactive() -> None:
+    """SYRD-1259: with `--ephemeral --concurrency 2` (`ask_benches=False`), the ephemeral question is not asked either,
+    and the resulting roles match the interactive ephemeral path."""
+    from scripts import benches_onboarding, role_plan_prompt
+
+    prompts: list[str] = []
+    # designer=y, then 4 roles * 3 = 12 Enters, then Detective/Documentation/Research/Plan off (4 Enters).
+    scripted = iter(["", *([""] * 12), "", "", "", ""])
+    plan = role_plan_prompt._prompt_switchyard_role_plan(
+        input_func=lambda p: prompts.append(p) or next(scripted), print_func=lambda _line: None, ask_benches=False)
+    check(not list(scripted), "every scripted answer was consumed")
+    check(not any("Ephemeral benches" in p or "Include audit role" in p or "Implementer roles" in p for p in prompts),
+          f"neither ephemeral nor audit nor implementer list asked: {prompts}")
+    check("ephemeral auditors runtime [Claude Code]: " in prompts
+          and "ephemeral implementers runtime [Codex]: " in prompts, f"worker runtimes asked: {prompts}")
+    roles, bench_record = benches_onboarding.split_role_plan(plan)
+    check([e.role for e in roles] == ["designer", "director", "audit", "main", "ops"] and bench_record == (),
+          f"same roles, benches record comes from flags: {roles} {bench_record}")
+
+
+def test_cancel_at_ephemeral_wizard_questions() -> None:
+    """SYRD-1259: `cancel` at each question on the ephemeral path ends cleanly with nothing created."""
+    from scripts import role_plan_prompt
+
+    cases = (
+        ("Ephemeral benches (optional)", ["n", "cancel"]),
+        ("ephemeral auditors runtime", ["n", "3", "", "", "", "cancel"]),
+        ("ephemeral implementers runtime", ["n", "3", "", "", "", "", "", "", "cancel"]),
+        ("Detective (optional)", ["n", "3", *([""] * 9), "cancel"]),
+        ("Documentation gate (optional)", ["n", "3", *([""] * 9), "", "cancel"]),
+        ("Research stage (optional)", ["n", "3", *([""] * 9), "", "", "cancel"]),
+        ("Plan gate (optional)", ["n", "3", *([""] * 9), "", "", "", "cancel"]),
+    )
+    for label, answers in cases:
+        it = iter(answers)
+        prompts: list[str] = []
         try:
-            return next(scripted)
-        except StopIteration:
-            raise AssertionError(f"FAILED CHECK: the wizard asked more than was answered: {prompt!r}") from None
-
-    try:
-        plan = role_plan_prompt._prompt_switchyard_role_plan(
-            input_func=answer, print_func=said.append, ask_benches=ask_benches)
-    except SystemExit as exc:
-        if not ends:
-            raise AssertionError(f"FAILED CHECK: the wizard ended instead of asking again: {exc}") from None
-        plan = str(exc)
-    except Exception as exc:
-        raise AssertionError(f"FAILED CHECK: a traceback out of the wizard: {exc!r}") from None
-    else:
-        check(not ends, f"the wizard ends: {plan}")
-    left = list(scripted)
-    check(not left, f"the wizard asked every scripted question; unused answers: {left}")
-    return plan, said
-
-
-def test_a_refused_benches_choice_is_asked_again() -> None:
-    """SYRD-1077 (1): a refusal is printed and asked about again; the conflicting plan or research answer can be
-    changed without starting over, and the wizard ends with a complete plan."""
-    from scripts import benches_onboarding, new_project_workflow, plan_onboarding, research_onboarding
-
-    def records(plan):
-        roles, plan_record = plan_onboarding.split_role_plan(plan)
-        roles, research_record = research_onboarding.split_role_plan(roles)
-        roles, bench_record = benches_onboarding.split_role_plan(roles)
-        return [entry.role for entry in roles], plan_record, research_record, bench_record
-
-    def refusals(said, needle):
-        return sum(1 for line in said if "ephemeral benches cannot run" in line and needle in line)
-
-    def composes(plan, implementers):
-        roles, plan_record, research_record, bench_record = records(plan)
-        with tempfile.TemporaryDirectory(prefix="syrd1077-again.") as tmp:
-            composed = new_project_workflow.preflight(
-                project=PROJECT, project_name="V2 Gap", owner_user=f"{PROJECT}-agent", repository=Path(tmp),
-                implementer_roles=implementers, include_designer=False, include_audit=True, audit_roles=("audit",),
-                role_clis=tuple((entry.role, entry.cli) for entry in plan if entry.role in roles),
-                plan_gate=plan_record, research=research_record, benches=bench_record)
-        check(composed.workflow is None or valid(composed.workflow, "the re-asked choices"), "it composes")
-
-    # The plan gate owned by main: refused; the benches are asked again and turned off, keeping the plan.
-    plan, said = run_wizard(implementers="", tail=["", "2", "2", "", "off"])
-    roles, plan_record, research_record, bench_record = records(plan)
-    check(refusals(said, "'main'") == 1 and plan_record == (("owner", "main"),) and research_record == ()
-          and bench_record == () and roles == ["director", "audit", "main", "ops"],
-          f"benches asked again and left off keep the plan as chosen: {plan_record} {research_record} {bench_record}")
-
-    # The same refusal, answered by changing the plan: every earlier answer is kept.
-    plan, said = run_wizard(implementers="", tail=["", "2", "2", "2", "off", "2"])
-    roles, plan_record, research_record, bench_record = records(plan)
-    check(refusals(said, "'main'") == 1 and plan_record == () and bench_record == (("concurrency", "1"),)
-          and roles == ["director", "audit", "main", "ops"],
-          f"the plan answer changed, then benches accepted: {plan_record} {bench_record} {roles}")
-    composes(plan, ("main", "ops"))
-
-    # Refused twice: changing the plan to another implementer's is refused again, then a Planner is allowed.
-    plan, said = run_wizard(implementers="", tail=["", "2", "2", "2", "owner:ops", "2",
-                                                  "2", "planner", "", "", "", "3"])
-    _roles, plan_record, _research, bench_record = records(plan)
-    check(refusals(said, "'main'") == 1 and refusals(said, "'ops'") == 1
-          and dict(plan_record).get("owner") == "planner" and bench_record == (("concurrency", "2"),),
-          f"each refused plan is asked again until one composes: {plan_record} {bench_record}")
-    composes(plan, ("main", "ops"))
-
-    # Research owned by the only implementer: refused, changed to a dedicated Researcher, then benches accepted.
-    plan, said = run_wizard(implementers="ops", tail=["2", "", "2", "2", "researcher", "", "", "2"])
-    roles, plan_record, research_record, bench_record = records(plan)
-    check(refusals(said, "research is owned by 'ops'") == 1 and dict(research_record).get("stage") == "researcher"
-          and bench_record == (("concurrency", "1"),) and plan_record == ()
-          and roles == ["director", "audit", "ops"],
-          f"research changed to a Researcher, then benches accepted: {research_record} {bench_record} {roles}")
-    check([e.role for e in plan if e.role in (research_onboarding.STAGE_MARKER, research_onboarding.RESEARCHER_ROLE)]
-          == [research_onboarding.RESEARCHER_ROLE], f"the replaced research answer is gone: {plan}")
-    composes(plan, ("ops",))
+            role_plan_prompt._prompt_switchyard_role_plan(
+                input_func=lambda p: prompts.append(p) or next(it), print_func=lambda _line: None)
+            ended = ""
+        except SystemExit as exc:
+            ended = str(exc)
+        check("cancelled; nothing was created" in ended and prompts[-1].startswith(label),
+              f"cancel at {label}: {ended!r} last={prompts[-1]!r}")
 
 
 def test_disable_keeps_the_owner_order() -> None:
@@ -559,91 +555,6 @@ def test_disable_keeps_the_owner_order() -> None:
     old = {key: value for key, value in on.snapshot.items() if key != "owners"}
     restored = owners(benches.disable(on.document, old).document)["in_progress"]
     check(sorted(restored) == sorted(owners(before)["in_progress"]), f"an older record restores: {restored}")
-
-
-def test_benches_without_audit_are_asked_again() -> None:
-    """SYRD-1088 (1): benches chosen after answering no to the audit role are refused at the question, not after the
-    wizard; the benches can be turned off or audit included, and every other answer is kept."""
-    from scripts import benches_onboarding, new_project_workflow, plan_onboarding
-
-    def refusals(said):
-        return sum(1 for line in said if "ephemeral benches need Audit" in line)
-
-    def split(plan):
-        roles, plan_record = plan_onboarding.split_role_plan(plan)
-        roles, bench_record = benches_onboarding.split_role_plan(roles)
-        return roles, plan_record, bench_record
-
-    # Turned off: the benches are asked again and the role plan stays without audit.
-    plan, said = run_wizard(implementers="", audit="n", tail=["", "", "2", "", "off"])
-    roles, _plan, bench_record = split(plan)
-    check(refusals(said) == 1 and bench_record == () and [e.role for e in roles] == ["director", "main", "ops"],
-          f"benches without audit turned off: {bench_record} {roles}")
-
-    # Audit included: the same plan as having answered yes, its own questions answered now.
-    plan, said = run_wizard(implementers="", audit="n", tail=["", "planner", "", "", "", "2", "2", "", "", "", "3"])
-    yes, _said = run_wizard(implementers="", tail=["", "planner", "", "", "", "3"])
-    roles, plan_record, bench_record = split(plan)
-    check(refusals(said) == 1 and plan == yes and [e.role for e in roles][:4] == ["director", "audit", "main", "ops"]
-          and dict(plan_record).get("owner") == "planner" and bench_record == (("concurrency", "2"),),
-          f"audit included keeps every other answer: {plan} != {yes}")
-    with tempfile.TemporaryDirectory(prefix="syrd1088-audit.") as tmp:
-        composed = new_project_workflow.preflight(
-            project=PROJECT, project_name="V2 Gap", owner_user=f"{PROJECT}-agent", repository=Path(tmp),
-            implementer_roles=("main", "ops"), include_designer=False, include_audit=True, audit_roles=("audit",),
-            role_clis=tuple((entry.role, entry.cli) for entry in roles), plan_gate=plan_record, benches=bench_record)
-    check(benches.members(composed.workflow, "auditor") == ["auditor-1", "auditor-2"], "it composes with auditors")
-
-    # Audit and the plan both in the way: each asked about once, one after the other.
-    plan, said = run_wizard(implementers="", audit="n", tail=["", "2", "2", "2", "", "", "", "2", "2", "off", "2"])
-    roles, plan_record, bench_record = split(plan)
-    check(refusals(said) == 1 and sum("plan gate owned by implementer 'main'" in line for line in said) == 1
-          and plan_record == () and bench_record == (("concurrency", "1"),)
-          and [e.role for e in roles] == ["director", "audit", "main", "ops"],
-          f"audit, then the plan: {plan_record} {bench_record} {roles}")
-
-    # `--ephemeral` chose already: not asked about here, and the command still refuses.
-    plan, said = run_wizard(implementers="", audit="n", ask_benches=False, tail=["", ""])
-    check(refusals(said) == 0 and "audit" not in [e.role for e in plan], f"flags are not asked about: {plan}")
-    try:
-        benches_onboarding.require_audit(benches_onboarding.from_flags(True, None), include_audit=False)
-    except SystemExit as exc:
-        check("ephemeral benches need Audit" in str(exc), str(exc))
-    else:
-        check(False, "--ephemeral without audit is refused")
-
-
-def test_a_cancel_after_a_refused_choice_creates_nothing() -> None:
-    """SYRD-1088 (2): `cancel` at "Which answer to change", or at an audit question it leads to, ends with the
-    cancel's own message and no traceback."""
-    ended, _said = run_wizard(implementers="", tail=["", "2", "2", "cancel"], ends=True)
-    check("nothing was created" in ended, f"cancel at which answer to change: {ended!r}")
-    ended, _said = run_wizard(implementers="", audit="n", tail=["", "", "2", "2", "cancel"], ends=True)
-    check("nothing was created" in ended, f"cancel at an audit question: {ended!r}")
-
-
-def test_ephemeral_flags_keep_the_research_and_plan_answers() -> None:
-    """SYRD-1088 (2): with `--ephemeral` the benches are not asked about, and the guided wizard still returns the
-    research and plan answers, so the preflight refuses the conflict instead of composing without them."""
-    from scripts import benches_onboarding, new_project_workflow, plan_onboarding, research_onboarding
-
-    for implementers, tail, needle in (("", ["", "2"], "plan gate"), ("ops", ["2", ""], "research")):
-        plan, _said = run_wizard(implementers=implementers, tail=tail, ask_benches=False)
-        roles, plan_record = plan_onboarding.split_role_plan(plan)
-        roles, research_record = research_onboarding.split_role_plan(roles)
-        with tempfile.TemporaryDirectory(prefix="syrd1088-flags.") as tmp:
-            try:
-                new_project_workflow.preflight(
-                    project=PROJECT, project_name="V2 Gap", owner_user=f"{PROJECT}-agent", repository=Path(tmp),
-                    implementer_roles=("ops",) if implementers else ("main", "ops"), include_designer=False,
-                    include_audit=True, audit_roles=("audit",),
-                    role_clis=tuple((entry.role, entry.cli) for entry in roles),
-                    plan_gate=plan_record, research=research_record,
-                    benches=benches_onboarding.from_flags(True, None))
-                why = ""
-            except SystemExit as exc:
-                why = str(exc)
-        check("ephemeral benches" in why and needle in why, f"the {needle} conflict is still refused: {why!r}")
 
 
 def test_disable_keeps_the_order_of_an_auditors_stage() -> None:

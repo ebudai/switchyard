@@ -1876,17 +1876,18 @@ Slug [otto_scheduler]:
 Agent user [otto_scheduler-agent]:
 Project path [/home/otto_scheduler-agent/Projects/otto_scheduler]:
 Include designer role [Y/n]:
+Ephemeral benches (optional) [off]:
 Include audit role [Y/n]:
-Other implementer roles:
+Implementer roles:
   ops and the Director are always included; choose any others
   1) main -- core/domain implementation and integration  [default]
   2) app -- application/UI work
   3) research -- investigation, design support, and unknowns
   4) perf -- measurement and performance work
   c) Your roles
-Other implementer roles [main]: c
+Implementer roles [main]: c
 Your roles (one or more names, separated by commas or spaces): gameplay, graphics
-Other implementer roles [gameplay, graphics]:
+Implementer roles [gameplay, graphics]:
 designer runtime [Claude Code]:
 ```
 
@@ -1940,7 +1941,8 @@ unless `--workflow-config` (or a workflow a non-design artifact carries) gives
 one. The options below are added to it ([SYRD-860](syrd-860-declared-by-default.md)).
 
 **Router is a choice here, off by default (SYRD-599).** With two or more
-implementers, after every role's runtime, model and effort, `new` asks:
+persistent implementers (not when ephemeral benches are chosen), after every
+role's runtime, model and effort, `new` asks:
 
 ```text
 Router (optional):
@@ -2014,7 +2016,8 @@ is historical design and rollout evidence.
 
 **The research stage is a choice here too, off by default (SYRD-842).** After the
 documentation gate, `new` asks `Research stage (optional)`: off; one of the
-project's implementers by name, which creates no role and no session; or
+project's persistent implementers by name (when ephemeral benches are off), which
+creates no role and no session; or
 `researcher`, a new Researcher whose runtime, model and effort are asked the way
 every role's are. agy is offered first, and on agy `gemini-4-neon-low` is
 the model preselected (SYRD-1034, superseding SYRD-889). agy takes no effort level, so none is asked.
@@ -2039,7 +2042,7 @@ historical design and rollout evidence.
 **The plan gate is a choice here too, off by default (SYRD-843, SYRD-1030).**
 After the research stage, `new` asks `Plan gate (optional)`: off, an existing
 role that owns the plan (the designer, when the project has one, or one of its
-implementers, with no extra session), or a dedicated **Planner** (a persistent
+persistent implementers when ephemeral benches are off, with no extra session), or a dedicated **Planner** (a persistent
 role scoped to `plan_change` tickets whose runtime, model and effort are chosen
 like the Librarian's and Researcher's, taking the next free display slot or
 running detached when all six are taken). It is recorded as `project.plan =
@@ -2057,9 +2060,11 @@ the [plan guide](onboarding/switchyard-plan-guide.md) and `switchyard plan-gate
 --help`; [SYRD-843](syrd-843-plan-gate.md) is historical design and rollout
 evidence.
 
-**Ephemeral benches are a choice here too, off by default (SYRD-915).** After the
-plan gate, `new` asks `Ephemeral benches (optional)`: off, or ephemeral with a
-concurrency N. N is offered as 1, 2, 3, 4, 6 or 8, and `--ephemeral
+**Ephemeral benches are a choice here too, off by default (SYRD-915, SYRD-1259).**
+Right after `Include designer role` — before `Include audit role` and
+`Implementer roles` — `new` asks `Ephemeral benches (optional)`: off, or
+ephemeral with a concurrency N (skipped when `--ephemeral` is passed on the
+command line). N is offered as 1, 2, 3, 4, 6 or 8, and `--ephemeral
 --concurrency N` takes any number from 1 to 64. `--ephemeral` alone means N=1.
 `--concurrency` is refused without `--ephemeral`. On, the project runs N
 interchangeable implementers (`impl-1` .. `impl-N`) and N auditors (`auditor-1`
@@ -2070,20 +2075,22 @@ interchangeable implementers (`impl-1` .. `impl-N`) and N auditors (`auditor-1`
   picks an implementer;
 - the auditors share the audit stage.
 
-The Director, Router, Librarian, Researcher and Planner are unchanged. The benches replace
+When ephemeral benches are chosen (interactively or with `--ephemeral`), `new`
+skips `Include audit role` (audit is always included as the auditor bench's
+template) and skips `Implementer roles` (using the default template roles
+internally). It asks one runtime, model and effort for all auditors
+(`ephemeral auditors`) and one for all implementers (`ephemeral implementers`).
+Router is not offered, Research offers only `off` and `researcher`, and Plan
+gate offers only `off`, `designer` (when included) and `planner`, so no
+incompatible combination can be chosen in the wizard.
+
+The Director, Librarian, Researcher and Planner are unchanged. The benches replace
 the implementers that own only the implementation stage and the reviewers that
 own only the audit stage. In a new project that is `main`, `ops` and so on, and
 both `audit` and `inspector`, which also reviews at the audit stage. A role that
-owns another stage as well keeps it. The role plan still names an implementer
-and `audit`: they are the benches' templates, and are left inactive. With
-benches on, the role plan must include `audit`, the auditor bench's template.
-The benches also cannot run with a plan gate owned by an implementer they would
-deactivate, or with research owned by the only implementer. In each case the
-wizard says so and asks `Which answer to change`: the benches (asked again; off
-keeps the other answer), or the answer in the way. That is the audit role
-(included, with its runtime, model and effort asked, then the benches), or the
-plan gate or research stage (asked again, then the benches). Every other answer
-is kept. `--ephemeral` and `--from` refuse and stop, with nothing created.
+owns another stage as well keeps it. With `--from`, an artifact that combines
+benches with no audit role, a plan gate owned by a deactivated implementer, or
+research owned by the only implementer is still refused with nothing created.
 It is recorded as `project.benches = {"ephemeral": true, "concurrency": N}`; no
 field, or `{"ephemeral": false}`, means off. With `--from`, the artifact's record is the choice, and the flags are
 refused. The project starts with a declared workflow carrying both benches and

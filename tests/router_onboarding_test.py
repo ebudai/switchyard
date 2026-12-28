@@ -72,9 +72,9 @@ def guided(answers: dict[str, str], *, implementers: str = "") -> tuple[tuple, l
 
     def input_func(prompt: str) -> str:
         prompts.append(prompt)
-        if prompt.startswith("Other implementer roles"):  # SYRD-929: ops is always there; this asks for the others
+        if prompt.startswith("Implementer roles"):  # SYRD-929, SYRD-1259: ops is always there; this asks for the others
             # The first time only: a selection of one's own is confirmed with Enter, and adding names costs no attempt.
-            return "" if sum(p.startswith("Other implementer roles") for p in prompts) > 1 else implementers
+            return "" if sum(p.startswith("Implementer roles") for p in prompts) > 1 else implementers
         for title, answer in answers.items():
             if prompt.startswith(title):
                 return answer
@@ -88,14 +88,13 @@ def test_the_guided_plan_offers_router_off_by_default() -> None:
     plan, prompts, out = guided({"Include designer role": "n", "Include audit role": "n"})
     check([p.role for p in plan] == ["director", "main", "ops"],
           f"Enter at the Router menu creates no Router: {[p.role for p in plan]}")
-    # SYRD-624: the documentation gate's menu now follows it; SYRD-842: and the research stage's, the last question.
-    # SYRD-843: and the plan gate's; SYRD-915: and the ephemeral benches', now the last.
-    check(prompts[-6:] == ["Router (optional) [off]: ", "Detective (optional) [off]: ",  # SYRD-1231
+    # SYRD-624: the documentation gate's menu now follows it; SYRD-842: and the research stage's;
+    # SYRD-843: and the plan gate's; SYRD-1259: ephemeral benches is asked before audit and implementers.
+    check(prompts[-5:] == ["Router (optional) [off]: ", "Detective (optional) [off]: ",  # SYRD-1231
                            "Documentation gate (optional) [off]: ",
-                           "Research stage (optional) [off]: ", "Plan gate (optional) [off]: ",
-                           "Ephemeral benches (optional) [off]: "]
+                           "Research stage (optional) [off]: ", "Plan gate (optional) [off]: "]
           and sum(p.startswith("Router (optional)") for p in prompts) == 1,
-          f"asked once, after every role and right before the documentation gate, and off is the default: {prompts[-3:]}")
+          f"asked once, after every role and right before the documentation gate, and off is the default: {prompts[-5:]}")
     check("additional cost" in out and "low-cost model" in out and "1) off -- the Director assigns implementation work"
           in out and "2) on -- Router assigns implementation work" in out,
           f"the menu says what Router does and what it costs, in the selectable style: {out[-700:]}")
@@ -108,11 +107,10 @@ def test_turning_router_on_walks_its_runtime_model_and_effort() -> None:
     check((router.role, router.cli, router.model, router.effort) == ("router", "codex", "gpt-5.5", "low"),
           f"Router is chosen like any role, effort offered low first: {router}")
     # SYRD-624: then the documentation gate's menu; SYRD-842: and the research stage's, the role plan's last question.
-    check([p.split(" [")[0] for p in prompts[-9:]] == ["Router (optional)", "router runtime", "router model",
+    check([p.split(" [")[0] for p in prompts[-8:]] == ["Router (optional)", "router runtime", "router model",
                                                      "router effort", "Detective (optional)",  # SYRD-1231
                                                      "Documentation gate (optional)",
-                                                     "Research stage (optional)", "Plan gate (optional)",  # SYRD-843
-                                                     "Ephemeral benches (optional)"],  # SYRD-915
+                                                     "Research stage (optional)", "Plan gate (optional)"],  # SYRD-843, SYRD-1259
           f"runtime, then model, then effort, after the choice: {prompts[-8:]}")
     roles, record = launcher_split(plan)
     check([p.role for p in roles] == ["director", "main", "ops"] and record == (("runtime", "codex"),

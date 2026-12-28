@@ -59,9 +59,9 @@ def run(*, proceed: str = "n", yes: bool = False, answers: dict[str, str] | None
         log.append(("ask", prompt))
         if prompt == PROCEED:
             return proceed
-        # SYRD-929: ops is always there and this asks for the others; answered the first time, then Enter keeps it.
-        if prompt.startswith("Other implementer roles") and implementers:
-            return "" if sum(p.startswith("Other implementer roles") for k, p in log if k == "ask") > 1 else implementers
+        # SYRD-929, SYRD-1259: ops is always there and this asks for the others; answered the first time, then Enter keeps it.
+        if prompt.startswith("Implementer roles") and implementers:
+            return "" if sum(p.startswith("Implementer roles") for k, p in log if k == "ask") > 1 else implementers
         return next((value for key, value in answers.items() if prompt.startswith(key)), "")
 
     def preflight(**_kwargs: object) -> None:
@@ -107,8 +107,7 @@ def test_enter_on_router_off_is_reviewed_and_then_confirmed() -> None:
     # still the last question.
     check(questions[router_at + 1:] == ["Detective (optional) [off]: ",  # SYRD-1231
                                         "Documentation gate (optional) [off]: ", "Research stage (optional) [off]: ",
-                                        "Plan gate (optional) [off]: ",  # SYRD-843: the plan gate's too
-                                        "Ephemeral benches (optional) [off]: ", PROCEED],  # SYRD-915: and the benches'
+                                        "Plan gate (optional) [off]: ", PROCEED],  # SYRD-843, SYRD-1259
           f"Router, then the documentation gate, and the only question after them is the confirmation: {questions[router_at:]}")
     review = said_before(result, PROCEED)
     check("switchyard: roles to create:" in review, f"the roles are reviewed before the question: {review[-6:]}")

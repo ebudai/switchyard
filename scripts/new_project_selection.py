@@ -154,7 +154,7 @@ def _runtime_choices() -> tuple[Choice, ...]:
     )
 
 
-def _runtime_field(role: str, *, default: str, configured: str = "") -> Field:
+def _runtime_field(role: str, *, default: str, configured: str = "", label: str = "") -> Field:
     from scripts import team_launcher as launcher
 
     choices = launcher._runtime_choices()
@@ -163,7 +163,7 @@ def _runtime_field(role: str, *, default: str, configured: str = "") -> Field:
     return launcher.Field(
         name="runtime",
         kind=launcher.KIND_SINGLE,
-        title=f"{role} runtime",
+        title=f"{label or role} runtime",
         choices=choices,
         default=configured or default,
     )

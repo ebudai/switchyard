@@ -5,7 +5,10 @@ through its own test helpers (another suite it borrows a rig from is not one), o
 checkout, itself or with a lint suite's scan (a guard).
 
 A suite that only opens or reaches a changed file is counted and left to the next full sweep; `--wide` takes it too
-(SYRD-1233). That is read from what a recorded full sweep saw it open (`sweep_trace`), or, for a suite with no usable
+(SYRD-1233). Nor does a changed file that only a test helper of a suite names take it, where a record shows it never
+opened it (SYRD-1241).
+
+What a suite opens is read from what a recorded full sweep saw it open (`sweep_trace`), or, for a suite with no usable
 record, from everything its imports and names lead to, its test helpers' among them, and from any changed file an
 unusable record of it saw it open. In doubt, it is counted.
 
@@ -377,15 +380,18 @@ class _Since:
     moved: set[str]  # the files that differ
     affected: set[str]  # the targets, and the moved files that now import or name one
     gained: dict[str, set[str]]  # a moved program file -> what it imports or names now and did not then
+    came_or_went: set[str]  # files added or removed since: the record cannot say whether a suite would open one
 
 
 def _since(tree: Tree, targets: set[str], recorded: str, base: str) -> _Since | None:
     """None when the recorded commit is not known here: a record of it then says nothing."""
-    done = subprocess.run(["git", "-C", str(tree.root), "diff", "--name-only", "--no-renames", "-z", recorded, base],
+    done = subprocess.run(["git", "-C", str(tree.root), "diff", "--name-status", "--no-renames", "-z", recorded, base],
                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if done.returncode != 0:
         return None
-    moved = {path for path in done.stdout.split("\0") if path in tree.files}
+    fields = done.stdout.split("\0")[:-1]
+    status = {path: state[0] for state, path in zip(fields[0::2], fields[1::2])}
+    moved = {path for path in status if path in tree.files}
     affected = set(targets)
     while True:
         more = {path for path in moved - affected if (tree.source(path).imports | tree.source(path).names) & affected}
@@ -398,7 +404,7 @@ def _since(tree: Tree, targets: set[str], recorded: str, base: str) -> _Since | 
     for path in program:
         now, before = tree.source(path), then.get(path, _Source(set(), set()))
         gained[path] = (now.imports | now.names) - (before.imports | before.names)
-    return _Since(moved, affected, gained)
+    return _Since(moved, affected, gained, {path for path, state in status.items() if state != "M"})
 
 
 @dataclass
@@ -411,6 +417,7 @@ class Pick:
     wide: bool = False
     left: int = 0  # suites that only open or reach a changed file, and are not taken
     unnamed: dict[str, int] = field(default_factory=dict)  # a changed file only guards name -> openers taken for it
+    met: dict[str, int] = field(default_factory=dict)  # of those with none taken -> openers that run for another change
 
 
 def _short(path: str) -> str:
@@ -471,11 +478,13 @@ def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | No
     tree = Tree(root, changed)
     targets = set(changed)
     records = records or {}
+    each = {target: tree.reaching([target], through_program=False) for target in sorted(targets)}
     direct = tree.reaching(targets, through_program=False)
     whole: dict[str, str] | None = None
     since: dict[str, _Since | None] = {}
     taken: dict[str, str] = {}
     opening: dict[str, str] = {}  # what only opens or reaches a changed file
+    cleared: set[str] = set()  # what a helper names a changed file for, and a record says never opened it
     guards: set[str] = set()
     recorded = static = 0
     # A data file new to a folder is found by whoever reads the ones beside it.
@@ -499,9 +508,7 @@ def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | No
         if guard:
             taken[suite] = guard
             continue
-        if suite in direct:
-            taken[suite] = f"imports or names {_way(direct, suite)}"
-            continue
+        helped = {target for target, found in each.items() if suite in found}  # what only a helper of its own names
         record = records.get(suite)
         seen = set(record.get("files", ())) if record else set()
         known = None
@@ -515,17 +522,31 @@ def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | No
         if known is not None and not known.moved & set(own):
             recorded += 1
             opened = seen & (known.affected | beside)
+            # A helper names what it may never open (a stand-in folder): the record says which, of a file that was
+            # there to open both then and now.
+            if helped & (seen | known.came_or_went | {path for path in targets if changed[path] != "M"}):
+                taken[suite] = f"imports or names {_way(direct, suite)}"
+                continue
             if opened:
                 opening[suite] = f"opened {_short(min(opened))} when swept at {commit[:8]}"
-                continue
+                if not helped:
+                    continue
             steps = {(path, step) for path in seen & set(known.gained) for step in known.gained[path] - seen}
             if steps:
                 if whole is None:
                     whole = tree.reaching(targets, through_program=True)
                 leading = sorted((path, step) for path, step in steps if step in whole)
-                if leading:
+                if leading and helped:
+                    opening.pop(suite, None)
+                    taken[suite] = f"imports or names {_way(direct, suite)}"
+                elif leading:
                     path, step = leading[0]
                     opening[suite] = f"opened {_short(path)}, which has since come to use {_short(step)}"
+            if helped and suite not in taken:
+                cleared.add(suite)
+            continue
+        if helped:
+            taken[suite] = f"imports or names {_way(direct, suite)}"
             continue
         static += 1
         if whole is None:
@@ -539,7 +560,8 @@ def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | No
     unnamed: dict[str, list[str]] = {}
     for path in [] if wide else sorted(targets):
         # (not a document: no suite tests prose it does not name)
-        if not path.startswith(("tests/", "docs/")) and not set(tree.reaching([path], through_program=False)) & set(suites) - guards:
+        namers = set(tree.reaching([path], through_program=False)) & set(suites) - guards - cleared
+        if not path.startswith(("tests/", "docs/")) and not namers:
             unnamed[path] = _openers(tree, path, list(opening), records, beside)
     added = dict.fromkeys(unnamed, 0)
     fallback: dict[str, str] = {}
@@ -549,5 +571,8 @@ def pick(root: Path, base: str, suites: list[str], records: dict[str, dict] | No
                 fallback[openers[turn]] = f"opens {_short(path)}, which only guards name, if any"
                 added[path] += 1
     every = {**(opening if wide else fallback), **taken}
+    # Where none is added for a file, those that open it and run for another change.
+    ran = [suite for suite in every if suite not in guards]
+    met = {path: len(_openers(tree, path, ran, records, beside)) for path, count in added.items() if not count}
     return Pick({suite: every[suite] for suite in suites if suite in every}, len(suites), changed, recorded, static,
-                wide, len(set(opening) - set(every)), added)
+                wide, len(set(opening) - set(every)), added, met)

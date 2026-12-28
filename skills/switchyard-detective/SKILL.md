@@ -106,10 +106,22 @@ ticket-board-write batch-result passed --batch N
 ticket-board-write batch-result failed --batch N --note-file PATH
 ```
 
-`passed` when nothing is the fault of the product or of a test, apart from a
-test that fails now and then and has its ticket. Otherwise `failed`. The board
-refuses the wrong one and says what is missing. It then tells the Director, so
-write nothing to anybody.
+`passed` when nothing is the fault of the product or of a test, or every such
+fault is a known one that is not this batch's own. A known one meets all of:
+
+- it fails now and then: the record shows a red and a green run of the tested
+  commit (your `--by-chance` alone does not count);
+- nothing of what the batch covers is to blame: no covered ticket or commit, and
+  no commit the last passed version lacks;
+- its ticket is open, or finished with a commit the tested one does not have.
+
+A failure that was red every time is not one, also when it is red on the base
+too. Where a failure carries "known, not new", name the ticket it says with
+`--ticket` instead of filing another, unless it is something else now or that
+ticket is finished and the tested commit has its fix.
+
+Otherwise `failed`. The board refuses the wrong one and says what is missing. It
+then tells the Director, so write nothing to anybody.
 
 ## When a write is refused
 

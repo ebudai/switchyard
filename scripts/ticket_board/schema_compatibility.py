@@ -455,6 +455,10 @@ DECLARED: dict[str, OlderCode] = {
         "these calls, and replaces what the listener asks of batches, records of a run, and reads and checks of them with the "
         "same signatures: an older listener tells of no batch that runs long and removes no logs, and ignores the new "
         "answers"),
+    "pgu1154_syrd1265_known_faults.sql": OlderCode(
+        True, "replaces reading a test batch, recording its result, telling of it and handing it over with the same "
+        "signatures: an older board service says nothing of what git knows, so a batch then passes with a known fault only "
+        "where its ticket is open and, with a base, no commit is blamed, and it shows such a batch as passed"),
 }
 
 

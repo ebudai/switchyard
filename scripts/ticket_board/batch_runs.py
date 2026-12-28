@@ -135,6 +135,18 @@ def comes_after(git_dirs: Any, batch: str, ticket: str) -> bool:
     return False
 
 
+def has_commit(git_dirs: Any, commit: str, other: str) -> bool | None:
+    """Whether `commit` has `other` in its history, or is it; None when the account's own copy cannot tell (SYRD-1265)."""
+    if other.startswith(commit) or commit.startswith(other):
+        return True
+    for reader in _readers(git_dirs):
+        try:
+            return file_size_policy.merge_base(reader, commit, other).startswith(other)
+        except (OSError, ValueError, file_size_policy.ScanError):
+            continue
+    return None
+
+
 # -- where a batch lives ------------------------------------------------------------------------------------------
 
 def _root(environ: Any, variable: str, under_home: str, project: str) -> Path:

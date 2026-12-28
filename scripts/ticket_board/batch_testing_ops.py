@@ -12,6 +12,10 @@
 A batch covers the finished tickets no passed batch covers. One whose commit comes after the batch's own commit was not
 in what is tested, so it is left out, named in the answer, and counts for the next batch. The board service can tell
 from its copy of the repository; a ticket it cannot tell of is covered.
+
+A batch passes with a failure that is the fault of the product or a test only when it is a known one that is not the
+batch's own (SYRD-1265, `ticket_board.finish_test_batch`). What only git knows of that the service says to the database
+(`_git_facts`); what it cannot tell counts against passing.
 """
 
 from __future__ import annotations
@@ -141,6 +145,10 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
                 left_out = [ticket for ticket, at in pending
                             if batch_runs.comes_after(getattr(app, "commit_git_dirs", ()), commit, at)]
                 call = ("start_test_batch(%s, %s, %s)", (commit, reason, [t for t, _ in pending if t not in left_out]))
+            if action == "result":
+                before = _result(conn.execute("SELECT ticket_board.test_batch_status()").fetchone())
+                conn.execute("SELECT set_config('ticket_board.known_fault_commits', %s, true)",
+                             (json.dumps(_git_facts(app, before["open"])),))
             number = _result(conn.execute(f"SELECT ticket_board.{call[0]}", call[1]).fetchone())
             if action == "ticket":
                 filed, number = number["ticket"], number["batch"]
@@ -150,6 +158,22 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
     elif action == "ticket":
         answer["ticket"] = next(repair for repair in answer["test_batch"]["repairs"] if repair["ticket"] == filed)
     return answer
+
+
+def _git_facts(app: Any, batch: dict[str, Any] | None) -> dict[str, list[str]]:
+    """Of the open batch's failures, the commits of their Done tickets that the tested commit lacks, and the blamed commits
+    the last version that passed has. Only what the account's copy of the repository shows is in either."""
+    from . import batch_runs
+
+    facts: dict[str, list[str]] = {"lacked": [], "older": []}
+    dirs = getattr(app, "commit_git_dirs", ())
+    for failure in (batch or {}).get("failures") or []:
+        fixed, blamed = failure.get("ticket_commit"), failure.get("commit")
+        if failure.get("ticket_state") == "done" and fixed and batch_runs.has_commit(dirs, batch["commit"], fixed) is False:
+            facts["lacked"].append(fixed)
+        if blamed and batch["base"] and batch_runs.has_commit(dirs, batch["base"], blamed):
+            facts["older"].append(blamed)
+    return facts
 
 
 def _ask(app: Any, payload: dict[str, Any], caller_role: str) -> dict[str, Any]:
@@ -219,7 +243,14 @@ def _state(batch: dict[str, Any]) -> str:
         left, who = _unjudged(batch), "" if batch.get("judge") in (None, "director") else f", with the {batch['judge'].capitalize()}"
         return f"to be judged ({left} of {_count(len(batch['failures']), 'failure')} left){who}" if left \
             else f"judged, its result not recorded yet{who}"
+    if batch["state"] == "passed" and batch.get("known_faults"):
+        return "passed, with known faults"
     return f"replaced by batch {batch['replaced_by']}" if batch["state"] == "replaced" else batch["state"]
+
+
+def _known_faults(batch: dict[str, Any]) -> str:
+    """Each suite it passed with and its ticket: "a_test (PGU-7), b_test (PGU-9)"; "" for none."""
+    return ", ".join(f"{fault['suite']} ({fault['ticket'] or 'no ticket'})" for fault in batch.get("known_faults") or [])
 
 
 def _counted(payload: dict[str, Any], which: str = "since_started") -> list[str]:
@@ -243,8 +274,8 @@ def line(payload: dict[str, Any]) -> str:
     if not parts:
         return ""
     passed = payload["last_passed"]
-    return (f"Test batch: {'; '.join(parts)}. Last passed: {passed['commit'][:12] if passed else 'none yet'} "
-            "(ticket-board-read batches)")
+    offered = "none yet" if not passed else passed["commit"][:12] + (", with known faults" if passed.get("known_faults") else "")
+    return f"Test batch: {'; '.join(parts)}. Last passed: {offered} (ticket-board-read batches)"
 
 
 def _known_lines(known: list[dict[str, Any]]) -> list[str]:
@@ -288,6 +319,9 @@ def _failure_lines(failure: dict[str, Any], known: list[dict[str, Any]] | None =
                      f"{failure['ticket'] or 'none'}" + (f" -- {failure['judgment']}" if failure["judgment"] else ""))
     else:
         lines.append("      not judged" + (f" -- {failure['judgment']}" if failure["judgment"] else ""))
+    before = failure.get("known_before")
+    if before:
+        lines.append(f"      known, not new: batch {before['batch']} passed with it, ticket {before['ticket'] or 'none'}")
     return lines + (_known_lines(known) if known is not None else [])
 
 
@@ -297,6 +331,8 @@ def _batch_lines(batch: dict[str, Any], *, whole: bool = True, known: dict[str, 
              f"{batch['started_by']} ({_reason(batch['reason'])}), compared with "
              f"{batch['base'][:12] if batch['base'] else 'nothing'}; covers {tickets}"]
     lines += [f"    {key}: {batch[key]}" for key in ("note", "log") if batch[key]]
+    if _known_faults(batch):
+        lines.append(f"    passed with known faults: {_known_faults(batch)}")
     if batch["state"] == "running" and batch.get("long_about"):  # SYRD-1248: what the Director was told, whole
         lines.append(f"    runs long: {batch['long_about']}")
     if whole and batch.get("noise"):
@@ -334,7 +370,9 @@ def describe(payload: dict[str, Any]) -> str:
                      f"{asked['commit'][:12] if asked['commit'] else 'main as it is then'}: "
                      + ("it cannot start, see above" if payload.get("cannot") else "it starts when work is not paused"))
     lines.append("The next batch covers, Done since the last one that passed: " + (", ".join(_counted(payload, "since_passed")) or "nothing"))
-    lines.append(f"Compare it with, and offer until it passes: {passed['commit']}" if passed else
+    faults = _known_faults(passed) if passed else ""
+    lines.append(f"Compare it with, and offer until it passes: {passed['commit']}"
+                 + (f" (passed, with known faults: {faults})" if faults else "") if passed else
                  "No batch has passed yet, so there is no base: the first complete run that passes becomes it")
     lines += ["", "Open batch:", *(_batch_lines(current, known=payload.get("known")) if current else ["  none"])]
     if passed:
@@ -405,8 +443,9 @@ def _add_judgment_parsers(subparsers: Any, free_text: Callable[..., Any]) -> Non
     free_text(ticket, "--undo", default="", help="recommend to the Director to undo the commit, and say why: the break is serious and "
                                                  "its repair will take long")
     result = subparsers.add_parser("batch-result", help="record the open batch's result; passed is refused while a failure is not "
-                                                        "judged, or is the fault of the product, or of a test that does "
-                                                        "not just fail now and then")
+                                                        "judged, or is the fault of the product or a test and not a known one: "
+                                                        "red and green on the tested commit, nothing of what the batch covers "
+                                                        "to blame, and a ticket that is open or whose fix is not in that commit")
     result.add_argument("state", choices=RESULTS)
     _batch_option(result)
     result.add_argument("--log", default="", metavar="PATH", help="where the logs are")

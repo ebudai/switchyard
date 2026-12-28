@@ -882,6 +882,8 @@ def upgraded(cluster, root: Path) -> None:
     fixture.psql(old, "SET ROLE ticket_board_service; SELECT set_config('ticket_board.caller_role', 'director', false); "
                       "SELECT ticket_board.set_ticket_cause('PGU-3', NULL, NULL);")
     fixture.psql(old, MIGRATION.read_text())
+    # As an upgrade runs them, the later ones follow: SYRD-1265 replaced one of its functions since.
+    fixture.psql(old, next(MIGRATION.parent.glob("pgu*_syrd1265_known_faults.sql")).read_text())
     check(carried()[0].startswith("PGU-4:") and "PGU-3" not in carried()[0], carried())
     fresh = build_board(cluster, "fresh")
 
@@ -915,7 +917,10 @@ def copies(_cluster, _root: Path) -> None:
         schema_function_drift.assert_no_drift(*names)
     except AssertionError as exc:
         check(False, str(exc))
-    check(all(schema_function_drift.owning_migration(name).name == MIGRATION.name for name in names), "the newest copy")
+    # SYRD-1265 replaced one in place (batch_known_faults_board_test).
+    later = {"tell_test_batch_result": "_syrd1265_known_faults.sql"}
+    check(all(schema_function_drift.owning_migration(name).name.endswith(later.get(name, MIGRATION.name)) for name in names),
+          "the newest copy")
     schema = schema_function_drift.SCHEMA.read_text()
     table = text[text.index("CREATE TABLE IF NOT EXISTS ticket_board.ticket_causes"):text.index("-- The first ticket of a chain")]
     check(table in schema, "schema.sql carries the table as the migration makes it")

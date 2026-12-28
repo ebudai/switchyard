@@ -270,7 +270,8 @@ still refuses while any command from your pane runs, a finished turn's included.
   the original only if its commit is undone.
 - A red suite that passes on a rerun, the sweep's or yours, is not repaired. Read why it failed;
   if its own check failed, file a ticket on it. Name a culprit only when the cause is shown.
-- Until a batch passes, the last one that passed is the version to offer. Tell the User so.
+- Until a batch passes, the last one that passed is the version to offer. Tell the User so. One that passed
+  [with known faults](#known-faults) is offered with them: name them.
 - "Passed" is said only after everything ran, the sweep's unrun suites and the VM checks included.
 - A failure outside the tests (a VM that does not come up) is no result: run that part again.
 - After a fix, rerun what failed and what the fix touches, or the whole batch if other tickets
@@ -376,7 +377,27 @@ ticket-board-write batch-result passed        # or to-judge, or failed; --note a
   commit is right (`same`, the right one, or `none`). `batch-ticket <suite>...` then files the ticket for one
   cause: the board finds the ticket behind the commit, and puts the repair first in the queue of its implementer.
 - `batch-result passed` is refused while a failure is not judged, and when the product or a test is at
-  fault. A failed batch never becomes a passed one: after the fix, start another, and record the rerun there.
+  fault, [known faults](#known-faults) aside. A failed batch never becomes a passed one: after the fix, start another,
+  and record the rerun there.
+
+<a id="known-faults"></a>
+**Passed, with known faults.** With a thousand suites some rare failure turns up in most runs, and the version to
+offer would stay old although the new one is no worse. So you may record a batch as passed when every failure that is
+the fault of the product or a test:
+
+- failed now and then: the record has a red and a green run of the tested commit (`--by-chance` alone does not count);
+- blames nothing of what the batch covers: no covered ticket or commit, and, where there is a base, no commit
+  the last passed version lacks;
+- has a ticket that is open, or Done with a commit the tested one does not have.
+
+One that was red every time keeps the batch from passing, also when it is red on the base too: then record it as
+failed. The batch then reads "passed, with known faults" with each suite and ticket, in `batches` and in the notice. The
+notice is one line: a recommended undo and a repair to route come first, then as many suites as it holds, each with its
+ticket, and how many more; name them all to the User from `batches`. An undo recommended with a passed batch is yours
+to decide as with a failed one. The batch
+is the base and the version to offer, and the next batch shows such a failure as known, not new; judge it and name its
+ticket (`batch-judge <suite> --fault ... --ticket <id>`) rather than filing another. A program never passes such a batch
+by itself: it passes only when nothing is left over.
 
 <a id="the-detective"></a>
 **The Detective** is an optional role that judges what a batch left over and files the repairs, on a fresh

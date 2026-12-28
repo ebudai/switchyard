@@ -40934,12 +40934,47 @@ DECLARE
     undo text;
     said text;
     repairs text := ticket_board.test_batch_repair_line(p_batch);
+    known text[];
+    waiting text[];
+    head text;
+    shown integer;
 BEGIN
     SELECT * INTO b FROM ticket_board.test_batches WHERE id = p_batch;
     IF anchor IS NULL OR b.state NOT IN ('passed', 'failed') THEN
         RETURN NULL;
     END IF;
-    IF b.state = 'passed' THEN
+    SELECT string_agg(format('%s of %s', left(r.cause_commit, 12), coalesce(r.cause_ticket_id, 'no ticket')), ', ' ORDER BY r.ticket_id),
+           count(*)
+      INTO undo, shown FROM ticket_board.test_batch_repairs r
+     WHERE r.batch_id = b.id AND r.undo <> '' AND r.cause_commit IS NOT NULL;  -- cleared: nothing to undo
+    SELECT array_agg(format('%s (%s)', f.suite, coalesce(f.ticket_id, 'no ticket')) ORDER BY f.suite) INTO known
+      FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id AND f.fault IN ('product', 'test');
+    IF b.state = 'passed' AND known IS NOT NULL THEN
+        -- One line (SYRD-1265): what is asked of the Director first, then each suite with its ticket.
+        SELECT array_agg(t.id ORDER BY t.ticket_number) INTO waiting FROM ticket_board.tickets t
+         WHERE t.id IN (SELECT f.ticket_id FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id)
+           AND t.assignee = 'unassigned' AND coalesce(t.queued_for_assignee, '') = ''
+           AND t.state NOT IN ('done', 'cancelled', 'backlog');  -- finished or parked: nothing to route
+        head := 'TEST BATCH PASSED, WITH KNOWN FAULTS: '
+             || CASE WHEN undo IS NULL THEN ''
+                     ELSE format('decide whether to undo %s (recommended). ',
+                                 CASE WHEN shown > 1 THEN shown || ' commits' ELSE undo END) END
+             || format('Offer %s. ', left(b.commit_hash, 12))
+             || CASE WHEN waiting IS NULL THEN ''
+                     ELSE format('Route %s. ', CASE WHEN cardinality(waiting) > 2 THEN cardinality(waiting) || ' repairs'
+                                                    ELSE array_to_string(waiting, ', ') END) END
+             || format('Batch %s: ', b.id);
+        -- A pane shows 200 characters: as many suites as fit, each whole, and how many more there are.
+        shown := cardinality(known);
+        said := head || array_to_string(known, ', ');
+        WHILE length(said) > 200 AND shown > 0 LOOP
+            shown := shown - 1;
+            said := head || CASE WHEN shown > 0
+                                 THEN format('%s and %s more', array_to_string(known[1:shown], ', '), cardinality(known) - shown)
+                                 ELSE format('%s suite%s', cardinality(known), CASE WHEN cardinality(known) = 1 THEN '' ELSE 's' END) END
+                         || ', see `ticket-board-read batches`';
+        END LOOP;
+    ELSIF b.state = 'passed' THEN
         SELECT count(*) INTO covered FROM ticket_board.test_batch_tickets WHERE batch_id = b.id;
         said := format('TEST BATCH PASSED: %s is ready, the version to offer. Batch %s, %s ticket%s. %s',
                        left(b.commit_hash, 12), b.id, covered, CASE WHEN covered = 1 THEN '' ELSE 's' END,
@@ -40947,9 +40982,6 @@ BEGIN
                             WHEN repairs LIKE '% (to route%' THEN 'Route the repair that has no implementer: ' || repairs
                             ELSE 'Filed: ' || repairs END);
     ELSE
-        SELECT string_agg(format('%s of %s', left(r.cause_commit, 12), coalesce(r.cause_ticket_id, 'no ticket')), ', ' ORDER BY r.ticket_id)
-          INTO undo FROM ticket_board.test_batch_repairs r
-         WHERE r.batch_id = b.id AND r.undo <> '' AND r.cause_commit IS NOT NULL;  -- cleared: nothing to undo
         said := CASE WHEN undo IS NOT NULL
                      THEN format('TEST BATCH FAILED: decide whether to undo %s, as recommended (`ticket-board-read batches`).', undo)
                      WHEN repairs LIKE '% (to route%'
@@ -40984,8 +41016,11 @@ BEGIN
     IF b.id IS NULL OR anchor IS NULL OR (who = 'director' AND ticket_board.actor_is_director(p_by)) THEN
         RETURN who;
     END IF;
-    SELECT array_agg(f.suite ORDER BY f.suite) INTO names FROM ticket_board.test_batch_failures f
-     WHERE f.batch_id = b.id AND f.fault IS NULL;
+    -- One an earlier batch passed with is not new, and says its ticket: as `batches` reads it.
+    SELECT array_agg((x->>'suite') || CASE WHEN jsonb_typeof(x->'known_before') = 'object'
+                         THEN format(' (known, not new: %s)', coalesce(x->'known_before'->>'ticket', 'no ticket')) ELSE '' END
+                     ORDER BY x->>'suite')
+      INTO names FROM jsonb_array_elements(ticket_board.test_batch_facts(b)->'failures') x WHERE x->>'fault' IS NULL;
     IF who = 'director' THEN
         PERFORM ticket_board.enqueue_notification(anchor, 'ticket_update', 'director',
             left('TEST BATCH TO JUDGE: ' || coalesce(p_why || '. ', '')
@@ -41195,8 +41230,6 @@ END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text) FROM PUBLIC;
 
--- The open batch's result. Passed is refused while a failure is not judged, and when one is the fault of the product or
--- of a test: then it failed, and a later batch passes. A test that only fails now and then does not hold a batch back.
 CREATE OR REPLACE FUNCTION ticket_board.finish_test_batch(p_batch bigint, p_state text, p_note text, p_log text)
 RETURNS bigint LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE
@@ -41204,8 +41237,10 @@ DECLARE
     b ticket_board.test_batches := ticket_board.open_test_batch(p_batch);
     unjudged text;
     faulty text;
+    why text;
     untold text;
     judges boolean := coalesce(actor = ticket_board.test_batch_detective(), false);
+    git jsonb := coalesce(nullif(current_setting('ticket_board.known_fault_commits', true), ''), '{}')::jsonb;
 BEGIN
     IF judges THEN
         PERFORM ticket_board.require_judge_of_test_batch(actor, p_batch, b);
@@ -41217,13 +41252,45 @@ BEGIN
         RAISE EXCEPTION 'a test batch ends as passed, to_judge or failed';
     END IF;
     SELECT string_agg(suite, ', ' ORDER BY suite) FILTER (WHERE fault IS NULL),
-           string_agg(suite, ', ' ORDER BY suite) FILTER (WHERE fault = 'product' OR (fault = 'test' AND NOT by_chance)),
            string_agg(suite, ', ' ORDER BY suite) FILTER (WHERE fault IN ('product', 'test') AND ticket_id IS NULL)
-      INTO unjudged, faulty, untold FROM ticket_board.test_batch_failures WHERE batch_id = b.id;
+      INTO unjudged, untold FROM ticket_board.test_batch_failures WHERE batch_id = b.id;
+    -- The open batch's result. Passed is refused while a failure is not judged, and when one is the fault of the product
+    -- or of a test (then it failed, and a later batch passes), unless it is a known fault that is not the batch's own
+    -- (SYRD-1265): red and green on the tested commit, nothing of what the batch covers to blame, and a ticket that is
+    -- open, or Done with a commit the tested one does not have. What only git knows of that, the board service says in
+    -- the setting ticket_board.known_fault_commits: {"lacked": [commits of those tickets the tested one lacks],
+    -- "older": [blamed commits the base has]}. Here: each fault that is not a known one, and why not.
+    SELECT string_agg(w.suite, ', ' ORDER BY w.suite), string_agg(w.suite || ': ' || w.why, '; ' ORDER BY w.suite)
+      INTO faulty, why
+      FROM (SELECT f.suite, concat_ws(', ',
+               CASE WHEN NOT seen.red THEN 'no red run of the tested commit'
+                    WHEN NOT seen.green THEN 'red every time on the tested commit' END,
+               CASE WHEN EXISTS (SELECT FROM ticket_board.test_batch_tickets c WHERE c.batch_id = b.id
+                                    AND (starts_with(c.commit_hash, f.judged_commit) OR starts_with(f.judged_commit, c.commit_hash)
+                                         OR c.ticket_id = f.ticket_id
+                                         OR EXISTS (SELECT FROM ticket_board.ticket_causes k
+                                                     WHERE k.ticket_id = f.ticket_id AND k.cause_ticket_id = c.ticket_id)))
+                      THEN 'it is of what the batch covers'
+                    WHEN f.judged_commit IS NOT NULL AND b.base_commit IS NOT NULL
+                         AND NOT coalesce(git->'older' ? f.judged_commit, false)
+                      THEN format('it blames %s, which the last version that passed is not known to have', left(f.judged_commit, 12)) END,
+               CASE WHEN f.ticket_id IS NULL THEN 'no ticket'
+                    WHEN t.state = 'cancelled' THEN format('its ticket %s is cancelled', t.id)
+                    WHEN t.state = 'done' AND NOT coalesce(git->'lacked' ? lower(btrim(t.commit_hash)), false)
+                      THEN format('%s is Done, and the tested commit is not known to lack its commit', t.id) END) AS why
+              FROM ticket_board.test_batch_failures f
+              LEFT JOIN ticket_board.tickets t ON t.id = f.ticket_id
+              CROSS JOIN LATERAL (
+                   SELECT coalesce(bool_or(r->>'outcome' = 'red'), false) AS red,
+                          coalesce(bool_or(r->>'outcome' = 'green'), false) AS green
+                     FROM jsonb_array_elements(f.runs) r
+                    WHERE starts_with(r->>'commit', b.commit_hash) OR starts_with(b.commit_hash, r->>'commit')) seen
+             WHERE f.batch_id = b.id AND f.fault IN ('product', 'test')) w
+     WHERE w.why <> '';
     IF p_state = 'passed' AND unjudged IS NOT NULL THEN
         RAISE EXCEPTION 'test batch % cannot be recorded as passed: not judged: %', b.id, unjudged;
-    ELSIF p_state = 'passed' AND faulty IS NOT NULL THEN
-        RAISE EXCEPTION 'test batch % cannot be recorded as passed: the product or a test is at fault: %', b.id, faulty;
+    ELSIF p_state = 'passed' AND faulty IS NOT NULL AND NOT (judges AND untold IS NOT NULL) THEN  -- for the Detective, filing comes first
+        RAISE EXCEPTION 'test batch % cannot be recorded as passed: the product or a test is at fault: %. It passes only with a known fault: red and green on the tested commit, nothing of what the batch covers to blame, and a ticket that is open or whose fix the tested commit does not have. %', b.id, faulty, why;
     ELSIF p_state = 'to_judge' AND unjudged IS NULL THEN
         RAISE EXCEPTION 'test batch % has no failure left to judge: record it as passed or failed', b.id;
     ELSIF judges AND unjudged IS NOT NULL THEN  -- the Director may give up on a batch; the Detective judges all of it
@@ -41621,8 +41688,26 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_boar
                                  'finding', f.finding,
                                  'fault', f.fault, 'commit_verdict', f.commit_verdict, 'commit', f.judged_commit,
                                  'ticket', f.ticket_id, 'judgment', f.judgment, 'judged_by', f.judged_by,
-                                 'judged_at', f.judged_at) ORDER BY f.suite)
-                                FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id), '[]'::jsonb)) END;
+                                 'judged_at', f.judged_at, 'ticket_state', t.state, 'ticket_commit', lower(btrim(t.commit_hash)),
+                                 -- A fault an earlier batch passed with: that last one, or any whose ticket is open still.
+                                 'known_before', (SELECT jsonb_build_object('batch', p.id, 'ticket', k.ticket_id)
+                                                    FROM ticket_board.test_batches p
+                                                    JOIN ticket_board.test_batch_failures k ON k.batch_id = p.id
+                                                     AND k.suite = f.suite AND k.fault IN ('product', 'test')
+                                                    LEFT JOIN ticket_board.tickets o ON o.id = k.ticket_id
+                                                   WHERE p.state = 'passed' AND p.id < b.id
+                                                     AND (o.state NOT IN ('done', 'cancelled') OR p.id = (
+                                                          SELECT max(q.id) FROM ticket_board.test_batches q
+                                                           WHERE q.state = 'passed' AND q.id < b.id))
+                                                   ORDER BY p.id DESC LIMIT 1)) ORDER BY f.suite)
+                                FROM ticket_board.test_batch_failures f
+                                LEFT JOIN ticket_board.tickets t ON t.id = f.ticket_id WHERE f.batch_id = b.id), '[]'::jsonb),
+        -- What a batch passed with although the product or a test is at fault for it (SYRD-1265).
+        'known_faults', coalesce((SELECT jsonb_agg(jsonb_build_object('suite', f.suite, 'fault', f.fault, 'ticket', f.ticket_id)
+                                                   ORDER BY f.suite)
+                                    FROM ticket_board.test_batch_failures f
+                                   WHERE b.state = 'passed' AND f.batch_id = b.id AND f.fault IN ('product', 'test')),
+                                 '[]'::jsonb)) END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.test_batch_facts(ticket_board.test_batches) FROM PUBLIC;
 

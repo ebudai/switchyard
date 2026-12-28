@@ -97,8 +97,9 @@ class Judged(Batches):
         self.ok(self.act(ticket, "route", "director", state="in_progress", assignee=implementer))
         return ticket
 
-    def batch(self, *failures: tuple[str, str | None]) -> int:
-        """A batch on main that left these over, each with the commit that is blamed; run and recorded by the program."""
+    def batch(self, *failures: tuple) -> int:
+        """A batch on main that left these over, run and recorded by the program: each the suite, the commit that is blamed
+        and, where it was not just red once, the outcomes of its runs on the tested commit."""
         with rig.psycopg.connect(self.listener_url, autocommit=True) as conn:
             self.ok(self.write("batch-start", "--commit", self.git("rev-parse", "HEAD")))
             number = self.record()["open"]["id"]
@@ -106,7 +107,8 @@ class Judged(Batches):
             tip = self.git("rev-parse", "HEAD")
             result = {"complete": True, "log": "/logs", "failures": [
                 {"suite": suite, "finding": "break" if blamed else "no_result", "blamed": blamed, "log": f"/logs/{suite}",
-                 "runs": [{"commit": tip, "outcome": "red"}]} for suite, blamed in failures]}
+                 "runs": [{"commit": tip, "outcome": outcome} for outcome in outcomes or ["red"]]}
+                for suite, blamed, *outcomes in failures]}
             conn.execute("SELECT ticket_board.record_test_batch_run(%s, %s::jsonb)", (number, json.dumps(result)))
         self.handed = number
         return number
@@ -247,7 +249,7 @@ def passes(cluster, root: Path) -> None:
         told = board.of_batches()
         check([role for role, _text in told] == ["director"] and told[0][1].startswith("TEST BATCH PASSED"), ("no hand-off", told))
         old = board.finished("app")
-        number = board.batch(("a_test", board.built[old]), ("b_test", None))
+        number = board.batch(("a_test", board.built[old]), ("b_test", None, "red", "green"))  # b fails now and then
         board.heard()
         board.ok(board.judge("batch-judge", "a_test", "--fault", "surroundings", "--note", "the disk was full"))
         refused = board.judge("batch-result", "passed")
@@ -266,7 +268,7 @@ def passes(cluster, root: Path) -> None:
         check("record it as passed" in refused.get("refused", ""), refused)
         board.ok(board.judge("batch-result", "passed"))
         told = [text for role, text in board.of_batches() if role == "director"]
-        check(len(told) == 1 and told[0].startswith("TEST BATCH PASSED") and f"Route the repair that has no implementer: {filed['ticket']} (to route)" in told[0], told)
+        check(len(told) == 1 and told[0].startswith("TEST BATCH PASSED, WITH KNOWN FAULTS") and f"Route {filed['ticket']}. " in told[0], told)
         check(board.record()["last_passed"]["id"] == number, "the version to offer")
         refused = board.judge("batch-judge", "b_test", "--fault", "product")
         check("is over: passed" in refused.get("refused", ""), refused)
@@ -863,7 +865,8 @@ def upgraded(cluster, root: Path) -> None:
                  "test_batch_status", "test_batch_writer", "record_test_batch_run", "test_batch_notice_is_current", "claim_ready_ticket"):
         assert_no_drift(name)
         later = {"file_test_batch_ticket": "_syrd1232_ticket_causes.sql", "test_batch_status": "_syrd1244_batch_when_no_work.sql",  # replaced since
-                 **dict.fromkeys(("test_batch_facts", "record_test_batch_run", "test_batch_notice_is_current"), "_syrd1248_long_batches_and_old_logs.sql")}
+                 **dict.fromkeys(("record_test_batch_run", "test_batch_notice_is_current"), "_syrd1248_long_batches_and_old_logs.sql"),
+                 **dict.fromkeys(("test_batch_facts", "finish_test_batch", "hand_over_test_batch"), "_syrd1265_known_faults.sql")}
         check(owning_migration(name).name.endswith(later.get(name, MIGRATION.name)), name)
 
 

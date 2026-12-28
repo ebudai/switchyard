@@ -36,6 +36,7 @@ from scripts.ticket_board import batch_testing, batch_testing_ops as ops, read_c
 MIGRATION = ROOT / "scripts/ticket_board/migrations/pgu1138_syrd1221_test_batches.sql"
 LATER = ROOT / "scripts/ticket_board/migrations/pgu1141_syrd1230_test_batch_runs.sql"
 JUDGED = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1231_detective.sql"))
+KNOWN = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1265_known_faults.sql"))
 NO_WORK = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1244_batch_when_no_work.sql"))
 DIRECTOR = "pgu-director:0.0"
 CHECKS = 0
@@ -297,6 +298,11 @@ def failures(cluster, root: Path) -> None:
         refused = board.write("batch-result", "passed")
         check("at fault: d_test" in refused.get("refused", ""), ("so does a product that fails now and then", refused))
         board.ok(board.write("batch-judge", "d_test", "--fault", "test"))
+        refused = board.write("batch-result", "passed")
+        check("d_test: no ticket" in refused.get("refused", ""), ("and one that fails now and then needs its ticket (SYRD-1265)", refused))
+        fixture.seed_postgres_ticket(board.admin, "PGU-80", title="d_test fails now and then", state="analysis", assignee="director",
+                                     commit_exempt=True)
+        board.ok(board.write("batch-judge", "d_test", "--ticket", "PGU-80"))
         done = board.write("batch-result", "passed")
         check("ok" in done, ("a test that only fails now and then, judged, does not", done))
         record = board.record()
@@ -503,9 +509,9 @@ def upgraded(cluster, root: Path) -> None:
         check(not drift, ("a fresh and an upgraded board run the same function", drift))
         # SYRD-1230 (pgu1141) replaced two of these in place and SYRD-1223 (pgu1145) another; test_batch_runs_board_test
         # and batch_testing_switch_test hold what they added; SYRD-1231 three more (batch_detective_board_test).
-        # SYRD-1244 three, two of those again (batch_when_no_work_test).
+        # SYRD-1244 three, two of those again (batch_when_no_work_test). SYRD-1265 one of them again (batch_known_faults_board_test).
         owner = {"provisioned_workflow": LATER, "test_batch_status": NO_WORK, "note_test_batch_due": NO_WORK, "start_test_batch": NO_WORK,
-                 "finish_test_batch": JUDGED, "judge_test_batch_failure": JUDGED}.get(name, MIGRATION)
+                 "finish_test_batch": KNOWN, "judge_test_batch_failure": JUDGED}.get(name, MIGRATION)
         check(owning_migration(name).name == owner.name, name)
 
 

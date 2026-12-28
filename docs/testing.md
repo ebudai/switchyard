@@ -73,23 +73,31 @@ next batch runs them". `--wide` takes them too. They are:
   own imports or names leads to a changed file, through the helpers or the
   program, or a record that cannot be used saw it open one.
 
+**A file that only a test helper names does not take a suite whose record never
+saw it opened** (SYRD-1241). A helper that writes a stand-in `docs/onboarding`
+folder names every guide, and opens none. The suite is not counted either. What
+the suite names itself takes it whatever the record says, and so does a helper's
+naming where there is no usable record, or where the file was added or removed by
+the change or since the record.
+
 Nearly every suite starts the board or the launcher, which open most of the
 program whatever the suite checks, so `--wide` is usually most of the suites. So
 a suite the short pick leaves out can still be broken by the change: the batch
 finds it, and it comes back as a new ticket.
 
-**A changed file that no suite but a guard imports or names** (documents under
-`docs/` aside) would leave nothing that runs what it does. Of the suites that
-open or reach it, `--affected` then takes those that open the fewest other files
-of its kind (same folder and suffix), up to 20 for a file and 40 in all, and
-says so.
+**A changed file that no suite but a guard imports or names** (files under
+`docs/` and `tests/` aside), or whose only namers a record has cleared, would
+leave nothing that runs what it does. Of the suites that open or reach it,
+`--affected` then takes those that open the fewest other files of its kind (same
+folder and suffix), up to 20 for a file and 40 in all, and says so. Where it adds
+none because those that open it already run for another change, it says that.
 
 The short pick is still long for a file that very many suites name, such as
 `schema.sql` or `notify_listener.py`.
 
-Records serve `--wide`, and the file nothing names. `--since`, and `--record`
-with any other run, keep what each passing suite opened (watched by inotify,
-each suite in a checkout of its own), in
+Records serve `--wide`, the file nothing names, and what only a helper names.
+`--since`, and `--record` with any other run, keep what each passing suite opened
+(watched by inotify, each suite in a checkout of its own), in
 `~/.cache/switchyard/sweep-reads.json`; they need a committed tree. A failing
 run keeps nothing, so the suite's earlier record stands.
 

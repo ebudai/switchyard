@@ -273,17 +273,109 @@ def test_a_file_that_nothing_names_or_opens_is_said() -> None:
                                   "opens it was added") for line in said), f"never in silence: {said}")
 
 
+#: A helper that writes its own folder of guides somewhere else, and so names every guide of the checkout.
+GUIDES = {
+    "scripts/tool.py": "T = 1\n",
+    "tests/tool_test.py": 'TOOL = "scripts/tool.py"\n',
+    "docs/onboarding/a.md": "a\n",
+    "docs/onboarding/b.md": "b\n",
+    "tests/stands_in.py": 'from pathlib import Path\nDOCS = Path("/tmp/x") / "onboarding"\n',
+    "tests/helped_test.py": "import stands_in\n",
+    "tests/says_test.py": 'DOC = "docs/onboarding/a.md"\n',
+}
+
+
+def test_a_record_that_never_opened_what_only_a_helper_names_clears_the_suite() -> None:
+    with stand_in(GUIDES) as (repo, base):
+        (repo / "docs/onboarding/a.md").write_text("changed\n")
+        got = picked(repo, base, wide=False).taken
+        check(stems(got) == {"helped_test", "says_test"}, f"no record: the helper's naming takes it: {got}")
+
+        records = records_of(base, helped_test=["docs/onboarding/b.md"], says_test=[])
+        got = picked(repo, base, records, wide=False)
+        check(stems(got.taken) == {"says_test"} and not got.left,
+              f"it never opened the guide; what a suite names itself needs no record: {got.taken} {got.left}")
+        check(stems(picked(repo, base, records).taken) == {"says_test"}, "nor does --wide take it")
+        records = records_of(base, helped_test=["docs/onboarding/a.md"])
+        got = picked(repo, base, records, wide=False).taken
+        check(got.get("tests/helped_test.py") == "imports or names docs/onboarding/a.md (from tests/stands_in.py)",
+              f"a record that opened it takes it: {got}")
+
+        (repo / "scripts/tool.py").write_text("T = 2\n")
+        records = records_of(base, helped_test=["scripts/tool.py"])
+        got = picked(repo, base, records, wide=False)
+        check("tests/helped_test.py" not in got.taken and got.left == 1,
+              f"opening another changed file only counts it: {got.taken} {got.left}")
+        wide = picked(repo, base, records).taken
+        check(wide.get("tests/helped_test.py") == f"opened tool.py when swept at {base[:8]}", f"{wide}")
+        git(repo, "checkout", "-q", "--", "scripts/tool.py", "docs/onboarding/a.md")
+
+        records = records_of(base, helped_test=[])
+        (repo / "docs/onboarding/c.md").write_text("c\n")
+        check("tests/helped_test.py" in picked(repo, base, records, wide=False).taken, "a record cannot clear a new file")
+        (repo / "docs/onboarding/c.md").unlink()
+        (repo / "docs/onboarding/b.md").unlink()
+        check("tests/helped_test.py" in picked(repo, base, records, wide=False).taken, "nor a removed one")
+        git(repo, "checkout", "-q", "--", "docs")
+
+        later = commit(repo, {"docs/onboarding/a.md": "a, again\n"}, "a guide changed since the record")
+        (repo / "docs/onboarding/a.md").write_text("changed\n")
+        check("tests/helped_test.py" not in picked(repo, later, records, wide=False).taken,
+              "a guide that was only changed since the record does not undo what it says")
+        git(repo, "checkout", "-q", "--", "docs")
+
+        later = commit(repo, {"docs/onboarding/c.md": "c\n"}, "a guide added since the record")
+        (repo / "docs/onboarding/c.md").write_text("changed\n")
+        check("tests/helped_test.py" in picked(repo, later, records, wide=False).taken,
+              "a record older than the file cannot clear it")
+        git(repo, "checkout", "-q", "--", "docs")
+
+        later = commit(repo, {"scripts/tool.py": 'GUIDE = "docs/onboarding/a.md"\n'}, "the tool now reads a guide")
+        (repo / "docs/onboarding/a.md").write_text("changed\n")
+        got = picked(repo, later, records_of(base, helped_test=["scripts/tool.py"]), wide=False).taken
+        check("tests/helped_test.py" in got, f"a program it opened has since come to use it: {got}")
+
+
+def test_a_file_whose_only_namers_are_cleared_takes_openers() -> None:
+    files = {"scripts/tool.py": "T = 1\n", "tests/names_it.py": 'TOOL = "scripts/tool.py"\n',
+             "tests/helped_test.py": "import names_it\n", "tests/opens_test.py": "pass\n"}
+    with stand_in(files) as (repo, base):
+        (repo / "scripts/tool.py").write_text("T = 2\n")
+        records = records_of(base, helped_test=[], opens_test=["scripts/tool.py"])
+        got = picked(repo, base, records, wide=False)
+        check(got.unnamed == {"scripts/tool.py": 1} and stems(got.taken) == {"opens_test"},
+              f"never in silence: {got.unnamed} {got.taken}")
+        records = records_of(base, helped_test=["scripts/tool.py"], opens_test=["scripts/tool.py"])
+        got = picked(repo, base, records, wide=False)
+        check(got.unnamed == {} and stems(got.taken) == {"helped_test"}, f"{got.unnamed} {got.taken}")
+
+
+def test_an_opener_already_taken_for_another_change_is_said() -> None:
+    files = {"scripts/a.py": "A = 1\n", "scripts/b.py": "B = 1\n", "tests/one_test.py": "pass\n",
+             "tests/guard_test.py": PROGRAM["tests/guard_test.py"]}
+    for extra, opened in (({}, ["scripts/a.py", "scripts/b.py"]),  # taken for a.py, which it only opens
+                          ({"tests/one_test.py": 'A = "scripts/a.py"\n'}, ["scripts/b.py"])):  # taken for naming a.py
+        with stand_in({**files, **extra}) as (repo, base):
+            (repo / "scripts/a.py").write_text("A = 2\n")
+            (repo / "scripts/b.py").write_text("B = 2\n")
+            got = picked(repo, base, records_of(base, one_test=opened, guard_test=["scripts/b.py"]), wide=False)
+            check(got.unnamed.get("scripts/b.py") == 0 and got.met == {"scripts/b.py": 1}, f"{got.unnamed} {got.met}")
+            said = sweep_trace.describe(got, seconds={}, jobs=1, untimed=60.0)
+            check("sweep: no suite but a guard imports or names scripts/b.py: adds none; 1 that open it already run for "
+                  "another change" in said, f"{said}")
+
+
 def test_a_record_of_what_a_suite_opened_is_used() -> None:
     with stand_in(PROGRAM) as (repo, base):
         (repo / "scripts/core.py").write_text("VALUE = 2\n")
         records = records_of(base, far_test=["scripts/middle.py"], runs_test=["scripts/runs.py", "scripts/core.py"],
-                             direct_test=["tests/direct_test.py"], helped_test=["tests/helpers.py"])
+                             direct_test=["tests/direct_test.py"])
         got = picked(repo, base, records)
         check("tests/far_test.py" not in got.taken, f"it never opened the file, so it is not taken: {got.taken}")
         check(got.taken["tests/runs_test.py"] == f"opened core.py when swept at {base[:8]}", got.taken["tests/runs_test.py"])
         check(got.taken.get("tests/direct_test.py", "").startswith("imports"), "what a suite names itself needs no record")
         check(got.taken.get("tests/helped_test.py", "") == "imports or names core.py (from tests/helpers.py)",
-              f"nor does what its own helper names: {got.taken}")
+              f"what its own helper names takes it where it has no record: {got.taken}")
         check(got.recorded == 2 and got.static, f"{got.recorded} {got.static}")
         unknown = records_of("0" * 40, far_test=["scripts/middle.py"])
         check("tests/far_test.py" in picked(repo, base, unknown).taken, "a record of a commit git lost says nothing")

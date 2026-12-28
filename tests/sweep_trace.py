@@ -159,8 +159,10 @@ def describe(pick: object, *, seconds: dict[str, float], jobs: int, untimed: flo
     lines.append(f"sweep: {len(pick.changed)} changed files touch {taken} of {pick.total} suites; about "
                  f"{expected / 60:.0f} min at {jobs} jobs" + (f" ({unknown} never timed)" if unknown else ""))
     for path, count in pick.unnamed.items():
+        met = pick.met.get(path, 0)
         lines.append(f"sweep: no suite but a guard imports or names {path}: " + (
             f"takes {count} that open it and the fewest other files of its kind" if count else
+            f"adds none; {met} that open it already run for another change" if met else
             "no suite that opens it was added, and only a guard or the next batch can test it"))
     if pick.left:
         lines.append(f"sweep: {pick.left} more suites only open these files; the next batch runs them "

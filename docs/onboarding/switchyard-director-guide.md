@@ -608,7 +608,7 @@ that had already been handed to it, and `scheduling` is your board's pull policy
 | A ticket it had, with nothing else handed to it since | Kept, no `/clear` | Kept, no `/clear` |
 | A ticket it had, with another handed to it in between | One `/clear`, then the hand-off | That ticket's saved conversation is restored, no `/clear` |
 | A ticket it had, released from a hold, nothing else handed since | One update, no `/clear`; nothing when manual control ends | The same |
-| A ticket it had, released from a hold, another handed in between | One `/clear`, then one hand-off | An update the board holds (`ticket_context_hold`), so the role is not told |
+| A ticket it had, released from a hold, another handed in between | One `/clear`, then one hand-off | That ticket's saved conversation is restored, then one hand-off, no `/clear` |
 
 **A ticket that comes back** means a rework, a review's next round, or a question about it
 (SYRD-1188). These are not "another ticket handed to it": news of another ticket (a comment or an

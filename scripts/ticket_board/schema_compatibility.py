@@ -443,6 +443,13 @@ DECLARED: dict[str, OlderCode] = {
         "listener and the reads ask of batches with the same signatures: an older listener tells of, or starts, a batch when nothing is left to work on as one that "
         "is due, and never says which finished tickets main does not have, so all count, as before; an older read shows the "
         "reason's own name"),
+    "pgu1151_syrd1246_pull_released_after_another_ticket.sql": OlderCode(
+        True, "replaces ticket_context_entries, ticket_context_superseded, ticket_context_status and ticket_left_behind "
+        "with the same signatures and return types: on a pull board, the end of a hold for an ephemeral owner that had "
+        "another ticket meanwhile (or is still mid-restore) now queues an ordinary hand-off where it queued a change "
+        "notice, and another ticket's confirmed restore of a different conversation also counts as superseding and "
+        "records its confirming SessionStart checkout as left_checkout; an older listener restores the saved "
+        "conversation for that hand-off or parks it as any other"),
 }
 
 

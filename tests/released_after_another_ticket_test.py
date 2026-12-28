@@ -426,10 +426,25 @@ def told_as_before(rig: Rig, change: str, back: str) -> None:
 
 
 def pull_board(rig: Rig) -> None:
-    # The policy put in by hand: only whether there is one is read, and the validator wants a whole pull workflow.
-    told_as_before(rig, "UPDATE ticket_board.workflow_configuration SET document = jsonb_set(document, '{scheduling}', "
-                        "'{\"mode\": \"pull\"}') WHERE singleton;",
-                   "UPDATE ticket_board.workflow_configuration SET document = document - 'scheduling' WHERE singleton;")
+    """SYRD-1246: a pull board queues a hand-off too (so the listener restores the saved conversation), not a held update."""
+    blockers(rig)
+    review(rig, "PGU-720")
+    held(rig, "PGU-720", RELEASED)
+    review(rig, "PGU-721")
+    sign_off(rig, "PGU-721")
+    kinds = []
+    for statement in (
+        "UPDATE ticket_board.workflow_configuration SET document = jsonb_set(document, '{scheduling}', "
+        "'{\"mode\": \"pull\"}') WHERE singleton;",
+        "UPDATE ticket_board.workflow_configuration SET document = document - 'scheduling' WHERE singleton;",
+    ):
+        rig.sql(f"SET session_replication_role = replica; {statement}", rig.admin)
+        release(rig, "PGU-720", RELEASED)
+        kinds.append([row[1] for row in queue(rig, "PGU-720")])
+        rig.sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-720';")
+        HOLDS[RELEASED][0](rig, "PGU-720")
+        rig.sql("DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-720';")
+    check(kinds == [["transition"], ["transition"]], f"a hand-off with or without a pull policy: {kinds}")
 
 
 def one_conversation(rig: Rig) -> None:
@@ -470,8 +485,10 @@ def same_on_both() -> None:
     """A fresh board and an upgraded one run the same functions: each, by its text."""
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
     migration = (ROOT / "scripts/ticket_board/migrations/pgu1136_syrd1210_released_after_another_ticket.sql").read_text()
-    functions = re.findall(r"^CREATE OR REPLACE FUNCTION .*?^\$\$;", migration, re.S | re.M)
-    assert len(functions) == 3 and all(schema.count(one) == 1 for one in functions), len(functions)
+    # ticket_left_behind was updated in pgu1151 (SYRD-1246); the other two functions remain owned by pgu1136.
+    functions = [f for f in re.findall(r"^CREATE OR REPLACE FUNCTION .*?^\$\$;", migration, re.S | re.M)
+                 if not f.startswith("CREATE OR REPLACE FUNCTION ticket_board.ticket_left_behind(")]
+    assert len(functions) == 2 and all(schema.count(one) == 1 for one in functions), len(functions)
 
 
 def main(names: list[str]) -> int:

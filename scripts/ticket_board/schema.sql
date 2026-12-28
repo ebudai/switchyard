@@ -18454,7 +18454,8 @@ $$;
 -- Every time p_role's pane entered a ticket's conversation, with the checkout
 -- it left the previous one at: a clear (the SessionStart its binding recorded),
 -- a continuation (the checkout observed when it was decided), or a confirmed
--- restore. `bound` is whether the entered ticket's conversation has a binding.
+-- restore (the SessionStart that confirmed it). `bound` is whether the entered
+-- ticket's conversation has a binding.
 CREATE OR REPLACE FUNCTION ticket_board.ticket_context_entries(p_role text)
 RETURNS TABLE(ticket_id text, at timestamptz, kind text, checkout jsonb, bound boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
@@ -18467,7 +18468,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS 
       FROM ticket_board.ticket_context_continuations k
      WHERE k.role = p_role AND k.decision = 'continue' AND k.applied_at IS NOT NULL
     UNION ALL
-    SELECT r.ticket_id, r.resolved_at, 'restore', NULL::jsonb, true
+    SELECT r.ticket_id, r.resolved_at, 'restore', r.detail->'session_start'->'checkout', true
       FROM ticket_board.ticket_context_restores r
      WHERE r.role = p_role AND r.outcome = 'confirmed';
 $$;
@@ -18493,21 +18494,29 @@ BEGIN
 END;
 $$;
 
--- SYRD-540's "has the pane moved on from this ticket's conversation?", with a
--- continued ticket entering it at its continuation. Only a clear for other
--- work moves the pane on: continuing into the next ticket of a package keeps
--- the conversation that holds this one.
+-- SYRD-540 / SYRD-1246: "has the pane moved on from this ticket's conversation?", with a continued ticket entering it
+-- at its continuation. A clear or a confirmed restore for another ticket's conversation moves the pane on; continuing
+-- into or restoring a package sibling in the same conversation keeps the conversation that holds this one.
 CREATE OR REPLACE FUNCTION ticket_board.ticket_context_superseded(p_ticket text, p_role text)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
     SELECT coalesce((
-        SELECT mine.at < latest.at
-           AND NOT EXISTS (SELECT FROM ticket_board.ticket_context_restores r
-                            WHERE r.ticket_id=p_ticket AND r.role=p_role AND r.outcome='confirmed' AND r.resolved_at > latest.at)
-          FROM (SELECT ticket_board.ticket_context_entered_at(p_ticket, p_role) AS at) mine,
-               LATERAL (SELECT max(o.cleared_at) AS at FROM ticket_board.ticket_role_session_clears o
-                         WHERE o.role=p_role AND o.ticket_id<>p_ticket) latest
+        SELECT greatest(mine.at, coalesce(mine_restore.at, '-infinity'::timestamptz)) < latest.at
+          FROM (SELECT ticket_board.ticket_context_entered_at(p_ticket, p_role) AS at,
+                       (SELECT x.session_id FROM ticket_board.ticket_role_contexts x
+                         WHERE x.ticket_id = p_ticket AND x.role = p_role) AS session_id) mine,
+               LATERAL (SELECT max(r.resolved_at) AS at FROM ticket_board.ticket_context_restores r
+                         WHERE r.ticket_id = p_ticket AND r.role = p_role AND r.outcome = 'confirmed') mine_restore,
+               LATERAL (SELECT max(other.at) AS at FROM (
+                            SELECT c.cleared_at AS at FROM ticket_board.ticket_role_session_clears c
+                             WHERE c.role = p_role AND c.ticket_id <> p_ticket
+                            UNION ALL
+                            SELECT r.resolved_at AS at FROM ticket_board.ticket_context_restores r
+                             WHERE r.role = p_role AND r.ticket_id <> p_ticket AND r.outcome = 'confirmed'
+                               AND (mine.session_id IS NULL OR r.session_id IS DISTINCT FROM mine.session_id)
+                        ) other) latest
          WHERE mine.at IS NOT NULL AND latest.at IS NOT NULL), false);
 $$;
+REVOKE ALL ON FUNCTION ticket_board.ticket_context_superseded(text, text) FROM PUBLIC;
 
 -- SYRD-1188: whether p_role's pane has been cleared for another ticket since it last had p_ticket's conversation, on a
 -- board with no pull policy. The ticket's next hand-off then starts on a cleared one: SYRD-135 had the clear once per
@@ -18525,7 +18534,8 @@ REVOKE ALL ON FUNCTION ticket_board.role_session_left_behind(text, text) FROM PU
 
 -- What a delivery of p_ticket to p_role must do about its conversation (SYRD-540),
 -- now with the ticket's continuation decision, and the checkout it was left at
--- read from whatever entered the next conversation: a clear or a continuation.
+-- read from whatever entered the next conversation: a clear, a continuation, or
+-- a confirmed restore of another ticket (SYRD-1246).
 CREATE OR REPLACE FUNCTION ticket_board.ticket_context_status(p_ticket text, p_role text)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 BEGIN
@@ -18540,10 +18550,15 @@ BEGIN
                   WHERE r.ticket_id=p_ticket AND r.role=p_role ORDER BY r.id DESC LIMIT 1),
         'parked', ticket_board.ticket_context_parked(p_ticket, p_role),
         -- The checkout as the author LEFT this ticket: recorded when the pane
-        -- entered its next ticket's conversation (SYRD-540, SYRD-626).
+        -- entered its next ticket's conversation (SYRD-540, SYRD-626, SYRD-1246).
         'left_checkout', (SELECT e.checkout FROM ticket_board.ticket_context_entries(p_role) e
-                           WHERE e.ticket_id<>p_ticket AND e.kind IN ('clear', 'continuation') AND e.bound
-                             AND e.at > ticket_board.ticket_context_entered_at(p_ticket, p_role)
+                           WHERE e.ticket_id<>p_ticket AND e.kind IN ('clear', 'continuation', 'restore') AND e.bound
+                             AND e.at > greatest(
+                                 ticket_board.ticket_context_entered_at(p_ticket, p_role),
+                                 coalesce((SELECT max(r.resolved_at) FROM ticket_board.ticket_context_restores r
+                                            WHERE r.ticket_id=p_ticket AND r.role=p_role
+                                              AND r.outcome='confirmed' AND r.delivered_at IS NOT NULL),
+                                          '-infinity'::timestamptz))
                            ORDER BY e.at LIMIT 1),
         -- The ticket's own topic: what it last asked to publish.
         'topic', (SELECT jsonb_build_object('ref', pr.ref, 'commit', pr.commit_hash, 'state', pr.state)
@@ -32765,15 +32780,24 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_bo
 $$;
 REVOKE ALL ON FUNCTION ticket_board.ticket_is_held(text) FROM PUBLIC;
 
--- SYRD-1210: whether p_role has left p_ticket's conversation for another ticket's, and is cleared when it gets the ticket
--- back: an ephemeral role, on a board with no pull policy, whose pane was cleared for another ticket since it last had
--- this one. role_session_left_behind is the listener's question, which asks it of ephemeral roles only.
+-- SYRD-1210 / SYRD-1246: whether p_role has left p_ticket's conversation for another ticket's (or is still mid-restore
+-- on a pull board), so the end of a hold hands p_ticket over again (clearing on a board with no pull policy, or
+-- restoring / finishing the restore of its saved conversation on a pull board).
+-- role_session_left_behind is the listener's clear-on-return question, which stays for non-pull boards only.
 CREATE OR REPLACE FUNCTION ticket_board.ticket_left_behind(p_ticket text, p_role text)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
-    SELECT ticket_board.declared_scheduling() IS NULL
-       AND EXISTS (SELECT FROM ticket_board.workflow_roles r
+    SELECT EXISTS (SELECT FROM ticket_board.workflow_roles r
                     WHERE r.name = p_role AND coalesce((r.definition->>'ephemeral')::boolean, false))
-       AND ticket_board.ticket_context_superseded(p_ticket, p_role);
+       AND (ticket_board.ticket_context_superseded(p_ticket, p_role)
+            OR (ticket_board.declared_scheduling() IS NOT NULL
+                AND EXISTS (SELECT FROM (
+                                SELECT r.outcome, r.checkout_state
+                                  FROM ticket_board.ticket_context_restores r
+                                 WHERE r.ticket_id = p_ticket AND r.role = p_role
+                                 ORDER BY r.id DESC LIMIT 1
+                            ) last_r
+                             WHERE last_r.outcome IS NULL
+                                OR (last_r.outcome = 'confirmed' AND coalesce(last_r.checkout_state, '') <> 'ready'))));
 $$;
 REVOKE ALL ON FUNCTION ticket_board.ticket_left_behind(text, text) FROM PUBLIC;
 

@@ -1,12 +1,14 @@
 from __future__ import annotations
 import argparse
 import copy
+import http.client
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 import tempfile
+import urllib.error
 import urllib.request
 
 if __name__ == "__main__":
@@ -786,8 +788,12 @@ def main(argv=None):
     board_root = (
         args.board_url.rstrip("/").removesuffix("/api/tickets").removesuffix("/api")
     )
-    with urllib.request.urlopen(board_root + "/api/workflow") as response:
-        current = json.load(response)
+    workflow_url = board_root + "/api/workflow"
+    try:
+        with urllib.request.urlopen(workflow_url) as response:
+            current = json.load(response)
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+        raise SystemExit(f"workflow: cannot reach {workflow_url}: {exc}") from None
     if args.operation == "show":
         print(json.dumps(current, indent=2))
         return 0

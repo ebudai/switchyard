@@ -25,6 +25,8 @@ import os
 import re
 import stat
 import subprocess
+import sys
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
@@ -37,6 +39,12 @@ MIGRATION_RUNNER = "scripts/ticket-board-migrate"
 RBAC_SQL = "scripts/ticket_board/rbac.sql"
 MIGRATIONS = "scripts/ticket_board/migrations"
 TIMEOUT_SECONDS = 600
+# SYRD-1242: ticket-board-psql-retry.sh holds the same rule, and the runner sources it from the release.
+RETRY_LIBRARY = "scripts/ticket-board-psql-retry.sh"
+DEADLOCK_ATTEMPTS = 5
+DEADLOCK_IN_ENGLISH = ("DO $$ BEGIN SET lc_messages = 'C'; "
+                       "EXCEPTION WHEN insufficient_privilege THEN NULL; END $$;")
+RETRIED = "lost a deadlock to the running board"
 
 
 class DatabaseAdminError(Exception):
@@ -90,8 +98,17 @@ def commands(release: Path, database: str) -> list[list[str]]:
         ["runuser", "-u", POSTGRES_ACCOUNT, "--", *environment, f"TICKET_BOARD_ADMIN_DATABASE_URL={url}",
          str(release / MIGRATION_RUNNER)],
         ["runuser", "-u", POSTGRES_ACCOUNT, "--", *environment, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", url,
-         "-f", str(release / RBAC_SQL)],
+         "-c", DEADLOCK_IN_ENGLISH, "-f", str(release / RBAC_SQL)],
     ]
+
+
+def _say_retries(output: Any) -> None:
+    """The retry lines of a captured step, onto the deploy's own output: the rest is shown only when it fails, and
+    then only its end. A step that timed out hands its output over as bytes."""
+    text = output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output or "")
+    for line in text.splitlines():
+        if RETRIED in line:
+            print(line, file=sys.stderr, flush=True)
 
 
 def administer_release_database(
@@ -117,6 +134,8 @@ def administer_release_database(
         admin_url(database)
         _root_only(release / MIGRATION_RUNNER)
         _root_only(release / RBAC_SQL)
+        if os.path.lexists(release / RETRY_LIBRARY):  # releases before SYRD-1242 have none
+            _root_only(release / RETRY_LIBRARY)
         _root_only(release / MIGRATIONS, directory=True)
         for migration in sorted((release / MIGRATIONS).iterdir()):
             _root_only(migration, directory=migration.is_dir() and not migration.is_symlink())
@@ -124,11 +143,22 @@ def administer_release_database(
         return [str(exc)]
     for command in commands(release, database):
         step ="migrating" if command[-1].endswith(MIGRATION_RUNNER) else "applying the RBAC of"
-        try:
-            done = runner(command, cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, timeout=TIMEOUT_SECONDS)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return [f"{step} {database} from {release} as {POSTGRES_ACCOUNT} did not run ({exc})"]
+        # The runner retries its own files; rbac.sql is one transaction, applied again here when it loses a deadlock.
+        attempts = DEADLOCK_ATTEMPTS if command[-1].endswith(RBAC_SQL) else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                done = runner(command, cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, timeout=TIMEOUT_SECONDS)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                _say_retries(getattr(exc, "stderr", None))
+                return [f"{step} {database} from {release} as {POSTGRES_ACCOUNT} did not run ({exc})"]
+            _say_retries(done.stderr)
+            lost = done.returncode != 0 and "ERROR:  deadlock detected" in str(done.stderr or "")
+            if not lost or attempt == attempts:
+                break
+            print(f"[ticket-board] rbac.sql {RETRIED} (attempt {attempt} of {attempts}); "
+                  "nothing of it was kept, trying it again", file=sys.stderr, flush=True)
+            time.sleep(1)
         if done.returncode != 0:
             detail = (str(done.stderr or "").strip() or str(done.stdout or "").strip() or "no output")[-400:]
             return [f"{step} {database} from {release} as {POSTGRES_ACCOUNT} failed (exit {done.returncode}): {detail}"]

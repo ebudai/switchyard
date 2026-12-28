@@ -237,7 +237,7 @@ grep -q 'BOARD_ADMIN_DATABASE_URL=".*user=postgres' "$REPO_ROOT/scripts/ticket-b
     echo "FAIL: listener installer admin connection does not default to user=postgres" >&2
     exit 1
 }
-grep -q 'psql -X -v ON_ERROR_STOP=1 "$BOARD_ADMIN_DATABASE_URL" -f "$RBAC_SQL"' "$REPO_ROOT/scripts/ticket-board-notify-listener-service.sh" || {
+grep -qF 'apply_rbac_file "$BOARD_ADMIN_DATABASE_URL" "$RBAC_SQL"' "$REPO_ROOT/scripts/ticket-board-notify-listener-service.sh" || {
     echo "FAIL: listener installer does not apply RBAC SQL with psql" >&2
     exit 1
 }

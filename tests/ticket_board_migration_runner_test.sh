@@ -45,7 +45,7 @@ grep -q 'command=(sudo -u postgres "${command\[@\]}")' "$REPO_ROOT/scripts/ticke
     echo "FAIL: migration runner should drop root psql calls to the postgres OS user" >&2
     exit 1
 }
-grep -q 'expand_sql_file "$file" | psql_migrate -f -' "$REPO_ROOT/scripts/ticket-board-migrate" || {
+grep -qF "printf '%s\n' \"\$1\" | psql_migrate \"\${@:2}\" -f -" "$REPO_ROOT/scripts/ticket-board-migrate" || {
     echo "FAIL: migration runner should feed migration files through stdin" >&2
     exit 1
 }
@@ -553,6 +553,7 @@ git -C "$SOURCE_REPO" config user.name Test
 git -C "$SOURCE_REPO" config user.email test@example.com
 cp "$REPO_ROOT/scripts/ticket-board-migrate" "$SOURCE_REPO/scripts/ticket-board-migrate"
 cp "$REPO_ROOT/scripts/ticket_board/migration_order.py" "$SOURCE_REPO/scripts/ticket_board/migration_order.py"
+cp "$REPO_ROOT/scripts/ticket-board-psql-retry.sh" "$SOURCE_REPO/scripts/ticket-board-psql-retry.sh"
 chmod +x "$SOURCE_REPO/scripts/ticket-board-migrate"
 # A release carries its grants: since SYRD-530 its database step is its
 # migrations and then its own rbac.sql. This release is a probe, so its rbac.sql
@@ -569,7 +570,7 @@ UPDATE ticket_board.migration_probe
 SET value = value || '+deploy'
 WHERE id = 1;
 SQL
-git -C "$SOURCE_REPO" add scripts/ticket-board-migrate scripts/ticket_board/migration_order.py scripts/ticket_board/rbac.sql scripts/ticket-board.py scripts/ticket_board/migrations/pgu404_deploy_probe.sql
+git -C "$SOURCE_REPO" add scripts/ticket-board-migrate scripts/ticket-board-psql-retry.sh scripts/ticket_board/migration_order.py scripts/ticket_board/rbac.sql scripts/ticket-board.py scripts/ticket_board/migrations/pgu404_deploy_probe.sql
 git -C "$SOURCE_REPO" commit -m "seed deploy migration" >/dev/null
 
 BOARD_ROOT="$DEPLOY_ROOT" SOURCE_REPO="$SOURCE_REPO" DEPLOY_REF=HEAD TICKET_BOARD_ADMIN_DATABASE_URL="$ADMIN_CONN" \

@@ -232,6 +232,7 @@ def main() -> int:
         release = scratch / "release"
         (release / "scripts/ticket_board").mkdir(parents=True)
         shutil.copy2(ROOT / "scripts/ticket-board-migrate", release / "scripts/ticket-board-migrate")
+        shutil.copy2(ROOT / "scripts/ticket-board-psql-retry.sh", release / "scripts/ticket-board-psql-retry.sh")
         shutil.copy2(ROOT / "scripts/ticket_board/migration_order.py", release / "scripts/ticket_board/migration_order.py")
         shutil.copy(ROOT / "scripts/ticket_board/schema.sql", release / "scripts/ticket_board/schema.sql")
         shutil.copytree(MIGRATIONS, release / "scripts/ticket_board/migrations")

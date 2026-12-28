@@ -811,7 +811,7 @@ apply_database_migrations_for_release() {
     # gained since never arrived -- a board installed before SYRD-517 had a
     # listener that could not call ticket_turn_is_resolved. rbac.sql is one
     # transaction, so a live service never sees its grants half-applied.
-    if ! output="$(psql -X -v ON_ERROR_STOP=1 "$BOARD_ADMIN_DATABASE_URL" -f "$release_rbac" 2>&1)"; then
+    if ! { output="$(DEADLOCK_LOG_FD=4 apply_rbac_file "$BOARD_ADMIN_DATABASE_URL" "$release_rbac" 2>&1)"; } 4>&2; then
         printf '[ticket-board-service] ERROR: failed to apply the release RBAC SQL using TICKET_BOARD_ADMIN_DATABASE_URL. It needs the cluster superuser, which a tenant account does not have once the cluster trusts no local connection (SYRD-706): run `switchyard deploy-release <project> --commit <sha>` as root, which does this as the postgres account itself and tells this deploy to skip it.\n' >&2
         printf '%s\n' "$output" >&2
         exit 1
@@ -827,7 +827,7 @@ ensure_database_roles() {
     [[ -f "$RBAC_SQL" ]] || die "missing ticket-board RBAC SQL after deploy: $RBAC_SQL"
     command -v psql >/dev/null 2>&1 || die "psql is required to ensure ticket-board service roles"
     local output
-    if ! output="$(psql -X -v ON_ERROR_STOP=1 "$BOARD_ADMIN_DATABASE_URL" -f "$RBAC_SQL" 2>&1)"; then
+    if ! { output="$(DEADLOCK_LOG_FD=4 apply_rbac_file "$BOARD_ADMIN_DATABASE_URL" "$RBAC_SQL" 2>&1)"; } 4>&2; then
         printf '[ticket-board-service] ERROR: failed to ensure ticket-board database roles using TICKET_BOARD_ADMIN_DATABASE_URL. It needs the cluster superuser, which a tenant account does not have once the cluster trusts no local connection (SYRD-706): run `switchyard deploy-release <project> --commit <sha>` as root, which does this as the postgres account itself and tells this deploy to skip it.\n' >&2
         printf '%s\n' "$output" >&2
         exit 1
@@ -841,6 +841,9 @@ ensure_database_roles() {
 source "$(dirname "${BASH_SOURCE[0]}")/ticket-board-service-health.sh"
 # shellcheck source=ticket-board-service-rollback.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ticket-board-service-rollback.sh"
+# rbac.sql is applied again when it loses a deadlock to the running board (SYRD-1242).
+# shellcheck source=ticket-board-psql-retry.sh
+source "$(dirname "${BASH_SOURCE[0]}")/ticket-board-psql-retry.sh"
 
 render_unit() {
     cat <<EOF

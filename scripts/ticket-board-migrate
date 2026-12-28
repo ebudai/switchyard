@@ -19,6 +19,9 @@ Environment:
 EOF
 }
 
+# shellcheck source=ticket-board-psql-retry.sh
+source "$SCRIPT_DIR/ticket-board-psql-retry.sh"
+
 readonly LEGACY_TRACKED_MIGRATIONS=(
     "270_ready_to_in_progress.sql"
     "271_optional_implementation.sql"
@@ -121,9 +124,20 @@ expand_sql_file() {
     done <"$file"
 }
 
+psql_apply_sql() {
+    printf '%s\n' "$1" | psql_migrate "${@:2}" -f -
+}
+
 psql_migrate_file() {
-    local file="$1"
-    expand_sql_file "$file" | psql_migrate -f -
+    local file="$1" sql
+    # Read whole, under errexit, before any of it runs: a missing include stops here.
+    sql="$(set -e; expand_sql_file "$file")"
+    if one_transaction <<<"$sql"; then
+        # SYRD-1242: applied again when it loses a deadlock to the running board.
+        retry_on_deadlock "$(basename "$file")" psql_apply_sql "$sql" -c "$DEADLOCK_IN_ENGLISH"
+    else
+        psql_apply_sql "$sql"
+    fi
 }
 
 ensure_tracking_table() {

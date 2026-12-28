@@ -84,9 +84,10 @@ ticket-board-write batch-ticket <suite> [<suite> ...] --batch N --title-file PAT
 
 The text says what is wrong, how it shows, and what repaired means. The board
 adds the batch, the commit, the runs and the logs. It also finds the ticket
-behind the commit and puts yours first in the queue of the implementer who
-built it. That finished ticket stays finished. If the board says that no ticket
-records the commit and you know which one it was, add `--caused-by <ticket>`.
+behind the commit, records that ticket as what caused yours, and puts yours
+first in the queue of the implementer who built it. That finished ticket stays
+finished. If the board says that no ticket records the commit and you know which
+one it was, add `--caused-by <ticket>`.
 
 When the break is serious and its repair will take long, add
 `--undo-file PATH` with why the commit should be undone meanwhile. That is a

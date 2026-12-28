@@ -261,6 +261,7 @@ def format_ticket(ticket: dict[str, Any]) -> str:
         *format_queue_hold(ticket),
         *format_user_wait(ticket),
         *format_audit_return(ticket),
+        *format_cause(ticket),
         "Origin:",
         f"  origin_project: {ticket.get('origin_project', '') or '(none)'}",
         f"  external_source_ref: {ticket.get('external_source_ref', '') or '(none)'}",
@@ -293,6 +294,13 @@ def format_test_time(ticket: dict[str, Any]) -> list[str]:
     from .ticket_test_time import minutes
 
     return [f"  test_time: {minutes(found.get('seconds') or 0)} in {found.get('runs')} run(s)"]
+
+
+def format_cause(ticket: dict[str, Any]) -> list[str]:
+    """What caused the ticket and what it caused (SYRD-1232)."""
+    from .ticket_causes import format_ticket_cause
+
+    return format_ticket_cause(ticket.get("cause"))
 
 
 def format_complexity(ticket: dict[str, Any]) -> list[str]:

@@ -11,7 +11,12 @@ from __future__ import annotations
 import statistics
 from collections import Counter
 from datetime import datetime
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Collection, Iterable
+
+try:
+    from . import ticket_causes
+except ImportError:  # pragma: no cover - `python write_cli.py` runs outside the package
+    import ticket_causes  # type: ignore[no-redef]
 
 #: Fewer tickets than this on either side is too few to judge.
 ENOUGH = 10
@@ -97,11 +102,17 @@ def why_apart(ticket: dict[str, Any], trial: dict[str, Any], by_hand: bool) -> s
     return ""
 
 
-def _group(tickets: list[dict[str, Any]], since: float | None) -> dict[str, Any]:
+def _group(tickets: list[dict[str, Any]], since: float | None, nowhere: Collection[str]) -> dict[str, Any]:
     rows = [figures(t, since) for t in tickets]
-    known = {key: [row[key] for row in rows if row[key] is not None] for key in _TITLES}
+    # A repair's tokens are in the figures of the ticket that caused it (SYRD-1232), so not here again.
+    known = {key: [row[key] for t, row in zip(tickets, rows)
+                   if row[key] is not None and not (key in _TOKENS and t.get("counted_with"))] for key in _TITLES}
+    repairs = sum(bool(t.get("counted_with")) for t in tickets)
+    lost = sum(t["id"] in nowhere for t in tickets)  # repairs here whose cost no group has
     return {
         "tickets": len(tickets),
+        **({"repairs": repairs} if repairs else {}),
+        **({"repairs_in_no_group": lost} if lost else {}),
         "past": sum(t["past"] is not None for t in tickets),
         "figures": {key: {"median": statistics.median(values) if values else None, "tickets": len(values)}
                     for key, values in known.items()},
@@ -115,19 +126,55 @@ def _levels(tickets: Iterable[dict[str, Any]]) -> list[int | None]:
     return sorted({t["level"] for t in tickets}, key=lambda level: (level is None, level or 0))
 
 
+_TOKENS = ("implementer_tokens", "audit_tokens")
+
+
+def _own_tokens(ticket: dict[str, Any] | None) -> tuple[float | None, float | None]:
+    """What a ticket itself used. One Audit never looked at used none of Audit's; anything else unsaid is not known."""
+    if ticket is None:
+        return None, None
+    audit = ticket["audit_tokens"]
+    if audit is None and not ticket["reviews"] and ticket["past"] is None:
+        audit = 0
+    return ticket["implementer_tokens"], audit
+
+
+def _charged(facts: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every ticket, with its repairs' tokens added to the first ticket of a chain (SYRD-1232); a repair is marked."""
+    found = ticket_causes.repairs(facts.get("causes"))
+    by_id = {t["id"]: t for t in facts["tickets"]}
+    out = []
+    for ticket in facts["tickets"]:
+        ticket = dict(ticket)
+        if ticket["id"] in found.counted_with:
+            ticket["counted_with"] = found.counted_with[ticket["id"]]
+        repaired = [_own_tokens(by_id.get(repair)) if state == "done" else (None, None)
+                    for repair, state in found.of.get(ticket["id"], [])]
+        mine = _own_tokens(ticket)
+        for number, figure in enumerate(_TOKENS):
+            added = ticket_causes.total(costs[number] for costs in repaired)
+            if added != 0:  # repairs that used none leave the figure as it is
+                ticket[figure] = ticket_causes.total([mine[number], added])
+        out.append(ticket)
+    return out
+
+
 def _rest(facts: dict[str, Any]) -> list[dict[str, Any]]:
     return [t for t in facts["tickets"] if t["done"] and t["commit"] and not t["trials"]]
 
 
 def baseline(facts: dict[str, Any]) -> dict[str, Any]:
     """Every trial, and what the tickets of no trial measure: what a trial will be compared with."""
+    facts = {**facts, "tickets": _charged(facts)}
     rest = _rest(facts)
+    nowhere = ticket_causes.outside(ticket_causes.repairs(facts.get("causes")), {t["id"] for t in rest})
     return {
+        **({"repairs_in_no_group": len(nowhere)} if nowhere else {}),
         "trials": [{**{k: v for k, v in trial.items() if k != "id"},
                     "marked": sum(str(trial["id"]) in t["trials"] for t in facts["tickets"])}
                    for trial in facts["trials"]],
         "without_commit": sum(t["done"] and not t["commit"] and not t["trials"] for t in facts["tickets"]),
-        "levels": [{"level": level, "groups": {"others": _group([t for t in rest if t["level"] == level], facts["since"])}}
+        "levels": [{"level": level, "groups": {"others": _group([t for t in rest if t["level"] == level], facts["since"], nowhere)}}
                    for level in _levels(rest)],
     }
 
@@ -137,6 +184,7 @@ def compare(facts: dict[str, Any], name: str) -> dict[str, Any]:
     if trial is None:
         raise ValueError(f"no trial named {name}")
     key = str(trial["id"])
+    facts = {**facts, "tickets": _charged(facts)}
     marked = [t for t in facts["tickets"] if key in t["trials"]]
     finished = [t for t in marked if t["done"]]
     apart, own = [], []
@@ -149,9 +197,12 @@ def compare(facts: dict[str, Any], name: str) -> dict[str, Any]:
             own.append(ticket)
     rest = _rest(facts)
     before = [t for t in rest if t["role"] == trial["role"] and (t["done_at"] or 0) < trial["started_at"]]
+    # Only the levels the trial has are shown, so a repair's cost can go to a ticket that is in no group here.
+    shown = {t["id"] for t in [*own, *rest] if t["level"] in _levels(own)}
+    nowhere = ticket_causes.outside(ticket_causes.repairs(facts.get("causes")), shown)
     levels = []
     for level in _levels(own):
-        groups = {who: _group([t for t in tickets if t["level"] == level], facts["since"])
+        groups = {who: _group([t for t in tickets if t["level"] == level], facts["since"], nowhere)
                   for who, tickets in (("trial", own), ("others", rest), ("before", before))}
         mine = groups["trial"]
         levels.append({
@@ -164,6 +215,7 @@ def compare(facts: dict[str, Any], name: str) -> dict[str, Any]:
     return {
         "trial": {k: v for k, v in trial.items() if k != "id"},
         "marked": len(marked), "compared": len(own), "apart": apart,
+        **({"repairs_in_no_group": len(nowhere)} if nowhere else {}),
         "without_commit": [t["id"] for t in finished if not t["commit"]],
         "not_finished": [t["id"] for t in marked if not t["closed"]],
         "cancelled": [t["id"] for t in marked if t["closed"] and not t["done"]],
@@ -248,7 +300,16 @@ def _table(level: dict[str, Any], names: dict[str, str]) -> list[str]:
     lines += ["  " + "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in cells]
     if any(not ok for sides in level.get("enough_by_figure", {}).values() for ok in sides.values()):
         lines.append(f"  * too few tickets to judge: fewer than {ENOUGH} with this figure on one side")
+    if any(group.get("repairs") for group in groups.values()):
+        lost = ", ".join(f"{group['repairs_in_no_group']} of {names[who]}" for who, group in groups.items() if group.get("repairs_in_no_group"))
+        lines.append("  A repair's tokens count with the ticket that caused it, not here"
+                     + (f"; of a ticket in no group, so counted nowhere: {lost}" if lost else ""))
     return lines
+
+
+def _nowhere(report: dict[str, Any]) -> list[str]:
+    count = report.get("repairs_in_no_group", 0)
+    return [f"{count} repair{'' if count == 1 else 's'} of a ticket that is in no group above: the cost is in none."] if count else []
 
 
 def describe_baseline(report: dict[str, Any]) -> str:
@@ -256,7 +317,7 @@ def describe_baseline(report: dict[str, Any]) -> str:
     lines += ["", f"Finished tickets of no trial ({report['without_commit']} without a commit left out):"]
     for level in report["levels"]:
         lines += _table(level, {"others": "all"})
-    return "\n".join(lines)
+    return "\n".join([*lines, *_nowhere(report)])
 
 
 def describe(report: dict[str, Any]) -> str:
@@ -273,4 +334,4 @@ def describe(report: dict[str, Any]) -> str:
     names = {"trial": "trial", "others": "all others", "before": f"{trial['role']} before"}
     for level in report["levels"]:
         lines += _table(level, names)
-    return "\n".join(lines)
+    return "\n".join([*lines, *_nowhere(report)])

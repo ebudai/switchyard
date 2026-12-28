@@ -130,6 +130,7 @@ DEFAULT_OPERATION_ALLOWED_ROLES = {
     "set_complexity": {"director", "user"},
     "set_complexity_config": {"director", "user"},
     "set_size": {"director", "user"},  # SYRD-1090
+    "set_caused_by": {"director"},  # SYRD-1232
     # SYRD-1038: autonomous mode switch: the User from the board page, or the Director from the CLI.
     "set_autonomous_mode": {"director", "user"},
     "review_trial": {"director"},  # SYRD-1082
@@ -242,6 +243,7 @@ COMPOSED_OPERATION_CAPABILITIES = {
     "model_results": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1101
     "model_tries": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1102
     "test_batch": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1221
+    "set_caused_by": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1232: the database checks it again
 }
 
 #: SYRD-93: publication is admitted by declared capability, never by role name.

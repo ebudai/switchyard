@@ -199,7 +199,9 @@ def causes(cluster, root: Path) -> None:
         check(board.queue("main") == [active, one["ticket"], waiting], ("behind the work under way, before the older ticket", board.queue("main")))
         check(board.queue("app")[1] == two["ticket"], board.queue("app"))
         ticket = board.ticket(one["ticket"])
-        for words in (f"Caused by {by_main}, commit {board.built[by_main]}.", f"Found by test batch {number}", "`what` repaired", "a_test: product at fault",
+        check(ticket["cause"]["caused_by"] == {"ticket": by_main, "commit": board.built[by_main], "set_by": "detective", "first": by_main},
+              ("the Detective's repair says what caused it", ticket["cause"]))
+        for words in (f"At filing the batch traced it to {by_main}, commit {board.built[by_main]}.", f"Found by test batch {number}", "`what` repaired", "a_test: product at fault",
                       "/logs/b_test"):
             check(words in ticket["body"], (words, ticket["body"]))
         check(ticket["title"] == "It is broken" and ticket["needs_audit"] is True, ticket["title"])
@@ -732,7 +734,8 @@ def other_boards(cluster, root: Path) -> None:
         board.ok(board.judge("batch-judge", "a_test", "--fault", "product", "--commit", "same"))
         filed = board.ok(board.judge("batch-ticket", "a_test", "--title", "x", "--body", "y"))["ticket"]
         said = board.sql(f"SELECT unplanned_reason FROM ticket_board.ticket_deliverables WHERE ticket_id = '{filed['ticket']}';")
-        check("test batch" in said and by_app in said and filed["state"] == "in_progress", ("outside the plan, with why", said, filed))
+        # The cause is the ticket's own `caused by` (SYRD-1232), which the Director can correct: the reason has no copy of it.
+        check("test batch" in said and by_app not in said and filed["state"] == "in_progress", ("outside the plan, with why", said, filed))
     finally:
         shut(board)
 
@@ -859,7 +862,8 @@ def upgraded(cluster, root: Path) -> None:
     for name in ("file_test_batch_ticket", "check_test_batch_hand_off", "hand_over_test_batch", "finish_test_batch", "test_batch_facts",
                  "test_batch_status", "test_batch_writer", "record_test_batch_run", "test_batch_notice_is_current", "claim_ready_ticket"):
         assert_no_drift(name)
-        check(owning_migration(name).name == MIGRATION.name, name)
+        later = "pgu1149_syrd1232_ticket_causes.sql" if name == "file_test_batch_ticket" else MIGRATION.name
+        check(owning_migration(name).name == later, name)
 
 
 def upgraded_in_use(cluster, root: Path) -> None:
@@ -872,7 +876,10 @@ def upgraded_in_use(cluster, root: Path) -> None:
         board.sql(f"SELECT set_config('ticket_board.caller_role', 'director', false); SELECT ticket_board.start_test_batch('{board.base_commit}', NULL, NULL); "
                   "SELECT ticket_board.record_test_batch_failure(NULL, 'a_test', NULL, NULL, NULL, NULL); "
                   "SELECT ticket_board.finish_test_batch(NULL, 'to_judge', NULL, NULL);", url=board.service)
-        for part in (MIGRATION, ROOT / "scripts/ticket_board/rbac.sql"):  # what an upgrade of this release runs
+        number = schema_compatibility.migration_number
+        since = sorted((path for path in MIGRATION.parent.glob("pgu*.sql") if number(path.name) >= number(MIGRATION.name)),
+                       key=lambda path: number(path.name))
+        for part in (*since, ROOT / "scripts/ticket_board/rbac.sql"):  # what an upgrade of this release runs
             fixture.psql(board.admin, part.read_text())
         board.change(lambda document: with_detective(document, runtime="claude"))
         board.start("detective", "claude")

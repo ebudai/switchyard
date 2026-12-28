@@ -376,6 +376,17 @@ keeps it first). When it is off, not running or does not finish, you are handed 
   and `batch-result passed` on its commit. The base is the commit of the passed batch started last, even
   an older one, so do not record a rerun of an old commit as a batch.
 
+**What broke, and what repairs it.** The repair of a break is a ticket of its own, not the old one reopened.
+Say on it what caused it: `ticket-board-write set-caused-by <repair> --by <ticket>`, with `--commit <commit>` when
+the commit that broke it is not the one the causing ticket records. It is what keeps a model that breaks things from
+looking cheap: see [What a repair costs](#what-a-repair-costs). The same command corrects it, `--clear` takes it
+away, and the ticket shows it in both directions (`ticket-board-read ticket <id>` and the board page). A chain
+counts through to the first ticket, and a circle is refused. A repair of a test that was wrong names the ticket
+that wrote or changed that test.
+
+A repair that a test batch files (`batch-ticket`) says it already: the board records the ticket and commit the batch
+traced it to, with no commit where none is known. You correct or clear it the same way, and the batches' views follow.
+
 **Test time.** When the runs of one ticket, the implementer's and Audit's over all its rounds,
 have taken more than 30 minutes of clock time, the board tells you once: the ticket, the total
 and the longest runs. Runs side by side count once. It stops nothing and does not tell the
@@ -1587,7 +1598,7 @@ trial. Every figure is a median, with the number of tickets it is a median of in
 | Kick-backs for documentation | returned to the Librarian, not to the implementer |
 | Problems to fix | what Audit counted in all rounds on the work |
 | Audit's effort | less, normal or more than usual for the level |
-| Tokens | the implementer's, and Audit's. Not known for a provider that does not report them (agy) |
+| Tokens | the implementer's, and Audit's, with [its repairs'](#what-a-repair-costs). Not known for a provider that does not report them (agy) |
 | Time in implementation, in review | from when the role was handed the ticket until it left. Waiting in a queue is not counted; nights, pauses and waits on somebody are |
 | Returns from Final Sign-Off, problems Audit missed | yours. A return made on the board page has no number, and then the missed problems are not known |
 
@@ -1610,6 +1621,28 @@ Which model gets which complexity level, and the fallback order, should come fro
 impressions. `ticket-board-read model-results` shows them (SYRD-1101); `--json` adds every
 ticket's own figures. It is for you alone: other roles are refused, and nothing of it is in a
 ticket or on the board page.
+
+### What a repair costs
+
+A ticket that names what caused it (`set-caused-by`) is a repair. Its cost counts with the first ticket of that
+chain, for the model that built that one, here, in [the tries](#finding-the-cheapest-setting-by-trying) and in the
+[trials](#trying-a-model-on-real-work-quiet-trials):
+
+- **The first ticket's cost is its own and its repairs':** the implementer's and Audit's tokens, the share of an
+  allowance, the API credits, requests and time without room. A repair by another model family adds its tokens as that
+  family counts them. However the first ticket was paid, its repairs' API credits and waiting are added: a block built
+  on a plan then shows the API credits, each ticket that used none counting as $0.
+- **The repair's own record stays as it is,** and its passes, rounds and time still count for whoever did it. Its cost
+  is in no other figure, so no sum counts it twice. The block says how many tickets are repairs, and how many were
+  repaired later.
+- **What is not known stays unknown.** A repair that is not finished, or has no record of who worked on it or what it
+  used, leaves that figure of the first ticket unknown: it is left out, never taken as zero. A cancelled repair adds
+  nothing, as cancelled tickets count nowhere.
+- A repair of a ticket that is in no block (not finished, finished without a commit, with no record, built by several
+  models or by one that is not known) has its cost in none, and the report says how many. The tries say the same of a
+  ticket that is no evidence there, and the trials of a ticket that is in no group shown: one counted apart, not
+  finished, or at a level the trial has no ticket of.
+- A block that holds only repairs says that no cost is counted there, which is not the same as not known.
 
 There is one block for each **model, effort and CLI** at each complexity level:
 
@@ -1692,7 +1725,8 @@ project makes any. Do not mention it to an implementer or to Audit: whoever know
 A ticket that Audit sends back goes on at the normal setting or higher. A provider's hold still
 moves a role to its fallback as before.
 
-**What a ticket costs** is what the implementer and Audit used on it in all their rounds, up to Done.
+**What a ticket costs** is what the implementer and Audit used on it in all their rounds, up to Done, and on every
+ticket that repairs what it broke ([What a repair costs](#what-a-repair-costs)).
 
 | Paid with | Measured by | How far it may be off |
 | --- | --- | --- |

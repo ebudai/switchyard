@@ -297,6 +297,9 @@ ticket-board-write batch-testing off
 
 **When one is due.** The declaration is `"batch_testing": {"every": 5}`; without it the board counts
 nothing. A batch is due when that many tickets are Done with a commit since the last batch was started.
+It is also due with fewer, but at least one, when for ten minutes no ticket was left that somebody could
+work on: what is in the backlog, a draft, blocked, held by you or waiting for the User does not count.
+A ticket whose commit main does not have yet makes no batch due until main has it; `batches` names it.
 If you run the batches, the board then tells you once, which tickets they are and which commit to
 compare with. While work is paused it waits for the resume.
 

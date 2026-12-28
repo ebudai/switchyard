@@ -862,8 +862,8 @@ def upgraded(cluster, root: Path) -> None:
     for name in ("file_test_batch_ticket", "check_test_batch_hand_off", "hand_over_test_batch", "finish_test_batch", "test_batch_facts",
                  "test_batch_status", "test_batch_writer", "record_test_batch_run", "test_batch_notice_is_current", "claim_ready_ticket"):
         assert_no_drift(name)
-        later = "pgu1149_syrd1232_ticket_causes.sql" if name == "file_test_batch_ticket" else MIGRATION.name
-        check(owning_migration(name).name == later, name)
+        later = {"file_test_batch_ticket": "_syrd1232_ticket_causes.sql", "test_batch_status": "_syrd1244_batch_when_no_work.sql"}  # replaced since
+        check(owning_migration(name).name.endswith(later.get(name, MIGRATION.name)), name)
 
 
 def upgraded_in_use(cluster, root: Path) -> None:

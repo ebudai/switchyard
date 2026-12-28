@@ -40,7 +40,9 @@ COMMANDS = {"batch_run": "run", "batch_start": "start", "batch_failure": "failur
 FIELDS = {"run": ("commit", "reason"), "start": ("commit", "reason"), "failure": ("batch", "suite", "runs", "by_chance", "blamed", "log"),
           "judge": ("batch", "suite", "fault", "commit", "by_chance", "ticket", "note"),
           "ticket": ("batch", "suites", "title", "body", "caused_by", "undo"), "result": ("batch", "state", "note", "log")}
-REASONS = ("due", "release", "by-hand")
+REASONS = ("due", "no-work", "release", "by-hand")
+#: How a batch's reason reads, where its name does not say it (SYRD-1244).
+REASON_WORDS = {"no_work": "nothing left to work on"}
 OUTCOMES = ("red", "green", "none")
 FAULTS = ("product", "test", "surroundings")
 RESULTS = ("passed", "to-judge", "failed")
@@ -200,6 +202,10 @@ def _when(value: str) -> str:
     return datetime.fromisoformat(value).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
 
 
+def _reason(name: str) -> str:
+    return REASON_WORDS.get(name, name.replace("_", " "))
+
+
 def _short(commit: str | None) -> str:
     return (commit or "")[:12]
 
@@ -216,6 +222,11 @@ def _state(batch: dict[str, Any]) -> str:
     return f"replaced by batch {batch['replaced_by']}" if batch["state"] == "replaced" else batch["state"]
 
 
+def _counted(payload: dict[str, Any], which: str = "since_started") -> list[str]:
+    """The tickets a batch of main would cover: not those whose commit main does not have yet (SYRD-1244)."""
+    return [ticket for ticket in payload[which] if ticket not in (payload.get("ahead") or ())]
+
+
 def line(payload: dict[str, Any]) -> str:
     """The Director's one line while a batch is due, running, to be judged or failed; "" when there is nothing to say."""
     if not payload.get("available"):
@@ -225,7 +236,8 @@ def line(payload: dict[str, Any]) -> str:
     if payload.get("asked"):
         parts.append(f"the one asked for cannot start: {cannot}" if cannot else "one asked for starts by itself")
     if payload["due"] and (cannot or not payload.get("asked")):
-        parts.append(f"due ({_count(len(payload['since_started']), 'ticket')} Done since the last was started)")
+        parts.append(f"due ({_count(len(_counted(payload)), 'ticket')} Done since the last was started"
+                     + (f", {REASON_WORDS['no_work']})" if payload.get("due_reason") == "no_work" else ")"))
     if latest and latest["state"] != "passed":
         parts.append(f"batch {latest['id']} on {latest['commit'][:12]} {_state(latest)}")
     if not parts:
@@ -282,7 +294,7 @@ def _failure_lines(failure: dict[str, Any], known: list[dict[str, Any]] | None =
 def _batch_lines(batch: dict[str, Any], *, whole: bool = True, known: dict[str, Any] | None = None) -> list[str]:
     tickets = ", ".join(ticket["id"] for ticket in batch["tickets"]) or "no ticket"
     lines = [f"  batch {batch['id']} on {batch['commit'][:12]}: {_state(batch)}; started {_when(batch['started_at'])} by "
-             f"{batch['started_by']} ({batch['reason'].replace('_', ' ')}), compared with "
+             f"{batch['started_by']} ({_reason(batch['reason'])}), compared with "
              f"{batch['base'][:12] if batch['base'] else 'nothing'}; covers {tickets}"]
     lines += [f"    {key}: {batch[key]}" for key in ("note", "log") if batch[key]]
     if whole and batch.get("noise"):
@@ -303,8 +315,12 @@ def describe(payload: dict[str, Any]) -> str:
     lines = [f"Batch testing: on, every {_count(every, 'ticket')}" if every else
              "Batch testing: off (`ticket-board-write batch-testing on` turns it on); a batch can still be recorded"]
     if every:
-        lines.append(f"Done since the last batch was started: {len(payload['since_started'])} of {every}"
-                     + (" -- a batch is DUE" if payload["due"] else ""))
+        lines.append(f"Done since the last batch was started: {len(_counted(payload))} of {every}"
+                     + (" -- a batch is DUE" if payload["due"] else "")
+                     + (f": {REASON_WORDS['no_work']}" if payload.get("due_reason") == "no_work" else ""))
+        if payload.get("ahead"):
+            lines.append(f"Done, but not in main as the board's copy of the repository has it: {', '.join(payload['ahead'])}. A batch "
+                         "of main leaves out what main does not have, so they count once it does")
     if every or payload.get("runs"):
         lines.append("You run the batches: the project declares no test command (batch_testing.run)" if not payload.get("runs") else
                      f"A program should run the batches, and cannot: {payload['cannot']}. Until that is put right, run them yourself"
@@ -312,10 +328,10 @@ def describe(payload: dict[str, Any]) -> str:
                      "A program runs the batches: one that is due starts by itself, and batch-run asks for one")
     asked = payload.get("asked")
     if asked:
-        lines.append(f"A run was asked for by {asked['by']} ({asked['reason'].replace('_', ' ')}), of "
+        lines.append(f"A run was asked for by {asked['by']} ({_reason(asked['reason'])}), of "
                      f"{asked['commit'][:12] if asked['commit'] else 'main as it is then'}: "
                      + ("it cannot start, see above" if payload.get("cannot") else "it starts when work is not paused"))
-    lines.append("The next batch covers, Done since the last one that passed: " + (", ".join(payload["since_passed"]) or "nothing"))
+    lines.append("The next batch covers, Done since the last one that passed: " + (", ".join(_counted(payload, "since_passed")) or "nothing"))
     lines.append(f"Compare it with, and offer until it passes: {passed['commit']}" if passed else
                  "No batch has passed yet, so there is no base: the first complete run that passes becomes it")
     lines += ["", "Open batch:", *(_batch_lines(current, known=payload.get("known")) if current else ["  none"])]
@@ -353,7 +369,7 @@ def _add_run_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
     run.add_argument("--reason", choices=REASONS, default=None, help="why now; default: by-hand")
     start = subparsers.add_parser("batch-start", help="record that a test batch you run yourself runs on a commit of main; an open one is replaced")
     start.add_argument("--commit", required=True, help="the commit that is tested")
-    start.add_argument("--reason", choices=REASONS, default=None, help="why now; default: due when the board said so, else by-hand")
+    start.add_argument("--reason", choices=REASONS, default=None, help="why now; default: due or no-work when the board said so, else by-hand")
     failure = subparsers.add_parser("batch-failure", help="record one failure the open batch left over; the same suite again "
                                                           "adds runs, and is to be judged again")
     failure.add_argument("suite", help="the suite, as the test run names it")

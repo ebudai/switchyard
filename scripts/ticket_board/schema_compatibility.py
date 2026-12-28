@@ -437,6 +437,12 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds the ticket_causes table and its functions, which older code never names, and replaces "
         "model_results_facts and model_try_facts with the same signatures, their answers gaining keys that older code "
         "does not read"),
+    "pgu1150_syrd1244_batch_when_no_work.sql": OlderCode(
+        True, "adds three columns to test_batch_state, a value to test_batches.reason, three functions only the board's own "
+        "functions call and one only a new listener calls, and replaces the due notice, the start of a batch and what the "
+        "listener and the reads ask of batches with the same signatures: an older listener tells of, or starts, a batch when nothing is left to work on as one that "
+        "is due, and never says which finished tickets main does not have, so all count, as before; an older read shows the "
+        "reason's own name"),
 }
 
 

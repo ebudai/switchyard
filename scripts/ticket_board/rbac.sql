@@ -1202,7 +1202,7 @@ REVOKE ALL ON FUNCTION
     ticket_board.test_batch_repair_line(bigint), ticket_board.tell_test_batch_result(bigint), ticket_board.hand_over_test_batch(bigint, text, text),
     ticket_board.check_test_batch_hand_off(timestamptz), ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text),
     ticket_board.test_batch_suite_history(bigint, text), ticket_board.test_batch_every(jsonb), ticket_board.note_batch_testing_declared(),
-    ticket_board.test_batch_pending(text),
+    ticket_board.test_batch_pending(text), ticket_board.test_batch_work_left(), ticket_board.test_batch_due_reason(boolean), ticket_board.test_batch_counted(),  -- SYRD-1244
     ticket_board.last_passed_test_batch(),
     ticket_board.test_batch_writer(text),
     ticket_board.open_test_batch(bigint),
@@ -1232,14 +1232,14 @@ REVOKE ALL ON FUNCTION
     ticket_board.offer_batch_testing(), ticket_board.ticket_test_rule(text, text), ticket_board.note_guides_left(jsonb, text),  -- SYRD-1223
     ticket_board.test_batch_runs(jsonb),
     ticket_board.next_test_batch_run(),
-    ticket_board.test_batch_run_state(),
+    ticket_board.test_batch_run_state(), ticket_board.note_test_batch_ahead(jsonb),
     ticket_board.note_test_batch_cannot(text),
     ticket_board.request_test_batch_run(text, text),
     ticket_board.start_test_batch_run(text, text[]),
     ticket_board.record_test_batch_run(bigint, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
     ticket_board.ticket_test_rule(text, text), ticket_board.note_guides_left(jsonb, text),  -- SYRD-1223
-    ticket_board.test_batch_run_state(),
+    ticket_board.test_batch_run_state(), ticket_board.note_test_batch_ahead(jsonb),
     ticket_board.note_test_batch_cannot(text),
     ticket_board.test_batch_pending(text),
     ticket_board.start_test_batch_run(text, text[]),

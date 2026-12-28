@@ -35,8 +35,8 @@ from scripts.ticket_board import batch_testing, batch_testing_ops as ops, read_c
 
 MIGRATION = ROOT / "scripts/ticket_board/migrations/pgu1138_syrd1221_test_batches.sql"
 LATER = ROOT / "scripts/ticket_board/migrations/pgu1141_syrd1230_test_batch_runs.sql"
-OFFERED = ROOT / "scripts/ticket_board/migrations/pgu1145_syrd1223_batch_testing_offered.sql"
 JUDGED = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1231_detective.sql"))
+NO_WORK = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1244_batch_when_no_work.sql"))
 DIRECTOR = "pgu-director:0.0"
 CHECKS = 0
 
@@ -51,14 +51,16 @@ def check(condition: object, detail: object) -> None:
 class Batches(Board):
     """A board whose commits are in a repository of its own, and what the checks ask of it."""
 
-    def __init__(self, cluster, name: str, root: Path, *, every: int | None = 5, before: Path | None = None):
-        document = example(False)
+    def __init__(self, cluster, name: str, root: Path, *, every: int | None = 5, before: Path | None = None,
+                 **declared):
+        document = {**example(False), **declared}
         if every:
             document["batch_testing"] = {"every": every}
         super().__init__(cluster, name, document, before=before)
         self.repo = root / name
         self.git("init", "-q", "-b", "main", str(self.repo), cwd=root)
         self.app.commit_git_dirs = (self.repo,)
+        self.listener.batch_repositories = [self.repo]  # as its unit tells it
         self.number = 0
         self.base_commit = self.commit()
 
@@ -501,7 +503,8 @@ def upgraded(cluster, root: Path) -> None:
         check(not drift, ("a fresh and an upgraded board run the same function", drift))
         # SYRD-1230 (pgu1141) replaced two of these in place and SYRD-1223 (pgu1145) another; test_batch_runs_board_test
         # and batch_testing_switch_test hold what they added; SYRD-1231 three more (batch_detective_board_test).
-        owner = {"provisioned_workflow": LATER, "test_batch_status": JUDGED, "note_test_batch_due": OFFERED,
+        # SYRD-1244 three, two of those again (batch_when_no_work_test).
+        owner = {"provisioned_workflow": LATER, "test_batch_status": NO_WORK, "note_test_batch_due": NO_WORK, "start_test_batch": NO_WORK,
                  "finish_test_batch": JUDGED, "judge_test_batch_failure": JUDGED}.get(name, MIGRATION)
         check(owning_migration(name).name == owner.name, name)
 

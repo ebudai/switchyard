@@ -7,10 +7,13 @@ A project that declares its test command has its batches run by a program:
 `declared_commands` checks those words. `run`, on every listener pass, asks the board (`ticket_board.test_batch_run_state`,
 pgu1141) what to do; what takes time is done on a thread of its own, so no notice waits for it:
 
-- **Start.** The board says a batch is due, or was asked for (`ticket-board-write batch-run`). It says so only while no
+- **Start.** The board says a batch is due, and why, or was asked for (`ticket-board-write batch-run`). It says so only while no
   work is paused and no batch runs. The listener records the batch, on main as its account's copy of the repository has it,
   and starts `scripts/test_batch_runner.py` with `systemd-run --user`: the project's own account, under no role's pane, and
   outside the listener's own unit, so neither waits for or ends with the other.
+- **Look, first** (SYRD-1244). A finished ticket whose commit comes after main, as that copy has it, is in no batch of main.
+  It must not make one due, or batches would follow each other for ever. Whenever one could be due, with a test command or
+  without, `look` tells the board which tickets those are, and has main fetched again every LOOK_SECONDS while there are any.
 - **Record.** The job knows nothing of the board. It leaves `result.json` in the batch's folder, and the listener gives that
   to the board in one write, which decides what it means and tells the Director once.
 - **A job that is gone and left no result** -- killed, or ended by a restart of the machine -- was cut short, and the board
@@ -54,6 +57,8 @@ START_SECONDS = 60.0
 SYSTEMD_SECONDS = 30.0
 #: How long the listener leaves it after it could not start a batch, and the Director is told that one is due instead.
 RETRY_SECONDS = 60.0
+#: How often main is fetched again while a finished ticket's commit is not in it, as the account's copy has it.
+LOOK_SECONDS = 300.0
 
 
 def declared_commands(declared: dict[str, Any], need: Any) -> None:
@@ -184,6 +189,7 @@ def run(listener: Any, conn: Any, environ: Any = None) -> bool:
         if not listener._batch_runs_present:
             return False
     state = _value(conn.execute("SELECT ticket_board.test_batch_run_state()::text").fetchone())
+    state = look(listener, conn, state, environ)
     left = [number for number in state["over"] if clones(environ, listener.project, number).exists()]
     if not (state["declared"] or state["running"] or left):
         return False
@@ -203,6 +209,47 @@ def run(listener: Any, conn: Any, environ: Any = None) -> bool:
                                                        name="ticket-board-test-batch", daemon=True)
         listener._batch_runs_worker.start()
     return bool(state["declared"]) and trouble is None
+
+
+def repositories(listener: Any, environ: Any) -> tuple[Path, ...]:
+    """The account's own copies of the repository, which the board verifies commits against."""
+    from .publisher import board_commit_repositories
+
+    return tuple(Path(path) for path in (getattr(listener, "batch_repositories", None)
+                                         or board_commit_repositories(dict(environ))))
+
+
+def look(listener: Any, conn: Any, state: dict[str, Any], environ: Any) -> dict[str, Any]:
+    """Tell the board which finished tickets a batch of main would leave out now, before it says that one is due. Returns
+    what the board says then. `finished` is there only while they would make a batch due if main had them all."""
+    finished, now = state.get("finished"), time.monotonic()
+    if not finished:
+        return state
+    known = getattr(listener, "_batch_repositories_known", None)  # (until when, which): the board may have to be asked
+    if known is None or now >= known[0]:
+        try:
+            found = repositories(listener, environ)
+        except Exception as exc:  # then every one counts, and a start says the same trouble
+            listener.logger.warning("Test batches: not known which tickets main has: %s", _first_line(exc))
+            found = ()
+        known = listener._batch_repositories_known = (now + RETRY_SECONDS, found)
+    tip = main_tip(known[1])[0]
+    if not tip:
+        return state
+    ahead = {ticket: at for ticket, at in finished.items() if comes_after(known[1], tip, at)}
+    if ahead and now >= getattr(listener, "_batch_look_again", now):
+        listener._batch_look_again = now + LOOK_SECONDS
+        threading.Thread(target=fetch_main, args=(listener, known[1]), name="ticket-board-test-batch-look", daemon=True).start()
+    if ahead == state["ahead"]:
+        return state
+    listener.logger.info("Test batches: Done and not in main at %s: %s", tip[:12], ", ".join(ahead) or "none")
+    conn.execute("SELECT ticket_board.note_test_batch_ahead(%s::jsonb)", (json.dumps(ahead),))
+    return _value(conn.execute("SELECT ticket_board.test_batch_run_state()::text").fetchone())
+
+
+def fetch_main(listener: Any, git_dirs: tuple[Path, ...]) -> None:
+    """Fetched by the listener's own refresh worker, the only one that fetches (SYRD-872); waits for its answer, bounded."""
+    commit_refresh.ask(SimpleNamespace(commit_git_dirs=git_dirs, database_url=listener.conninfo))
 
 
 def note_cannot(conn: Any, state: dict[str, Any], why: str) -> None:
@@ -242,13 +289,8 @@ def _systemd(environ: Any, *argv: str) -> subprocess.CompletedProcess[str]:
 
 def start(listener: Any, conn: Any, wanted: dict[str, Any], declared: dict[str, Any], environ: Any) -> int | None:
     """Record the batch the board wants now and start its job."""
-    from .publisher import board_commit_repositories
-
-    git_dirs = tuple(Path(path) for path in (getattr(listener, "batch_repositories", None)
-                                             or board_commit_repositories(dict(environ))))
-    # Fetched by the listener's own refresh worker, the only one that fetches (SYRD-872). Without its answer in time, main
-    # is what the copy has: the commits of tickets that are Done are in it.
-    commit_refresh.ask(SimpleNamespace(commit_git_dirs=git_dirs, database_url=listener.conninfo))
+    git_dirs = repositories(listener, environ)
+    fetch_main(listener, git_dirs)  # without an answer in time, main is what the copy has
     tip, branch = main_tip(git_dirs)
     commit = wanted["commit"] or tip
     if not commit:

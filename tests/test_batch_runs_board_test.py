@@ -80,6 +80,7 @@ class Runs(Batches):
 
     def __init__(self, cluster, name: str, root: Path, *, every: int = 5, declared: dict | None = None) -> None:
         super().__init__(cluster, name, root, every=None)
+        self.listener.batch_repositories = None  # the environment below names it
         self.home = root / f"{name}-home"
         for folder in ("bin", "systemd", "run/systemd", "state", "cache"):
             (self.home / folder).mkdir(parents=True)
@@ -97,7 +98,8 @@ class Runs(Batches):
         self.fetch = lambda: None
         self.patched = [mock.patch.object(batch_runs.commit_refresh, "ask", lambda app: self.fetched.append(app) or self.fetch()),
                         mock.patch.object(batch_runs, "run", lambda listener, conn: real(listener, conn, self.environ)),
-                        mock.patch.object(batch_runs, "START_SECONDS", 0.0), mock.patch.object(batch_runs, "RETRY_SECONDS", 0.0)]
+                        mock.patch.object(batch_runs, "START_SECONDS", 0.0), mock.patch.object(batch_runs, "RETRY_SECONDS", 0.0),
+                        mock.patch.object(batch_runs, "LOOK_SECONDS", 0.0)]
         for patch in self.patched:
             patch.start()
         self.declare({"every": every, "run": "python3 tool", "rerun": "python3 tool"} if declared is None else declared)
@@ -660,9 +662,10 @@ def upgraded(cluster, root: Path) -> None:
     for question in facts:
         check(rig.fixture.psql(admin, question) == rig.fixture.psql(fresh, question), ("an upgraded board is as a fresh one", question))
     for name in ("test_batch_runs", "next_test_batch_run", "record_test_batch_run", "test_batch_writer", "test_batch_status", "provisioned_workflow"):
-        # SYRD-1231 replaced three of these in place (batch_detective_board_test).
-        judged = name in ("record_test_batch_run", "test_batch_writer", "test_batch_status")
-        check(owning_migration(name).name.endswith("_syrd1231_detective.sql") if judged else owning_migration(name).name == MIGRATION.name, name)
+        # SYRD-1231 replaced two of these in place (batch_detective_board_test), SYRD-1244 two more (batch_when_no_work_test).
+        later = {"record_test_batch_run": "syrd1231_detective", "test_batch_writer": "syrd1231_detective",
+                 "test_batch_status": "syrd1244_batch_when_no_work", "next_test_batch_run": "syrd1244_batch_when_no_work"}
+        check(owning_migration(name).name.endswith(f"_{later[name]}.sql") if name in later else owning_migration(name).name == MIGRATION.name, name)
         assert_no_drift(name)
     entry = schema_compatibility.DECLARED[MIGRATION.name]
     for declared, holds in (("", "t"), ('"batch_testing": {"every": 5}', "t"), ('"batch_testing": {"run": "x"}', "f")):

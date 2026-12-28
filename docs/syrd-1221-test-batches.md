@@ -10,7 +10,8 @@ off. `workflow_config.validate` checks it. Re-running root's provisioning packet
 
 **What counts.** A ticket in `done` with a commit. Two questions, both answered by `test_batch_pending`:
 
-- *Is a batch due?* Tickets in no batch at all, finished since batch testing was turned on.
+- *Is a batch due?* Tickets in no batch at all, finished since batch testing was turned on. Enough of them, or any when
+  nothing is left to work on (SYRD-1244).
 - *What does the next batch cover?* Tickets in no batch that passed. After a failure they go on adding up.
 
 Each asks which tickets a batch lists, not when it began. A close that commits just after a batch started is therefore

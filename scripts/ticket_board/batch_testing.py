@@ -2,7 +2,9 @@
 
 Each ticket is tested narrowly, and main is tested whole once for several tickets. A project works this way when its
 declared workflow says so, `"batch_testing": {"every": 5}`: a batch is due when that many tickets are finished, with a
-commit, since the last one was started. Absent is off, and `every` is 5 when it is not given.
+commit, since the last one was started. One is due with fewer, but at least one, when for ten minutes no ticket was left
+that somebody could work on (`ticket_board.test_batch_due_reason`, SYRD-1244). Absent is off, and `every` is 5 when it is not
+given.
 
 The board keeps the record (`ticket_board.test_batches` and its tables, pgu1138): which tickets count, what each batch
 covers, its failures and how they were judged, and which batch passed last. The Director writes it and everybody reads

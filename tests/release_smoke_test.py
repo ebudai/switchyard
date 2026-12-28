@@ -402,6 +402,87 @@ raise SystemExit(smoke.main(["--release", {str(head)!r}, "--project", "audit1236
             shutil.rmtree(scratch, ignore_errors=True)
 
 
+def test_cleanup_waits_for_slow_child(tmp: Path, head: Path) -> None:
+    """SYRD-1264: when stopped, the smoke retries removing its scratch directory while a
+    stopping child is still writing there, and reports the path on stderr if removal still fails."""
+    import io
+    import os
+    import signal
+    import time
+
+    marker = tmp / "syrd1264-slow-child"
+    marker.mkdir()
+    stand_in = f"""
+import subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from scripts import release_smoke as smoke
+marker = Path({str(marker)!r})
+real_stop = smoke.Cluster.stop
+def stop_with_slow_child(self):
+    real_stop(self)
+    (marker / "scratch").write_text(str(self.data.parent))
+    # Simulate a stopping cluster child that keeps writing into scratch/pg for ~0.5s after postmaster exits.
+    subprocess.Popen([
+        sys.executable, "-c",
+        "import pathlib, sys, time; p = pathlib.Path(sys.argv[1]); end = time.monotonic() + 0.5\\n"
+        "i = 0\\n"
+        "while time.monotonic() < end:\\n"
+        "    try:\\n"
+        "        (p / f'late-{{i}}').write_text('x')\\n"
+        "    except OSError:\\n"
+        "        break\\n"
+        "    i += 1\\n",
+        str(self.data),
+    ])
+    time.sleep(0.05)
+smoke.Cluster.stop = stop_with_slow_child
+def wait_for_term(_cluster, _release):
+    (marker / "ready").write_text("1")
+    time.sleep(60)
+smoke.build_board = wait_for_term
+raise SystemExit(smoke.main(["--release", {str(head)!r}, "--project", "audit1264"]))
+"""
+    child = subprocess.Popen([sys.executable, "-I", "-B", "-c", stand_in],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    scratch = ""
+    try:
+        deadline = time.monotonic() + 60
+        while not (marker / "ready").exists() and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        check((marker / "ready").exists(), f"smoke started cluster before SIGTERM (poll={child.poll()})")
+        child.send_signal(signal.SIGTERM)
+        child.wait(timeout=60)
+        scratch = (marker / "scratch").read_text().strip() if (marker / "scratch").exists() else ""
+        check(scratch, f"smoke recorded scratch dir during stop: rc={child.returncode}")
+        check(child.returncode == 143, f"SIGTERM with slow-ending child exits 143: rc={child.returncode}")
+        check(not Path(scratch).exists(), f"scratch dir is removed after slow-ending child exits: {scratch}")
+        left = scratch_processes(scratch)
+        check(not left, f"no processes left referencing {scratch}: {left}")
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+        if scratch:
+            for entry in scratch_processes(scratch):
+                try:
+                    os.kill(int(entry.split(":", 1)[0]), signal.SIGKILL)
+                except OSError:
+                    pass
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    # If the directory still cannot be removed by the deadline, report it with its path on stderr.
+    stuck = tmp / "syrd1264-stuck"
+    stuck.mkdir()
+    stderr = io.StringIO()
+    with mock.patch.object(shutil, "rmtree", side_effect=OSError("Directory not empty")), \
+            mock.patch.object(sys, "stderr", stderr):
+        release_smoke._remove_scratch(stuck, timeout=0.1)
+    err = stderr.getvalue()
+    check(str(stuck) in err and "Directory not empty" in err,
+          f"unremovable scratch dir is reported with its path on stderr: {err!r}")
+
+
 class Runuser:
     """`runuser`, as the stand-in for root's: the postgres read answers the declared workflow; the owner's run is
     the same argv, run as this account."""
@@ -691,6 +772,7 @@ def main() -> int:
         test_killed(head)
         test_killed_between_fork_and_exec(tmp)
         test_killed_during_cleanup(tmp, head)
+        test_cleanup_waits_for_slow_child(tmp, head)
         test_preview_hook()
         test_watch(tmp)
     print(f"release_smoke_test: {CHECKS} checks ok")

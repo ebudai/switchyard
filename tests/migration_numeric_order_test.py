@@ -82,7 +82,12 @@ def test_numbers_order_past_999() -> None:
 
 def test_the_tree_keeps_the_order_it_was_built_in() -> None:
     """Every board recorded these by name in text order; a fresh install must still apply them in it."""
-    names = [path.name for path in ordered_files(MIGRATIONS)]
+    try:
+        names = [path.name for path in ordered_files(MIGRATIONS)]
+    except MigrationOrderError as exc:
+        # SYRD-1250: a new migration takes its number from the command, not from the tail of the directory.
+        raise AssertionError(f"{exc}. Take a free number with `python3 tests/next_migration.py SYRD-N` "
+                             "and rename your file to it") from None
     upto_999 = [name for name in names if migration_order.number(name) <= 999]
     check(upto_999 == sorted(upto_999, key=lambda name: name.encode()),
           "through pgu999 the order is exactly the old byte order")

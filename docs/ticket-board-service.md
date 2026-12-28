@@ -207,6 +207,18 @@ order is decided for the whole directory before the database is touched
 leading zero, or any other name that is not `pgu<num>_<lowercase description>.sql`
 stops the run with nothing applied.
 
+**Choosing a migration number.** Take it from the command, not from the tail of
+`migrations/`: `python3 tests/next_migration.py SYRD-N` (SYRD-1250), run in the
+ticket's worktree when the file is made and again at each rebase. It prints
+`pguNNNN`, the next number above the highest of every migration on origin's main
+(fetched first), every migration file in any worktree of the repository, and every
+number another ticket has reserved. Reservations are kept in
+`switchyard-migration-numbers.json` in the repository's common git directory, so
+every worktree sees them. A ticket that asks again keeps its number unless main has
+passed it; then it gets a new one and the command says so, and the file is renamed
+to match. `--no-fetch` skips the fetch. Without a fetch the command says that it
+used origin's main as it is here.
+
 ## Controlled deploy / restart
 
 When the director wants merged board changes live, use:

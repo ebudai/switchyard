@@ -145,3 +145,35 @@ def _normalized_failure(result: Result) -> str:
 def _same_failure(one: Result, other: Result) -> bool:
     return (one.status == "TIMEOUT") == (other.status == "TIMEOUT") \
         and _normalized_failure(one) == _normalized_failure(other)
+
+
+def write_report(path: Path, results: list[Result], comparison: typing.Any, could_not_run: dict[str, list[str]],
+                 blamed: dict[str, str], excluded: list[str] = ()) -> None:
+    """What came of each suite, for a test batch (SYRD-1230): how many passed, each that did not simply pass in the
+    words of `scripts/test_batch_runner.py`, by requirement those that could not run here, and those the sweep never takes."""
+    suites: dict[str, dict] = {}
+
+    def add(result: Result, said: str, why: str) -> None:
+        stem = Path(result.plan.suite).stem
+        culprit = blamed.get(result.plan.suite, "").split(" ")[0]
+        suites[stem] = {"suite": stem, "result": said, "why": why, "log": str(result.log),
+                        "blamed": culprit if re.fullmatch(r"[0-9a-f]{7,40}", culprit) else ""}
+
+    of = {} if comparison is None else {name: label for label, names in comparison.verdicts.items() for name in names}
+    drifted = () if comparison is None else comparison.drift_only
+    skipped = {name for names in could_not_run.values() for name in names}
+    for result in results:
+        stem = Path(result.plan.suite).stem
+        if stem in skipped or result.status == "PASS":
+            continue
+        if result.status == "PASS-ON-RETRY":
+            add(result, "noise", "declared load-sensitive: red beside the others, passed alone")
+        elif stem in drifted or _is_drift_only(result):
+            add(result, "noise", "its checks passed; live files changed under it")
+        elif of.get(stem) == "passed on rerun":
+            add(result, "by_chance", _failure_line(result)[:300])
+        else:
+            add(result, "failed", (of.get(stem, "red") + ": " + _failure_line(result))[:300])
+    passed = sum(result.status == "PASS" for result in results)
+    path.write_text(json.dumps({"passed": passed, "suites": list(suites.values()), "could_not_run": could_not_run,
+                                "excluded": list(excluded)}, indent=1), encoding="utf-8")

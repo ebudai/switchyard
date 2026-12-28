@@ -9,6 +9,9 @@ covers, its failures and how they were judged, and which batch passed last. The 
 it (`batch_testing_ops`). The listener does what is here: on every pass `run` asks the board, which decides, and tells
 the Director once for each batch that is due. While work is paused nothing is told; a notice that was already queued
 waits for the resume (`work_pause.hold_delivery`), and one for a batch started meanwhile is dropped.
+
+A project that also declares its test command (`run`) is not told that a batch is due: the listener runs it, and the
+Director is told what came of it (`batch_runs`, SYRD-1230).
 """
 
 from __future__ import annotations
@@ -16,22 +19,28 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from . import batch_runs
+
 DECLARED_KEY = "batch_testing"
 DEFAULT_EVERY = 5
 EVERY_RANGE = (1, 99)
 NOTICE_KIND = "test_batch_due"
+#: The same, what came of a batch the program ran, and that one asked for cannot start: whether one is still current is asked of the board.
+NOTICE_KINDS = frozenset({NOTICE_KIND, "test_batch_result", "test_batch_cannot"})
 
 
 def validate_declared(cfg: dict[str, Any], need: Any) -> None:
-    """`batch_testing`, when declared: an object with at most `every`, a whole number in EVERY_RANGE."""
+    """`batch_testing`, when declared: `every`, a whole number in EVERY_RANGE, and the test commands, each optional."""
     if DECLARED_KEY not in cfg:
         return
     declared = cfg[DECLARED_KEY]
-    need(isinstance(declared, dict) and set(declared) <= {"every"},
-         'batch_testing must be {"every": <tickets>}; leave it out to turn batch testing off')
+    need(isinstance(declared, dict) and set(declared) <= {"every"} | batch_runs.COMMAND_KEYS,
+         'batch_testing must be {"every": <tickets>}, with run, rerun and checks for a program to run the batches; '
+         "leave it out to turn batch testing off")
     every = declared.get("every", DEFAULT_EVERY)
     need(type(every) is int and EVERY_RANGE[0] <= every <= EVERY_RANGE[1],
          f"batch_testing every must be a whole number of tickets from {EVERY_RANGE[0]} to {EVERY_RANGE[1]}, not {every!r}")
+    batch_runs.declared_commands(declared, need)
 
 
 def _value(row: Any) -> Any:
@@ -41,6 +50,8 @@ def _value(row: Any) -> Any:
 def run(listener: Any, conn: Any) -> int | None:
     """One pass: the board tells the Director when a batch is due. Returns the notice's number, or None."""
     try:
+        if batch_runs.run(listener, conn):
+            return None
         present = getattr(listener, "_test_batches_present", None)
         if present is None:
             present = listener._test_batches_present = bool(_value(conn.execute(
@@ -55,6 +66,6 @@ def run(listener: Any, conn: Any) -> int | None:
 
 
 def notice_is_current(conn: Any, payload: Any) -> bool:
-    """The Director is told only while no batch was started since, and batch testing is on."""
+    """One that is due: no batch was started since, and batch testing is on. A result: it still stands."""
     return bool(_value(conn.execute("SELECT ticket_board.test_batch_notice_is_current(%s::jsonb)", (
         payload if isinstance(payload, str) else json.dumps(payload),)).fetchone()))

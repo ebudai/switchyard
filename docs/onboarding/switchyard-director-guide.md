@@ -246,8 +246,9 @@ test run in their place.
   database migration still gets its own VM install, at Audit and at Final Sign-Off, where
   Audit's run of the same commit counts.
 
-**Per batch**, when the board says one is due, and before every release. Run all of it on one
-commit of main, from a checkout of that commit:
+**Per batch**, when one is due, and before every release. Where the project declares its test
+command, a program runs it all and you only read the result ([below](#a-program-runs-the-batches)).
+Else run all of it yourself on one commit of main, from a checkout of that commit:
 
 1. the full sweep, compared with the last batch that passed (`python3 tests/sweep.py --since
    <that commit>`, which also names the commit that broke each broken suite);
@@ -272,11 +273,53 @@ commit of main, from a checkout of that commit:
 
 **When one is due.** A project tests in batches when its workflow document declares
 `"batch_testing": {"every": 5}`: the number of tickets is 5 unless you give another, and
-without the declaration the board counts nothing. The board tells you once, when that many
-tickets are Done with a commit since the last batch was started, which tickets they are and
-which commit to compare with. While work is paused it waits for the resume.
+without the declaration the board counts nothing. A batch is due when that many tickets are Done
+with a commit since the last batch was started. If you run the batches, the board then tells you
+once, which tickets they are and which commit to compare with. While work is paused it waits for
+the resume.
 
-**The record** is the board's, and you write it. `ticket-board-read batches` shows the open
+<a id="a-program-runs-the-batches"></a>
+**A program runs the batches** where the workflow document names the test command:
+
+```json
+"batch_testing": {"every": 5, "run": "make test", "rerun": "make test-one",
+                  "checks": [{"name": "install", "run": "make install-check"}]}
+```
+
+- One that is due starts by itself, on main as it is then. `ticket-board-write batch-run
+  [--commit <commit>] [--reason release]` starts one now: do that before a release. While work is
+  paused neither starts, and what waited starts once after the resume. A commit older than the
+  last one that passed is refused: it would take its place as the version to offer.
+- It runs as the project's own account, in clean clones, as a job of its own: no role is engaged
+  and none has to wait. What failed it runs again several times, on the commit it blames and on
+  the one before.
+- You get one line. **Test batch passed**: that commit is the version to offer, and there is
+  nothing to do. **Test batch to judge**: `ticket-board-read batches` shows what was left over, with
+  the runs behind it, the commit blamed and the logs. A commit is blamed only when the one before it
+  was seen to be good; else the line says why none is. Say of each what is at fault with
+  `batch-judge`, file the tickets, then `batch-result`. Do not repeat its runs.
+- Left over is a break; a suite that *fails now and then*; one *red on the base too*; one that
+  *came to no result, twice* (a VM that did not boot); and one that was *not run* there. Any of
+  them keeps the batch from passing by itself. What the tests can show to be noise is listed and
+  not left over.
+- A batch whose job was killed, or ended with the machine, is recorded as failed, and the same
+  commit is run once more. Cut short twice, it is yours to judge.
+- An unjudged batch keeps the next due one waiting. `batch-run` replaces it, and `batch-result
+  failed` on a running one stops its job.
+- `run`, `rerun` and each check are one shell line, started in a clone of the commit, with the PATH
+  of the account's user service manager (often only `/usr/local/bin:/usr/bin`), not a role's.
+  `rerun` gets the name of one suite at its end; without it the whole of `run` is repeated. A
+  command says what came of it by its exit status: 0 passed, 75 came to no result, 125 cannot run
+  here, anything else failed. `rerun` should end with 66 for a suite the commit does not have, or a
+  new test that is red counts as red on the base too. `scripts/test_batch_runner.py` begins with the rest: what is in the environment, and
+  the report a command can write to name its suites. Change the commands with
+  `ticket-board-workflow apply`, as anything in the document.
+- A step the commands leave out, such as the release smoke, is still yours before a release.
+- Where a batch cannot be started, such as an account without a user service manager, `batches` and
+  `batch-run` say why. You are told once for a run you asked for, and that a batch is due as on a
+  project without `run`: put it right, or run it yourself.
+
+**The record** is the board's; for a batch you run yourself, you write it. `ticket-board-read batches` shows the open
 batch, the last one that passed, what the next one covers, earlier ones, and the suites known
 to fail now and then. The last batch that passed is the base of the next one, and the version to
 offer until another passes.

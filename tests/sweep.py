@@ -92,6 +92,7 @@ from scripts.ticket_board import execution_lease  # noqa: E402
 from sweep_failures import (  # noqa: E402
     _failure_line, _is_drift_only, _normalize_failure_line, _normalized_failure, _same_failure, folders_header,
 )
+import sweep_failures  # noqa: E402
 import sweep_needs  # noqa: E402
 import sweep_pick  # noqa: E402
 import sweep_queue  # noqa: E402
@@ -1071,6 +1072,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="--all --against COMMIT, and name the commit that broke each broken suite")
     parser.add_argument("--record", action="store_true",
                         help="keep what each passing suite opened, for --affected to pick by")
+    parser.add_argument("--report", type=Path, default=None, metavar="FILE",
+                        help="also write what came of each suite as JSON (sweep_batch reads it)")
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(raw_argv)
     sweep_trace.check_arguments(parser, args)
@@ -1219,6 +1222,8 @@ def main(argv: list[str] | None = None) -> int:
                    reused_earlier=comparison.reused_earlier if comparison else 0, waited=waited)
     for suite, culprit in blamed.items():
         print(f"sweep: {Path(suite).stem} was broken by {culprit}")
+    if args.report is not None:
+        sweep_failures.write_report(args.report, results, comparison, could_not_run, blamed, [name for name, _ in excluded])
     if not_run:
         print(f"sweep: run from a role pane what could not run here ({len(not_run)}):")
         print(f"sweep:   {sweep_needs.pane_command(ROOT, root, base_commit, not_run)}")

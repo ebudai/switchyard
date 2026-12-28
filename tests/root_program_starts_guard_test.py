@@ -123,7 +123,12 @@ ENVIRONMENTS = {
         role_self_restart.py | arm_successor | sys.executable | launch_environment.launch_environment()
         ticket-board-register-runtime | main | command[0] | os.environ
         ticket-board-socket-smoke | claim_from_manager | argv | env
+        test_batch_runner.py | execute | argv | env
+        test_batch_runner.py | git | 'git' | env
         ticket_board/api_credits.py | _exec_main | cmd[0] | env
+        ticket_board/batch_runs.py | _systemd | list(argv) | dict(environ)
+        ticket_board/batch_runs.py | holder | command | env
+        ticket_board/batch_runs.py | main_tip | command | env
         ticket_board/commit_cache.py | _first_answer | *git_args | _git_env()
         ticket_board/commit_cache.py | cache_ref_commit | *git_args | _git_env()
         ticket_board/commit_cache.py | refresh_commit_repos | *git_args | {**_git_env(), 'LC_ALL': 'C'}

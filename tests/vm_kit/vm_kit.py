@@ -53,6 +53,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -89,6 +90,18 @@ class KitError(SystemExit):
 
 class NameTaken(KitError):
     """A VM of that name already exists: someone else's to keep or take down."""
+
+
+class NotUp(KitError):
+    """The VM did not boot: nothing was learned of the commit. Exit status 75, "came to no result" (SYRD-1230)."""
+
+    status = 75
+
+
+class NoKvm(KitError):
+    """This host cannot run a VM at all. Exit status 125, "cannot be run here"."""
+
+    status = 125
 
 
 def say(message: str) -> None:
@@ -261,7 +274,7 @@ def boot(root: Path, name: str, *, image: str | None, cpus: int, mem: int, lifet
     if os.geteuid() == 0:
         raise KitError("refusing to run as root: the kit needs nothing of root on the host")
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-        raise KitError("/dev/kvm is not usable by this account")
+        raise NoKvm("/dev/kvm is not usable by this account")
     directory = vm_dir(root, name)
     socket_path = directory / "qmp.sock"
     if len(os.fsencode(str(socket_path))) > SOCKET_PATH_MAX:  # qemu would refuse it, saying only that it ended
@@ -271,7 +284,10 @@ def boot(root: Path, name: str, *, image: str | None, cpus: int, mem: int, lifet
     if directory.exists():
         raise taken
     # A prepared image is the current one for its kind, built first if there is none (SYRD-927).
-    backing = prepared_image(prepared_kind) if prepared_kind else base_image(root, image)
+    try:
+        backing = prepared_image(prepared_kind) if prepared_kind else base_image(root, image)
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        raise NotUp(f"{name}: its image could not be fetched: {exc}") from exc
     directory.parent.mkdir(parents=True, exist_ok=True)
     try:
         directory.mkdir()  # atomically ours, or someone else's
@@ -314,14 +330,14 @@ def boot(root: Path, name: str, *, image: str | None, cpus: int, mem: int, lifet
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         if supervisor.poll() is not None:
-            raise KitError(f"{name}: qemu ended during boot; see {directory / 'supervisor.log'}")
+            raise NotUp(f"{name}: qemu ended during boot; see {directory / 'supervisor.log'}")
         if ssh(directory, info, ["true"], timeout=15, check=False, quiet=True).returncode == 0:
             ssh(directory, info, ["cloud-init", "status", "--wait"], timeout=wait, check=False, quiet=True)
             say(f"{name}: up")
             return info
         time.sleep(3)
     down(root, name)
-    raise KitError(f"{name}: no ssh within {wait}s (or the guest never showed the host key the kit seeded); "
+    raise NotUp(f"{name}: no ssh within {wait}s (or the guest never showed the host key the kit seeded); "
                    "powered off")
 
 
@@ -1157,4 +1173,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (NotUp, NoKvm) as nothing_learned:
+        print(nothing_learned, file=sys.stderr)
+        sys.exit(nothing_learned.status)

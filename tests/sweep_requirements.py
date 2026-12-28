@@ -58,6 +58,7 @@ _SECOND_UID_USERNS_SUITES: tuple[str, ...] = (
     "repository_boundary_repair_test",
     "repository_hooks_root_owner_test",
     "role_cutover_writes_test",
+    "sweep_batch_test",
     "root_owner_from_record_test",
     "root_plan_identity_test",
     "root_program_starts_test",

@@ -1225,4 +1225,21 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.note_test_batch_due(),
     ticket_board.test_batch_notice_is_current(jsonb) TO ticket_board_listener;
 
+-- SYRD-1230 (pgu1141): the listener starts and records the batches a program runs; the board service asks for one.
+REVOKE ALL ON FUNCTION
+    ticket_board.test_batch_runs(jsonb),
+    ticket_board.next_test_batch_run(),
+    ticket_board.test_batch_run_state(),
+    ticket_board.note_test_batch_cannot(text),
+    ticket_board.request_test_batch_run(text, text),
+    ticket_board.start_test_batch_run(text, text[]),
+    ticket_board.record_test_batch_run(bigint, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    ticket_board.test_batch_run_state(),
+    ticket_board.note_test_batch_cannot(text),
+    ticket_board.test_batch_pending(text),
+    ticket_board.start_test_batch_run(text, text[]),
+    ticket_board.record_test_batch_run(bigint, jsonb) TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.request_test_batch_run(text, text) TO ticket_board_service;
+
 COMMIT;

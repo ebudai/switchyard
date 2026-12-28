@@ -796,9 +796,10 @@ def mirrored() -> None:
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
     # The last definition of each function is that of the migration that owns it, byte for byte; a later ticket's may
     # follow (SYRD-725). SYRD-756 (pgu1038) changed note_board_stall since, and SYRD-793 (pgu1043) after it, so its last
-    # copy is that migration's. SYRD-1221 (pgu1138) replaced provisioned_workflow in place: it keeps batch_testing too.
+    # copy is that migration's. SYRD-1221 and SYRD-1230 (pgu1141) replaced provisioned_workflow in place: it keeps
+    # batch_testing too.
     owners = {"declared_board_stall_seconds": MIGRATION, "board_stall_status": MIGRATION,
-              "provisioned_workflow": ROOT / "scripts/ticket_board/migrations/pgu1138_syrd1221_test_batches.sql"}
+              "provisioned_workflow": ROOT / "scripts/ticket_board/migrations/pgu1141_syrd1230_test_batch_runs.sql"}
 
     def last_copy(text: str, name: str) -> str:
         at = text.rfind(f"CREATE OR REPLACE FUNCTION ticket_board.{name}(")

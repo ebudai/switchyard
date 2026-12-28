@@ -673,9 +673,12 @@ Testing is in batches: a ticket runs the suites it touches and gets a quick
 Final Sign-Off; you test main whole when the board says a batch is due and
 before every release. The rules are the onboarding Director guide's "Testing in
 batches"; follow them there. The board keeps the record: `ticket-board-read
-batches` shows it, with the commit to compare with, and you write it with
-`ticket-board-write batch-start`, `batch-failure`, `batch-judge` and
-`batch-result`. The board tells you once when a ticket's testing passes the
+batches` shows it, with the commit to compare with. Where the project declares
+its test command, a program runs a due batch by itself and records it, and
+`ticket-board-write batch-run --reason release` has it run one before a
+release: you only judge what it left over (`batch-judge`, then `batch-result`).
+Otherwise you run it, and write the record with `batch-start` and
+`batch-failure` too. The board tells you once when a ticket's testing passes the
 project's limit.
 
 The implementer runs the suites the ticket touches and records them exactly: commit

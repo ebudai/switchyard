@@ -37,6 +37,11 @@ before a release (the Director guide's "Testing in batches"):
 python3 tests/sweep.py --since <the last commit a full sweep passed>
 ```
 
+A test batch that a program runs (the Director guide's "A program runs the batches") starts `tests/sweep_batch.py`
+instead: the same sweep, and after it the suites it could not run in a job, those that need a role pane in a tmux server
+of their own and those that need root as root of a user namespace. `python3 tests/sweep_batch.py SUITE` is one suite, run
+the way it needs. `sweep.py --report FILE` is where it reads what came of each suite.
+
 General invocation:
 
 ```

@@ -838,6 +838,9 @@ _EXEMPT_NAMESPACE_SUITES = (
     # SYRD-1070: sweep_test.py only embeds `--map-root-user` in a sample live-drift stderr message,
     # never as a command it runs.
     "sweep_test.py",
+    # SYRD-1230: sweep_batch.py is no suite. It starts one as root of a namespace through `live_boundary.py --run`, which
+    # sweep_batch_test holds, and itself needs the real HOME, where the sweep keeps its records.
+    "sweep_batch.py",
 )
 
 

@@ -34,6 +34,7 @@ from schema_function_drift import assert_no_drift, owning_migration  # noqa: E40
 from scripts.ticket_board import batch_testing, batch_testing_ops as ops, read_client, schema_compatibility, workflow_config, write_cli  # noqa: E402
 
 MIGRATION = ROOT / "scripts/ticket_board/migrations/pgu1138_syrd1221_test_batches.sql"
+LATER = ROOT / "scripts/ticket_board/migrations/pgu1141_syrd1230_test_batch_runs.sql"
 DIRECTOR = "pgu-director:0.0"
 CHECKS = 0
 
@@ -496,7 +497,9 @@ def upgraded(cluster, root: Path) -> None:
         except AssertionError as exc:
             drift = str(exc)
         check(not drift, ("a fresh and an upgraded board run the same function", drift))
-        check(owning_migration(name).name == MIGRATION.name, name)
+        # SYRD-1230 (pgu1141) replaced these two in place; test_batch_runs_board_test holds what it added.
+        owner = LATER if name in ("provisioned_workflow", "test_batch_status") else MIGRATION
+        check(owning_migration(name).name == owner.name, name)
 
 
 def judged_again(cluster, root: Path) -> None:

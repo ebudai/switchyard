@@ -400,6 +400,12 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces observe_execution_lease with the same signature and return value: when an open lease has no "
         "ticket_id and a subsequent call passes a non-empty p_ticket_id, it fills in ticket_id; older listeners pass "
         "NULL on subsequent calls and see no behaviour change"),
+    "pgu1141_syrd1230_test_batch_runs.sql": OlderCode(
+        True, "adds columns with defaults to the test batch tables and functions only the new board and listener call, and "
+        "replaces the test batch functions and provisioned_workflow with the same signatures; the workflow validator accepts "
+        "test commands in batch_testing, which older code refuses when it reads the workflow",
+        "NOT coalesce(ticket_board.declared_workflow()->'batch_testing' ?| ARRAY['run', 'rerun', 'checks'], false)",
+        "the workflow declares no test commands in batch_testing"),
 }
 
 

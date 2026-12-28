@@ -408,7 +408,7 @@ def test_implementer_owned_plan_and_research_refused_with_benches() -> None:
 def run_wizard(*, implementers: str, tail: list[str], audit: str = "y", ask_benches: bool = True,
                ends: bool = False) -> tuple[tuple | str, list[str]]:
     """The real wizard: designer=n, `audit` as answered, `implementers` ("" for main and ops, "ops" for ops alone),
-    defaults for every role's runtime, model and effort, router and documentation off, then `tail` from the research
+    defaults for every role's runtime, model and effort, router, detective and documentation off, then `tail` from the research
     question on. Returns the plan and what was printed. Every answer must be asked for: the wizard ending is a failed
     check, unless `ends`, which returns what it ended with in place of the plan."""
     from scripts import role_plan_prompt
@@ -418,7 +418,7 @@ def run_wizard(*, implementers: str, tail: list[str], audit: str = "y", ask_benc
     scripted = iter([
         "n", audit, implementers,
         *(["", "", ""] * (fixed + (1 if single else 2))),  # then ops, or main and ops
-        *([] if single else [""]), "",  # router (only asked with two implementers), documentation
+        *([] if single else [""]), "", "",  # router (only asked with two implementers), detective (SYRD-1231), documentation
         *tail,
     ])
     said: list[str] = []

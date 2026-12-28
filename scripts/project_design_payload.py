@@ -65,6 +65,8 @@ class ProjectDesignArtifact:
     research: tuple[tuple[str, str], ...] = ()
     #: The plan gate's record (SYRD-843): `(("owner", <role>),)`; empty is off, what every earlier artifact means.
     plan: tuple[tuple[str, str], ...] = ()
+    #: The Detective's runtime, model and effort (SYRD-1231); empty is off, what every earlier artifact means.
+    detective: tuple[tuple[str, str], ...] = ()
     #: The ephemeral benches' record (SYRD-915): `(("concurrency", "<N>"),)`; empty is off, what every earlier
     #: artifact means.
     benches: tuple[tuple[str, str], ...] = ()
@@ -107,6 +109,7 @@ def project_design_artifact_payload(artifact: ProjectDesignArtifact) -> dict[str
             **({"documentation": dict(artifact.documentation)} if artifact.documentation else {}),
             **({"research": dict(artifact.research)} if artifact.research else {}),
             **({"plan": dict(artifact.plan)} if artifact.plan else {}),
+            **({"detective": {"enabled": True, **dict(artifact.detective)}} if artifact.detective else {}),
             **({"benches": {"ephemeral": True, "concurrency": int(dict(artifact.benches)["concurrency"])}}
                if artifact.benches else {}),
             **({"local_qwen_roles": list(artifact.local_qwen_roles)} if artifact.local_qwen_roles else {}),

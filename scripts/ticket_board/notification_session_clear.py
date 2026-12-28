@@ -7,7 +7,7 @@ import logging
 import subprocess
 from typing import Any, Callable
 
-from . import batch_rule, complexity_session, context_continuation, hermes_ticket_boundary, research_finding, session_context, test_tier, ticket_complexity
+from . import batch_detective, batch_rule, complexity_session, context_continuation, hermes_ticket_boundary, research_finding, session_context, test_tier, ticket_complexity
 from .notification_ledger import NotificationLedger
 
 #: What each supported CLI is told, in its own composer, to start the next
@@ -54,7 +54,7 @@ TERMINAL_WITHOUT_CONVERSATION = "terminal_notice_without_conversation"
 #: because the message that follows is the whole point of the clear.
 DEFAULT_SESSION_CLEAR_SETTLE_SECONDS = 0.5
 #: The roles whose job is not to build what a notice names, each with the skill that carries its remit (SYRD-788).
-ROLE_SKILLS = {"router": "switchyard-router", "librarian": "switchyard-librarian"}
+ROLE_SKILLS = {"router": "switchyard-router", "librarian": "switchyard-librarian", batch_detective.ROLE: batch_detective.SKILL}
 #: What such a role's cleared session reads first, before the ticket's notice. A cleared conversation knows nothing,
 #: and a bare "<ticket> entered Implementation" reads as an assignment to build: Router's first cleared session
 #: implemented SYRD-785 instead of routing it (SYRD-788). Claude and Codex also hear the role's onboarding from the
@@ -158,6 +158,8 @@ class NotificationSessionClear:
             return False
         if self.announced_queue_identity(payload) is not None:
             return False
+        if kind == batch_detective.NOTICE_KIND:
+            return True  # SYRD-1231: every hand-off of a batch starts from the record, a repeated one too
         if kind not in SESSION_CLEAR_KINDS:
             # Not a hand-off, so never a clear; but nothing about a pulled
             # ticket reaches a pane that does not hold its conversation (SYRD-540).
@@ -216,7 +218,9 @@ class NotificationSessionClear:
         """The notice as it is delivered: a cleared session is told its role first (SYRD-788), and a continued
         ticket's hand-off says so first (SYRD-626). A hand-off says the ticket's test tier after it (SYRD-836), how to
         test it where the project tests in batches (SYRD-1223), and a research ticket's brief or finding (SYRD-842). Router hand-offs also include up to 5 similar past complexity
-        cases when enabled (SYRD-1037)."""
+        cases when enabled (SYRD-1037). A test batch names no ticket, so its hand-off has nothing of these (SYRD-1231)."""
+        if kind == batch_detective.NOTICE_KIND:
+            return f"{batch_detective.CLEARED_PREFACE}\n\n{message}" if target_role in self.ephemeral_roles() else message
         message = batch_rule.handoff(conn, ticket_id, target_role, kind, test_tier.handoff(conn, ticket_id, kind, message))
         message = research_finding.handoff(conn, ticket_id, kind, message)
         cases_block = _router_similar_cases_block(conn, ticket_id, target_role, kind, self.logger)
@@ -265,7 +269,8 @@ class NotificationSessionClear:
         the opposite. A send that fails leaves no row, so the requeued
         notification tries again.
         """
-        if self.terminal(conn, ticket_id):
+        batch = kind == batch_detective.NOTICE_KIND  # about no ticket: the one it hangs on is not asked (SYRD-1231)
+        if not batch and self.terminal(conn, ticket_id):
             # SYRD-734: the ticket has ended, and this pane does not hold its conversation -- that is why a clear or a
             # restore is due at all. Clearing it, or bringing the old conversation back, only to have a model read
             # that the ticket is over spends a whole turn on nothing: on MEFP, a cancelled canary's notice started a
@@ -278,7 +283,7 @@ class NotificationSessionClear:
         command = SESSION_CLEAR_COMMANDS.get(runtime, "")
         handoff = kind in SESSION_CLEAR_KINDS
         returning = False
-        if not handoff or not self._first_handoff(conn, ticket_id, target_role):
+        if not batch and (not handoff or not self._first_handoff(conn, ticket_id, target_role)):
             # SYRD-1036: on subsequent hand-offs (Audit raise, returning ticket, rework),
             # compare pane model with the ticket's current complexity before delivering or restoring.
             if handoff:
@@ -323,7 +328,7 @@ class NotificationSessionClear:
                 return False
         # SYRD-626/1036: continue a sibling conversation only when the pane's model matches
         # the child ticket's resolved complexity; otherwise start fresh on the target model.
-        if not complexity_session.should_skip_continuation(self, conn, ticket_id, target_role):
+        if not batch and not complexity_session.should_skip_continuation(self, conn, ticket_id, target_role):
             continued = context_continuation.before_clear(self, conn, notification_id=notification_id, ticket_id=ticket_id,
                                                           target_role=target_role, kind=kind, target=target, attempts=attempts)
             if continued is True:
@@ -332,8 +337,8 @@ class NotificationSessionClear:
             if continued is False:
                 return False
         # SYRD-1036: per-ticket complexity selects an ephemeral implementer's model and effort at session start.
-        cx_switched = complexity_session.before_clear(self, conn, notification_id=notification_id, ticket_id=ticket_id,
-                                                      target_role=target_role, kind=kind, target=target, attempts=attempts)
+        cx_switched = None if batch else complexity_session.before_clear(
+            self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, target=target, attempts=attempts)
         if cx_switched is not None:
             return cx_switched
         if not command:
@@ -393,8 +398,8 @@ class NotificationSessionClear:
                     conn, notification_id, attempts, f"{SESSION_CLEAR_FAILED_ERROR}: {failure_reason}"
                 )
             return False
-        recorded = self._record_session_clear(conn, ticket_id, target_role)
-        if not returning:  # a further round is recorded when delivered; noted here, it would rewrite the last round's row
+        recorded = not batch and self._record_session_clear(conn, ticket_id, target_role)
+        if not batch and not returning:  # a further round is recorded when delivered; noted here, it would rewrite the last round's row
             from . import provider_fallback
 
             live_model, live_effort = complexity_session._running_model_effort(self.gate(), target_role, conn=conn)
@@ -403,7 +408,8 @@ class NotificationSessionClear:
                 conn, ticket_id=ticket_id, role=target_role, runtime=runtime,
                 model=live_model or "", effort=live_effort or "", complexity=cx_lvl,
             )
-        self.cleared.add((ticket_id, target_role))
+        if not batch:
+            self.cleared.add((ticket_id, target_role))
         self.ledger.trace(
             conn,
             notification_id=notification_id,

@@ -5,7 +5,7 @@ from a different directory. Switchyard keeps **one** canonical body per skill an
 projects it into all five, so a pane's instructions do not depend on which
 runtime it happens to be.
 
-Four skills ship:
+Five skills ship:
 
 | Skill | Who is told to load it |
 |---|---|
@@ -13,6 +13,7 @@ Four skills ship:
 | `switchyard-director` | the Director, in addition to the shared one |
 | `switchyard-librarian` | the optional Librarian, in addition to the shared one (SYRD-624) |
 | `switchyard-router` | the optional Router, in addition to the shared one (SYRD-770) |
+| `switchyard-detective` | the optional Detective, in addition to the shared one (SYRD-1231) |
 
 The Router's skill carries its generic remit. What it cannot know is per
 project: what each implementer owns, and any rule the Director adds. That stays

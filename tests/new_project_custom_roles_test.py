@@ -136,7 +136,7 @@ def handed():
                      implementer_roles=("gameplay", "ops"), include_designer=True, include_audit=True,
                      audit_roles=("audit",), role_clis=(("director", "claude"),), router=(("runtime", "R"),),
                      documentation=(("gate", "D"),), research=(("stage", "S"),), plan_gate=(("owner", "P"),),
-                     benches=(("ephemeral", "B"),))
+                     detective=(("runtime", "T"),), benches=(("ephemeral", "B"),))
     finally:
         nw.compose = real
     return {k: (list(map(list, v)) if isinstance(v, tuple) else v) for k, v in seen.items()
@@ -311,7 +311,7 @@ def candidate(got: dict) -> None:
           and unusable["created"] == [] and unusable["calls"] == 0,
           f"before the confirmation, with nothing created or run: {asks(unusable)[-2:]} {unusable['created']}")
     check(got["handed"] == {"router": [["runtime", "R"]], "documentation": [["gate", "D"]], "research": [["stage", "S"]],
-                            "plan_gate": [["owner", "P"]], "benches": [["ephemeral", "B"]],
+                            "plan_gate": [["owner", "P"]], "detective": [["runtime", "T"]], "benches": [["ephemeral", "B"]],
                             "role_clis": [["director", "claude"]], "implementers": ["gameplay", "ops"]},
           f"the preflight hands the chain every option chosen, as phase 3 does: {got['handed']}")
     check(got["chain"] == {"everything": ["declared", "router", "documentation", "research", "plan gate", "benches"],

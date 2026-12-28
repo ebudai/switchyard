@@ -150,6 +150,7 @@ def switchyard_new_command(
     selected_documentation = new_project_choices.selected_documentation
     selected_research = new_project_choices.selected_research
     selected_plan = new_project_choices.selected_plan
+    selected_detective = new_project_choices.selected_detective
     selected_benches = new_project_choices.selected_benches
     selected_commercial = new_project_choices.selected_commercial
     stages = new_project_choices.stages
@@ -185,6 +186,7 @@ def switchyard_new_command(
         selected_documentation=selected_documentation,
         selected_research=selected_research,
         selected_plan=selected_plan,
+        selected_detective=selected_detective,
         stages=stages,
     )
     effective_source_repo = new_project_preflight.effective_source_repo
@@ -194,6 +196,7 @@ def switchyard_new_command(
     selected_documentation = new_project_preflight.selected_documentation
     selected_research = new_project_preflight.selected_research
     selected_plan = new_project_preflight.selected_plan
+    selected_detective = new_project_preflight.selected_detective
     worktree_branch = new_project_preflight.worktree_branch
     new_project_accounts = launcher._prepare_new_project_accounts(
         from_artifact=from_artifact,
@@ -229,6 +232,7 @@ def switchyard_new_command(
         selected_documentation=selected_documentation,
         selected_research=selected_research,
         selected_plan=selected_plan,
+        selected_detective=selected_detective,
         worktree_branch=worktree_branch,
     )
     provision_dir = new_project_accounts.provision_dir

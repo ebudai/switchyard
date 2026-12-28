@@ -178,9 +178,29 @@ def _document_with_router(current: dict, args: argparse.Namespace, parser: argpa
         parser.error(str(exc))
 
 
+def _document_with_detective(current: dict, args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
+    """SYRD-1231: the tenant's own document with the Detective turned on or off."""
+    from scripts.ticket_board.detective_setup import DETECTIVE_DEFAULT_RUNTIME, with_detective, without_detective
+
+    if not current.get("document"):
+        parser.error(undeclared(parser))
+    try:
+        if args.operation == "disable-detective":
+            if args.runtime or args.model or args.effort:
+                parser.error("--runtime, --model and --effort choose the Detective's when it is enabled")
+            return without_detective(current["document"])
+        args.runtime = args.runtime or DETECTIVE_DEFAULT_RUNTIME
+        return with_detective(current["document"], runtime=args.runtime, template_role=args.template_role)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
 def _with_router_settings(files: dict, args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
     """SYRD-779: Router's launcher entry with Router's own model and effort -- those named, else Haiku 5.5 at high on
-    claude, else none, so the runtime's own default applies -- never the template role's."""
+    claude, else none, so the runtime's own default applies -- never the template role's. SYRD-1231: the Detective's likewise,
+    Sonnet 5.6 at high on claude."""
+    from scripts.ticket_board.batch_detective import ROLE as DETECTIVE_ROLE
+    from scripts.ticket_board.detective_setup import detective_launcher_settings
     from scripts.ticket_board.router_role import ROUTER_ROLE
     from scripts.ticket_board.router_setup import router_launcher_settings
     from scripts.ticket_board.runtime_catalog import runtime_takes_effort
@@ -188,13 +208,15 @@ def _with_router_settings(files: dict, args: argparse.Namespace, parser: argpars
     if args.effort and not runtime_takes_effort(args.runtime):
         parser.error(f"--effort: {args.runtime} takes no effort level")
     try:
-        settings = router_launcher_settings(args.runtime, model=args.model or "", effort=args.effort or "")
+        role_name, defaults = (DETECTIVE_ROLE, detective_launcher_settings) if args.operation == "enable-detective" \
+            else (ROUTER_ROLE, router_launcher_settings)
+        settings = defaults(args.runtime, model=args.model or "", effort=args.effort or "")
     except ValueError as exc:
         parser.error(str(exc))
     payload = json.loads(files[args.config])
-    entry = next((role for role in payload.get("roles", []) if role.get("role") == ROUTER_ROLE), None)
+    entry = next((role for role in payload.get("roles", []) if role.get("role") == role_name), None)
     if entry is None:
-        parser.error(f"{args.config} has no projected {ROUTER_ROLE} role")
+        parser.error(f"{args.config} has no projected {role_name} role")
     for key, value in settings.items():
         entry.pop(key, None)
         if value:
@@ -636,6 +658,7 @@ def _migrate_director_onboarding(config_path: Path, cfg: dict) -> dict:
 TENANT_WRITES = frozenset({
     "apply", "rollback", "set-role-prompt", "clear-role-prompt", "migrate-director-onboarding",
     "add-design-stage", "enable-router", "disable-router",
+    "enable-detective", "disable-detective",  # SYRD-1231
     "enable-documentation-gate", "disable-documentation-gate",  # SYRD-624
     "enable-publisher", "disable-publisher",  # SYRD-625
     "enable-designer-implementation",  # SYRD-678
@@ -685,6 +708,8 @@ def main(argv=None):
             "add-design-stage",
             "enable-router",
             "disable-router",
+            "enable-detective",
+            "disable-detective",
             "enable-documentation-gate",
             "disable-documentation-gate",
             "enable-publisher",
@@ -725,7 +750,8 @@ def main(argv=None):
         "--journal", type=Path, help="saved apply journal (required for rollback)"
     )
     parser.add_argument("--role")
-    parser.add_argument("--runtime", help="enable-router: the agent CLI Router runs on; enable-documentation-gate: "
+    parser.add_argument("--runtime", help="enable-router: the agent CLI Router runs on; enable-detective: the Detective's "
+                                          "(default claude); enable-documentation-gate: "
                                           "the agent CLI the Librarian runs on (without it the Director decides)")
     parser.add_argument("--template-role", help="enable-router: the role whose launcher entry Router starts from "
                                                 "(never its model or effort); enable-documentation-gate / "
@@ -737,7 +763,8 @@ def main(argv=None):
                                         "Researcher's model; default gemini-4-neon-low on agy, the template "
                                         "role's when it runs the same CLI, else the runtime's own default")
     parser.add_argument("--effort", help="enable-router: Router's effort; default high on claude, the runtime's "
-                                         "own default on any other")
+                                         "own default on any other. enable-detective: the Detective's model and "
+                                         "effort; default claude-sonnet-5-6 at high on claude")
     parser.add_argument("--research-directory", help="enable-research-stage: the repository directory findings files "
                                                      "go in (default docs/research)")
     parser.add_argument("--owner", help="enable-plan-gate: the existing role that owns the plan, or `planner` with --runtime")
@@ -919,6 +946,9 @@ def main(argv=None):
         # The same path again: a reviewed shape, applied as apply applies (SYRD-599).
         cfg = _document_with_router(current, args, parser)
         files = projection_files(args.config, cfg)
+    elif args.operation in {"enable-detective", "disable-detective"}:
+        cfg = _document_with_detective(current, args, parser)  # SYRD-1231: the same path
+        files = projection_files(args.config, cfg)
     elif args.operation in {"enable-documentation-gate", "disable-documentation-gate"}:
         # And again for the documentation gate (SYRD-624).
         cfg = _document_with_documentation_gate(current, args, parser)
@@ -972,7 +1002,7 @@ def main(argv=None):
             log.append({"role": role_name, "runtime": rt, "from": old, "to": new, "at": when})
         payload[FALLBACKS_MOVED_KEY] = log
         files = {**files, args.config: json.dumps(payload, indent=2, sort_keys=True) + "\n"}
-    if args.operation == "enable-router":
+    if args.operation in {"enable-router", "enable-detective"}:
         files = _with_router_settings(files, args, parser)
     if args.operation == "enable-documentation-gate" and args.runtime:
         from scripts.ticket_board.documentation_gate import LIBRARIAN_ROLE
@@ -1106,6 +1136,10 @@ def main(argv=None):
             f'board revision {result["revision"]} applied; local projection pending. Preserve {journal} and rerun apply with the same document: {exc}'
         ) from exc
     _report_roles_root_lacks(args.config, current.get("document"), cfg)
+    if args.operation == "enable-detective":  # SYRD-1231: this command writes the workflow and starts nothing
+        slug = _project_slug(args.config)
+        print(f"workflow: the Detective is on, but has no session yet. Start it with `switchyard start {slug}`: the other "
+              "roles keep their sessions, and the project's window may reopen. Until it runs, the Director is handed the batches.", file=sys.stderr)
     # Kept as a compatibility report field for old journals. Project-account
     # runtimes return no pending roles: applying PostgreSQL workflow data is the
     # complete unprivileged role-definition operation (SYRD-69).

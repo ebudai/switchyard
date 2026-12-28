@@ -115,22 +115,26 @@ def prompt_router_runtime(
     unverified_because: str,
     input_func: Callable[[str], str],
     print_func: Callable[[str], None],
+    role: str = ROUTER_ROLE,
+    label: str = "Router",
+    defaults: Callable[[str], tuple[str, str]] | None = None,
+    default_cli: str = ROUTER_DEFAULT_CLI,
 ) -> Any:
     """Router's runtime, then that runtime's model and effort, each default chosen once the runtime is known: on
     claude, Haiku 5.5 at high effort (SYRD-779); on another runtime, its own first model at low effort, as before.
-    The same fields every role is asked with (`_prompt_role_runtime_plan`), only the defaults are Router's."""
+    The same fields every role is asked with (`_prompt_role_runtime_plan`), only the defaults are Router's. The Detective is asked the same way (`role`, `label`, its own `defaults`; SYRD-1231)."""
     from scripts import team_launcher as launcher
 
     select = launcher.terminal_select.select_one
     answers: dict[str, Any] = {}
     try:
         while True:
-            answers["runtime"] = select(launcher._runtime_field(ROUTER_ROLE, default=ROUTER_DEFAULT_CLI), answers,
+            answers["runtime"] = select(launcher._runtime_field(role, default=default_cli), answers,
                                         input_func=input_func, print_func=print_func)
             try:
-                model_default, effort_default = router_defaults(answers["runtime"])
+                model_default, effort_default = (defaults or router_defaults)(answers["runtime"])
                 model_field = dataclasses.replace(
-                    launcher._model_field(ROUTER_ROLE, runner=runner, owner_args=owner_args,
+                    launcher._model_field(role, runner=runner, owner_args=owner_args,
                                           unverified_because=unverified_because, print_func=print_func),
                     default=model_default or None)
                 answers["model"] = select(model_field, answers, input_func=input_func, print_func=print_func) \
@@ -139,12 +143,12 @@ def prompt_router_runtime(
             except launcher.terminal_select.Back:
                 continue  # to the runtime question (SYRD-1096)
         answers["effort"] = select(
-            dataclasses.replace(launcher._effort_field(ROUTER_ROLE), default=effort_default or OTHER_RUNTIME_EFFORT),
+            dataclasses.replace(launcher._effort_field(role), default=effort_default or OTHER_RUNTIME_EFFORT),
             answers, input_func=input_func, print_func=print_func,
         ) if launcher.runtime_catalog.runtime_takes_effort(answers["runtime"]) else ""
     except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
-        raise SystemExit(exc.refusal("Router")) from None
-    return launcher.RoleSelection(role=ROUTER_ROLE, cli=answers["runtime"], model=answers["model"],
+        raise SystemExit(exc.refusal(label)) from None
+    return launcher.RoleSelection(role=role, cli=answers["runtime"], model=answers["model"],
                                   effort=answers["effort"])
 
 
@@ -169,7 +173,8 @@ def with_router_cli(role_clis: Sequence[tuple[str, str]], router: Sequence[tuple
 
 
 def settled(role_clis: Sequence[tuple[str, str]], router: Sequence[tuple[str, str]], *,
-            print_func: Callable[[str], None] = print) -> tuple[Sequence[tuple[str, str]], tuple[tuple[str, str], ...]]:
+            print_func: Callable[[str], None] = print, role: str = ROUTER_ROLE,
+            label: str = "Router") -> tuple[Sequence[tuple[str, str]], tuple[tuple[str, str], ...]]:
     """Split the CLI gate's answer back into the roles to create and Router's record.
 
     When the operator switched Router's runtime there, its model belonged to the
@@ -180,30 +185,30 @@ def settled(role_clis: Sequence[tuple[str, str]], router: Sequence[tuple[str, st
 
     if not router:
         return role_clis, tuple(router)
-    roles = tuple(pair for pair in role_clis if pair[0] != ROUTER_ROLE)
-    runtime = next(cli for role, cli in role_clis if role == ROUTER_ROLE)
+    roles = tuple(pair for pair in role_clis if pair[0] != role)
+    runtime = next(cli for name, cli in role_clis if name == role)
     chosen = dict(router)
     if runtime == chosen["runtime"]:
         return roles, tuple(router)
     effort = chosen.get("effort", "") if launcher.runtime_catalog.runtime_takes_effort(runtime) else ""
-    print_func(f"switchyard: Router now runs on {runtime} instead of {chosen['runtime']}; its model is {runtime}'s "
-               "default until `switchyard set-role-runtime <project> router` chooses one")
+    print_func(f"switchyard: {label} now runs on {runtime} instead of {chosen['runtime']}; its model is {runtime}'s "
+               "default until `switchyard set-role-runtime <project> {role}` chooses one")
     return roles, tuple((key, value) for key, value in (("runtime", runtime), ("effort", effort)) if value)
 
 
-def record_router_choice(artifact_path: Path, router: Sequence[tuple[str, str]], *, owner_user: str = "") -> None:
-    """Write a settled Router back into an existing design artifact, if it changed."""
+def record_router_choice(artifact_path: Path, router: Sequence[tuple[str, str]], *, owner_user: str = "", key: str = "router") -> None:
+    """Write a settled Router (or the Detective, `key`) back into an existing design artifact, if it changed."""
     from scripts import team_launcher as launcher
 
     artifact = _read(artifact_path, owner_user)
     project = artifact.get("project") or {}
     wanted = {"enabled": True, **dict(router)} if router else None
-    if project.get("router") == wanted or (wanted is None and not (project.get("router") or {}).get("enabled")):
+    if project.get(key) == wanted or (wanted is None and not (project.get(key) or {}).get("enabled")):
         return
     if wanted is None:
-        project.pop("router", None)
+        project.pop(key, None)
     else:
-        project["router"] = wanted
+        project[key] = wanted
     _rewrite(artifact_path, artifact, owner_user=owner_user)
 
 
@@ -359,7 +364,7 @@ def plan_document(plan: Any, *, role_clis: Sequence[tuple[str, str]], repository
 
 
 def record_router_runtime(config_path: Path, artifact_path: Path | None, *, router: Sequence[tuple[str, str]],
-                          owner_user: str = "") -> None:
+                          owner_user: str = "", role: str = ROUTER_ROLE) -> None:
     """Router's own model and effort on its projected launcher entry, not its template's.
 
     The declared workflow is not also written into the design artifact, whether
@@ -373,9 +378,9 @@ def record_router_runtime(config_path: Path, artifact_path: Path | None, *, rout
 
     chosen = dict(router)
     payload = _read(config_path, owner_user)
-    entry = next((role for role in payload.get("roles", []) if role.get("role") == ROUTER_ROLE), None)
+    entry = next((item for item in payload.get("roles", []) if item.get("role") == role), None)
     if entry is None:
-        raise SystemExit(f"switchyard: {config_path} has no projected {ROUTER_ROLE} role; nothing was started")
+        raise SystemExit(f"switchyard: {config_path} has no projected {role} role; nothing was started")
     for key in ("model", "effort"):
         entry.pop(key, None)
         if chosen.get(key):

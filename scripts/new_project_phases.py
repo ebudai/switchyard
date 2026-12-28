@@ -117,6 +117,7 @@ class NewProjectChoices:
     selected_research: tuple[tuple[str, str], ...]
     #: The plan gate's record, `(("owner", <role>),)`, or () for off (SYRD-843).
     selected_plan: tuple[tuple[str, str], ...]
+    selected_detective: tuple[tuple[str, str], ...]  # the Detective's record, or () for off (SYRD-1231)
     #: The ephemeral benches' record, `(("concurrency", "<N>"),)`, or () for off (SYRD-915).
     selected_benches: tuple[tuple[str, str], ...]
     #: Whether the project could make money (SYRD-1092).
@@ -182,7 +183,7 @@ def _resolve_new_project_choices(
         include_designer = artifact.include_designer
         include_audit = artifact.include_audit
         selected_audit_roles = artifact.audit_roles
-        selected_router = artifact.router
+        selected_router, selected_detective = artifact.router, getattr(artifact, "detective", ())  # SYRD-1231
         selected_documentation = artifact.documentation
         selected_research = getattr(artifact, "research", ())  # SYRD-842
         selected_plan = getattr(artifact, "plan", ())  # SYRD-843
@@ -213,7 +214,7 @@ def _resolve_new_project_choices(
         include_designer = True
         include_audit = True
         selected_audit_roles = ("audit",)
-        selected_router = ()
+        selected_router = selected_detective = ()
         selected_documentation = ()
         selected_research = ()
         selected_plan = ()
@@ -325,10 +326,11 @@ def _resolve_new_project_choices(
                 **({"ask_benches": False} if benches is not None else {}),  # SYRD-915: the flags chose
                 **({} if selected_commercial else {"commercial": False}),
             )
-            from scripts import router_onboarding
+            from scripts import detective_onboarding, router_onboarding
 
-            # Router is reviewed with the rest, and recorded on its own (SYRD-599).
+            # Router and the Detective are reviewed with the rest, and recorded on their own (SYRD-599, SYRD-1231).
             roles, selected_router = router_onboarding.split_role_plan(role_plan)
+            roles, selected_detective = detective_onboarding.split_role_plan(roles)
             from scripts import documentation_onboarding
 
             # And the documentation gate's, the same way (SYRD-624).
@@ -370,9 +372,10 @@ def _resolve_new_project_choices(
         include_designer = any(role == "designer" for role, _cli in selected_role_clis)
         include_audit = any(role == "audit" for role, _cli in selected_role_clis)
         selected_audit_roles = ("audit",) if include_audit else ()
-    from scripts import router_onboarding
+    from scripts import detective_onboarding, router_onboarding
 
     print_func(router_onboarding.summary_line(selected_router, project=resolved_slug))
+    print_func(detective_onboarding.summary_line(selected_detective, project=resolved_slug))
     from scripts import documentation_onboarding
 
     # Which roles have a pane: a Librarian takes the next free display slot (SYRD-781).
@@ -396,7 +399,7 @@ def _resolve_new_project_choices(
     project_commercial.require_allowed_plan(policy, project_commercial.new_plan_choices(
         selected_role_clis,
         dict(getattr(artifact, "role_models", ())) if from_artifact is not None else selected_role_models,
-        records={"Router": selected_router, "documentation gate": selected_documentation,
+        records={"Router": selected_router, "Detective": selected_detective, "documentation gate": selected_documentation,
                  "research stage": selected_research, "plan gate": selected_plan},
         local_roles=getattr(artifact, "local_qwen_roles", ()) if from_artifact is not None else ()))
     benches_onboarding.require_audit(selected_benches, include_audit=include_audit)
@@ -411,7 +414,7 @@ def _resolve_new_project_choices(
         implementer_roles=selected_implementer_roles, include_designer=include_designer, include_audit=include_audit,
         audit_roles=selected_audit_roles, role_clis=selected_role_clis, router=selected_router,
         documentation=selected_documentation, research=selected_research, plan_gate=selected_plan,
-        benches=selected_benches, workflow_config=workflow_config)
+        detective=selected_detective, benches=selected_benches, workflow_config=workflow_config)
     # The one confirmation, and it comes last: after every choice -- Router,
     # the final one, included -- and the whole review, and before P1, the
     # first step that can install or change anything. It used to come before
@@ -461,7 +464,7 @@ def _resolve_new_project_choices(
         selected_router=selected_router,
         selected_documentation=selected_documentation,
         selected_research=selected_research,
-        selected_plan=selected_plan,
+        selected_plan=selected_plan, selected_detective=selected_detective,
         selected_benches=selected_benches,
         selected_commercial=selected_commercial,
         stages=stages,
@@ -484,8 +487,9 @@ class NewProjectPreflight:
     selected_documentation: tuple[tuple[str, str], ...]
     #: The research stage's record after it, which may switch a Researcher's runtime (SYRD-842).
     selected_research: tuple[tuple[str, str], ...]
-    #: The plan gate's record after it, which may switch a Planner's runtime (SYRD-1030).
+    #: The plan gate's record after it, which may switch a Planner's runtime (SYRD-1030); and the Detective's (SYRD-1231).
     selected_plan: tuple[tuple[str, str], ...]
+    selected_detective: tuple[tuple[str, str], ...]
     worktree_branch: str
 
 
@@ -520,7 +524,7 @@ def _check_new_project_preflight(
     selected_router: tuple[tuple[str, str], ...],
     selected_documentation: tuple[tuple[str, str], ...],
     selected_research: tuple[tuple[str, str], ...],
-    selected_plan: tuple[tuple[str, str], ...],
+    selected_plan: tuple[tuple[str, str], ...], selected_detective: tuple[tuple[str, str], ...],
     stages: ProvisioningStages,
 ) -> NewProjectPreflight:
     from scripts import team_launcher as launcher
@@ -590,12 +594,13 @@ def _check_new_project_preflight(
     # Router's runtime is settled with every role's, so a runtime only Router
     # uses is found missing here too, before anything exists; it stays Router's,
     # never a role to create (SYRD-599).
-    from scripts import documentation_onboarding, plan_onboarding, research_onboarding, router_onboarding
+    from scripts import detective_onboarding, documentation_onboarding, plan_onboarding, research_onboarding, router_onboarding
 
     selected_role_clis = launcher.require_agent_clis_for_new_tenant(
         plan_onboarding.with_planner_cli(
             research_onboarding.with_researcher_cli(documentation_onboarding.with_librarian_cli(
-                router_onboarding.with_router_cli(selected_role_clis, selected_router), selected_documentation),
+                router_onboarding.with_router_cli(detective_onboarding.with_detective_cli(
+                    selected_role_clis, selected_detective), selected_router), selected_documentation),
                 selected_research),
             selected_plan),
         owner_user=owner_user,
@@ -612,6 +617,7 @@ def _check_new_project_preflight(
     selected_role_clis, selected_documentation = documentation_onboarding.settled(
         selected_role_clis, selected_documentation, print_func=print_func)
     selected_role_clis, selected_router = router_onboarding.settled(selected_role_clis, selected_router, print_func=print_func)
+    selected_role_clis, selected_detective = detective_onboarding.settled(selected_role_clis, selected_detective, print_func=print_func)
     return NewProjectPreflight(
         effective_source_repo=effective_source_repo,
         precheck_plan=precheck_plan,
@@ -619,7 +625,7 @@ def _check_new_project_preflight(
         selected_router=selected_router,
         selected_documentation=selected_documentation,
         selected_research=selected_research,
-        selected_plan=selected_plan,
+        selected_plan=selected_plan, selected_detective=selected_detective,
         worktree_branch=worktree_branch,
     )
 
@@ -666,7 +672,7 @@ def _prepare_new_project_accounts(
     selected_router: tuple[tuple[str, str], ...],
     selected_documentation: tuple[tuple[str, str], ...],
     selected_research: tuple[tuple[str, str], ...],
-    selected_plan: tuple[tuple[str, str], ...],
+    selected_plan: tuple[tuple[str, str], ...], selected_detective: tuple[tuple[str, str], ...],
     worktree_branch: str,
 ) -> NewProjectAccounts:
     from scripts import team_launcher as launcher
@@ -692,12 +698,13 @@ def _prepare_new_project_accounts(
     # they can differ -- the owner's own PATH is searched first, so an
     # owner-local copy would win at pane launch and nothing else would say so
     # (SYRD-210).
-    from scripts import documentation_onboarding, plan_onboarding, research_onboarding, router_onboarding
+    from scripts import detective_onboarding, documentation_onboarding, plan_onboarding, research_onboarding, router_onboarding
 
     launcher.verify_agent_clis_for_owner(
         plan_onboarding.with_planner_cli(
             research_onboarding.with_researcher_cli(documentation_onboarding.with_librarian_cli(
-                router_onboarding.with_router_cli(selected_role_clis, selected_router), selected_documentation),
+                router_onboarding.with_router_cli(detective_onboarding.with_detective_cli(
+                    selected_role_clis, selected_detective), selected_router), selected_documentation),
                 selected_research),
             selected_plan),
         owner_user=owner_user,
@@ -780,7 +787,7 @@ def _prepare_new_project_accounts(
             router=selected_router,
             documentation=selected_documentation,
             research=selected_research,
-            plan=selected_plan,
+            plan=selected_plan, detective=selected_detective,
             benches=selected_benches,
             commercial=selected_commercial,
         )
@@ -823,6 +830,8 @@ def _prepare_new_project_accounts(
             # The CLI gate switched Router's runtime: record it where the rest of
             # provisioning, and any retry, reads it (SYRD-599).
             router_onboarding.record_router_choice(artifact_path, selected_router, owner_user=owner_user)
+        if getattr(artifact, "detective", ()) != selected_detective:
+            detective_onboarding.record_detective_choice(artifact_path, selected_detective, owner_user=owner_user)
         if artifact.documentation != selected_documentation:
             # Likewise a Librarian's runtime (SYRD-624).
             documentation_onboarding.record_documentation_choice(

@@ -125,6 +125,7 @@ SWITCHYARD_COMMANDS = (
     "role-prompt",
     "design-stage",
     "router-role",
+    "detective-role",
     "documentation-gate",
     "publisher",
     "research-stage",
@@ -215,7 +216,7 @@ SWITCHYARD_UNPRIVILEGED_COMMANDS = frozenset(
     # service controls are root's, and refuse unless run as
     # `sudo switchyard local-model <action>` (SYRD-691).
     {
-        "present", "attach", "board-skill", "role-prompt", "design-stage", "router-role", "documentation-gate",
+        "present", "attach", "board-skill", "role-prompt", "design-stage", "router-role", "detective-role", "documentation-gate",
         "publisher", "research-stage", "plan-gate", "set-role-runtime",
         "reconcile-role-models", "restart-role", "finish-upgrade", "worker-pool", "ephemeral", "privileged-action",
         "status",
@@ -267,6 +268,7 @@ Commands:
   role-prompt      show, set, or clear a role's onboarding prompt
   design-stage     add a designer-owned design stage and the Director's design review
   router-role      turn on or off the Router role that picks Implementation owners
+  detective-role   turn on or off the Detective, which judges what a test batch left over
   documentation-gate
                    turn on or off the documentation gate, decided by a Librarian or the Director
   publisher        turn on or off the Publisher, which publishes approved work to the integration branch

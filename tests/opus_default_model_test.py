@@ -58,8 +58,8 @@ def check(condition: object, detail: str) -> None:
 
 def test_the_catalog_names_claude_and_agy_defaults() -> None:
     catalog = team_launcher.runtime_catalog
-    check(catalog.CATALOG_VERSION == 7 and catalog.CATALOG_RECORDED == "2026-12-22",
-          f"catalog bumped for SYRD-1042: v{catalog.CATALOG_VERSION} {catalog.CATALOG_RECORDED}")
+    check(catalog.CATALOG_VERSION == 8 and catalog.CATALOG_RECORDED == "2026-12-28",
+          f"catalog bumped for SYRD-1231: v{catalog.CATALOG_VERSION} {catalog.CATALOG_RECORDED}")
     check(catalog.default_model("claude") == OPUS_5_6, f"Claude's default is Opus 5.6: {catalog.default_model('claude')!r}")
     offered_claude = catalog.model_catalog("claude").choices
     check(offered_claude[0].value == OPUS_5_6,
@@ -158,6 +158,7 @@ def test_new_configures_claude_and_agy_roles_from_recorded_and_live_catalogs() -
             "agy", "",             # main: agy, Enter (Neon Medium)
             "agy", "",             # ops: agy, Enter (Neon Medium)
             "on", "", "", "",      # router: on, claude, Enter (Haiku 5.5), high
+            "off",                 # detective: off (SYRD-1231)
             "off",                 # documentation gate: off
             "researcher", "", "",  # research stage: researcher, agy, Enter (Neon Low)
             "off",                 # plan gate: off

@@ -1973,8 +1973,17 @@ run had one, and `switchyard resume-provision` reuse the recorded choice, and
 `switchyard upgrade` never turns Router on.
 Existing projects use `switchyard router-role <project> enable|disable`.
 
+**The Detective is a choice here too, off by default (SYRD-1231).** After Router, `new` asks
+`Detective (optional) [off]:`. It judges what a [test batch](onboarding/switchyard-director-guide.md#testing-in-batches)
+left over and files the repairs; without it the Director does. `on` asks its runtime, model and effort:
+on claude Enter takes Sonnet 5.6 at high effort, on another runtime that runtime's own default. It is recorded as
+`project.detective`, in the form of `project.router`, starts detached, and is reused and checked as Router is.
+Noninteractively: `team-launcher <project> design --detective-runtime <cli> [--detective-model M] [--detective-effort E]`.
+Existing projects use `switchyard detective-role <project> enable|disable`, and after `enable` `switchyard start <project>`,
+which starts its session; the other roles keep theirs, and the window may reopen; `switchyard upgrade` never turns it on.
+
 **The documentation gate is a choice here too, off by default (SYRD-624).** After
-Router, `new` asks:
+the Detective, `new` asks:
 
 ```text
 Documentation gate (optional):

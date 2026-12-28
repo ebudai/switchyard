@@ -22,6 +22,9 @@ and let it narrow this one:** Router reads its project's Router prompt from the
 board, reads the one ticket it was told about, and makes one write -
 `router-assign` or `router-return` - and nothing below gives it more.
 
+**If it is `detective`, load `switchyard-detective` too, and let it narrow this
+one:** it judges the one test batch it was handed.
+
 **If `TICKET_BOARD_CALLER_ROLE` is `librarian`, load `switchyard-librarian`
 too, and let it narrow this one:** the Librarian reads only the ticket it was
 given and makes one of three documentation decisions; nothing below gives it

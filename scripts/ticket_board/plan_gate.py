@@ -59,7 +59,7 @@ _PATH = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.md$")
 _ID = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}$")
 _FENCE = re.compile(r"^```" + re.escape(INDEX_TAG) + r"[ \t]*\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
 #: Roles that can never own the plan: the board's own identities and the single-purpose roles.
-NOT_OWNERS = frozenset({"director", "user", "unassigned", "router", "librarian", "publisher", "researcher"})
+NOT_OWNERS = frozenset({"director", "user", "unassigned", "router", "librarian", "publisher", "researcher", "detective"})
 #: The Planner's remit, stored as its onboarding prompt. docs/onboarding/switchyard-plan-guide.md is the full guide.
 PLANNER_PROMPT = """You are the Planner. You own this project's implementation plan and nothing else. Read docs/onboarding/switchyard-plan-guide.md and load the switchyard-board skill before acting.
 

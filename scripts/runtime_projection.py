@@ -109,11 +109,12 @@ def config_last(files: Mapping[Path, str], config_path: Path) -> dict[Path, str]
 
 #: Where a project artifact describes a role `switchyard new` adds of its own, and what marks the block as that role's:
 #: `project.research` with `"stage": "researcher"`, `project.documentation` with `"gate": "librarian"`, and
-#: `project.router` with `"enabled": true` (SYRD-899).
+#: `project.router` and `project.detective` with `"enabled": true` (SYRD-899, SYRD-1231).
 ARTIFACT_ROLE_BLOCKS: dict[str, tuple[str, str, object]] = {
     "researcher": ("research", "stage", "researcher"),
     "librarian": ("documentation", "gate", "librarian"),
     "router": ("router", "enabled", True),
+    "detective": ("detective", "enabled", True),
     "planner": ("plan", "owner", "planner"),
 }
 

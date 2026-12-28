@@ -8045,6 +8045,34 @@ BEGIN
 END;
 $$;
 
+-- The Detective in a workflow document: `test_batch` belongs to the role named detective, which holds nothing else, owns
+-- no stage and makes no move (batch_detective.validate says the same).
+CREATE OR REPLACE FUNCTION ticket_board.validate_detective_declaration(cfg jsonb)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE detective jsonb;
+BEGIN
+    IF EXISTS (SELECT FROM jsonb_array_elements(cfg->'roles') r WHERE r->'capabilities' ? 'test_batch' AND r->>'name' <> 'detective') THEN
+        RAISE EXCEPTION 'invalid detective role: test_batch belongs to the role named detective alone'; END IF;
+    SELECT r INTO detective FROM jsonb_array_elements(cfg->'roles') r WHERE r->'capabilities' ? 'test_batch';
+    IF detective IS NULL THEN
+        RETURN;
+    END IF;
+    IF detective->'capabilities' <> '["test_batch"]'::jsonb OR detective->>'kind' <> 'support' THEN
+        RAISE EXCEPTION 'invalid detective role: it is of kind support and its capabilities are exactly test_batch'; END IF;
+    IF detective ? 'serial' AND (detective->>'serial')::boolean THEN
+        RAISE EXCEPTION 'invalid detective role: detective never holds a serial slot'; END IF;
+    IF EXISTS (SELECT FROM jsonb_array_elements(cfg->'stages') s
+               WHERE s->'owners' ? 'detective' OR (s->'notify'->>'kind' = 'fixed_role' AND s->'notify'->>'role' = 'detective')) THEN
+        RAISE EXCEPTION 'invalid detective role: detective owns no stage'; END IF;
+    IF EXISTS (SELECT FROM jsonb_array_elements(cfg->'transitions') t
+               WHERE t->'actors' ? 'detective' OR t->>'relays_decision_of' = 'detective') THEN
+        RAISE EXCEPTION 'invalid detective role: detective makes no move'; END IF;
+    IF (detective->>'active')::boolean AND detective->>'target' IS NULL THEN
+        RAISE EXCEPTION 'invalid detective role: an active detective needs a runtime and pane target to be told about a batch'; END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.validate_detective_declaration(jsonb) FROM PUBLIC;
+
 -- SYRD-678: what a role may do is its kind plus the additional kinds it
 -- declares (a designer that also implements). Its kind alone stays its
 -- identity. workflow_config.role_kinds.has_kind asks the same question.
@@ -8093,7 +8121,7 @@ BEGIN
                ('create_ticket','file_bug','add_comment','edit_fields','await_role','clear_awaiting_role',
                 'set_blockers','set_manually_controlled','crop_attachment','merge','dismiss_notification',
                 'reassign','director_edit','request_publication','resolve_publication',
-                'recover_stalled_ticket','router_assign')) THEN
+                'recover_stalled_ticket','router_assign','test_batch')) THEN
             RAISE EXCEPTION 'invalid role policy: %', r->>'name';
         END IF;
         IF (r->>'runtime' IS NULL) <> (r->>'target' IS NULL)
@@ -8390,6 +8418,7 @@ BEGIN
                          AND EXISTS (SELECT FROM jsonb_array_elements(cfg->'stages') x WHERE x->>'name' = 'research')));
     END IF;
     PERFORM ticket_board.validate_router_declaration(cfg);  -- SYRD-599
+    PERFORM ticket_board.validate_detective_declaration(cfg);  -- SYRD-1231
     PERFORM ticket_board.validate_review_scopes(cfg);  -- SYRD-1020
     PERFORM ticket_board.validate_role_fallbacks(cfg);  -- SYRD-1025
 END;
@@ -14361,6 +14390,14 @@ CREATE TABLE IF NOT EXISTS ticket_board.serial_focus (
     ticket_id text NOT NULL REFERENCES ticket_board.tickets(id) ON DELETE CASCADE,
     activated_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+-- Tickets that are taken before the others that wait for the same implementer, whatever their number. Work under way is
+-- never interrupted for one. The row stays with the ticket, so one that comes back from review is still first.
+CREATE TABLE IF NOT EXISTS ticket_board.first_in_queue (
+    ticket_id text PRIMARY KEY REFERENCES ticket_board.tickets(id) ON DELETE CASCADE,
+    placed_by text NOT NULL,
+    placed_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+REVOKE ALL ON ticket_board.first_in_queue FROM PUBLIC;
 -- SYRD-582: a human's review releases its author's slot
 CREATE TABLE IF NOT EXISTS ticket_board.user_review_releases (
     -- SYRD-582: a ticket whose author's slot was released when it reached a
@@ -14618,7 +14655,7 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_boar
                 'claimable', NOT t.parked AND NOT t.manually_controlled
                              AND NOT ticket_board.ticket_has_unresolved_blockers(t.id)
                              AND coalesce(btrim(ns.awaiting_role), '') = '')
-              ORDER BY (nullif(btrim(t.queued_for_assignee), '') IS NULL), coalesce((t.workflow_flags->>'priority')::int, 0) DESC,
+              ORDER BY (nullif(btrim(t.queued_for_assignee), '') IS NULL), NOT EXISTS (SELECT FROM ticket_board.first_in_queue p WHERE p.ticket_id = t.id), coalesce((t.workflow_flags->>'priority')::int, 0) DESC,
                        ns.entered_current_state_at, t.ticket_number)
             FROM ticket_board.tickets t JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id
             WHERE t.state = ticket_board.declared_scheduling()->>'ready_stage'), '[]'::jsonb),
@@ -14693,6 +14730,7 @@ BEGIN
         SELECT t.id INTO candidate FROM ticket_board.tickets t JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id=t.id
         WHERE ticket_board.ticket_ready_for_pull(t.id, p_role) AND t.id <> ALL (tried)
         ORDER BY (coalesce(btrim(t.queued_for_assignee),'')=p_role) DESC,
+                 NOT EXISTS (SELECT FROM ticket_board.first_in_queue p WHERE p.ticket_id = t.id),  -- SYRD-1231
                  coalesce((t.workflow_flags->>'priority')::int, 0) DESC,
                  ns.entered_current_state_at, t.ticket_number
         LIMIT 1
@@ -15702,8 +15740,8 @@ RETURNS TABLE(implementer text, ticket_id text, state text, queue_position integ
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
     -- SYRD-568: each implementer's assigned implementation work, in the order
     -- it will be taken: the active ticket first; then the tickets that can
-    -- start, lowest number first, which is the order settle_serial_focus
-    -- activates them in; then the blocked ones, with what they wait on. Work
+    -- start, first_in_queue before the others (SYRD-1231) and then lowest
+    -- number first, the order settle_serial_focus activates them in; then the blocked ones, with what they wait on. Work
     -- already past implementation that still holds its author is listed as
     -- that author's active ticket. Read-only, and empty on a board without a
     -- declared workflow.
@@ -15727,7 +15765,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS 
         SELECT h.name, h.ticket, t.id, t.state, t.ticket_number, t.id IS NOT DISTINCT FROM h.ticket AS active,
                coalesce((SELECT array_agg(b.blocker_ticket_id ORDER BY b.position)
                          FROM ticket_board.ticket_blockers b WHERE b.ticket_id = t.id AND NOT b.resolved),
-                        ARRAY[]::text[]) AS waiting_on
+                        ARRAY[]::text[]) AS waiting_on,
+               NOT EXISTS (SELECT FROM ticket_board.first_in_queue p WHERE p.ticket_id = t.id) AS in_turn
         FROM held h
         JOIN ticket_board.tickets t
           ON t.id = h.ticket
@@ -15736,7 +15775,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS 
     )
     SELECT q.name, q.id, q.state,
            (row_number() OVER (PARTITION BY q.name
-                               ORDER BY q.active DESC, cardinality(q.waiting_on) > 0, q.ticket_number))::integer,
+                               ORDER BY q.active DESC, cardinality(q.waiting_on) > 0, q.in_turn, q.ticket_number))::integer,
            q.active, q.waiting_on, coalesce(q.ticket, '')
     FROM queued q
     ORDER BY q.name, 4;
@@ -27493,7 +27532,8 @@ RETURNS text LANGUAGE sql STABLE AS $$
  -- implementation work the ticket already active (ticket_board.serial_focus)
  -- keeps the slot while it still qualifies, so work routed later, or unblocked
  -- later, never takes it from work under way; otherwise the lowest ticket
- -- number, which is the queue's stated order.
+ -- number, which is the queue's stated order. SYRD-1231: a repair of what a
+ -- test batch found (first_in_queue) comes before the other waiting tickets.
  SELECT CASE WHEN ticket_board.declared_workflow() IS NULL THEN ticket_board.legacy_current_reserved_ticket(p_implementer,p_excluding_ticket_id)
  --
  -- The document is read once and its stages joined, and only tickets that
@@ -27526,7 +27566,7 @@ RETURNS text LANGUAGE sql STABLE AS $$
  )
  AND NOT (s.kind<>'implementation' AND EXISTS (SELECT FROM ticket_board.blocked_slot_releases b WHERE b.ticket_id=t.id))
  AND NOT (s.kind<>'implementation' AND EXISTS (SELECT FROM ticket_board.autonomous_mode_releases a WHERE a.ticket_id=t.id AND a.left_stage_at IS NULL))
- ORDER BY s.kind='implementation', f.ticket_id IS NULL, t.ticket_number LIMIT 1) END;
+ ORDER BY s.kind='implementation', f.ticket_id IS NULL, NOT EXISTS (SELECT FROM ticket_board.first_in_queue p WHERE p.ticket_id = t.id), t.ticket_number LIMIT 1) END;
 $$;
 
 -- Tickets already blocked past implementation have given up their author's slot.
@@ -40467,6 +40507,25 @@ ALTER TABLE ticket_board.test_batch_state ADD COLUMN IF NOT EXISTS offered_at ti
 UPDATE ticket_board.test_batch_state SET offered_at = clock_timestamp()
  WHERE offered_at IS NULL AND NOT EXISTS (SELECT FROM ticket_board.workflow_configuration)
    AND NOT EXISTS (SELECT FROM ticket_board.tickets);
+-- Who has what a batch left over to judge, since when, how often it was handed over, and the Detective's last notice of it.
+ALTER TABLE ticket_board.test_batches
+    ADD COLUMN IF NOT EXISTS judge text,
+    ADD COLUMN IF NOT EXISTS handed_at timestamptz,
+    ADD COLUMN IF NOT EXISTS hand_offs integer NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS judge_notice bigint;
+
+-- The tickets filed for what a batch left over: one for each cause.
+CREATE TABLE IF NOT EXISTS ticket_board.test_batch_repairs (
+    ticket_id text PRIMARY KEY REFERENCES ticket_board.tickets(id) ON DELETE CASCADE,
+    batch_id bigint NOT NULL REFERENCES ticket_board.test_batches(id) ON DELETE CASCADE,
+    cause_ticket_id text REFERENCES ticket_board.tickets(id) ON DELETE SET NULL,
+    cause_commit text CHECK (cause_commit ~ '^[0-9a-f]{7,40}$'),
+    undo text NOT NULL DEFAULT '',  -- why undoing that commit is recommended to the Director; empty: it is not
+    filed_by text NOT NULL,
+    filed_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS test_batch_repairs_batch ON ticket_board.test_batch_repairs (batch_id);
+REVOKE ALL ON ticket_board.test_batch_repairs FROM PUBLIC;
 REVOKE ALL ON ticket_board.test_batch_state, ticket_board.test_batches, ticket_board.test_batch_tickets,
     ticket_board.test_batch_failures FROM PUBLIC;
 REVOKE ALL ON SEQUENCE ticket_board.test_batches_id_seq FROM PUBLIC;
@@ -40528,18 +40587,39 @@ RETURNS ticket_board.test_batches LANGUAGE sql STABLE SECURITY DEFINER SET searc
 $$;
 REVOKE ALL ON FUNCTION ticket_board.last_passed_test_batch() FROM PUBLIC;
 
--- Who may write which part of the record: 'run' is the batch, its failures and its result, 'judgment' what was judged
--- of a failure. The Director writes both. The listener writes the run of the batches the program runs, only through
--- the functions made for that. A role that judges is admitted here, to its own part. Returns who is recorded.
+-- The active Detective's name, or NULL.
+CREATE OR REPLACE FUNCTION ticket_board.test_batch_detective()
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT r.name FROM ticket_board.workflow_roles r
+     WHERE (r.definition->>'active')::boolean AND r.definition->'capabilities' ? 'test_batch' LIMIT 1;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.test_batch_detective() FROM PUBLIC;
+
+-- Whether it runs, as router_available asks of the Router.
+CREATE OR REPLACE FUNCTION ticket_board.test_batch_detective_available()
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM ticket_board.role_runtime_assignments a
+                     JOIN ticket_board.workflow_roles r ON r.name = a.role
+                    WHERE a.role = ticket_board.test_batch_detective()
+                      AND ticket_board.role_allows_runtime(r.definition, a.runtime)
+                      AND r.definition->>'target' = a.actual_target);
+$$;
+REVOKE ALL ON FUNCTION ticket_board.test_batch_detective_available() FROM PUBLIC;
+
+-- Who writes the record: the Director all of it, the program the run, and the Detective the judgment. A batch's result is
+-- the run's while the batch runs, and the judgment's when it is to be judged (finish_test_batch).
 CREATE OR REPLACE FUNCTION ticket_board.test_batch_writer(p_part text)
 RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE actor text;
 BEGIN
-    IF p_part = 'run' AND coalesce(nullif(nullif(current_setting('role', true), ''), 'none'), session_user) = 'ticket_board_listener' THEN
+    IF p_part IN ('run', 'result')
+       AND coalesce(nullif(nullif(current_setting('role', true), ''), 'none'), session_user) = 'ticket_board_listener' THEN
         RETURN 'the program';
     END IF;
     actor := ticket_board.current_app_actor();
-    IF NOT ticket_board.actor_is_director(actor) THEN
+    IF NOT ticket_board.actor_is_director(actor)
+       AND NOT coalesce(p_part IN ('judgment', 'result') AND actor = ticket_board.test_batch_detective()
+                        AND ticket_board.current_actor_role() = 'ticket_board_service', false) THEN
         RAISE EXCEPTION '% cannot write the % of a test batch: the record is the Director''s',
             coalesce(nullif(actor, ''), 'this caller'), p_part USING ERRCODE = '42501';
     END IF;
@@ -40647,16 +40727,19 @@ DECLARE
     f ticket_board.test_batch_failures;
     v_commit text := nullif(lower(btrim(p_commit)), '');
     v_ticket text := nullif(upper(btrim(p_ticket)), '');
+    was ticket_board.test_batch_failures;
 BEGIN
     PERFORM FROM ticket_board.test_batch_state FOR UPDATE;
     SELECT * INTO b FROM ticket_board.test_batches WHERE CASE WHEN p_batch IS NULL THEN state <> 'replaced' ELSE id = p_batch END
      ORDER BY id DESC LIMIT 1 FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'there is no such test batch to judge'; END IF;
+    PERFORM ticket_board.require_judge_of_test_batch(actor, p_batch, b);
     IF b.state IN ('passed', 'replaced') THEN
         RAISE EXCEPTION 'test batch % is over: %', b.id, b.state;
     END IF;
     SELECT * INTO f FROM ticket_board.test_batch_failures WHERE batch_id = b.id AND suite = btrim(p_suite) FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'test batch % has no failure of %', b.id, p_suite; END IF;
+    was := f;
     f.fault := coalesce(p_fault, f.fault);
     IF f.fault IS NULL THEN
         RAISE EXCEPTION 'say whose fault it is: product, test or surroundings';
@@ -40675,6 +40758,11 @@ BEGIN
     IF v_ticket IS NOT NULL AND NOT EXISTS (SELECT FROM ticket_board.tickets t WHERE t.id = v_ticket) THEN
         RAISE EXCEPTION 'ticket not found: %', v_ticket;
     END IF;
+    IF was.ticket_id IS NOT NULL AND NOT ticket_board.actor_is_director(actor)
+       AND (f.fault IS DISTINCT FROM was.fault OR f.judged_commit IS DISTINCT FROM was.judged_commit OR v_ticket <> was.ticket_id) THEN
+        RAISE EXCEPTION '% has its ticket, %: only the Director changes what was judged now. Say what you found in the note',
+            f.suite, was.ticket_id;
+    END IF;
     UPDATE ticket_board.test_batch_failures
        SET fault = f.fault, commit_verdict = f.commit_verdict, judged_commit = f.judged_commit,
            by_chance = f.by_chance OR coalesce(p_by_chance, false), ticket_id = coalesce(v_ticket, f.ticket_id),
@@ -40686,34 +40774,344 @@ END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.judge_test_batch_failure(bigint, text, text, text, boolean, text, text) FROM PUBLIC;
 
+-- Whether a batch is this writer's to judge now. The Director's always is. The Detective's is only the one it was handed,
+-- by its number, while that is to be judged and still its own: a write that comes late must not land on the next batch.
+CREATE OR REPLACE FUNCTION ticket_board.require_judge_of_test_batch(p_actor text, p_batch bigint, b ticket_board.test_batches)
+RETURNS void LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+BEGIN
+    IF ticket_board.actor_is_director(p_actor) THEN
+        RETURN;
+    ELSIF p_batch IS NULL THEN
+        RAISE EXCEPTION 'name the test batch you were handed: --batch, with the number in its notice';
+    ELSIF b.state = 'running' THEN
+        RAISE EXCEPTION 'test batch % still runs: it is judged when it is to be judged', b.id;
+    ELSIF b.state <> 'to_judge' THEN
+        RAISE EXCEPTION 'test batch % is over: %. Stop: it is no longer yours', b.id,
+            CASE b.state WHEN 'replaced' THEN format('batch %s replaced it', b.replaced_by) ELSE b.state END;
+    ELSIF b.judge IS DISTINCT FROM p_actor THEN
+        RAISE EXCEPTION 'test batch % is the Director''s now. Stop: it is no longer yours', b.id;
+    END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.require_judge_of_test_batch(text, bigint, ticket_board.test_batches) FROM PUBLIC;
+
+-- The tickets for what a batch left over, for the Director's one line: "PGU-7 (app, from PGU-3)".
+CREATE OR REPLACE FUNCTION ticket_board.test_batch_repair_line(p_batch bigint)
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT string_agg(t.id || ' (' || CASE WHEN t.assignee = 'unassigned' THEN coalesce(nullif(t.queued_for_assignee, ''), 'to route')
+                                           ELSE t.assignee END || coalesce(', from ' || r.cause_ticket_id, '') || ')', ', ' ORDER BY t.ticket_number)
+      FROM (SELECT DISTINCT f.ticket_id FROM ticket_board.test_batch_failures f
+             WHERE f.batch_id = p_batch AND f.ticket_id IS NOT NULL) f
+      JOIN ticket_board.tickets t ON t.id = f.ticket_id
+      LEFT JOIN ticket_board.test_batch_repairs r ON r.ticket_id = t.id;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.test_batch_repair_line(bigint) FROM PUBLIC;
+
+-- Tell the Director what came of a batch somebody else finished: one line, of which a pane shows 200 characters.
+CREATE OR REPLACE FUNCTION ticket_board.tell_test_batch_result(p_batch bigint)
+RETURNS bigint LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    b ticket_board.test_batches;
+    anchor text := ticket_board.director_notice_anchor();
+    covered integer;
+    undo text;
+    said text;
+    repairs text := ticket_board.test_batch_repair_line(p_batch);
+BEGIN
+    SELECT * INTO b FROM ticket_board.test_batches WHERE id = p_batch;
+    IF anchor IS NULL OR b.state NOT IN ('passed', 'failed') THEN
+        RETURN NULL;
+    END IF;
+    IF b.state = 'passed' THEN
+        SELECT count(*) INTO covered FROM ticket_board.test_batch_tickets WHERE batch_id = b.id;
+        said := format('TEST BATCH PASSED: %s is ready, the version to offer. Batch %s, %s ticket%s. %s',
+                       left(b.commit_hash, 12), b.id, covered, CASE WHEN covered = 1 THEN '' ELSE 's' END,
+                       CASE WHEN repairs IS NULL THEN 'Nothing to do.'
+                            WHEN repairs LIKE '% (to route%' THEN 'Route the repair that has no implementer: ' || repairs
+                            ELSE 'Filed: ' || repairs END);
+    ELSE
+        SELECT string_agg(format('%s of %s', left(r.cause_commit, 12), coalesce(r.cause_ticket_id, 'no ticket')), ', ' ORDER BY r.ticket_id)
+          INTO undo FROM ticket_board.test_batch_repairs r WHERE r.batch_id = b.id AND r.undo <> '';
+        said := CASE WHEN undo IS NOT NULL
+                     THEN format('TEST BATCH FAILED: decide whether to undo %s, as recommended (`ticket-board-read batches`).', undo)
+                     WHEN repairs LIKE '% (to route%'
+                     THEN 'TEST BATCH FAILED: route the repair that has no implementer.'
+                     ELSE 'TEST BATCH FAILED: nothing to do, unless a repair is to go to somebody else.' END
+                || format(' Batch %s: %s', b.id, coalesce(repairs, 'no ticket'));
+    END IF;
+    RETURN ticket_board.enqueue_notification(anchor, 'ticket_update', 'director', left(said, 200),
+        jsonb_build_object('kind', 'test_batch_result', 'reason', 'test_batch_result', 'id', anchor, 'target_role', 'director',
+                           'batch', b.id, 'result', b.state),
+        format('test_batch_result:%s', b.id));
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.tell_test_batch_result(bigint) FROM PUBLIC;
+
+-- Hand what a batch left over to who judges it: the Detective where one runs, else the Director, or the Director whatever
+-- runs when p_why says why. One notice stands for a batch. The Director who recorded the batch is not told of it.
+CREATE OR REPLACE FUNCTION ticket_board.hand_over_test_batch(p_batch bigint, p_by text, p_why text)
+RETURNS text LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    who text := CASE WHEN p_why IS NULL AND ticket_board.test_batch_detective_available()
+                     THEN ticket_board.test_batch_detective() ELSE 'director' END;
+    b ticket_board.test_batches;
+    anchor text := ticket_board.director_notice_anchor();
+    names text[];
+    notice bigint;
+BEGIN
+    UPDATE ticket_board.test_batches
+       SET handed_at = CASE WHEN judge IS DISTINCT FROM who OR hand_offs = 0 THEN clock_timestamp() ELSE handed_at END,
+           hand_offs = CASE WHEN judge IS DISTINCT FROM who THEN 0 ELSE hand_offs END + (anchor IS NOT NULL)::integer, judge = who
+     WHERE id = p_batch AND state = 'to_judge' RETURNING * INTO b;
+    IF b.id IS NULL OR anchor IS NULL OR (who = 'director' AND ticket_board.actor_is_director(p_by)) THEN
+        RETURN who;
+    END IF;
+    SELECT array_agg(f.suite ORDER BY f.suite) INTO names FROM ticket_board.test_batch_failures f
+     WHERE f.batch_id = b.id AND f.fault IS NULL;
+    IF who = 'director' THEN
+        PERFORM ticket_board.enqueue_notification(anchor, 'ticket_update', 'director',
+            left('TEST BATCH TO JUDGE: ' || coalesce(p_why || '. ', '')
+                 || format('batch-judge what batch %s left over, batch-ticket for each cause, then batch-result (`ticket-board-read batches`). %s on %s: %s',
+                           b.id, coalesce(cardinality(names), 0), left(b.commit_hash, 12), coalesce(array_to_string(names, ', '), 'all judged')), 200),
+            jsonb_build_object('kind', 'test_batch_result', 'reason', 'test_batch_result', 'id', anchor,
+                               'target_role', 'director', 'batch', b.id, 'result', 'to_judge'),
+            format('test_batch_result:%s', b.id));
+    ELSE
+        notice := ticket_board.enqueue_notification(anchor, 'ticket_update', who,
+            format('TEST BATCH TO JUDGE: batch %s on %s left over %s. Not judged yet: %s. Read `ticket-board-read batches`, judge each '
+                   'with batch-judge, file one ticket for each cause with batch-ticket, then record the result with batch-result, '
+                   'each with --batch %s.%s',
+                   b.id, left(b.commit_hash, 12), (SELECT count(*) FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id),
+                   coalesce(array_to_string(names, ', '), 'none, only the result is missing'), b.id,
+                   CASE WHEN b.hand_offs > 1 THEN ' It was handed to you before: what the record says is judged or filed is done.' ELSE '' END),
+            jsonb_build_object('kind', 'test_batch_judge', 'reason', 'test_batch_judge', 'id', anchor,
+                               'target_role', who, 'batch', b.id, 'result', 'to_judge'),
+            format('test_batch_judge:%s', b.id));
+        UPDATE ticket_board.test_batches SET judge_notice = notice WHERE id = b.id;
+    END IF;
+    RETURN who;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.hand_over_test_batch(bigint, text, text) FROM PUBLIC;
+
+-- The listener's look at a batch the Detective has, on every pass; p_idle_since is when its pane last ended a turn, NULL
+-- while it works. Handed over again: its process is newer than the hand-off (a fallback, a restart), the notice was lost,
+-- or its turn ended minutes ago with the batch not finished. To the Director: the role was turned off, four hand-offs
+-- did not finish it, or three hours have passed, paused time not counted. So no batch is stuck with it.
+CREATE OR REPLACE FUNCTION ticket_board.check_test_batch_hand_off(p_idle_since timestamptz)
+RETURNS text LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    b ticket_board.test_batches;
+    now_at timestamptz := clock_timestamp();
+    sent timestamptz;
+    why text;
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('check_test_batch_hand_off');
+    SELECT * INTO b FROM ticket_board.test_batches WHERE state = 'to_judge' AND judge <> 'director';
+    IF b.id IS NULL OR EXISTS (SELECT FROM ticket_board.work_pauses WHERE ended_at IS NULL)
+       OR ticket_board.director_notice_anchor() IS NULL THEN  -- a notice hangs on a ticket: on a board with none it waits
+        RETURN NULL;
+    END IF;
+    PERFORM FROM ticket_board.test_batch_state FOR UPDATE;
+    SELECT * INTO b FROM ticket_board.test_batches WHERE id = b.id AND state = 'to_judge' AND judge <> 'director' FOR UPDATE;
+    IF b.id IS NULL THEN
+        RETURN NULL;
+    END IF;
+    IF ticket_board.test_batch_detective() IS DISTINCT FROM b.judge THEN
+        why := 'the Detective is turned off';
+    ELSIF b.hand_offs > 0 AND ticket_board.unpaused_since(b.handed_at, now_at) < now_at - interval '3 hours' THEN
+        why := 'the Detective did not finish in 3 hours';
+    ELSIF EXISTS (SELECT FROM ticket_board.ticket_notification_queue q
+                   WHERE q.id = b.judge_notice AND q.dead_lettered_at IS NULL) THEN
+        RETURN NULL;
+    ELSE
+        SELECT max(tr.ts) INTO sent FROM ticket_board.notification_trace tr
+         WHERE tr.notification_id = b.judge_notice AND tr.event IN ('send', 'send_unconfirmed');
+        IF sent IS NOT NULL
+           AND NOT EXISTS (SELECT FROM ticket_board.role_runtime_assignments a WHERE a.role = b.judge AND a.registered_at > sent)
+           AND NOT coalesce(p_idle_since > sent AND ticket_board.unpaused_since(p_idle_since, now_at) < now_at - interval '5 minutes', false) THEN
+            RETURN NULL;
+        END IF;
+        IF b.hand_offs >= 4 THEN
+            why := 'the Detective did not finish it';
+        END IF;
+    END IF;
+    RETURN ticket_board.hand_over_test_batch(b.id, NULL, why);
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.check_test_batch_hand_off(timestamptz) FROM PUBLIC;
+
+-- File the ticket for one cause of what a batch left over. The suites are judged first, to one and the same commit; from
+-- it the board finds the ticket that broke them, and gives the repair to the implementer of that one, before what else
+-- waits for them. The finished ticket stays as it is. A cause with no ticket, or whose implementer is gone, goes where a new
+-- ticket goes. p_undo: why the Director should undo the commit rather than wait for the repair.
+CREATE OR REPLACE FUNCTION ticket_board.file_test_batch_ticket(p_batch bigint, p_suites text[], p_title text, p_body text,
+    p_cause text, p_undo text)
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    actor text := ticket_board.test_batch_writer('judgment');
+    b ticket_board.test_batches;
+    suites text[] := ARRAY(SELECT DISTINCT btrim(s) FROM unnest(p_suites) s WHERE btrim(coalesce(s, '')) <> '' ORDER BY 1);
+    cause text := nullif(upper(btrim(p_cause)), '');
+    undo_reason text := coalesce(left(btrim(p_undo), 1000), '');
+    title text := btrim(coalesce(p_title, ''));
+    wrong text;
+    broke text;
+    found_cause text;
+    owner text := '';
+    pull text := ticket_board.declared_scheduling()->>'ready_stage';
+    new_state text := 'analysis';
+    new_id text;
+    text_body text;
+    now_at timestamptz;
+BEGIN
+    PERFORM FROM ticket_board.test_batch_state FOR UPDATE;
+    SELECT * INTO b FROM ticket_board.test_batches WHERE CASE WHEN p_batch IS NULL THEN state <> 'replaced' ELSE id = p_batch END
+     ORDER BY id DESC LIMIT 1 FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'there is no such test batch to file a ticket for'; END IF;
+    PERFORM ticket_board.require_judge_of_test_batch(actor, p_batch, b);
+    IF b.state IN ('passed', 'replaced') THEN
+        RAISE EXCEPTION 'test batch % is over: %', b.id, b.state;
+    END IF;
+    IF title = '' OR btrim(coalesce(p_body, '')) = '' THEN
+        RAISE EXCEPTION 'a repair ticket needs a title, and a text that says what is broken';
+    END IF;
+    IF cardinality(suites) = 0 THEN
+        RAISE EXCEPTION 'name the suites this cause broke';
+    END IF;
+    PERFORM FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id ORDER BY f.suite FOR UPDATE;
+    SELECT string_agg(s, ', ') INTO wrong FROM unnest(suites) s
+     WHERE NOT EXISTS (SELECT FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id AND f.suite = s);
+    IF wrong IS NOT NULL THEN RAISE EXCEPTION 'test batch % has no failure of %', b.id, wrong; END IF;
+    SELECT string_agg(f.suite, ', ' ORDER BY f.suite) INTO wrong FROM ticket_board.test_batch_failures f
+     WHERE f.batch_id = b.id AND f.suite = ANY (suites) AND f.fault IS NULL;
+    IF wrong IS NOT NULL THEN RAISE EXCEPTION 'judge what is at fault first (batch-judge): %', wrong; END IF;
+    SELECT string_agg(f.suite, ', ' ORDER BY f.suite) INTO wrong FROM ticket_board.test_batch_failures f
+     WHERE f.batch_id = b.id AND f.suite = ANY (suites) AND f.fault = 'surroundings';
+    IF wrong IS NOT NULL THEN RAISE EXCEPTION 'the surroundings were judged to be at fault, so there is nothing to repair here: %', wrong; END IF;
+    SELECT string_agg(format('%s has %s', f.suite, f.ticket_id), ', ' ORDER BY f.suite) INTO wrong FROM ticket_board.test_batch_failures f
+     WHERE f.batch_id = b.id AND f.suite = ANY (suites) AND f.ticket_id IS NOT NULL;
+    IF wrong IS NOT NULL THEN RAISE EXCEPTION 'one ticket for each cause: %', wrong; END IF;
+    IF (SELECT count(DISTINCT coalesce(f.judged_commit, '')) FROM ticket_board.test_batch_failures f
+         WHERE f.batch_id = b.id AND f.suite = ANY (suites)) > 1 THEN
+        RAISE EXCEPTION 'these suites were judged to be broken by different commits: file a ticket for each';
+    END IF;
+    SELECT max(f.judged_commit) INTO broke FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id AND f.suite = ANY (suites);
+    IF broke IS NULL AND undo_reason <> '' THEN
+        RAISE EXCEPTION 'no commit was judged to have broken this, so there is none to undo';
+    END IF;
+
+    -- The ticket behind the commit: one this batch covers, else the last one that records it.
+    SELECT x.id INTO found_cause FROM (
+        SELECT c.ticket_id AS id, 0 AS far, c.done_at AS at FROM ticket_board.test_batch_tickets c
+         WHERE c.batch_id = b.id AND (starts_with(c.commit_hash, broke) OR starts_with(broke, c.commit_hash))
+        UNION ALL
+        SELECT t.id, 1, t.updated_at FROM ticket_board.tickets t
+         WHERE length(coalesce(t.commit_hash, '')) >= 7
+           AND (starts_with(lower(t.commit_hash), broke) OR starts_with(broke, lower(t.commit_hash)))) x
+     ORDER BY x.far, x.at DESC NULLS LAST LIMIT 1;
+    IF cause IS NOT NULL AND NOT EXISTS (SELECT FROM ticket_board.tickets t WHERE t.id = cause) THEN
+        RAISE EXCEPTION 'ticket not found: %', cause;
+    ELSIF cause IS NOT NULL AND found_cause <> cause THEN
+        RAISE EXCEPTION '% is the commit of %, not of %', left(broke, 12), found_cause, cause;
+    END IF;
+    cause := coalesce(cause, found_cause);
+    SELECT ns.last_implementer_assignee INTO owner FROM ticket_board.ticket_notification_state ns
+     WHERE ns.ticket_id = cause AND ticket_board.ticket_is_implementer_assignee(ns.last_implementer_assignee);
+    owner := coalesce(owner, '');
+    IF owner <> '' THEN
+        new_state := coalesce(pull, (SELECT s->>'name' FROM jsonb_array_elements(ticket_board.declared_workflow()->'stages') s
+                                      WHERE s->>'kind' = 'implementation' LIMIT 1), 'in_progress');
+    END IF;
+
+    SELECT format(E'Found by test batch %s on %s%s.\n%s\n\n%s\n\nWhat the batch found:\n', b.id, b.commit_hash,
+                  coalesce(', compared with ' || b.base_commit, ''),
+                  CASE WHEN cause IS NOT NULL THEN format('Caused by %s%s.', cause, coalesce(', commit ' || broke, ''))
+                       WHEN broke IS NOT NULL THEN format('Caused by commit %s, which no ticket records.', broke)
+                       ELSE 'No commit is known to have caused it.' END, btrim(p_body))
+           || string_agg(format('- %s: %s at fault%s%s', f.suite, f.fault,
+                  coalesce('; runs: ' || (SELECT string_agg(format('%s@%s', r->>'outcome', left(r->>'commit', 12)), ', ' ORDER BY n)
+                                            FROM jsonb_array_elements(f.runs) WITH ORDINALITY a(r, n)), ''),
+                  CASE WHEN f.log <> '' THEN '; log: ' || f.log ELSE '' END), E'\n' ORDER BY f.suite)
+      INTO text_body FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id AND f.suite = ANY (suites);
+    IF undo_reason <> '' THEN
+        text_body := text_body || format(E'\n\nUndoing the commit was recommended to the Director: %s', undo_reason);
+    END IF;
+
+    PERFORM ticket_board.lock_board_for_new_ticket(ARRAY[]::text[], CASE WHEN pull IS NULL THEN owner ELSE '' END);
+    new_id := ticket_board.next_ticket_id();
+    now_at := clock_timestamp();
+    PERFORM set_config('ticket_board.new_ticket_placement', CASE WHEN owner = '' THEN 'default' ELSE '' END, true);
+    INSERT INTO ticket_board.tickets (id, title, body, state, assignee, queued_for_assignee, needs_audit, created_text, updated_text,
+                                      created_at, updated_at, source_json, source_file_name)
+    VALUES (new_id, left(title, 300), text_body, new_state, CASE WHEN owner = '' OR pull IS NOT NULL THEN 'unassigned' ELSE owner END,
+            CASE WHEN pull IS NOT NULL THEN owner ELSE '' END, true, ticket_board.utc_text(now_at), ticket_board.utc_text(now_at),
+            now_at, now_at, jsonb_build_object('id', new_id, 'title', left(title, 300), 'state', new_state, 'assignee', owner, 'body', text_body,
+                                               'comments', '[]'::jsonb, 'created', ticket_board.utc_text(now_at),
+                                               'updated', ticket_board.utc_text(now_at)), new_id || '.json');  -- written anew below
+    INSERT INTO ticket_board.first_in_queue (ticket_id, placed_by) VALUES (new_id, actor);
+    INSERT INTO ticket_board.test_batch_repairs (ticket_id, batch_id, cause_ticket_id, cause_commit, undo, filed_by)
+    VALUES (new_id, b.id, cause, broke, undo_reason, actor);
+    UPDATE ticket_board.test_batch_failures SET ticket_id = new_id WHERE batch_id = b.id AND suite = ANY (suites);
+    IF ticket_board.plan_policy() IS NOT NULL THEN
+        INSERT INTO ticket_board.ticket_deliverables (ticket_id, unplanned_reason, set_by)
+        VALUES (new_id, format('It repairs what test batch %s found%s.', b.id, coalesce(', caused by ' || cause, '')), actor)
+        ON CONFLICT (ticket_id) DO NOTHING;
+    END IF;
+    PERFORM ticket_board.refresh_ticket_source_json(new_id);
+    RETURN jsonb_build_object('ticket', new_id, 'batch', b.id);
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text) FROM PUBLIC;
+
 -- The open batch's result. Passed is refused while a failure is not judged, and when one is the fault of the product or
 -- of a test: then it failed, and a later batch passes. A test that only fails now and then does not hold a batch back.
 CREATE OR REPLACE FUNCTION ticket_board.finish_test_batch(p_batch bigint, p_state text, p_note text, p_log text)
 RETURNS bigint LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE
-    actor text := ticket_board.test_batch_writer('run');
+    actor text := ticket_board.test_batch_writer('result');
     b ticket_board.test_batches := ticket_board.open_test_batch(p_batch);
     unjudged text;
     faulty text;
+    untold text;
+    judges boolean := coalesce(actor = ticket_board.test_batch_detective(), false);
 BEGIN
+    IF judges THEN
+        PERFORM ticket_board.require_judge_of_test_batch(actor, p_batch, b);
+    END IF;
+    IF judges AND p_state = 'to_judge' THEN
+        RAISE EXCEPTION '% records the result of a batch that is to be judged, and nothing else of a run', actor USING ERRCODE = '42501';
+    END IF;
     IF p_state IS NULL OR p_state NOT IN ('passed', 'to_judge', 'failed') THEN
         RAISE EXCEPTION 'a test batch ends as passed, to_judge or failed';
     END IF;
     SELECT string_agg(suite, ', ' ORDER BY suite) FILTER (WHERE fault IS NULL),
-           string_agg(suite, ', ' ORDER BY suite) FILTER (WHERE fault = 'product' OR (fault = 'test' AND NOT by_chance))
-      INTO unjudged, faulty FROM ticket_board.test_batch_failures WHERE batch_id = b.id;
+           string_agg(suite, ', ' ORDER BY suite) FILTER (WHERE fault = 'product' OR (fault = 'test' AND NOT by_chance)),
+           string_agg(suite, ', ' ORDER BY suite) FILTER (WHERE fault IN ('product', 'test') AND ticket_id IS NULL)
+      INTO unjudged, faulty, untold FROM ticket_board.test_batch_failures WHERE batch_id = b.id;
     IF p_state = 'passed' AND unjudged IS NOT NULL THEN
         RAISE EXCEPTION 'test batch % cannot be recorded as passed: not judged: %', b.id, unjudged;
     ELSIF p_state = 'passed' AND faulty IS NOT NULL THEN
         RAISE EXCEPTION 'test batch % cannot be recorded as passed: the product or a test is at fault: %', b.id, faulty;
     ELSIF p_state = 'to_judge' AND unjudged IS NULL THEN
         RAISE EXCEPTION 'test batch % has no failure left to judge: record it as passed or failed', b.id;
+    ELSIF judges AND unjudged IS NOT NULL THEN  -- the Director may give up on a batch; the Detective judges all of it
+        RAISE EXCEPTION 'test batch % is not judged yet: %', b.id, unjudged;
+    ELSIF judges AND untold IS NOT NULL THEN
+        RAISE EXCEPTION 'test batch % has faults with no ticket (batch-ticket): %', b.id, untold;
+    ELSIF judges AND p_state = 'failed' AND faulty IS NULL THEN
+        RAISE EXCEPTION 'nothing test batch % left over is a fault that holds it back: record it as passed', b.id;
     END IF;
     UPDATE ticket_board.test_batches
        SET state = p_state, recorded_by = actor,
            finished_at = CASE WHEN p_state <> 'to_judge' THEN clock_timestamp() END,
            note = coalesce(nullif(left(btrim(p_note), 1000), ''), note), log = coalesce(nullif(left(btrim(p_log), 500), ''), log)
      WHERE id = b.id;
+    IF p_state = 'to_judge' THEN
+        PERFORM ticket_board.hand_over_test_batch(b.id, actor, NULL);
+    ELSIF judges THEN
+        PERFORM ticket_board.tell_test_batch_result(b.id);
+    END IF;
     RETURN b.id;
 END;
 $$;
@@ -40924,8 +41322,6 @@ DECLARE
     names text[];
     f jsonb;
     ended text;
-    anchor text;
-    covered integer;
 BEGIN
     PERFORM ticket_board.require_ticket_board_listener('record_test_batch_run');
     b := ticket_board.open_test_batch(p_batch);
@@ -40957,18 +41353,8 @@ BEGIN
     UPDATE ticket_board.test_batches SET noise = coalesce(nullif(p_result->'noise', 'null'::jsonb), '[]'::jsonb) WHERE id = b.id;
     ended := CASE WHEN names IS NULL THEN 'passed' ELSE 'to_judge' END;
     PERFORM ticket_board.finish_test_batch(b.id, ended, p_result->>'note', p_result->>'log');
-    anchor := ticket_board.director_notice_anchor();
-    IF anchor IS NOT NULL THEN
-        SELECT count(*) INTO covered FROM ticket_board.test_batch_tickets WHERE batch_id = b.id;
-        PERFORM ticket_board.enqueue_notification(anchor, 'ticket_update', 'director',
-            CASE WHEN ended = 'passed'
-                 THEN format('TEST BATCH PASSED: %s is ready, the version to offer. Batch %s, %s ticket%s. Nothing to do.',
-                             left(b.commit_hash, 12), b.id, covered, CASE WHEN covered = 1 THEN '' ELSE 's' END)
-                 ELSE left(format('TEST BATCH TO JUDGE: batch-judge what batch %s left over, then batch-result (`ticket-board-read batches`). %s on %s: %s',
-                             b.id, cardinality(names), left(b.commit_hash, 12), array_to_string(names, ', ')), 200) END,
-            jsonb_build_object('kind', 'test_batch_result', 'reason', 'test_batch_result', 'id', anchor,
-                               'target_role', 'director', 'batch', b.id, 'result', ended),
-            format('test_batch_result:%s', b.id));
+    IF ended = 'passed' THEN  -- one to be judged was handed over with its result
+        PERFORM ticket_board.tell_test_batch_result(b.id);
     END IF;
     RETURN ended;
 END;
@@ -40989,7 +41375,8 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_bo
                 THEN coalesce((ticket_board.last_passed_test_batch()).id = (p_payload->>'batch')::bigint, false)
                 WHEN p_payload ? 'batch'
                 THEN EXISTS (SELECT FROM ticket_board.test_batches
-                              WHERE id = (p_payload->>'batch')::bigint AND state = p_payload->>'result')
+                              WHERE id = (p_payload->>'batch')::bigint AND state = p_payload->>'result'
+                                AND (state <> 'to_judge' OR coalesce(judge, 'director') = p_payload->>'target_role'))
                 ELSE EXISTS (SELECT FROM ticket_board.test_batch_state WHERE due_told_at = (p_payload->>'told_at')::timestamptz) END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.test_batch_notice_is_current(jsonb) FROM PUBLIC;
@@ -41001,10 +41388,16 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_boar
         'id', b.id, 'commit', b.commit_hash, 'base', b.base_commit, 'reason', b.reason, 'state', b.state,
         'started_by', b.started_by, 'started_at', b.started_at, 'recorded_by', b.recorded_by,
         'finished_at', b.finished_at, 'note', b.note, 'log', b.log, 'replaced_by', b.replaced_by,
-        'by_program', b.by_program, 'cut_short', b.cut_short, 'noise', b.noise,
+        'judge', b.judge, 'handed_at', b.handed_at, 'by_program', b.by_program, 'cut_short', b.cut_short, 'noise', b.noise,
         'tickets', coalesce((SELECT jsonb_agg(jsonb_build_object('id', c.ticket_id, 'commit', c.commit_hash,
                                                                  'done_at', c.done_at) ORDER BY c.done_at, c.ticket_id)
                                FROM ticket_board.test_batch_tickets c WHERE c.batch_id = b.id), '[]'::jsonb),
+        'repairs', coalesce((SELECT jsonb_agg(jsonb_build_object(
+                                 'ticket', r.ticket_id, 'title', t.title, 'state', t.state, 'assignee', t.assignee,
+                                 'cause', r.cause_ticket_id, 'commit', r.cause_commit, 'undo', r.undo, 'filed_by', r.filed_by)
+                                 ORDER BY t.ticket_number)
+                               FROM ticket_board.test_batch_repairs r JOIN ticket_board.tickets t ON t.id = r.ticket_id
+                              WHERE r.batch_id = b.id), '[]'::jsonb),
         'failures', coalesce((SELECT jsonb_agg(jsonb_build_object(
                                  'suite', f.suite, 'runs', f.runs, 'by_chance', f.by_chance, 'blamed', f.blamed_commit,
                                  'log', f.log, 'recorded_by', f.recorded_by, 'recorded_at', f.recorded_at,
@@ -41023,6 +41416,21 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_boar
 $$;
 REVOKE ALL ON FUNCTION ticket_board.test_batch(bigint) FROM PUBLIC;
 
+-- What the record knows of a suite before a batch: how it was judged in the batches before, and how often it was noise.
+CREATE OR REPLACE FUNCTION ticket_board.test_batch_suite_history(p_batch bigint, p_suite text)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT coalesce(jsonb_agg(h.was ORDER BY h.id DESC), '[]'::jsonb) FROM (
+        SELECT b.id, jsonb_build_object('batch', b.id, 'commit', b.commit_hash, 'by_chance', f.by_chance, 'fault', f.fault,
+                   'broke', f.judged_commit, 'ticket', f.ticket_id, 'ticket_state', t.state, 'judgment', f.judgment, 'noise', n.why) AS was
+          FROM ticket_board.test_batches b
+          LEFT JOIN ticket_board.test_batch_failures f ON f.batch_id = b.id AND f.suite = p_suite
+          LEFT JOIN ticket_board.tickets t ON t.id = f.ticket_id
+          LEFT JOIN LATERAL (SELECT x->>'why' AS why FROM jsonb_array_elements(b.noise) x WHERE x->>'suite' = p_suite LIMIT 1) n ON true
+         WHERE b.id < p_batch AND (f.suite IS NOT NULL OR n.why IS NOT NULL)
+         ORDER BY b.id DESC LIMIT 5) h;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.test_batch_suite_history(bigint, text) FROM PUBLIC;
+
 -- GET /api/test-batches: whether batch testing is on, whether a program runs the batches and why it cannot, a run that was
 -- asked for, what is due, the open batch, the last that passed, what the next one would cover, every batch from the latest, and the
 -- suites known to fail by chance.
@@ -41036,6 +41444,9 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_boar
         'due', coalesce(jsonb_array_length(w.started) >= e.every, false),
         'since_started', w.started, 'since_passed', w.passed,
         'last_passed', ticket_board.test_batch_facts(ticket_board.last_passed_test_batch()),
+        'known', coalesce((SELECT jsonb_object_agg(f.suite, ticket_board.test_batch_suite_history(f.batch_id, f.suite))
+                             FROM ticket_board.test_batches b JOIN ticket_board.test_batch_failures f ON f.batch_id = b.id
+                            WHERE b.state IN ('running', 'to_judge')), '{}'::jsonb),
         'open', (SELECT ticket_board.test_batch_facts(b) FROM ticket_board.test_batches b
                   WHERE b.state IN ('running', 'to_judge')),
         'batches', coalesce((SELECT jsonb_agg(ticket_board.test_batch_facts(b) ORDER BY b.id DESC)
@@ -41206,5 +41617,17 @@ DO $$ BEGIN
     IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_listener') THEN
         GRANT EXECUTE ON FUNCTION ticket_board.ticket_test_rule(text, text), ticket_board.note_guides_left(jsonb, text)
             TO ticket_board_listener;
+    END IF;
+END $$;
+
+-- SYRD-1231 (pgu1148): what the board service and the listener may call.
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_service') THEN
+        GRANT SELECT ON ticket_board.first_in_queue TO ticket_board_service;
+        GRANT EXECUTE ON FUNCTION ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text) TO ticket_board_service;
+    END IF;
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_listener') THEN
+        GRANT SELECT ON ticket_board.first_in_queue TO ticket_board_listener;
+        GRANT EXECUTE ON FUNCTION ticket_board.check_test_batch_hand_off(timestamptz) TO ticket_board_listener;
     END IF;
 END $$;

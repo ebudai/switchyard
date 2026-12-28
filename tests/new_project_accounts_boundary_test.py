@@ -61,7 +61,7 @@ FROM_P0 = ("agy_source_origin", "artifact_path", "design_document", "director_on
            "include_designer", "owner_shell", "owner_user", "project_dir", "resolved_agy_credential_source",
            "resolved_project_name", "resolved_slug", "runner", "selected_audit_roles", "selected_desktop_policy",
            "selected_implementer_roles", "selected_benches", "selected_role_efforts", "selected_role_models", "selected_commercial", "stages")  # SYRD-1092: commercial
-FROM_P1 = ("effective_source_repo", "precheck_plan", "selected_role_clis", "selected_router", "selected_documentation", "selected_research", "selected_plan", "worktree_branch")  # SYRD-599: Router, as P1 settled it; SYRD-624: the documentation gate; SYRD-1030: the plan gate
+FROM_P1 = ("effective_source_repo", "precheck_plan", "selected_role_clis", "selected_router", "selected_documentation", "selected_research", "selected_plan", "selected_detective", "worktree_branch")  # SYRD-1231: the Detective; SYRD-599: Router, as P1 settled it; SYRD-624: the documentation gate; SYRD-1030: the plan gate
 OWNER = "syrd371-agent"
 
 
@@ -167,7 +167,7 @@ def inputs(tmp: Path, world: World, said: list, **overrides: object) -> dict:
                   runner=lambda *a, **k: None, selected_audit_roles=("audit",), selected_desktop_policy={"mode": "headless"},
                   selected_implementer_roles=("main",), selected_role_efforts={"main": "high"},
                   selected_role_models={"main": "opus"}, selected_router=(("runtime", "claude"),),
-                  selected_documentation=(("gate", "director"),), selected_research=(), selected_plan=(), selected_benches=(),
+                  selected_documentation=(("gate", "director"),), selected_research=(), selected_plan=(), selected_detective=(), selected_benches=(),
                   selected_commercial=False,  # SYRD-1092: not the default, so a dropped hand-over shows
                   stages=Stages(world.log),
                   effective_source_repo=tmp / "source", precheck_plan=SimpleNamespace(service_user="s371-board"),
@@ -406,6 +406,7 @@ def test_the_fresh_branch() -> None:
         # SYRD-842: a research stage chosen, so the record handed to the artifact is a real one, not the empty tuple.
         values = inputs(tmp, world, said, resolved_agy_credential_source="hostuser",
                         selected_research=(("stage", "role"), ("role", "main")), selected_plan=(("owner", "main"),),
+                        selected_detective=(("runtime", "claude"),),
                         selected_benches=(("concurrency", "2"),))
         run(world, values)
         check(world.names()[5:] == ["agy-state", "agy-seed", "onboarding", "artifact-write", "chown-files", "docs", "git-init", "policy"],
@@ -419,6 +420,7 @@ def test_the_fresh_branch() -> None:
         identity = dict(implementer_roles="selected_implementer_roles", role_clis="selected_role_clis", role_models="selected_role_models",
                         role_efforts="selected_role_efforts", audit_roles="selected_audit_roles", router="selected_router",
                         documentation="selected_documentation", research="selected_research", plan="selected_plan",
+                        detective="selected_detective",
                         benches="selected_benches", commercial="selected_commercial")  # SYRD-1092: commercial
         check(all(written[k] is values[v] for k, v in identity.items()), "roles, models, efforts and audit roles, the very objects")
         check(written == dict(project_name=values["resolved_project_name"], slug="s371", owner_user=OWNER, project_dir=tmp / "project",
@@ -430,6 +432,7 @@ def test_the_fresh_branch() -> None:
                               router=values["selected_router"],  # SYRD-599: Router, as P0 chose it
                               documentation=values["selected_documentation"],  # SYRD-624: and the documentation gate
                               research=values["selected_research"],  # SYRD-842: and the research stage
+                              detective=values["selected_detective"],  # SYRD-1231
                               plan=values["selected_plan"],  # SYRD-843: and the plan gate
                               benches=values["selected_benches"],  # SYRD-915: and the ephemeral benches
                               commercial=values["selected_commercial"]),  # SYRD-1092: and the commercial setting
@@ -584,7 +587,7 @@ def earlier(tmp: Path, log: list) -> tuple:
                              design_document=tmp / "project" / "DESIGN.md", runner=lambda *a, **k: None)
     p1 = m.NewProjectPreflight(effective_source_repo=tmp / "source", precheck_plan=SimpleNamespace(service_user="s371-board"),
                                selected_role_clis=(("main", "codex"),), selected_router=(), selected_documentation=(), selected_research=(),
-                               selected_plan=(), worktree_branch="trunk")
+                               selected_plan=(), selected_detective=(), worktree_branch="trunk")
     return p0, p1
 
 

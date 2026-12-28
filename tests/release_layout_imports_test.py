@@ -77,6 +77,7 @@ EXCEPTIONS = {
 #: module -> why it may keep `scripts.`-qualified imports: neither service can import it (checked below).
 CLIENT_ONLY = {
     "design_stage": "the design stage's composer, run only by `switchyard design-stage` from the repository root",
+    "detective_setup": "the Detective's composer, run only by the launcher and `detective-role` from the repository root (SYRD-1231)",
     "router_setup": "Router's composer, run only by `switchyard router` and the launcher from the repository root",
     "terminal_select": "the launcher's terminal picker, imported only from the repository root",
 }

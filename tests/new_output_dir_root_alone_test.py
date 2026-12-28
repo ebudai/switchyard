@@ -228,7 +228,7 @@ def inner(root: Path, work: Path, mode: str) -> dict:
             precheck_plan=SimpleNamespace(service_user="boardsvc"), selected_role_clis=(), selected_router=(),
             selected_documentation=(), worktree_branch="main",
             # SYRD-842's record, where the tree under test takes it; the before-run's tree, main's, does not.
-            **{name: () for name in ("selected_research", "selected_plan", "selected_benches")  # SYRD-842/843/915
+            **{name: () for name in ("selected_research", "selected_plan", "selected_detective", "selected_benches")  # SYRD-842/843/915
                if name in __import__("inspect").signature(launcher._prepare_new_project_accounts).parameters},
             # SYRD-1092's setting, the same way.
             **({"selected_commercial": True}

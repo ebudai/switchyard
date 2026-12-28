@@ -255,6 +255,15 @@ def _prompt_switchyard_role_plan(
         )
         if router is not None:
             plan.append(router)
+        # The Detective, likewise (SYRD-1231).
+        from scripts import detective_onboarding
+
+        detective = detective_onboarding.prompt_detective(
+            runner=catalog_runner, owner_args=owner_args, unverified_because=unverified_because,
+            input_func=input_func, print_func=print_func,
+        )
+        if detective is not None:
+            plan.append(detective)
         # The documentation gate, likewise optional and off by default (SYRD-624).
         from scripts import documentation_onboarding
 
@@ -314,7 +323,7 @@ def _prompt_switchyard_role_choices(
         for selection in launcher._prompt_switchyard_role_plan(
             input_func=input_func, print_func=print_func
         )
-        if selection.role not in ("router", "librarian", "documentation-gate", "researcher", "research-stage",
+        if selection.role not in ("router", "detective", "librarian", "documentation-gate", "researcher", "research-stage",
                                   "plan-gate", "planner")
     )
 

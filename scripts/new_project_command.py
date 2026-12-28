@@ -222,7 +222,7 @@ def new_project_command(
         audit_roles=audit_roles,
     )
     # Every new tenant declares a workflow (SYRD-860), with each option the design chose composed onto it -- Router,
-    # the documentation gate, the research stage, the plan gate and the ephemeral benches -- by the same chain
+    # the documentation gate, the research stage, the plan gate, the Detective and the ephemeral benches -- by the same chain
     # `switchyard new` ran before "Proceed?" on the same choices (SYRD-934). `--workflow-config`, or a workflow an
     # artifact carries, is used instead of the one the plan describes. The legacy table seed stays only for tenants
     # provisioned before.
@@ -236,9 +236,10 @@ def new_project_command(
     documentation = design_artifact.documentation if design_artifact is not None else ()
     research = getattr(design_artifact, "research", ()) if design_artifact is not None else ()
     plan_gate = getattr(design_artifact, "plan", ()) if design_artifact is not None else ()
+    detective = getattr(design_artifact, "detective", ()) if design_artifact is not None else ()
     plan, bench_record = new_project_workflow.compose(
         plan, router=router, documentation=documentation, research=research,
-        plan_gate=plan_gate,
+        plan_gate=plan_gate, detective=detective,
         benches=getattr(design_artifact, "benches", ()) if design_artifact is not None else (),
         role_clis=role_clis, repository=effective_repository, print_func=print_func,
     )
@@ -370,6 +371,10 @@ def new_project_command(
         research_onboarding.record_researcher_runtime(config_path, research=research, owner_user=plan.owner_user)
     if plan_gate:
         plan_onboarding.record_planner_runtime(config_path, plan=plan_gate, owner_user=plan.owner_user)
+    if detective:
+        from scripts import detective_onboarding
+
+        detective_onboarding.record_detective_runtime(config_path, detective=detective, owner_user=plan.owner_user)
     if design_artifact is not None and from_artifact is not None:
         # The artifact writer copies the declared workflow into the design artifact, which may not carry one; every
         # tenant now has one, so take it out again, or a retry `switchyard new --from` refuses it (SYRD-860).

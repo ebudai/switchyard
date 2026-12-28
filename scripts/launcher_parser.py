@@ -109,6 +109,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--router-runtime", help="design: turn the optional Router role on, on this runtime (default: off)")
     parser.add_argument("--router-model", help="design: Router's model, with --router-runtime")
     parser.add_argument("--router-effort", help="design: Router's effort, with --router-runtime")
+    parser.add_argument("--detective-runtime", help="design: turn the optional Detective role on, on this runtime (default: off)")
+    parser.add_argument("--detective-model", help="design: the Detective's model, with --detective-runtime")
+    parser.add_argument("--detective-effort", help="design: the Detective's effort, with --detective-runtime")
     parser.add_argument("--documentation-gate", choices=("off", "director", "librarian"),
                         help="design: the optional documentation gate, decided by the Director or a Librarian "
                              "(default: off; --librarian-runtime implies librarian)")

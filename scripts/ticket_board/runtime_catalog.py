@@ -43,12 +43,12 @@ from .prompt_schema import Choice
 
 #: Bumped when the recorded tables below change, so a project can record which
 #: version of this data it was configured against.
-CATALOG_VERSION = 7
+CATALOG_VERSION = 8
 
 #: When the recorded tables were last checked against the repository. A date an
 #: operator can compare against, in the shape the launcher already uses for
 #: vendor strings it knows will drift.
-CATALOG_RECORDED = "2026-12-22"
+CATALOG_RECORDED = "2026-12-28"
 
 PROVENANCE_RECORDED = "recorded"
 #: The `unverified_because` of a caller that has already said, once, why its recorded lists are not checked against
@@ -124,6 +124,9 @@ RUNTIMES: tuple[Choice, ...] = (
 #:   claude -- claude-haiku-5-5, Router's default (`router_setup.ROUTER_DEFAULT_MODEL`):
 #:     the User's decision on SYRD-779, and what syrd's own Router runs
 #:     (`.switchyard/provision/syrd.json`, effort high).
+#:   claude -- claude-sonnet-5-6, the Detective's default
+#:     (`detective_setup.DETECTIVE_DEFAULT_MODEL`): the User's design of 2026-12-27
+#:     (SYRD-1231), a mid-size model.
 #:   agy -- gemini-4-neon-medium, first and so the default an agy role is
 #:     offered and given (`default_model`): the User's decision on SYRD-1042
 #:     (2026-12-22, "please change the defaults in switchyard new to reflect
@@ -154,6 +157,7 @@ RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
         Choice("claude-opus-5-5", "Opus 5.5", "the previous default, still chosen explicitly"),
         Choice("claude-opus-5", "Opus 5", "an earlier default, still chosen explicitly"),
         Choice("claude-haiku-5-5", "Haiku 5.5", "Router's default"),
+        Choice("claude-sonnet-5-6", "Sonnet 5.6", "the Detective's default"),
     ),
     "claude-sdk": (
         Choice("claude-opus-5-5", "Opus 5.5", "the default for a Claude Agent SDK role on monthly API credits"),

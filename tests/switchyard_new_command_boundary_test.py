@@ -472,11 +472,13 @@ def with_the_report_choice(label: str, gold: dict) -> dict:
                           upstream_report_url=given.get("upstream_report_url", ""), upstream_report_board="",
                           no_upstream_report=False)
         elif name == "_check_new_project_preflight":
-            kwargs.update(selected_plan="resolve_new_project_choices.selected_plan")
+            kwargs.update(selected_plan="resolve_new_project_choices.selected_plan",
+                          selected_detective="resolve_new_project_choices.selected_detective")  # SYRD-1231
         elif name == "_prepare_new_project_accounts":
             kwargs.update(selected_benches="resolve_new_project_choices.selected_benches",
                           selected_commercial="resolve_new_project_choices.selected_commercial",  # SYRD-1092
-                          selected_plan="check_new_project_preflight.selected_plan")
+                          selected_plan="check_new_project_preflight.selected_plan",
+                          selected_detective="check_new_project_preflight.selected_detective")  # SYRD-1231
         elif name == "_prepare_new_project_board":
             kwargs.update(upstream_report="resolve_new_project_choices.upstream_report")
         elif name == "_run_new_project_sign_in":

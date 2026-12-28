@@ -105,7 +105,8 @@ def test_enter_on_router_off_is_reviewed_and_then_confirmed() -> None:
     router_at = next(i for i, q in enumerate(questions) if q.startswith("Router (optional)"))
     # SYRD-624: the documentation gate's menu follows Router, SYRD-842 the research stage's; the confirmation is
     # still the last question.
-    check(questions[router_at + 1:] == ["Documentation gate (optional) [off]: ", "Research stage (optional) [off]: ",
+    check(questions[router_at + 1:] == ["Detective (optional) [off]: ",  # SYRD-1231
+                                        "Documentation gate (optional) [off]: ", "Research stage (optional) [off]: ",
                                         "Plan gate (optional) [off]: ",  # SYRD-843: the plan gate's too
                                         "Ephemeral benches (optional) [off]: ", PROCEED],  # SYRD-915: and the benches'
           f"Router, then the documentation gate, and the only question after them is the confirmation: {questions[router_at:]}")

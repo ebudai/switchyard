@@ -68,6 +68,7 @@ COMPOSERS = {
     "Publisher": ("publisher_stage", "with_publisher"),
     "research stage": ("research_stage", "with_research_stage"),
     "plan gate": ("plan_gate", "with_plan_gate"),
+    "Detective": ("detective_setup", "with_detective"),
 }
 TICKET = "SMOKE-1"
 CALLER_ROLE_HEADER = "X-Ticket-Board-Caller-Role"
@@ -422,7 +423,7 @@ except Exception:
 runtime = next((r["runtime"] for r in roles if r.get("runtime")), "claude")
 owner = implementers[0] if implementers else None
 arguments = {"with_router": {"runtime": runtime}, "with_research_stage": {"role": owner} if owner else {},
-             "with_plan_gate": {"owner": owner} if owner else {}}
+             "with_plan_gate": {"owner": owner} if owner else {}, "with_detective": {"runtime": runtime}}
 out = {}
 for name, (module, function) in composers.items():
     try:

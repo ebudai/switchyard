@@ -51,6 +51,7 @@ SHIPPED = json.loads((ROOT / "examples/workflows/inspection.json").read_text())
 SECRET = "https://token@example.invalid/secret"
 WRITES = ("apply", "rollback", "set-role-prompt", "clear-role-prompt", "migrate-director-onboarding",
           "add-design-stage", "enable-router", "disable-router",
+          "enable-detective", "disable-detective",  # SYRD-1231
           "enable-documentation-gate", "disable-documentation-gate",  # SYRD-624
           "enable-publisher", "disable-publisher",  # SYRD-625
           "enable-designer-implementation",  # SYRD-678

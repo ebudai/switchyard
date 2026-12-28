@@ -253,7 +253,7 @@ GRANT EXECUTE ON FUNCTION ticket_board.note_ticket_context_probe(bigint) TO tick
 GRANT EXECUTE ON FUNCTION ticket_board.set_ticket_context_checkout(bigint, text, jsonb) TO ticket_board_listener;
 
 -- SYRD-568: assigned implementation queues.
-GRANT SELECT ON ticket_board.serial_focus TO ticket_board_service, ticket_board_listener;
+GRANT SELECT ON ticket_board.serial_focus, ticket_board.first_in_queue TO ticket_board_service, ticket_board_listener;  -- SYRD-1231
 GRANT SELECT ON ticket_board.user_review_releases TO ticket_board_service, ticket_board_listener;
 REVOKE EXECUTE ON FUNCTION ticket_board.settle_serial_focus(text, boolean, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.serial_queue() FROM PUBLIC;
@@ -1195,11 +1195,13 @@ GRANT EXECUTE ON FUNCTION ticket_board.cross_model_notice_is_current(jsonb) TO t
 
 -- SYRD-1221 (pgu1138): test batches: the board service writes and shows the record, the listener asks whether one is due.
 REVOKE ALL ON ticket_board.test_batch_state, ticket_board.test_batches, ticket_board.test_batch_tickets,
-    ticket_board.test_batch_failures, ticket_board.guides_left_told FROM PUBLIC;
+    ticket_board.test_batch_failures, ticket_board.test_batch_repairs, ticket_board.guides_left_told FROM PUBLIC;
 REVOKE ALL ON SEQUENCE ticket_board.test_batches_id_seq FROM PUBLIC;
 REVOKE ALL ON FUNCTION
-    ticket_board.test_batch_every(jsonb),
-    ticket_board.note_batch_testing_declared(),
+    ticket_board.validate_detective_declaration(jsonb), ticket_board.test_batch_detective(), ticket_board.test_batch_detective_available(),  -- SYRD-1231
+    ticket_board.test_batch_repair_line(bigint), ticket_board.tell_test_batch_result(bigint), ticket_board.hand_over_test_batch(bigint, text, text),
+    ticket_board.check_test_batch_hand_off(timestamptz), ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text),
+    ticket_board.test_batch_suite_history(bigint, text), ticket_board.test_batch_every(jsonb), ticket_board.note_batch_testing_declared(),
     ticket_board.test_batch_pending(text),
     ticket_board.last_passed_test_batch(),
     ticket_board.test_batch_writer(text),
@@ -1219,10 +1221,10 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.test_batch(bigint),
     ticket_board.start_test_batch(text, text, text[]),
     ticket_board.record_test_batch_failure(bigint, text, jsonb, boolean, text, text),
-    ticket_board.judge_test_batch_failure(bigint, text, text, text, boolean, text, text),
+    ticket_board.judge_test_batch_failure(bigint, text, text, text, boolean, text, text), ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text),
     ticket_board.finish_test_batch(bigint, text, text, text) TO ticket_board_service;
 GRANT EXECUTE ON FUNCTION
-    ticket_board.note_test_batch_due(),
+    ticket_board.note_test_batch_due(), ticket_board.check_test_batch_hand_off(timestamptz),
     ticket_board.test_batch_notice_is_current(jsonb) TO ticket_board_listener;
 
 -- SYRD-1230 (pgu1141): the listener starts and records the batches a program runs; the board service asks for one.

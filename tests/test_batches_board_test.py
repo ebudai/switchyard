@@ -36,6 +36,7 @@ from scripts.ticket_board import batch_testing, batch_testing_ops as ops, read_c
 MIGRATION = ROOT / "scripts/ticket_board/migrations/pgu1138_syrd1221_test_batches.sql"
 LATER = ROOT / "scripts/ticket_board/migrations/pgu1141_syrd1230_test_batch_runs.sql"
 OFFERED = ROOT / "scripts/ticket_board/migrations/pgu1145_syrd1223_batch_testing_offered.sql"
+JUDGED = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1231_detective.sql"))
 DIRECTOR = "pgu-director:0.0"
 CHECKS = 0
 
@@ -499,8 +500,9 @@ def upgraded(cluster, root: Path) -> None:
             drift = str(exc)
         check(not drift, ("a fresh and an upgraded board run the same function", drift))
         # SYRD-1230 (pgu1141) replaced two of these in place and SYRD-1223 (pgu1145) another; test_batch_runs_board_test
-        # and batch_testing_switch_test hold what they added.
-        owner = {"provisioned_workflow": LATER, "test_batch_status": LATER, "note_test_batch_due": OFFERED}.get(name, MIGRATION)
+        # and batch_testing_switch_test hold what they added; SYRD-1231 three more (batch_detective_board_test).
+        owner = {"provisioned_workflow": LATER, "test_batch_status": JUDGED, "note_test_batch_due": OFFERED,
+                 "finish_test_batch": JUDGED, "judge_test_batch_failure": JUDGED}.get(name, MIGRATION)
         check(owning_migration(name).name == owner.name, name)
 
 

@@ -340,6 +340,10 @@ def load_project_design_artifact(path: Path, *, expected_project: str | None = N
         project_raw.get("plan"), path=artifact_path,
         owners=[*(["designer"] if include_designer_raw else []), *implementer_roles],
         role_names=[role for role, _cli in role_clis])
+    from scripts import detective_onboarding
+
+    detective = detective_onboarding.artifact_detective(  # SYRD-1231
+        project_raw.get("detective"), path=artifact_path, role_names=[role for role, _cli in role_clis])
     from scripts import benches_onboarding
 
     benches = benches_onboarding.artifact_benches(project_raw.get("benches"), path=artifact_path)  # SYRD-915
@@ -381,6 +385,7 @@ def load_project_design_artifact(path: Path, *, expected_project: str | None = N
         documentation=documentation,
         research=research,
         plan=plan,
+        **({"detective": detective} if detective else {}),
         **({"benches": benches} if benches else {}),
         **({"local_qwen_roles": local_qwen_roles} if local_qwen_roles else {}),
         **({} if commercial is None else {"commercial": commercial}),

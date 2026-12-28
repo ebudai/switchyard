@@ -660,7 +660,9 @@ def upgraded(cluster, root: Path) -> None:
     for question in facts:
         check(rig.fixture.psql(admin, question) == rig.fixture.psql(fresh, question), ("an upgraded board is as a fresh one", question))
     for name in ("test_batch_runs", "next_test_batch_run", "record_test_batch_run", "test_batch_writer", "test_batch_status", "provisioned_workflow"):
-        check(owning_migration(name).name == MIGRATION.name, name)
+        # SYRD-1231 replaced three of these in place (batch_detective_board_test).
+        judged = name in ("record_test_batch_run", "test_batch_writer", "test_batch_status")
+        check(owning_migration(name).name.endswith("_syrd1231_detective.sql") if judged else owning_migration(name).name == MIGRATION.name, name)
         assert_no_drift(name)
     entry = schema_compatibility.DECLARED[MIGRATION.name]
     for declared, holds in (("", "t"), ('"batch_testing": {"every": 5}', "t"), ('"batch_testing": {"run": "x"}', "f")):

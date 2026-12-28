@@ -414,7 +414,7 @@ def test_new_project_command_and_accounts_wire_planner() -> None:
                 stages=SimpleNamespace(begin=lambda _n: None), effective_source_repo=ROOT,
                 precheck_plan=SimpleNamespace(service_user="svc"),
                 selected_role_clis=(("director", "claude"), ("audit", "claude"), ("main", "codex"), ("ops", "codex")),
-                selected_router=(), selected_documentation=(), selected_research=(), selected_plan=settled_plan,
+                selected_router=(), selected_documentation=(), selected_research=(), selected_plan=settled_plan, selected_detective=(),
                 worktree_branch="main",
             )
         updated_plan = json.loads(art.read_text())["project"].get("plan")

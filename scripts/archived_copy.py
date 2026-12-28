@@ -49,7 +49,7 @@ ROLE_COMMANDS = frozenset({"reconcile-role-models", "restart-role", "set-role-ru
 #: Verbs that work only from the project's own Director pane: they refuse root, or prove the calling pane.
 DIRECTORS_PANE = frozenset({
     "finish-upgrade", "adopt-conversation", "privileged-action", "worker-pool", "ephemeral", "present", "role-prompt",
-    "design-stage", "router-role", "documentation-gate", "publisher", "research-stage", "plan-gate",
+    "design-stage", "router-role", "detective-role", "documentation-gate", "publisher", "research-stage", "plan-gate",
     "set-role-runtime",
 })
 #: Verbs that are an operator's decision, and refuse any elevation but pkexec's.

@@ -121,7 +121,7 @@ RESEARCHER_CAPABILITIES = ("add_comment", "await_role", "clear_awaiting_role")
 POLICY_KEY = "research"
 DEFAULT_DIRECTORY = "docs/research"
 #: Roles that can never be the research role: the board's own identities and the single-purpose roles.
-NOT_RESEARCHERS = frozenset({"director", "user", "unassigned", "router", "librarian", "publisher"})
+NOT_RESEARCHERS = frozenset({"director", "user", "unassigned", "router", "librarian", "publisher", "detective"})
 _DIRECTORY = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 #: The Publisher's stages and role (publisher_stage.py), named here so this module imports nothing from it.
 PUBLICATION, PUBLICATION_FAILED, PUBLISHER = "publication", "publication_failed", "publisher"

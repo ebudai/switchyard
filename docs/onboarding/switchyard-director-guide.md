@@ -288,19 +288,17 @@ ticket-board-write batch-testing off
   guide you have edited needs no change for it.
 - `--pick` is the project's command for picking a ticket's suites, and `--run` the one that runs
   them all. The hand-off names only commands you declare; without them it says the rule in words.
-- `on` again changes what you give and keeps the rest; an empty value takes a command out. `off`
-  keeps the record and shows the command that turns it on again as it was.
+- `on` again changes what you give and keeps the rest; an empty value takes a command out. `off` keeps the record.
 - **The first batch.** Look for the last complete test run. A project that never had one starts with
   one, now, not after five tickets: run everything on main as it is, and record it
   (`batch-start`, or `batch-run` with `--run` declared). Its red suites are old, not a ticket's
   fault: file each as a ticket before you compare anything with that commit. Until they are
   mended or judged, a later red suite is news only if it was green in that run.
 
-**When one is due.** The declaration is `"batch_testing": {"every": 5}`: the number of tickets is 5
-unless you give another, and without it the board counts nothing. A batch is due when that many tickets are Done
-with a commit since the last batch was started. If you run the batches, the board then tells you
-once, which tickets they are and which commit to compare with. While work is paused it waits for
-the resume.
+**When one is due.** The declaration is `"batch_testing": {"every": 5}`; without it the board counts
+nothing. A batch is due when that many tickets are Done with a commit since the last batch was started.
+If you run the batches, the board then tells you once, which tickets they are and which commit to
+compare with. While work is paused it waits for the resume.
 
 <a id="a-program-runs-the-batches"></a>
 **A program runs the batches** where the workflow document names the test command:
@@ -317,19 +315,18 @@ the resume.
 - It runs as the project's own account, in clean clones, as a job of its own: no role is engaged
   and none has to wait. What failed it runs again several times, on the commit it blames and on
   the one before.
-- You get one line. **Test batch passed**: that commit is the version to offer, and there is
-  nothing to do. **Test batch to judge**: `ticket-board-read batches` shows what was left over, with
-  the runs behind it, the commit blamed and the logs. A commit is blamed only when the one before it
-  was seen to be good; else the line says why none is. Say of each what is at fault with
-  `batch-judge`, file the tickets, then `batch-result`. Do not repeat its runs.
+- You get one line. **Test batch passed**: that commit is the version to offer. **Test batch to
+  judge**: `ticket-board-read batches` shows what was left over, the runs behind it, the commit
+  blamed and the logs. A commit is blamed only when the one before it was seen to be good. Say of each
+  what is at fault with `batch-judge`, file one ticket per cause with `batch-ticket`, then
+  `batch-result`. Do not repeat its runs. **With a Detective** ([below](#the-detective)) it does that.
 - Left over is a break; a suite that *fails now and then*; one *red on the base too*; one that
   *came to no result, twice* (a VM that did not boot); and one that was *not run* there. Any of
   them keeps the batch from passing by itself. What the tests can show to be noise is listed and
   not left over.
 - A batch whose job was killed, or ended with the machine, is recorded as failed, and the same
   commit is run once more. Cut short twice, it is yours to judge.
-- An unjudged batch keeps the next due one waiting. `batch-run` replaces it, and `batch-result
-  failed` on a running one stops its job.
+- An unjudged batch keeps the next due one waiting; `batch-run` replaces it. `batch-result failed` stops a running one.
 - `run`, `rerun` and each check are one shell line, started in a clone of the commit, with the PATH
   of the account's user service manager (often only `/usr/local/bin:/usr/bin`), not a role's.
   `rerun` gets the name of one suite at its end; without it the whole of `run` is repeated. A
@@ -340,9 +337,8 @@ the resume.
   `ticket-board-write batch-testing on` ([above](#turn-batch-testing-on)), whose `--check NAME=<command>`
   is one of `checks`.
 - A step the commands leave out, such as the release smoke, is still yours before a release.
-- Where a batch cannot be started, such as an account without a user service manager, `batches` and
-  `batch-run` say why. You are told once for a run you asked for, and that a batch is due as on a
-  project without `run`: put it right, or run it yourself.
+- Where a batch cannot be started (no user service manager), `batches` and `batch-run` say why, and you
+  are told once: put it right, or run it yourself.
 
 **The record** is the board's; for a batch you run yourself, you write it. `ticket-board-read batches` shows the open
 batch, the last one that passed, what the next one covers, earlier ones, and the suites known
@@ -359,20 +355,26 @@ ticket-board-write batch-result passed        # or to-judge, or failed; --note a
 - `batch-start` covers every ticket Done since the last batch that passed, so the ones of a
   failed batch too. It leaves out, and names, a ticket whose commit comes after the tested
   one. It replaces a batch that is still open.
-- `batch-failure` records what is left over after the reruns, one suite at a time. Record a suite
-  that passed on a rerun too when its own check had failed: red and green on one commit marks it
-  as failing now and then, and it is listed. Recording a judged suite
-  again means it must be judged again; the earlier judgment stays as text.
-- `batch-judge` says what is at fault (`product`, `test` or `surroundings`), whether the blamed
-  commit is right (`same`, the right one, or `none`), and the ticket filed for it, which can
-  follow in a later call.
-- `batch-result passed` is refused while a failure is not judged, and when the product is at
-  fault, or a test that does not just fail now and then. A failed batch never becomes a passed
-  one: after the fix, start another on the commit that has it, and record the rerun there.
-- Record a complete run that passed before the board kept the record in the same way, with
-  `batch-start` and `batch-result passed` on its commit. It is then the base.
-- The base is the commit of the passed batch that was started last, even when that commit is an
-  older one. Do not record a rerun of an old commit as a batch.
+- `batch-failure` records what is left over after the reruns, one suite at a time. Record a suite that
+  passed on a rerun too when its own check had failed: red and green on one commit marks it as failing
+  now and then. A judged suite recorded again must be judged again; the earlier judgment stays as text.
+- `batch-judge` says what is at fault (`product`, `test` or `surroundings`) and whether the blamed
+  commit is right (`same`, the right one, or `none`). `batch-ticket <suite>...` then files the ticket for one
+  cause: the board finds the ticket behind the commit, and puts the repair first in the queue of its implementer.
+- `batch-result passed` is refused while a failure is not judged, and when the product or a test is at
+  fault. A failed batch never becomes a passed one: after the fix, start another, and record the rerun there.
+
+<a id="the-detective"></a>
+**The Detective** is an optional role that judges what a batch left over and files the repairs, on a fresh
+conversation per batch. `switchyard detective-role <project> enable|disable`; after `enable`, `switchyard start
+<project>` starts its session; the other roles keep theirs, and the window may reopen. It works only when something is left over, and
+`batch-testing off` leaves it on. You get one line with the tickets. Once a suite has its ticket, only you change its judgment. Yours to decide: whether to undo a commit when the
+line recommends it (only then reopen its ticket), and whether somebody else makes a repair (`reassign`
+keeps it first). When it is off, not running or does not finish, you are handed the batch.
+
+- Record a complete run that passed before the board kept the record in the same way: `batch-start`
+  and `batch-result passed` on its commit. The base is the commit of the passed batch started last, even
+  an older one, so do not record a rerun of an old commit as a batch.
 
 **Test time.** When the runs of one ticket, the implementer's and Audit's over all its rounds,
 have taken more than 30 minutes of clock time, the board tells you once: the ticket, the total

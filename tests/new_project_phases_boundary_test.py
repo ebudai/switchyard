@@ -78,8 +78,8 @@ OUTPUTS = ("agy_source_origin", "artifact_path", "design_document", "director_on
            "resolved_agy_credential_source", "resolved_project_name", "resolved_slug", "runner",
            "selected_audit_roles", "selected_desktop_policy", "selected_implementer_roles", "selected_role_clis",
            "selected_role_efforts", "selected_role_models", "selected_router", "selected_documentation",
-           "selected_research", "selected_plan", "selected_benches", "selected_commercial", "stages",  # SYRD-1092
-           "upstream_report")  # SYRD-599 added selected_router, SYRD-624 selected_documentation, SYRD-674 upstream_report, SYRD-842 selected_research, SYRD-843 selected_plan
+           "selected_research", "selected_plan", "selected_detective", "selected_benches", "selected_commercial", "stages",  # SYRD-1092
+           "upstream_report")  # SYRD-599 added selected_router, SYRD-624 selected_documentation, SYRD-674 upstream_report, SYRD-842 selected_research, SYRD-843 selected_plan, SYRD-1231 selected_detective
 OWN = ("subprocess", "dataclass", "Path", "Any", "Callable", "Sequence")
 OWNER = "syrd369-agent"
 
@@ -363,7 +363,7 @@ def test_the_seams_and_nothing_bound_read_through_the_launcher() -> None:
                     (decided[0] + 1, "from scripts.desktop_access import validate_policy"),
                     (report_choice[0] - 1, "from scripts import new_project_questions, upstream_report_sinks"),
                     (commercial_asked[0] - 1, "from scripts import project_commercial"),  # SYRD-1092
-                    (summary[0] - 1, "from scripts import router_onboarding"),
+                    (summary[0] - 1, "from scripts import detective_onboarding, router_onboarding"),  # SYRD-1231: its summary follows
                     (gate_summary[0] - 1, "from scripts import documentation_onboarding"),
                     (research_summary[0] - 1, "from scripts import research_onboarding"),
                     (plan_summary[0] - 1, "from scripts import plan_onboarding"),

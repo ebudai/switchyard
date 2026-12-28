@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import batch_runs
+from . import batch_detective, batch_runs
 
 DECLARED_KEY = "batch_testing"
 DEFAULT_EVERY = 5
@@ -32,6 +32,8 @@ NOTICE_KIND = "test_batch_due"
 #: The same, what came of a batch the program ran, that one asked for cannot start, and the one offer of batch testing to a
 #: project without it (SYRD-1223): whether one is still current is asked of the board.
 NOTICE_KINDS = frozenset({NOTICE_KIND, "test_batch_result", "test_batch_cannot", "test_batch_offer"})
+#: The one notice that is the Detective's, where a project has one (`batch_detective`, SYRD-1231).
+JUDGE_KIND = batch_detective.NOTICE_KIND
 
 
 def validate_declared(cfg: dict[str, Any], need: Any) -> None:

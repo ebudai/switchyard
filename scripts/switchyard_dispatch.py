@@ -385,13 +385,14 @@ def switchyard_main(argv: list[str] | None = None) -> int:
         from scripts import paste_image
 
         return paste_image.main(argv[1:]) if argv[0].casefold() == "paste-image" else paste_image.vm_shell(argv)
-    # `design-stage`, `router-role`, `documentation-gate`, `publisher`, `research-stage` and `plan-gate`
+    # `design-stage`, `router-role`, `documentation-gate`, `publisher`, `research-stage`, `plan-gate` and `detective-role`
     # share this block: like role-prompt they write the tenant's own declared workflow through
     # workflow_manage as the caller (SYRD-567, SYRD-599, SYRD-624, SYRD-625, SYRD-842, SYRD-843).
     if argv[0].casefold() in ("role-prompt", "design-stage", "router-role", "documentation-gate", "publisher",
-                              "research-stage", "plan-gate"):
+                              "research-stage", "plan-gate", "detective-role"):
         design_stage = argv[0].casefold() == "design-stage"
         router = argv[0].casefold() == "router-role"
+        detective = argv[0].casefold() == "detective-role"
         gate = argv[0].casefold() == "documentation-gate"
         publisher = argv[0].casefold() == "publisher"
         research = argv[0].casefold() == "research-stage"
@@ -408,6 +409,12 @@ def switchyard_main(argv: list[str] | None = None) -> int:
                 "implementers get implementer_kick_back for a misroute. Choose its model with "
                 "switchyard set-role-runtime <project> router."
             ) if router else (
+                "Turn the optional Detective on or off, on a project that tests in batches. When a batch leaves failures "
+                "over, the board hands them to the Detective, all together: it decides what broke, corrects a wrongly "
+                "blamed commit, and files one ticket per cause for the implementer whose commit did it, first in that "
+                "queue. It changes no code and moves no ticket; it can recommend undoing a commit, which the Director "
+                "decides. A batch that passes never wakes it. Without it the Director does this, with the same commands."
+            ) if detective else (
                 "Turn the optional documentation gate on or off. With it, the Director can require "
                 "documentation review of a ticket (ticket-board-write require-documentation), which then "
                 "waits after Implementation, before its reviews, for an approval with no change, a "
@@ -463,6 +470,15 @@ def switchyard_main(argv: list[str] | None = None) -> int:
                                                 "runtime's own default on any other")
             parser.add_argument("--effort", help="enable: Router's effort; default high on claude, the runtime's own "
                                                  "default on any other")
+        if detective:
+            parser.add_argument("action", choices=("enable", "disable"))
+            parser.add_argument("--runtime", help="enable: the agent CLI the Detective runs on (default claude)")
+            parser.add_argument("--template-role", help="enable: the role whose launcher entry it starts from; never its "
+                                                        "model or effort")
+            parser.add_argument("--model", help="enable: the Detective's model; default claude-sonnet-5-6 on claude, the "
+                                                "runtime's own default on any other")
+            parser.add_argument("--effort", help="enable: the Detective's effort; default high on claude, the runtime's own "
+                                                 "default on any other")
         if gate:
             parser.add_argument("action", choices=("enable", "disable"))
             parser.add_argument("--runtime", help="enable: the agent CLI a Librarian runs on; without it the "
@@ -496,7 +512,7 @@ def switchyard_main(argv: list[str] | None = None) -> int:
                                                         "runs the same CLI, on any runtime but agy)")
             parser.add_argument("--research-directory", help="enable: where findings files go in the repository "
                                                              "(default docs/research)")
-        if design_stage or router or gate or publisher or research or plan:
+        if design_stage or router or detective or gate or publisher or research or plan:
             parser.add_argument(
                 "--dry-run", action="store_true",
                 help="print the document and projection it would apply, and change nothing",
@@ -509,14 +525,14 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             default=os.environ.get("TICKET_BOARD_PROJECT", ""),
             help="project name or slug; defaults to TICKET_BOARD_PROJECT in the caller's pane",
         )
-        if not (design_stage or router or gate or publisher or research or plan):
+        if not (design_stage or router or detective or gate or publisher or research or plan):
             parser.add_argument("--prompt", help="prompt text; use --prompt-file for anything long")
             parser.add_argument(
                 "--prompt-file",
                 type=Path,
                 help="read the prompt from a file, or from stdin when given as -",
             )
-        if (router or gate or publisher or research or plan) and len(argv) > 2 and argv[2] in ("enable", "disable") and not argv[1].startswith("-"):
+        if (router or detective or gate or publisher or research or plan) and len(argv) > 2 and argv[2] in ("enable", "disable") and not argv[1].startswith("-"):
             # `switchyard router-role <project> enable|disable`, as the docs and the
             # User write it, is the same command as `... enable --project <project>`.
             argv = [argv[0], argv[2], "--project", argv[1], *argv[3:]]
@@ -550,13 +566,13 @@ def switchyard_main(argv: list[str] | None = None) -> int:
                                 ("--template-role", args.template_role), ("--research-directory", args.research_directory)):
                 forwarded += [flag, value] if value else []
             return workflow_manage.main(forwarded + (["--dry-run"] if args.dry_run else []))
-        if router or gate:
-            forwarded = [f"{args.action}-{'router' if router else 'documentation-gate'}", "--board-url", config.board_url, "--config", str(entry.config_path)]
+        if router or detective or gate:
+            forwarded = [f"{args.action}-{'router' if router else 'detective' if detective else 'documentation-gate'}", "--board-url", config.board_url, "--config", str(entry.config_path)]
             forwarded += ["--runtime", args.runtime] if args.runtime else []
             forwarded += ["--template-role", args.template_role] if args.template_role else []
-            # Router's own model and effort (SYRD-779).
-            forwarded += ["--model", args.model] if router and args.model else []
-            forwarded += ["--effort", args.effort] if router and args.effort else []
+            # Router's own model and effort (SYRD-779), and the Detective's.
+            forwarded += ["--model", args.model] if (router or detective) and args.model else []
+            forwarded += ["--effort", args.effort] if (router or detective) and args.effort else []
             return workflow_manage.main(forwarded + (["--dry-run"] if args.dry_run else []))
         forwarded = [
             f"{args.action}-role-prompt",

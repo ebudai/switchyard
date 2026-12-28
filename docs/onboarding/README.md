@@ -85,7 +85,8 @@ and `perf` for measurement and performance work. Custom implementer role names
 are allowed when the project needs different vocabulary. With two or more
 implementers, `switchyard new` also offers the optional Router role, which assigns
 implementation work as one more low-cost model session. It is off unless you
-choose it. `switchyard new` then offers the optional documentation gate, off by default:
+choose it. The optional Detective judges what a test batch left over, as one more session that
+runs only then; it is off too. `switchyard new` then offers the optional documentation gate, off by default:
 decided by the Director at no extra cost, or by a Librarian as one more model session.
 
 ## Not onboarding, but nearby in the Switchyard source checkout

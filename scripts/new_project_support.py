@@ -156,6 +156,7 @@ def _write_initial_switchyard_project_artifact(
     documentation: Sequence[tuple[str, str]] = (),
     research: Sequence[tuple[str, str]] = (),
     plan: Sequence[tuple[str, str]] = (),
+    detective: Sequence[tuple[str, str]] = (),
     benches: Sequence[tuple[str, str]] = (),
     commercial: bool | None = None,
 ) -> None:
@@ -203,6 +204,7 @@ def _write_initial_switchyard_project_artifact(
         documentation=tuple(documentation),
         research=tuple(research),
         plan=tuple(plan),
+        detective=tuple(detective),
         benches=tuple(benches),
         commercial=commercial,
     )

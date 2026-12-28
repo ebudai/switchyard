@@ -19,11 +19,13 @@ from typing import Any
 
 try:
     from . import batch_rule, review_trials, workflow_relays, write_client
+    from .batch_detective import detective_role
 except ImportError:  # pragma: no cover - `python write_cli.py` runs outside the package
     import batch_rule  # type: ignore[no-redef]
     import review_trials  # type: ignore[no-redef]
     import workflow_relays  # type: ignore[no-redef]
     import write_client  # type: ignore[no-redef]
+    from batch_detective import detective_role  # type: ignore[no-redef]
 
 COMMAND = "batch_testing"
 KEY = "batch_testing"
@@ -123,6 +125,9 @@ def run_write(client: Any, args: argparse.Namespace) -> dict[str, Any]:
                               "revision": revision, "before_digest": workflow_relays.document_digest(document)}
     if after is None and before is not None:
         answer["back_on_with"] = turn_on_command(before)
+    if after is None and (detective_role(document) or {}).get("active"):
+        answer["detective"] = ("still on, with nothing to judge while no batches run; `switchyard detective-role "
+                               f"{document.get('project') or '<project>'} disable` turns it off too")
     if after == before:
         return {**answer, "unchanged": True}
     answer["after_digest"] = workflow_relays.document_digest(updated)

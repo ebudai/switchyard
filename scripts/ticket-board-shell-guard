@@ -44,7 +44,7 @@ from dataclasses import dataclass, field, replace
 #: ticket-board-write's free-text options (pinned by tests/shell_guard_test.py), prose options, switchyard's --reason.
 PROSE_FLAGS = frozenset({
     "--audit-prompt", "--blocked-reason", "--body", "--comment-text", "--do-this", "--implementation", "--message",
-    "--note", "--rationale", "--reason", "--recommendations", "--request", "--text", "--then-choose", "--title", "--set",
+    "--note", "--rationale", "--reason", "--recommendations", "--request", "--text", "--then-choose", "--title", "--set", "--undo",
     "--you-should-see", "--value", "--patch-json", "--payload-json", "--json", "--test-tier-reason", "--question",
     "--usable-answer", "--unplanned-reason", "--complexity-reason", "--size-reason", "--mappings-json", "--raise-complexity-reason", "--needed-complexity-reason",
 })

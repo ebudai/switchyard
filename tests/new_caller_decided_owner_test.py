@@ -176,7 +176,8 @@ def inner(root: Path, work: Path, mode: str) -> dict:
                                    selected_documentation=kwargs["selected_documentation"],
                                    # SYRD-842/SYRD-1030 records; the before-run's tree, main's, has none to hand on.
                                    selected_research=kwargs.get("selected_research", ()),
-                                   selected_plan=kwargs.get("selected_plan", ()), worktree_branch="main")
+                                   selected_plan=kwargs.get("selected_plan", ()),
+                                   selected_detective=kwargs.get("selected_detective", ()), worktree_branch="main")
 
         def accounts(**kwargs):  # P2: the artifact in `.switchyard`, both handed to the owner, who then rewrites it
             if kwargs["from_artifact"] is None:

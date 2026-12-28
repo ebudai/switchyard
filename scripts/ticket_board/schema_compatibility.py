@@ -425,6 +425,14 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1146_syrd1236_note_role_session_empty_model.sql": OlderCode(
         True, "replaces note_ticket_role_session with the same signature and return value, filling in an empty model "
         "on the same hand-over row instead of inserting a duplicate round; older listeners call the same function unchanged"),
+    "pgu1148_syrd1231_detective.sql": OlderCode(
+        True, "adds the first_in_queue and test_batch_repairs tables, columns with defaults on test_batches, and functions only "
+        "the new board and listener call, and replaces the test-batch, queue-order and validator functions with the same "
+        "signatures: without a Detective a batch's notices are the Director's as before, and a repair filed by the newer board "
+        "keeps its place in the queue; the workflow validator accepts the capability test_batch, which older code refuses when "
+        "it reads the workflow",
+        "NOT EXISTS (SELECT FROM ticket_board.workflow_roles r WHERE r.definition->'capabilities' ? 'test_batch')",
+        "the workflow declares no Detective"),
 }
 
 

@@ -676,7 +676,9 @@ batches"; follow them there. The board keeps the record: `ticket-board-read
 batches` shows it, with the commit to compare with. Where the project declares
 its test command, a program runs a due batch by itself and records it, and
 `ticket-board-write batch-run --reason release` has it run one before a
-release: you only judge what it left over (`batch-judge`, then `batch-result`).
+release: you only judge what it left over (`batch-judge`, `batch-ticket` for
+each cause, then `batch-result`), unless a Detective does
+(`switchyard detective-role <project> enable`; it is optional).
 Otherwise you run it, and write the record with `batch-start` and
 `batch-failure` too. `ticket-board-write batch-testing on` turns it on for a
 project that has it off (`--dry-run` shows what each role is told), changes it,

@@ -33,7 +33,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Restart or start a role that is on a provider fallback | [Session recovery on a fallback](session-recovery-on-fallback.md) | `switchyard restart-role --help`; `GET /api/provider-fallbacks` |
 | Upgrade a tenant | [Launcher: upgrading](team-launcher.md#upgrading-a-tenant) | `switchyard upgrade --dry-run <project>`; `switchyard release-status <project>` |
 | Operate or recover a board service | [Board service](ticket-board-service.md) and [board supervisor](board-supervisor.md) | `switchyard release-status`; the service and supervisor status commands in those guides |
-| Configure routing or review gates | [Board guide](onboarding/switchyard-board-guide.md) | `switchyard router-role`, `documentation-gate`, `publisher`, `research-stage`, `plan-gate`, and `design-stage --help` |
+| Configure routing or review gates | [Board guide](onboarding/switchyard-board-guide.md) | `switchyard router-role`, `detective-role`, `documentation-gate`, `publisher`, `research-stage`, `plan-gate`, and `design-stage --help` |
 | Scope work from a designer-owned, User-approved plan (the plan gate) | [Director guide: scoping from a plan](onboarding/switchyard-director-guide.md#scoping-from-a-plan-the-optional-plan-gate), and the [plan guide](onboarding/switchyard-plan-guide.md) | `switchyard plan-gate --help`; `ticket-board-write set-deliverable --help`; `request-scope-change --help` |
 | Run a research spike: a question, an evidence-reviewed finding, back to the Director | [Director guide: research spikes](onboarding/switchyard-director-guide.md#research-spikes-the-optional-research-stage), and the [Researcher guide](onboarding/switchyard-researcher-guide.md) | `switchyard research-stage --help`; `ticket-board-write research-brief --help` |
 | File a report to an upstream board, or several | [Board guide: report ancestry](onboarding/switchyard-board-guide.md#more-than-one-upstream-board-report-ancestry) | `ticket-board-read report-ancestors`; `ticket-board-write file-report --help` |
@@ -49,6 +49,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Run a role on a free OpenRouter model, and see the requests left today | [Free OpenRouter models through Hermes](openrouter-free-models.md) | `switchyard status`; `ticket-board-read holds` |
 | Share the monthly API credits and the free daily requests between projects | [Shared allowances](shared-allowances.md) | `switchyard-shared-allowances status`; `switchyard status` |
 | Turn testing in batches on, change it or turn it off | [Turn it on](onboarding/switchyard-director-guide.md#turn-batch-testing-on) | `ticket-board-write batch-testing --help` |
+| Have a role judge what a test batch left over (the Detective) | [The Detective](onboarding/switchyard-director-guide.md#the-detective) | `switchyard detective-role --help`; `ticket-board-write batch-ticket --help` |
 | Test main in batches, by a program or by hand | [Testing in batches](onboarding/switchyard-director-guide.md#testing-in-batches) | `ticket-board-read batches`; `ticket-board-write batch-run --help` |
 | See what fills `/tmp`, and what Switchyard removes there | [What sessions and sweeps leave in /tmp](temporary-space.md) | `switchyard status` |
 | Diagnose an incident | [Fresh-machine incident settings](fresh-machine-install.md#host-settings-for-diagnosing-an-incident), then the affected service guide | `switchyard status --json`; `switchyard release-status`; service journals |
@@ -108,6 +109,7 @@ changes.
 | [`skills/switchyard-director/SKILL.md`](../skills/switchyard-director/SKILL.md) | Director-only controls and recovery procedures |
 | [`skills/switchyard-librarian/SKILL.md`](../skills/switchyard-librarian/SKILL.md) | Librarian-only documentation decision contract |
 | [`skills/switchyard-router/SKILL.md`](../skills/switchyard-router/SKILL.md) | Router-only routing contract; reads the project's Router prompt from the board at each ticket |
+| [`skills/switchyard-detective/SKILL.md`](../skills/switchyard-detective/SKILL.md) | Detective-only contract: judge one test batch, file a ticket for each cause, record the result |
 | [LLM operations reference](llm-operations.md) | Small retrieval index into the skills, live workflow and command help |
 | [Launcher guide](team-launcher.md) | Project lifecycle, roles, panes, provisioning and upgrades |
 | [Board service](ticket-board-service.md), [supervisor](board-supervisor.md), and [provisioning](ticket-board-project-provisioning.md) | Board installation, operation, migration and tenant artifacts |

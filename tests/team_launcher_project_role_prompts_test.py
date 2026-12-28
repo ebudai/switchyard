@@ -43,6 +43,7 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
             "codex", "", "",                           # runtime: runtime, model, effort
             "codex", "", "",                           # ops: runtime, model, effort (always included, SYRD-934)
             "",                                        # Router: Enter keeps it off (SYRD-599)
+            "",                                        # Detective: Enter keeps it off (SYRD-1231)
             "",                                        # documentation gate: Enter keeps it off (SYRD-624)
             "",                                        # research stage: Enter keeps it off (SYRD-842)
             "",                                        # plan gate: Enter keeps it off (SYRD-843)
@@ -110,6 +111,7 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
         "ops model [GPT-5.6 Sol]: ",
         "ops effort [high]: ",
         "Router (optional) [off]: ",
+        "Detective (optional) [off]: ",  # SYRD-1231
         "Documentation gate (optional) [off]: ",
         "Research stage (optional) [off]: ",  # SYRD-842
         "Plan gate (optional) [off]: ",  # SYRD-843
@@ -186,7 +188,7 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
         # constrained identifier is the ticket's first acceptance criterion
         # (SYRD-115): designer, audit, the conventional role pair, and then
         # each role's runtime, model and effort straight off its list.
-        answers = iter([""] * 25)
+        answers = iter([""] * 26)
         runner = PromptedRoleRunner()
         process_launcher = RecordingProcessLauncher()
 
@@ -247,6 +249,7 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
         "ops model [GPT-5.6 Sol]: ",
         "ops effort [high]: ",
         "Router (optional) [off]: ",
+        "Detective (optional) [off]: ",  # SYRD-1231
         "Documentation gate (optional) [off]: ",
         "Research stage (optional) [off]: ",
         "Plan gate (optional) [off]: ",

@@ -118,6 +118,7 @@ Commands:
   role-prompt      show, set, or clear a role's onboarding prompt
   design-stage     add a designer-owned design stage and the Director's design review
   router-role      turn on or off the Router role that picks Implementation owners
+  detective-role   turn on or off the Detective, which judges what a test batch left over
   documentation-gate
                    turn on or off the documentation gate, decided by a Librarian or the Director
   publisher        turn on or off the Publisher, which publishes approved work to the integration branch
@@ -143,7 +144,7 @@ Commands:
                    let the control role resume one legacy conversation of its own
   local-model      preview, install and control the opt-in host-wide local model service
 
-Bare project names start or attach the project. Recognized commands: board-skill, new, register, upgrade, repair-boundary, approve-desktop, adopt-workflow, migrate-workflow, rebind-workflow-panes, rebind-director, set-commercial, break-glass, resume-provision, finish-upgrade, cutover-roles, publication-status, rollout-log, recover-display, privileged-action, install-shared-release, release-status, deploy-release, database-auth, add-role, worker-pool, ephemeral, set-owner-identity, present, attach, replace-window, set-vcs-close-role, set-role-runtime, reconcile-role-models, restart-role, agy-credential, seed-role-credentials, role-prompt, design-stage, router-role, documentation-gate, publisher, research-stage, plan-gate, onboarding-readiness, stop, start, restart, teardown, status, validate-models, paste-image, vm, vm-upgrade, vm-restart, vm-install-release, vm-resize, adopt-conversation, local-model.
+Bare project names start or attach the project. Recognized commands: board-skill, new, register, upgrade, repair-boundary, approve-desktop, adopt-workflow, migrate-workflow, rebind-workflow-panes, rebind-director, set-commercial, break-glass, resume-provision, finish-upgrade, cutover-roles, publication-status, rollout-log, recover-display, privileged-action, install-shared-release, release-status, deploy-release, database-auth, add-role, worker-pool, ephemeral, set-owner-identity, present, attach, replace-window, set-vcs-close-role, set-role-runtime, reconcile-role-models, restart-role, agy-credential, seed-role-credentials, role-prompt, design-stage, router-role, detective-role, documentation-gate, publisher, research-stage, plan-gate, onboarding-readiness, stop, start, restart, teardown, status, validate-models, paste-image, vm, vm-upgrade, vm-restart, vm-install-release, vm-resize, adopt-conversation, local-model.
 ```
 
 <!-- switchyard-help:end -->

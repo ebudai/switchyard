@@ -560,6 +560,8 @@ WHERE id = %s
             return target_role == "director" and project_completion.notice_is_current(conn, payload)
         if kind in batch_testing.NOTICE_KINDS:  # SYRD-1221: while no batch was started since; SYRD-1230: while it stands
             return target_role == "director" and batch_testing.notice_is_current(conn, payload)
+        if kind == batch_testing.JUDGE_KIND:  # SYRD-1231: the board says whose the batch is
+            return target_role != "director" and batch_testing.notice_is_current(conn, payload)
         # SYRD-594: a capacity retry, or the Director's alert, only while its episode still wants it:
         # the ticket is in the round the episode was opened in, and a retry is the episode's latest.
         if kind in {"capacity_retry", "provider_capacity"}:

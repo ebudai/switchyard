@@ -1,8 +1,8 @@
 """A new project's declared workflow: composed once for real, and once before anything exists (SYRD-934).
 
 `compose` is the chain `new_project_command` runs on its plan: the workflow the plan describes (or the one it was
-given), then each option the design chose -- Router, the documentation gate, the research stage, the plan gate and the
-ephemeral benches, in that order; and batch testing, which every new project has on (SYRD-1223). Each step refuses with
+given), then each option the design chose -- Router, the documentation gate, the research stage, the plan gate, the
+Detective and the ephemeral benches, in that order; and batch testing, which every new project has on (SYRD-1223). Each step refuses with
 SystemExit when it cannot compose.
 
 `preflight` runs that same chain on the same choices before `switchyard new` asks "Proceed?". It builds the plan as
@@ -27,6 +27,7 @@ def compose(
     documentation: Any = (),
     research: Any = (),
     plan_gate: Any = (),
+    detective: Any = (),
     benches: Any = (),
     role_clis: Sequence[tuple[str, str]],
     repository: Path,
@@ -69,6 +70,11 @@ def compose(
 
         plan = plan_onboarding.plan_with_plan_gate(
             plan, gate=plan_gate, role_clis=role_clis, repository=repository, print_func=print_func)
+    # The Detective judges what test batches leave over, so the plan says first that it tests in batches (SYRD-1231).
+    if detective:
+        from scripts import detective_onboarding
+
+        plan = detective_onboarding.plan_with_detective(tested_in_batches(plan, print_func=print_func), detective=detective)
     # The ephemeral benches last: they replace the persistent implementer and auditor every stage above may name
     # (SYRD-915). Their record goes to the launcher config beside the projection.
     bench_record: dict = {}
@@ -108,6 +114,7 @@ def preflight(
     documentation: Any = (),
     research: Any = (),
     plan_gate: Any = (),
+    detective: Any = (),
     benches: Any = (),
     workflow_config: Path | None = None,
 ) -> Any:
@@ -135,6 +142,6 @@ def preflight(
         audit_roles=audit_roles,
     )
     composed, _record = compose(plan, router=router, documentation=documentation, research=research,
-                                plan_gate=plan_gate, benches=benches, role_clis=role_clis, repository=repository,
+                                plan_gate=plan_gate, detective=detective, benches=benches, role_clis=role_clis, repository=repository,
                                 print_func=lambda _line: None)
     return composed

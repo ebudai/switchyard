@@ -14,7 +14,7 @@ from .publisher_stage import validate_publisher
 from .router_role import router_holds, validate_router
 from .user_wait import validate_user_waits
 from .board_stall import validate_declared as validate_board_stall
-from .batch_testing import validate_declared as validate_batch_testing
+from . import batch_detective, batch_testing
 from .role_kinds import IMPLEMENTER, has_kind, validate_role_kinds
 from .audit_return import advertise as advertise_audit_return
 from .close_commit import validate_close_commit
@@ -64,8 +64,8 @@ CAPABILITIES = {
     # SYRD-133: taking the transition a stalled ticket's owner did not take,
     # bounded to the one declared step that owner could have taken.
     "recover_stalled_ticket",
-    # SYRD-599: the router role's one operation, and nobody else's (router_role).
-    "router_assign",
+    # The router role's one operation (SYRD-599), and the detective's (SYRD-1231).
+    "router_assign", "test_batch",
 }
 # The control floor: what a declarative document may never take away from the
 # director, and what it may never give. A tenant configures its own pipeline;
@@ -1095,11 +1095,11 @@ def validate(document: Any, *, project: str | None = None) -> dict[str, Any]:
         ),
         "invalid deliberate stage reassignment",
     )
-    validate_router(cfg, need)
+    validate_router(cfg, need); batch_detective.validate(cfg, need)  # SYRD-1231
     validate_documentation_gate(cfg, need)
     validate_publisher(cfg, need)  # SYRD-625
     validate_user_waits(cfg, need)  # SYRD-662
-    validate_board_stall(cfg, need); validate_batch_testing(cfg, need)  # SYRD-724, SYRD-1221
+    validate_board_stall(cfg, need); batch_testing.validate_declared(cfg, need)  # SYRD-724, SYRD-1221
     validate_role_kinds(cfg, need)  # SYRD-678
     validate_research_stage(cfg, need)  # SYRD-842
     validate_plan_gate(cfg, need)  # SYRD-843

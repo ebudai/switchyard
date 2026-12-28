@@ -145,6 +145,18 @@ def before(got: dict) -> None:
           f"main: the refused ops is the fifth attempt and ends the question: {got['four refused, then main ops']}")
 
 
+def _without_the_detective(case: dict) -> dict:
+    """A transcript without the Detective's question (SYRD-1231), which was not asked before."""
+    out, inside = [], False
+    for kind, line in case["transcript"]:
+        inside = inside or line == "Detective (optional):"
+        if not inside:
+            out.append([kind, line])
+        elif kind == "ask":
+            inside = False
+    return {**case, "transcript": out}
+
+
 def _without_model_screens(case: dict) -> dict:
     """A transcript without the model questions' screens. SYRD-1096 redrew them; which models are asked about, when,
     and what Enter takes are still compared, through the prompts and the plan."""
@@ -218,7 +230,7 @@ def candidate(got: dict, base: dict) -> None:
     mixed = got["three refused, ops among unknowns, then main"]
     check(mixed["plan"] == ["director", "main", "ops"] and "switchyard: no choice matches 'zz'" in shown(mixed),
           f"a line refused for an unknown name is one attempt, not one more for the ops on it: {mixed['plan']}")
-    check(_without_model_screens(_normalize_catalog(got["main director"])) == _without_model_screens(base["main director"])
+    check(_without_model_screens(_normalize_catalog(_without_the_detective(got["main director"]))) == _without_model_screens(base["main director"])
           and "switchyard: no choice matches 'director'" in shown(got["main director"]),
           f"director on the numbered line is answered as on main: {shown(got['main director'])[-12:]}")
     check(got["plain field"] == base["plain field"] and "switchyard: no choice matches 'ops'" in shown(got["plain field"]),

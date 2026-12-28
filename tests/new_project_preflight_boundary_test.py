@@ -53,8 +53,8 @@ PARAMETERS = ("from_artifact", "source_repo", "commit_git_dir", "port", "databas
               "agent_cli_sources")
 FROM_P0 = ("include_audit", "include_designer", "owner_user", "project_dir", "resolved_agy_credential_source",
            "resolved_project_name", "resolved_slug", "runner", "selected_audit_roles", "selected_implementer_roles",
-           "selected_role_clis", "selected_router", "selected_documentation", "selected_research", "selected_plan", "stages")  # SYRD-599: + selected_router; SYRD-624: + selected_documentation; SYRD-842: + selected_research; SYRD-1030: + selected_plan
-OUTPUTS = ("effective_source_repo", "precheck_plan", "selected_role_clis", "selected_router", "selected_documentation", "selected_research", "selected_plan", "worktree_branch")  # SYRD-599: + selected_router; SYRD-624: + selected_documentation; SYRD-1030: + selected_plan
+           "selected_role_clis", "selected_router", "selected_documentation", "selected_research", "selected_plan", "selected_detective", "stages")  # SYRD-599: + selected_router; SYRD-624: + selected_documentation; SYRD-842: + selected_research; SYRD-1030: + selected_plan
+OUTPUTS = ("effective_source_repo", "precheck_plan", "selected_role_clis", "selected_router", "selected_documentation", "selected_research", "selected_plan", "selected_detective", "worktree_branch")  # SYRD-599: + selected_router; SYRD-624: + selected_documentation; SYRD-1030: + selected_plan
 OWNER = "syrd370-agent"
 
 
@@ -153,7 +153,7 @@ def inputs(tmp: Path, world: World, **overrides: object) -> dict:
                   owner_user=OWNER, project_dir=tmp / "project", resolved_agy_credential_source="",
                   resolved_project_name="Syrd Three Seventy", resolved_slug="s370", runner=lambda *a, **k: None,
                   selected_audit_roles=("audit",), selected_implementer_roles=("main",),
-                  selected_role_clis=(("director", "claude"), ("main", "codex")), selected_router=(), selected_documentation=(), selected_research=(), selected_plan=(), stages=Stages(world.log))
+                  selected_role_clis=(("director", "claude"), ("main", "codex")), selected_router=(), selected_documentation=(), selected_research=(), selected_plan=(), selected_detective=(), stages=Stages(world.log))
     values.update(overrides)
     return values
 
@@ -267,13 +267,15 @@ def test_the_seams_and_nothing_bound_read_through_the_launcher() -> None:
     # SYRD-624: and a Librarian's runtime the same way, split back first into the documentation gate's record.
     # SYRD-842: and a Researcher's, split back before that into the research stage's record.
     # SYRD-1030: and a Planner's, split back before that into the plan gate's record.
-    gate = fn.body[-6]
-    check(ast.unparse(gate).startswith("selected_role_clis = launcher.require_agent_clis_for_new_tenant(plan_onboarding.with_planner_cli(research_onboarding.with_researcher_cli(documentation_onboarding.with_librarian_cli(router_onboarding.with_router_cli(selected_role_clis, selected_router), selected_documentation), selected_research), selected_plan)")
-          and ast.unparse(fn.body[-7]) == "from scripts import documentation_onboarding, plan_onboarding, research_onboarding, router_onboarding"
-          and ast.unparse(fn.body[-5]) == "selected_role_clis, selected_plan = plan_onboarding.settled(selected_role_clis, selected_plan, print_func=print_func)"
-          and ast.unparse(fn.body[-4]) == "selected_role_clis, selected_research = research_onboarding.settled(selected_role_clis, selected_research, print_func=print_func)"
-          and ast.unparse(fn.body[-3]) == "selected_role_clis, selected_documentation = documentation_onboarding.settled(selected_role_clis, selected_documentation, print_func=print_func)"
-          and ast.unparse(fn.body[-2]) == "selected_role_clis, selected_router = router_onboarding.settled(selected_role_clis, selected_router, print_func=print_func)",
+    # SYRD-1231: and the Detective's, split back last of all.
+    gate = fn.body[-7]
+    check(ast.unparse(gate).startswith("selected_role_clis = launcher.require_agent_clis_for_new_tenant(plan_onboarding.with_planner_cli(research_onboarding.with_researcher_cli(documentation_onboarding.with_librarian_cli(router_onboarding.with_router_cli(detective_onboarding.with_detective_cli(selected_role_clis, selected_detective), selected_router), selected_documentation), selected_research), selected_plan)")
+          and ast.unparse(fn.body[-8]) == "from scripts import detective_onboarding, documentation_onboarding, plan_onboarding, research_onboarding, router_onboarding"
+          and ast.unparse(fn.body[-6]) == "selected_role_clis, selected_plan = plan_onboarding.settled(selected_role_clis, selected_plan, print_func=print_func)"
+          and ast.unparse(fn.body[-5]) == "selected_role_clis, selected_research = research_onboarding.settled(selected_role_clis, selected_research, print_func=print_func)"
+          and ast.unparse(fn.body[-4]) == "selected_role_clis, selected_documentation = documentation_onboarding.settled(selected_role_clis, selected_documentation, print_func=print_func)"
+          and ast.unparse(fn.body[-3]) == "selected_role_clis, selected_router = router_onboarding.settled(selected_role_clis, selected_router, print_func=print_func)"
+          and ast.unparse(fn.body[-2]) == "selected_role_clis, selected_detective = detective_onboarding.settled(selected_role_clis, selected_detective, print_func=print_func)",
           "and the CLI gate last, Router's, a Librarian's, a Researcher's and a Planner's runtimes among the rest, "
           "then split back, right before the answer")
 
@@ -470,7 +472,7 @@ def choices(tmp: Path, log: list) -> object:
                                resolved_slug="s370", resolved_project_name="N", resolved_agy_credential_source="",
                                selected_implementer_roles=("main",), include_designer=False, include_audit=True,
                                selected_audit_roles=("audit",), selected_role_clis=(("main", "codex"),), selected_router=(), selected_documentation=(),
-                               selected_research=(), selected_plan=(), runner=lambda *a, **k: None)
+                               selected_research=(), selected_plan=(), selected_detective=(), runner=lambda *a, **k: None)
 
 
 def p2_fence(seen: list) -> dict:
@@ -488,7 +490,7 @@ def test_the_command_hands_p1_its_values_and_reads_back_each_field() -> None:
         p0 = choices(tmp, log)
         answer = m.NewProjectPreflight(effective_source_repo=object(), precheck_plan=SimpleNamespace(service_user="svc"),
                                        selected_role_clis=object(), selected_router=object(), selected_documentation=object(),
-                                       selected_research=object(), selected_plan=object(), worktree_branch=object())
+                                       selected_research=object(), selected_plan=object(), selected_detective=object(), worktree_branch=object())
         handed: list = []
         seen: list = []
         given = {name: object() for name in PARAMETERS}

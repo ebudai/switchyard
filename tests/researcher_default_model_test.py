@@ -86,7 +86,7 @@ def test_the_agy_catalog_records_the_researcher_default_and_retires_hydrogen() -
     check(rs.RESEARCHER_DEFAULT_RUNTIME == "agy" and rs.RESEARCHER_DEFAULT_MODEL == NEON_LOW,
           f"the Researcher's defaults: {rs.RESEARCHER_DEFAULT_RUNTIME} {rs.RESEARCHER_DEFAULT_MODEL}")
     check(not catalog.runtime_takes_effort("agy"), "agy takes no effort, so 'low' is part of the model id")
-    check(catalog.CATALOG_VERSION == 7 and catalog.CATALOG_RECORDED == "2026-12-22",
+    check(catalog.CATALOG_VERSION == 8 and catalog.CATALOG_RECORDED == "2026-12-28",
           f"the recorded tables changed, so their version and date did: v{catalog.CATALOG_VERSION} "
           f"{catalog.CATALOG_RECORDED}")
     check(catalog.default_model("claude") == "claude-opus-5-6"

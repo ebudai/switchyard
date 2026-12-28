@@ -67,6 +67,9 @@ def design_project_command(
     router_runtime: str | None = None,
     router_model: str | None = None,
     router_effort: str | None = None,
+    detective_runtime: str | None = None,
+    detective_model: str | None = None,
+    detective_effort: str | None = None,
     documentation_gate: str | None = None,
     librarian_runtime: str | None = None,
     librarian_model: str | None = None,
@@ -165,6 +168,16 @@ def design_project_command(
         if router_runtime else None,
         path=target_artifact, implementer_roles=resolved_implementer_roles,
     )
+    # And the Detective, the same way (SYRD-1231).
+    if (detective_model or detective_effort) and not detective_runtime:
+        raise SystemExit("team-launcher: --detective-model and --detective-effort need --detective-runtime")
+    from scripts import detective_onboarding
+
+    detective = detective_onboarding.artifact_detective(
+        {"enabled": True, "runtime": detective_runtime, "model": detective_model or "", "effort": detective_effort or ""}
+        if detective_runtime else None,
+        path=target_artifact, role_names=[*resolved_implementer_roles, *resolved_audit_roles],
+    )
     # The documentation gate likewise: off unless asked for by flag, checked by the
     # rules a hand-written `project.documentation` is (SYRD-624).
     if (librarian_runtime or librarian_model or librarian_effort) and (documentation_gate or "librarian") != "librarian":
@@ -231,6 +244,7 @@ def design_project_command(
         documentation=documentation,
         research=research,
         plan=plan,
+        detective=detective,
     )
     target_design_document.parent.mkdir(parents=True, exist_ok=True)
     target_design_document.write_text(launcher._project_design_markdown(project_slug, title=title, body=body), encoding="utf-8")

@@ -186,8 +186,8 @@ one of:
   knows what to run itself). Decided strictly from the declared requirement and
   the probe, never by matching failure text.
 
-Two needs are met in a role pane and not in a batch run as a `systemd-run
---user` unit, so a suite declaring one is **not run** where it is missing
+Two needs are met in a role pane and not in a sweep run outside one (a batch
+run as a `systemd-run --user` unit, say), so a suite declaring one is **not run** where it is missing
 (`tests/sweep_needs.py`), with or without `--against`:
 
 - **a role pane above the run**: a tmux server is an ancestor of the sweep

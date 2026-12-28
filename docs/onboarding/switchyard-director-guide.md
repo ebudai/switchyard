@@ -356,6 +356,11 @@ switchyard restart-role <project> <role> [--while-holding <ticket>] [--dry-run]
   its own provider stays the board's job. The pane must run that fallback or the role's own CLI; a
   pane that runs neither is refused, and the refusal names both
   ([details](../syrd-1184-restart-role-on-fallback.md)).
+- **`start` and the worker pool leave a fallback in place.** `switchyard start` leaves a pane on its
+  fallback, and its worktree, alone. When the board does not answer, `start` does not restart a live
+  pane over provider state: it names the role, and you run `start` again, or `restart-role`, once the
+  board answers. `worker-pool restart` starts a worker again as `restart-role` does; `worker-pool
+  start` of a stopped worker starts its own program ([details](../session-recovery-on-fallback.md)).
 - **The window shows it again.** Every display slot that showed the role is reconnected
   to the replacement, and each is checked the way `switchyard present <project> list`
   reads it. There is no `present show` step left for anyone, and another role being stopped
@@ -510,11 +515,29 @@ the ticket says why in one line. That happens when the reviewer:
 If its saved conversation cannot be restored, the board starts a fresh review of the exact candidate by that same
 reviewer, instead of parking it. To have another reviewer take a rework, reassign it.
 
-**An ephemeral reviewer finishes one review before it is handed the next.** Its conversation is
-cleared for each new ticket, so while a review it was handed is still open, the next hand-off waits
-(SYRD-1132). The waiting ticket's delivery says why: `open_ticket: PGU-12 is still open with audit`.
-It goes out in a fresh conversation, within about half a minute of the reviewer being free. The first
-review stops holding it when that ticket:
+**When an ephemeral role's conversation is kept or cleared.** Here a ticket the role "had" is one
+that had already been handed to it, and `scheduling` is your board's pull policy.
+
+| The role is handed | Without a pull policy | With a pull policy |
+|---|---|---|
+| A new ticket | `/clear`, then the hand-off | The same; an implementer keeps the conversation within a package |
+| A ticket it had, with nothing else handed to it since | Kept, no `/clear` | Kept, no `/clear` |
+| A ticket it had, with another handed to it in between | One `/clear`, then the hand-off | That ticket's saved conversation is restored, no `/clear` |
+| A ticket it had, released from a hold, nothing else handed since | One update, no `/clear`; nothing when manual control ends | The same |
+| A ticket it had, released from a hold, another handed in between | One `/clear`, then one hand-off | An update the board holds (`ticket_context_hold`), so the role is not told |
+
+**A ticket that comes back** means a rework, a review's next round, or a question about it
+(SYRD-1188). These are not "another ticket handed to it": news of another ticket (a comment or an
+update), or a restart of the listener or of the pane, or a provider switch, on its own. A pane
+relaunched for the returning ticket's model or effort is already fresh, and is not cleared as well. A
+finished ticket's notice is delivered as before. Under a pull policy the restore is `/resume` (Claude
+only); where it cannot be done the hand-off is parked and you are told, except that a rework returned
+to its reviewer starts a fresh review.
+
+**An ephemeral reviewer finishes one review before it is handed the next** (SYRD-1132), as the next
+hand-off would clear it. The waiting ticket's delivery says why: `open_ticket: PGU-12 is still open
+with audit`. It goes out within about half a minute of the reviewer being free. The first review stops
+holding it when that ticket:
 - is signed off, kicked back, cancelled, deferred, moved or reassigned;
 - has an unresolved blocker, or a recorded wait on another role;
 - is under your manual control.
@@ -523,47 +546,19 @@ What to expect from it:
 - Each reviewer is asked about its own reviews only, so several auditors still work in parallel.
 - No clock ends the wait. If the reviewer goes quiet, it is prompted about the open review, and then
   you are told. Settle that review, and the next one goes out.
-- A ticket that was held before its hand-off went out is handed over when the hold ends (SYRD-1150):
-  you clear its blockers, release an external blocker, clear its wait or end manual control. The owner
-  gets one ordinary hand-off, which follows the rules above and carries your reason: `PGU-12 -- Title
-  entered Audit, released by director: external blocker released (operator:eric): the key is in place`.
-  After a cleared wait it goes out half a minute later, or with your next comment, whichever is first.
-  An owner that had the ticket before the hold is told of the change instead, and keeps its conversation,
-  unless it was handed another ticket meanwhile (below).
+- A ticket held before its hand-off went out is handed over when the hold ends (SYRD-1150): you clear
+  its blockers, release an external blocker, clear its wait or end manual control. The owner gets one
+  ordinary hand-off carrying your reason: `PGU-12 -- Title entered Audit, released by director:
+  external blocker released (operator:eric): the key is in place`. After a cleared wait it goes out
+  half a minute later, or with your next comment, whichever is first.
 - The same holds for every ephemeral role: Librarian, Router, and an implementer asked a question
   about somebody else's ticket (`request-dependency`, `await-role`). The question waits until its own
   ticket is submitted or waits on somebody.
 
-**A further round starts clean when another ticket came in between (SYRD-1188).** This is about a
-ticket that comes back to an ephemeral role: a rework, a review's next round, or a question about it.
-Which happens depends on whether your board has a pull policy (`scheduling`).
-
-*Without a pull policy:*
-- **Nothing else was handed to the role since it last had the ticket:** the conversation is kept, with
-  no `/clear`. It still knows the ticket.
-- **Another ticket was handed to it in between:** one `/clear`, then the hand-off. The round is not
-  done in the other ticket's conversation.
-
-*With a pull policy:* the ticket's own saved conversation is restored (`/resume`, Claude only), and
-no `/clear` replaces it. Where it cannot be restored the hand-off is parked and you are told, except
-that a rework returned to its reviewer starts a fresh review.
-
-These do not count as another ticket in between:
-- news of another ticket (a comment or an update) that did not hand it over;
-- a restart of the listener or of the pane, or a provider switch, on its own.
-
-A pane relaunched for the returning ticket's model or effort is already fresh, and is not cleared as
-well. A finished ticket's notice is delivered as before.
-
-**A ticket released from a hold follows the same rule (SYRD-1210)**, for an ephemeral owner that had it
-before the hold, on a board without a pull policy:
-- **Nothing else was handed to the owner since:** it is told by one update, with no `/clear`. The end of
-  manual control tells it nothing.
-- **Another ticket was handed to it in between:** one `/clear`, then one hand-off that says what ended the
-  hold: `PGU-12 -- Title is active again in Audit, released by director: ...`. There is no separate update.
-  While the other ticket is still open with the owner, the hand-off waits for it.
-
-An owner that ends its own wait is told nothing. With a pull policy the owner is told by an update, as before.
+**After a release from a hold** (SYRD-1210), the one hand-off that follows another ticket says what
+ended the hold: `PGU-12 -- Title is active again in Audit, released by director: ...`. There is no
+separate update, and it waits while that other ticket is still open with the owner. An owner that ends
+its own wait is told nothing.
 
 **A review stage with two owners balances itself, and your placement wins.** A waiting review goes
 to an idle, empty owner of the same stage. Two exceptions:
@@ -1866,7 +1861,7 @@ When the project must stop moving -- a bad release on main, a provider incident,
 it. The pause is this project's alone, on its own board. It is not `switchyard stop`, which shuts the project down:
 while paused the board, the listener, every pane and every conversation stay up, and board writes keep working.
 
-- **Drain** (`ticket-board-write pause-work --mode drain --reason-file PATH`). Nothing is typed into any role pane
+- **Drain** (`ticket-board-write pause-work --mode drain --reason-file PATH`). No notice is typed into any role pane
   but yours: no transition notice, nudge, reminder, stall or idle escalation to an owner, capacity retry, held-notice
   release, context restore, claim, route or worker start. A pane already in a turn finishes its own ticket, then stays
   idle. Running turns on unfinished work are not interrupted, and a role mid-turn may still comment, submit or
@@ -1882,7 +1877,7 @@ while paused the board, the listener, every pane and every conversation stay up,
   turn is a new start and is
   interrupted: a role's own scheduled prompt (`CronCreate`, `ScheduleWakeup`, `/loop`) that fires
   during the drain in a `claude`, `claude-glm` or `claude-sdk` pane. Claude Code's transcript marks such a turn; one
-  whose mark cannot be read counts as typed and runs on. Nothing is typed into the pane, and your own pane is exempt.
+  whose mark cannot be read counts as typed and runs on. No notice is typed into the pane, and your own pane is exempt.
 - **Stop now** (`--mode stop`). Everything drain does, and each role pane busy with a turn that was running when you
   set it has that turn interrupted with its runtime's own interrupt: Esc for Claude Code, Codex and agy, Esc Esc for
   Copilot, Ctrl-C for `claude-sdk`, and for Hermes the pause notice itself, typed into the running turn (Hermes's own
@@ -1901,7 +1896,7 @@ while paused the board, the listener, every pane and every conversation stay up,
 - **One resume ends either mode**: `ticket-board-write resume-work`, with `--reason-file PATH` only if you want a
   reason recorded; a resume needs none. What waited is then checked
   again and goes once if it is still current; a notice the pause made moot is dropped, and nothing goes twice. After
-  a stop, each role that was interrupted is told once that work resumed. Every other role holding active, runnable
+  a stop or a drain, each role that was interrupted is told once that work resumed. Every other role holding active, runnable
   work is told too. An implementer whose only open tickets are queued behind one in another role's hands (in review,
   say) is **not** started: you get one notice naming the role, the tickets and what they wait behind. A queued ticket
   cannot be submitted until it is the active one; to have the role work ahead anyway, send it a line naming the
@@ -1947,10 +1942,10 @@ who is still working and on which ticket.
 See it in `ticket-board-read pause` (mode, set by, reason, since, what each role has waiting, and what a stop did to
 each pane), at the top of `ticket-board-read director`, in a banner on the board page, and in `switchyard status`.
 
-Two things to know after a stop:
+Two things to know after an interrupt:
 - When Claude Code is interrupted before it has said anything, it can put the prompt back in its composer: a typed
   one, or a command. A scheduled command (`/loop ...`, `/foo`) put back there -- in a stop or a drain -- is cleared by
-  the board with Claude Code's own Esc Esc, so later notices reach the pane. A person's prompt is theirs: the board
+  the board in a `claude` or `claude-glm` pane with Claude Code's own Esc Esc, so later notices reach the pane. A person's prompt is theirs: the board
   types nothing over it (`prompt_returned` in the read), that pane gets no pause notice, and its resume notice waits
   behind the text. Attach and submit or clear it.
 - Hermes keeps the pause notice in the running conversation, but its saved conversation does not: after a restart

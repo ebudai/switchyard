@@ -313,7 +313,7 @@ def describe_text(answer: dict[str, Any]) -> str:
         names = ", ".join(entry["name"] for entry in entries)
         lines.append(f"file-report files to {entries[0]['name']} unless told otherwise: --to <project> for one "
                      f"ancestor, --to all for All ancestors ({names}). Ancestry is not permission: each report is "
-                     "previewed. The filing role confirms it itself, with the digest from its own preview, and "
+                     "previewed. The filing role confirms each report itself, with the digest from its own preview, and "
                      "does not ask the User first. Report a suspected platform defect as soon as you have the "
                      "evidence, and mark what is only suspected. Keep anything private, any secret, and anything "
                      "that belongs on your own board out of the report.")

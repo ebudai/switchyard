@@ -72,9 +72,11 @@ Only what one decision needs:
 - **the documentation surfaces that diff affects**, read in its own worktree;
 - **three board decisions and `add-comment`**, and nothing else.
 
-Each ticket starts the Librarian on a fresh conversation, so nothing from the
-previous ticket carries over. It does not read other tickets, board queues or
-other panes, and it does not poll; the board tells it when there is work.
+Each new ticket starts the Librarian on a fresh conversation, so nothing from
+the previous ticket carries over. A ticket that comes back to the Librarian with no
+other ticket handed over in between continues the conversation it had for it. The
+Librarian does not read other tickets, board queues or other panes, and it does
+not poll; the board tells it when there is work.
 
 ## The surfaces it owns
 

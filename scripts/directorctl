@@ -840,7 +840,7 @@ cmd_send() {
     fi
     if [ $# -lt 2 ]; then
         echo "error: send requires <tmux-target> <message...>" >&2
-        echo "usage: directorctl send <tmux-target> <message...>" >&2
+        echo "usage: directorctl send [--user-asked] <tmux-target> <message...>" >&2
         exit 1
     fi
     local target
@@ -862,7 +862,7 @@ cmd_submit() {
     fi
     if [ $# -ne 1 ]; then
         echo "error: submit requires <tmux-target>" >&2
-        echo "usage: directorctl submit <tmux-target>" >&2
+        echo "usage: directorctl submit [--user-asked] <tmux-target>" >&2
         exit 1
     fi
     local target
@@ -890,7 +890,7 @@ cmd_send_file() {
     fi
     if [ $# -ne 2 ]; then
         echo "error: send-file requires <tmux-target> <path>" >&2
-        echo "usage: directorctl send-file <tmux-target> <path>" >&2
+        echo "usage: directorctl send-file [--user-asked] <tmux-target> <path>" >&2
         exit 1
     fi
     local target

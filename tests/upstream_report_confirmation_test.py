@@ -347,7 +347,7 @@ def test_the_skill_and_tenant_guide_say_when_and_how() -> None:
 
 # Each part of the SYRD-1227 wording, as one phrase, checked case-insensitively after whitespace is
 # folded. Removing any one part of a text must fail here, so each phrase is a whole sentence part.
-WHO_CONFIRMS = ("the filing role confirms it itself, with the digest from its own preview, "
+WHO_CONFIRMS = ("the filing role confirms each report itself, with the digest from its own preview, "
                 "and does not ask the user first")
 REPORT_WHEN_SUSPECTED = ("report a suspected platform defect as soon as you have the evidence, "
                          "and mark what is only suspected")
@@ -402,6 +402,14 @@ def test_the_wording_has_every_part_in_every_place() -> None:
             check(phrase in text, f"the {name} has the part: {phrase!r}")
     check("neither a suspected or confirmed platform defect nor a deliberate escalation" in _folded(files["board guide"]),
           "the board guide's preview step asks for a suspected or confirmed defect, not proof")
+    # The same words stand elsewhere in the guide, so these two are read where they stand (SYRD-1238).
+    opening = files["board guide"].split("### Reporting Switchyard issues upstream\n\n", 1)[1].split("\n\n", 1)[0]
+    check("a switchyard platform defect, suspected or confirmed, or for a deliberate escalation" in _folded(opening),
+          f"the board guide's first paragraph on reporting takes a suspected defect: {opening!r}")
+    bullet = files["board guide"].split("- **No standing permission.**", 1)[1].split("\n\n", 1)[0]
+    check(_folded(bullet).endswith("ancestry or configuration is not consent, and it is not a reason to ask the "
+                                   "user first either: the filing role confirms the digest itself."),
+          f"the board guide's bullet ends by saying who confirms: {bullet!r}")
 
 
 def main() -> int:

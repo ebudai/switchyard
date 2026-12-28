@@ -403,7 +403,7 @@ your queue: clear it (`clear-awaiting-role`) or have its owner finish the stage.
 you want). Both are recorded with who and when, a pause also with why, and
 only you and the User may do them (the User from the board page).
 
-- **Drain**: nothing is typed into any role pane but yours. A turn already running on its own ticket finishes; board
+- **Drain**: no notice is typed into any role pane but yours. A turn already running on its own ticket finishes; board
   writes still work, and a non-Director submission, sign-off or kick-back is answered with a notice to end the turn and
   start nothing new (`ticket-board-read mine` and `queue` show the pause at the top; routing, assigning or unblocking
   as Director during a pause warns in the answer without refusing). If the same turn keeps running two minutes after
@@ -852,7 +852,7 @@ the live workflow and command help are the current operating contract;
   `--no-upstream-report` removes it, `--dry-run` first. It verifies the whole
   chain it brings (no cycle, every board answering as itself) before writing,
   and issues a credential per ancestor. `ticket-board-read report-ancestors`
-  shows the result. Ancestry is not consent: the filing role confirms it itself, with the
+  shows the result. Ancestry is not consent: the filing role confirms each report itself, with the
   digest from its own preview, and does not ask the User first. Report a suspected platform
   defect at once; the board skill says what stays out of a report.
 - Rollback is a decision with a record: say on the ticket what was deployed,

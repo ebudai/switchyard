@@ -627,7 +627,7 @@ Switchyard platform defect, suspected or confirmed, or for a deliberate escalati
 project. Work for your own project goes on your own board with `create-ticket`, every time: no
 local create, comment, transition or dependency request ever reaches the upstream board.
 
-The filing role confirms it itself, with the digest from its own preview, and does not ask
+The filing role confirms each report itself, with the digest from its own preview, and does not ask
 the User first. Report a suspected platform defect as soon as you have the
 evidence, and mark what is only suspected. Keep anything private, any secret, and anything
 that belongs on your own board out of the report.
@@ -1028,8 +1028,9 @@ wrong assignment costs your interruption and the Director's correction.
 notifications.
 
 ```
-directorctl send <tmux-target> <message...>   # send one line and submit
-directorctl send-file <tmux-target> <path>    # send a file's contents
+directorctl send [--user-asked] <tmux-target> <message...>   # send one line and submit
+directorctl send-file [--user-asked] <tmux-target> <path>    # send a file's contents
+directorctl submit [--user-asked] <tmux-target>     # submit what is already in the composer
 directorctl capture <tmux-target> [lines]     # read a pane, read-only
 directorctl callback <message...>             # message the director
 directorctl status                            # which sessions exist
@@ -1132,14 +1133,16 @@ Notifications are delivered by typing into the assignee's pane. Two consequences
 The Director (or the User) can pause all work in the project. `ticket-board-read pause` says whether it is, in which
 mode, who set it, why and since when; the board page shows a banner.
 
-- **Drain.** Nothing new is typed into your pane while it stands. Finish the turn you are in, record it as usual,
-  then stay idle. Board writes still work. The page's Drain button, and `ticket-board-read pause`, read **Draining**
+- **Drain.** No new notice is typed into your pane while it stands. Finish the turn you are in, record it as usual,
+  then stay idle. Schedule nothing for yourself (`CronCreate`, `ScheduleWakeup`, `/loop`): in Claude Code, a
+  scheduled prompt that fires during a drain is interrupted, and you are told nothing then. Board writes still work. The page's Drain button, and `ticket-board-read pause`, read **Draining**
   until every pane is idle and then **Drained**; your turn and your background commands are what they wait for.
 - **Stop now.** Your running turn is interrupted on purpose with your CLI's own interrupt; the conversation is kept.
   You then get one notice, starting `WORK PAUSED`: write one comment on your ticket saying what is done, what is
   half-done and what is next, then start nothing new -- no command, ticket or transition. Background commands are
   left running and reported to the Director.
-- **Resumed.** After a stop you get one notice starting `WORK RESUMED`: carry on from where you recorded you were.
+- **Resumed.** After either, if a turn of yours was interrupted or you hold a ticket you can work on, you get one
+  notice starting `WORK RESUMED`: carry on from where you recorded you were.
   Notices that waited while paused arrive then, once each, if they are still current.
 
 Only the Director and the User can pause or resume. The board refuses anyone else.

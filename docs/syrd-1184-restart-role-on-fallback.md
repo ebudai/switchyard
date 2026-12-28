@@ -36,9 +36,9 @@ including the fallback the role would restart on, and refuses what the run would
   board records on a fallback. The listener then ends the fallback's record (`external_runtime_change`). The role's
   quota hold ended when it was switched, so it stays on its own provider until that provider refuses a turn again.
   `restart-role` run before any `start`, with the board up, starts the fallback instead.
-- **With the panes up**, `start` does compare each pane with the launcher entry. A pane on a fallback of another runtime
-  is counted as not running: its session is left alone, but its worktree is prepared as a stopped role's (a clean one is
-  refreshed, one with changes is kept). This ticket does not change that.
+- **With the panes up**, `start` counts a pane that runs the fallback the board records, or the role's own program, as
+  running, and leaves it and its worktree alone (SYRD-1203; see
+  [session recovery on a fallback](session-recovery-on-fallback.md)).
 
 ## Limits
 

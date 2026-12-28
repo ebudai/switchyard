@@ -30,6 +30,7 @@ running. Do not copy a transition or option from a historical ticket record.
 | Decide what to rerun when reviewing | [Board guide: test evidence](onboarding/switchyard-board-guide.md#test-evidence-reuse-what-is-exact-rerun-for-a-reason) | the ticket's recorded evidence and candidate commit |
 | Operate as the Director | [Director guide](onboarding/switchyard-director-guide.md) | the `switchyard-director` skill and `/api/workflow` |
 | Recover a role, pane or display | [Role runtime](role-runtime.md), [runtime presentation](runtime-presentation.md), and [launcher](team-launcher.md) | `switchyard status --json`; `switchyard attach`, `recover-display`, `set-role-runtime` or `start --help` |
+| Restart or start a role that is on a provider fallback | [Session recovery on a fallback](session-recovery-on-fallback.md) | `switchyard restart-role --help`; `GET /api/provider-fallbacks` |
 | Upgrade a tenant | [Launcher: upgrading](team-launcher.md#upgrading-a-tenant) | `switchyard upgrade --dry-run <project>`; `switchyard release-status <project>` |
 | Operate or recover a board service | [Board service](ticket-board-service.md) and [board supervisor](board-supervisor.md) | `switchyard release-status`; the service and supervisor status commands in those guides |
 | Configure routing or review gates | [Board guide](onboarding/switchyard-board-guide.md) | `switchyard router-role`, `documentation-gate`, `publisher`, `research-stage`, `plan-gate`, and `design-stage --help` |

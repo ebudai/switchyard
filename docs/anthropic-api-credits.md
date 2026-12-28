@@ -143,7 +143,7 @@ When Anthropic returns a credit-exhaustion error (`credit balance is too low` /
    * A **refused key** (HTTP 401 or 403) is not used-up credits. The hold's
      history records it as `credits_probe_refused`, and the Director gets one
      notice naming the roles and the key file: the User has to put a valid key
-     there (step 2). The next notice comes only after the probe has answered
+     there (section 2, "Store the API key outside the repo"). The next notice comes only after the probe has answered
      something else in between, or after the key file has changed.
    * If the listener was down when the hold deadline passed, it still runs the
      refill probe before restoring primary rather than restoring unchecked.

@@ -34,8 +34,10 @@ A ticket reaches you only when the Director asked for documentation review -
 its `needs_documentation` gate is on - and its implementer submitted it. It
 waits in the **Documentation** stage, after Implementation and before
 Inspection and Audit, assigned to you. A ticket whose gate is off never comes
-to you. Each ticket starts you on a fresh conversation: you carry nothing from
-the last one, so take nothing for granted from memory.
+to you. Each new ticket starts you on a fresh conversation: you carry
+nothing from the last one, so take nothing for granted from memory. A ticket
+that comes back to you with no other ticket handed to you in between continues
+the conversation you had for it.
 
 Read only what the decision needs:
 

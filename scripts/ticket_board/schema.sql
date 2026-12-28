@@ -34375,17 +34375,21 @@ BEGIN
     IF FOUND AND v_mode = 'fallback' AND v_last.provider_mode = 'primary' AND v_last.runtime = v_rt
        AND v_fb.primary_runtime <> v_rt AND v_last.recorded_at > v_fb.switched_at - interval '1 minute' THEN
         UPDATE ticket_board.ticket_role_sessions
-           SET provider_mode = v_mode, fallback_index = v_fb_idx, fallback_reason = v_fb_reason
+           SET provider_mode = v_mode, fallback_index = v_fb_idx, fallback_reason = v_fb_reason,
+               model = CASE WHEN model = '' AND v_model <> '' THEN v_model ELSE model END,
+               model_family = CASE WHEN model = '' AND v_model <> '' THEN v_family ELSE model_family END
          WHERE id = v_last.id RETURNING * INTO v_last;
     END IF;
     IF v_last.id IS NOT NULL AND NOT coalesce(p_new_round, false)
        AND v_last.runtime = v_rt
-       AND v_last.model = v_model
+       AND (v_last.model = v_model OR v_last.model = '' OR v_model = '')
        AND v_last.provider_mode = v_mode
        AND v_last.fallback_index IS NOT DISTINCT FROM v_fb_idx
        AND (v_session = '' OR v_last.session_id = '' OR v_last.session_id = v_session) THEN
         UPDATE ticket_board.ticket_role_sessions
-           SET session_id = CASE WHEN v_session <> '' THEN v_session ELSE session_id END,
+           SET model = CASE WHEN model = '' AND v_model <> '' THEN v_model ELSE model END,
+               model_family = CASE WHEN model = '' AND v_model <> '' THEN v_family ELSE model_family END,
+               session_id = CASE WHEN v_session <> '' THEN v_session ELSE session_id END,
                effort = CASE WHEN v_effort <> '' THEN v_effort ELSE effort END,
                complexity = coalesce(p_complexity, complexity),
                generation = coalesce(p_generation, generation),

@@ -422,6 +422,9 @@ DECLARED: dict[str, OlderCode] = {
         "workflow validator accepts batch_testing.pick, which older code refuses when it reads the workflow",
         "NOT coalesce(ticket_board.declared_workflow()->'batch_testing' ? 'pick', false)",
         "the workflow declares no batch_testing.pick"),
+    "pgu1146_syrd1236_note_role_session_empty_model.sql": OlderCode(
+        True, "replaces note_ticket_role_session with the same signature and return value, filling in an empty model "
+        "on the same hand-over row instead of inserting a duplicate round; older listeners call the same function unchanged"),
 }
 
 

@@ -214,6 +214,33 @@ def test_the_cpu_probe_reads_its_own_cgroup() -> None:
             own = work / "cgroup"
             own.write_text(line)
             check(probe(own=own, fs=fs) is expected, f"a cgroup {label}: expected {expected}")
+        # Empty cpu.max is not a usable controller (SYRD-1236).
+        (fs / "user/empty").mkdir(parents=True)
+        (fs / "user/empty/cpu.max").write_text("")
+        own = work / "cgroup"
+        own.write_text("0::/user/empty\n")
+        check(probe(own=own, fs=fs) is False, "an empty cpu.max is no controller")
+        # A systemd-run --user service unit only keeps cpu.max if the unit itself asked for the controller (SYRD-1236).
+        svc = "user.slice/user-1006.slice/user@1006.service/app.slice/run-1.service"
+        (fs / svc).mkdir(parents=True)
+        (fs / svc / "cpu.max").write_text("max 100000\n")
+        own.write_text(f"0::/{svc}\n")
+        seen_units: list[str] = []
+        check(probe(own=own, fs=fs, unit_holds_cpu=lambda u: seen_units.append(u) or False) is False,
+              "a user service unit that did not ask for the CPU controller is refused even if cpu.max is present")
+        check(seen_units == ["run-1.service"], f"unit name passed to unit_holds_cpu: {seen_units}")
+        check(probe(own=own, fs=fs, unit_holds_cpu=lambda _u: True) is True,
+              "a user service unit that asked for the CPU controller (e.g. CPUWeight=100) is accepted")
+        # Parser for systemctl --user show output.
+        holder = sweep.sweep_needs._unit_holds_cpu_controller
+        for label, out, expected in (
+            ("CPUWeight=100", "CPUWeight=100\nCPUQuotaPerSecUSec=infinity\n", True),
+            ("unset weight", "CPUWeight=[not set]\nCPUQuotaPerSecUSec=infinity\n", False),
+            ("CPUAccounting=yes", "CPUAccounting=yes\nCPUWeight=[not set]\n", True),
+            ("finite CPUQuota", "CPUWeight=[not set]\nCPUQuotaPerSecUSec=500ms\n", True),
+        ):
+            fake = lambda argv, out=out, **_k: subprocess.CompletedProcess(argv, 0, out, "")
+            check(holder("run-1.service", runner=fake) is expected, f"_unit_holds_cpu_controller ({label}): {expected}")
         check(probe(own=work / "absent", fs=fs) is False, "an unreadable cgroup file is no controller")
 
 

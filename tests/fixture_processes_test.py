@@ -230,6 +230,9 @@ def test_a_ledger_that_cannot_be_written_never_stops_a_cleanup() -> None:
     """A guardian whose test's directory is already gone still stops what carries the mark."""
     run_id = "syrd681-noledger-" + os.urandom(4).hex()
     marked = fp.current.popen(["sleep", "30"], start_new_session=True, env={**os.environ, fp.RUN_ENV: run_id})
+    deadline = time.monotonic() + 10
+    while marked.pid not in fp.marked(run_id) and time.monotonic() < deadline:
+        time.sleep(0.02)
     start = fp.start_time(marked.pid)
     try:
         left = fp.stop_marked(run_id, "/nonexistent-syrd681/fixture-processes.ledger", grace=1.0)

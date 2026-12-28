@@ -293,6 +293,17 @@ class Bench:
         self.board.busy.clear()
         return self.board.one_pass()
 
+    def drain_notices(self) -> None:
+        """Deliver every queued notice from earlier steps, including any put off while a pane was busy."""
+        for _ in range(20):
+            with psycopg.connect(self.board.admin, autocommit=True) as conn:
+                conn.execute(
+                    "UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() "
+                    "WHERE dead_lettered_at IS NULL AND next_attempt_at > clock_timestamp()"
+                )
+            if not self.notices():
+                return
+
     def close(self) -> None:
         self.board.close()
 
@@ -341,7 +352,7 @@ def toward_user_review(bench: Bench) -> None:
 
 def returned(bench: Bench, t: str, *words: str) -> str:
     """The case's return: to the implementer, sign-offs and commit cleared, said once, nothing else told."""
-    bench.notices()
+    bench.drain_notices()
     result = bench.publish(t)
     after = row(bench.board, t)
     said = comments(bench.board, t)

@@ -716,7 +716,9 @@ def test_the_relays_connections_are_bounded_and_the_lanes_keep_carrying() -> Non
             holder.connect(str(relay.path))
             holder.sendall(b"GET /api/client-config HTTP/1.1\r\n")  # a head never finished: the slot stays held
             holders.append(holder)
-        time.sleep(0.3)
+        wait_until = time.monotonic() + 5
+        while relay.slots._value > 0 and time.monotonic() < wait_until:
+            time.sleep(0.01)
         turned: dict = {}
 
         def head_dribbler() -> None:
@@ -737,9 +739,12 @@ def test_the_relays_connections_are_bounded_and_the_lanes_keep_carrying() -> Non
                         break
                 turned.update(answer=answer, took=time.monotonic() - begun)
 
+        busy_before = relay.counts["busy"]
         dribbler = threading.Thread(target=head_dribbler, daemon=True)
         dribbler.start()
-        time.sleep(0.1)
+        wait_until = time.monotonic() + 5
+        while relay.counts["busy"] == busy_before and time.monotonic() < wait_until:
+            time.sleep(0.01)
         holders.pop().close()  # a slot frees while the dribbler is being turned away
         begun = time.monotonic()
         prompt = ask(relay.path, b"GET /api/client-config HTTP/1.1\r\n\r\n")

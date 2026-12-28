@@ -374,12 +374,17 @@ def _observe(spec: dict) -> dict:
         if spec["mode"] == "answer" and result["prompts"]:
             subprocess.run(["tmux", "-L", sock, "send-keys", "-t", name, "Enter"], env=env)
             trusted = False
-            for _ in range(20):
+            for step in range(60):
                 time.sleep(0.5)
                 trusted = team_launcher._workdir_is_trusted("codex", owner_home=Path(spec["owner"]),
                                                             workdir=Path(spec["cwd"]))
                 if trusted:
                     break
+                if step in (4, 12, 24):
+                    pane = subprocess.run(["tmux", "-L", sock, "capture-pane", "-p", "-t", name], env=env,
+                                          capture_output=True, text=True).stdout
+                    if "Trust this folder" in pane:
+                        subprocess.run(["tmux", "-L", sock, "send-keys", "-t", name, "Enter"], env=env)
             result["trusted"] = trusted
         return result
     finally:

@@ -120,6 +120,10 @@ def run_browser_check(playwright: object) -> None:
             crop_card = page.locator(".detail-modal .attachment-card-clickable[aria-label*='x400-y375-w1000-h750']")
             assert crop_card.count() >= 1
             crop_card.nth(0).dispatch_event("click")
+            page.wait_for_function(
+                "() => (document.querySelector('#imageLightboxCaption')?.textContent || '').includes('crop of attempt-001__render-original.png @ 400,375,1000,750')",
+                timeout=5000,
+            )
             assert "crop of attempt-001__render-original.png @ 400,375,1000,750" in page.locator("#imageLightboxCaption").inner_text()
         finally:
             browser.close()

@@ -580,8 +580,11 @@ def start_supervisor(directory: Path, bin_dir: Path) -> subprocess.Popen:
     info["supervisor"] = supervisor.pid
     (directory / "vm.json").write_text(json.dumps(info))
     deadline = time.monotonic() + 30
-    while not qemu_pid(directory) and time.monotonic() < deadline:
-        time.sleep(0.1)
+    while time.monotonic() < deadline:
+        qemu = qemu_pid(directory)
+        if qemu and vm_kit.pid_runs(qemu, str(directory / "overlay.qcow2")):
+            break
+        time.sleep(0.05)
     return supervisor
 
 

@@ -152,30 +152,33 @@ def main() -> int:
               f"a timeout stops only the command's group; a sibling in the caller's session is untouched: {caller.stdout!r}")
 
     # Pure parts. Only what is provably safe is kept: no rule that looks for secrets can be complete.
-    here = str(Path(__file__).resolve())
-    summaries = {
-        "flags and values": lease.sanitize_command(["curl", "-H", "x", "--token", "abc123", "PASSWORD=hunter2",
-                                                    "https://u:p4ss@host/x", "--api-key=k1", here]),
-        "a header": lease.sanitize_command(["curl", "-H", "Authorization: Bearer alpha beta", "https://host/x"]),
-        "a JSON config": lease.sanitize_command(["tool", "--config", '{"password":"alpha beta"}']),
-        "a whole script": lease.sanitize_command(["bash", "-c", 'curl -H "Authorization: Bearer x" u && sleep 1']),
-        "an attached value": lease.sanitize_command(["mysql", "-pS3cret", "-u", "root"]),
-        "a path, relative": lease.sanitize_command(["/usr/bin/python3", "tests/bounded_exec_test.py", "-k", "x"],
-                                                   cwd=str(ROOT)),
-        "a path as an option's value": lease.sanitize_command(["tool", f"--password={here}", f"--token={here}",
-                                                               f"--config={here}"]),
-    }
-    check(summaries == {
-        "flags and values": f"curl -H {lease.MASK} --token {lease.MASK} PASSWORD={lease.MASK} {lease.MASK} "
-                            f"--api-key={lease.MASK} {here}",
-        "a header": f"curl -H {lease.MASK} {lease.MASK}",
-        "a JSON config": f"tool --config {lease.MASK}",
-        "a whole script": f"bash -c {lease.MASK}",
-        "an attached value": f"mysql -p{lease.MASK} -u {lease.MASK}",
-        "a path, relative": f"python3 tests/bounded_exec_test.py -k {lease.MASK}",
-        "a path as an option's value": f"tool --password={lease.MASK} --token={lease.MASK} --config={lease.MASK}"},
-          f"a summary keeps the program, option names and paths that exist, and masks every value however it is "
-          f"spelled: {summaries}")
+    with tempfile.TemporaryDirectory(prefix="syrd616p.") as short_tmp:
+        here_path = Path(short_tmp) / "probe.py"
+        here_path.write_text("")
+        here = str(here_path)
+        summaries = {
+            "flags and values": lease.sanitize_command(["curl", "-H", "x", "--token", "abc123", "PASSWORD=hunter2",
+                                                        "https://u:p4ss@host/x", "--api-key=k1", here]),
+            "a header": lease.sanitize_command(["curl", "-H", "Authorization: Bearer alpha beta", "https://host/x"]),
+            "a JSON config": lease.sanitize_command(["tool", "--config", '{"password":"alpha beta"}']),
+            "a whole script": lease.sanitize_command(["bash", "-c", 'curl -H "Authorization: Bearer x" u && sleep 1']),
+            "an attached value": lease.sanitize_command(["mysql", "-pS3cret", "-u", "root"]),
+            "a path, relative": lease.sanitize_command(["/usr/bin/python3", "tests/bounded_exec_test.py", "-k", "x"],
+                                                       cwd=str(ROOT)),
+            "a path as an option's value": lease.sanitize_command(["tool", f"--password={here}", f"--token={here}",
+                                                                   f"--config={here}"]),
+        }
+        check(summaries == {
+            "flags and values": f"curl -H {lease.MASK} --token {lease.MASK} PASSWORD={lease.MASK} {lease.MASK} "
+                                f"--api-key={lease.MASK} {here}",
+            "a header": f"curl -H {lease.MASK} {lease.MASK}",
+            "a JSON config": f"tool --config {lease.MASK}",
+            "a whole script": f"bash -c {lease.MASK}",
+            "an attached value": f"mysql -p{lease.MASK} -u {lease.MASK}",
+            "a path, relative": f"python3 tests/bounded_exec_test.py -k {lease.MASK}",
+            "a path as an option's value": f"tool --password={lease.MASK} --token={lease.MASK} --config={lease.MASK}"},
+              f"a summary keeps the program, option names and paths that exist, and masks every value however it is "
+              f"spelled: {summaries}")
     check(lease.sanitize_command(summaries["a whole script"].split()) == summaries["a whole script"],
           "a summary read back is summarized to itself")
     long = lease.sanitize_command(["x"] + ["--y"] * 200)

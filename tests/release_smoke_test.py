@@ -343,6 +343,65 @@ smoke.start([sys.executable, "-c", "import time; time.sleep(300)", str(scratch /
                 pass
 
 
+def test_killed_during_cleanup(tmp: Path, head: Path) -> None:
+    """SYRD-1236: a SIGTERM arriving while `smoke()` is already in its `finally` cleanup must not abort
+    cleanup before `cluster.stop()` and `shutil.rmtree(scratch)` finish; the process still exits 143."""
+    import os
+    import signal
+    import time
+
+    marker = tmp / "syrd1236-cleanup"
+    marker.mkdir()
+    stand_in = f"""
+import sys, time
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from scripts import release_smoke as smoke
+marker = Path({str(marker)!r})
+real_stop = smoke.Cluster.stop
+def slow_stop(self):
+    (marker / "cleaning").write_text(str(self.data.parent))
+    deadline = time.monotonic() + 30
+    while not (marker / "sent").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    real_stop(self)
+smoke.Cluster.stop = slow_stop
+def fail_fast(_cluster, _release):
+    raise smoke.NotReady("forced cleanup")
+smoke.build_board = fail_fast
+raise SystemExit(smoke.main(["--release", {str(head)!r}, "--project", "audit1236"]))
+"""
+    child = subprocess.Popen([sys.executable, "-I", "-B", "-c", stand_in],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    scratch = ""
+    try:
+        deadline = time.monotonic() + 60
+        while not (marker / "cleaning").exists() and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        check((marker / "cleaning").exists(), f"smoke entered cleanup (poll={child.poll()})")
+        scratch = (marker / "cleaning").read_text().strip()
+        check(scratch and Path(scratch).exists(), f"scratch dir exists during cleanup: {scratch!r}")
+        child.send_signal(signal.SIGTERM)
+        time.sleep(0.2)  # let SIGTERM be delivered while inside Cluster.stop()
+        (marker / "sent").write_text("1")
+        child.wait(timeout=60)
+        check(child.returncode == 143, f"SIGTERM during cleanup exits 143: rc={child.returncode}")
+        check(not Path(scratch).exists(), f"SIGTERM during cleanup removes scratch dir: {scratch}")
+        left = scratch_processes(scratch)
+        check(not left, f"SIGTERM during cleanup leaves no processes: {left}")
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+        if scratch:
+            for entry in scratch_processes(scratch):
+                try:
+                    os.kill(int(entry.split(":", 1)[0]), signal.SIGKILL)
+                except OSError:
+                    pass
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
 class Runuser:
     """`runuser`, as the stand-in for root's: the postgres read answers the declared workflow; the owner's run is
     the same argv, run as this account."""
@@ -631,6 +690,7 @@ def main() -> int:
         test_live_stages(tmp, head)
         test_killed(head)
         test_killed_between_fork_and_exec(tmp)
+        test_killed_during_cleanup(tmp, head)
         test_preview_hook()
         test_watch(tmp)
     print(f"release_smoke_test: {CHECKS} checks ok")

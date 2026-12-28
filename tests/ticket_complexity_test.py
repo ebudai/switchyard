@@ -580,7 +580,7 @@ def test_end_to_end_board_router_audit_listener_ui_and_rbac() -> None:
                 with redirect_stdout(buf):
                     rc = write_cli.main([
                         "--board-url", url, "--socket", "", "--caller-role", "director",
-                        "--write-token", server.write_token,
+                        f"--write-token={server.write_token}",
                         "set-complexity", tr_id, "--complexity", "2", "--reason-file", str(rf),
                     ])
                 check(rc == 0, f"write_cli set-complexity succeeded: rc={rc}")

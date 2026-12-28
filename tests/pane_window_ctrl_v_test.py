@@ -354,6 +354,9 @@ def test_a_tab_passes_everything_through_and_hands_over_an_image_on_ctrl_v() -> 
             pid, parent = tab.attach_pids()
             check(parent != tab.pid, "the attach runs under the relay, not in its place")
             winch = Path(str(tab.log) + ".winch")
+            deadline = time.monotonic() + 10
+            while (not winch.exists() or not winch.read_text().splitlines()) and time.monotonic() < deadline:
+                time.sleep(0.05)
             check(winch.read_text().splitlines()[0] == "30x100", "the attach starts at the terminal's size")
 
             # Every byte value but Ctrl-V, typed, then a paste carrying a 0x16 of its own.

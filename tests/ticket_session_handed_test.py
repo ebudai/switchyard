@@ -282,6 +282,18 @@ def moved(desk: Bench) -> None:
     check([(r["mode"], r["given"]) for r in desk.rows(ticket)] == [("primary", True), ("fallback", True)], f"one row for it: {desk.rows(ticket)}")
     check(not desk.known(ticket), "and its use is not known")
 
+    # SYRD-1236: noted with no model before the switch is recorded, then noted again after it
+    # (whether the second call passes no model or the fallback model): one fallback row with the model.
+    for late_model in ("", codex):
+        ticket = under_way(f"Noted with no model before switch ({late_model or 'empty'})")
+        on_codex()
+        desk.noted(ticket, runtime="codex", model="")
+        desk.fall_back("codex", codex, "claude")
+        desk.noted(ticket, runtime="codex", model=late_model)
+        check([(r["mode"], r["model"], r["given"]) for r in desk.rows(ticket)]
+              == [("primary", MODEL, True), ("fallback", codex, False)],
+              f"one fallback row with its model filled in ({late_model!r}): {desk.rows(ticket)}")
+
     # On the same CLI only the row written ahead tells the two panes apart, whatever the first one says.
     ticket = under_way("The same CLI on another model")
     desk.fall_back("claude", SONNET, "claude")

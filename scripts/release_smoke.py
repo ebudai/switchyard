@@ -532,12 +532,33 @@ def as_live(candidate: dict[str, Any], seeded: list[str], live: list[str]) -> tu
                                                        if name not in live and name not in removed]}, omitted
 
 
+_CLEANING_UP = False
+_TERMINATED = False
+
+
+def _on_sigterm(_signum: int, _frame: Any) -> None:
+    """Exit on SIGTERM unless `smoke()` is already cleaning up its scratch directory.
+
+    If SIGTERM arrives inside `smoke()`'s `finally` block (e.g. a bounded test wrapper
+    timing out while the throwaway PostgreSQL cluster is shutting down), defer the exit
+    so `cluster.close()` and `shutil.rmtree(scratch)` can finish instead of leaving a
+    stopped cluster directory behind in `/tmp`.
+    """
+    global _TERMINATED
+    if _CLEANING_UP:
+        _TERMINATED = True
+        return
+    sys.exit(143)
+
+
 def smoke(release: Path, *, project: str, document: dict[str, Any] | None, python: str = "/usr/bin/python3",
           say: Callable[[str], None] = print, live_stages: list[str] | None = None) -> list[str]:
     """Every step against `release`; returns what failed, empty when it is READY. Runs as an unprivileged account.
 
     `live_stages` are the stages of the tenant's live board, in order; by default, the declared workflow's own,
     which a board that applied it has. With no declared workflow the example's board is the release's own."""
+    global _TERMINATED
+    _TERMINATED = False
     release = release.resolve()
     problems = check_imports(release, python)
     if problems:
@@ -678,11 +699,18 @@ def smoke(release: Path, *, project: str, document: dict[str, Any] | None, pytho
     except NotReady as exc:
         return problems + [str(exc)]
     finally:
-        for process in processes:
-            stop(process)
-        if cluster is not None:
-            cluster.stop()
-        shutil.rmtree(scratch, ignore_errors=True)
+        global _CLEANING_UP
+        _CLEANING_UP = True
+        try:
+            for process in processes:
+                stop(process)
+            if cluster is not None:
+                cluster.stop()
+            shutil.rmtree(scratch, ignore_errors=True)
+        finally:
+            _CLEANING_UP = False
+        if _TERMINATED:
+            sys.exit(143)
 
 
 # -- root's entry -------------------------------------------------------------------------------------------------
@@ -804,7 +832,7 @@ def main(argv: list[str] | None = None) -> int:
     # Root's `run_as` may give up on it (its timeout kills `runuser`): the smoke then gets SIGTERM, and a SIGTERM
     # unwinds it like an exception, so its cluster, board and listener are stopped and its directory removed.
     _dies_with_parent(signal.SIGTERM, os.getppid())()  # its parent already gone: it ends here
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    signal.signal(signal.SIGTERM, _on_sigterm)
     document = json.loads(Path(args.workflow).read_text(encoding="utf-8")) if args.workflow else None
     live = json.loads(Path(args.stages).read_text(encoding="utf-8")) if args.stages else None
     if live is not None and not live:  # SYRD-867: as run_as refuses an empty read

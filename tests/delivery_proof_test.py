@@ -204,6 +204,8 @@ def scenario(root: Path) -> dict:
             panes[target].composer = ""
             behaviour.pop(target, None)
             store.write(target, "idle", source="claude.Stop", now=time.time() - 1)
+            panes["pgu-director:0.0"].composer = ""
+            store.write("pgu-director:0.0", "idle", source="claude.Stop")
 
         def sends_to_ticket(ticket: str) -> int:
             return sum(1 for _t, m in sends if m.startswith(f"{ticket} "))
@@ -246,6 +248,13 @@ def scenario(root: Path) -> dict:
             pass
         one_pass(new_listener())
         one_pass(new_listener())
+        for _ in range(5):
+            if not any(row[1] == "director" for row in queued("PGU-703")):
+                break
+            store.write("pgu-director:0.0", "idle", source="claude.Stop")
+            sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() "
+                "WHERE ticket_id = 'PGU-703' AND target_role = 'director';")
+            one_pass(new_listener())
         seen["missed"] = [events("PGU-703"), proof("PGU-703"), delivery("PGU-703"), director_notices("PGU-703")]
         finish("PGU-703", "pgu-app:0.0")
 

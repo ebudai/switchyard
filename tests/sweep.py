@@ -46,7 +46,7 @@ status is non-zero only when something is broken here, or a new suite is red. It
 (SYRD-808) are not for a sweep that does.
 
 `--affected` picks the suites that are changed, name a changed file or guard the checkout, and says why; those that
-only open one are left to the next full sweep unless `--wide` (`sweep_pick`). `--since COMMIT` sweeps everything, keeps
+only open one are left to the next batch unless `--wide` (`sweep_pick`). `--since COMMIT` sweeps everything, keeps
 what each passing suite opened for `--affected` to pick by (`--record` does so for any other run of a committed tree),
 and names the commit that broke each broken suite (`sweep_trace`, SYRD-1119).
 
@@ -1070,7 +1070,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=1500)
     parser.add_argument("--no-sandbox", action="store_true")
     parser.add_argument("--affected", action="store_true",
-                        help="pick the suites the change since --against touches, and say why")
+                        help="pick the suites that are changed, name a changed file or guard the checkout, and say why; "
+                        "those that only open one wait for the next batch unless --wide")
     parser.add_argument("--list", action="store_true", help="with --affected: print the pick and stop")
     parser.add_argument("--wide", action="store_true",
                         help="with --affected: take the suites that only open or reach a changed file too")

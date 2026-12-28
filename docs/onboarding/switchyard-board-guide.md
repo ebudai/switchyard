@@ -1134,7 +1134,11 @@ The Director (or the User) can pause all work in the project. `ticket-board-read
 mode, who set it, why and since when; the board page shows a banner.
 
 - **Drain.** No new notice is typed into your pane while it stands. Finish the turn you are in, record it as usual,
-  then stay idle. Schedule nothing for yourself (`CronCreate`, `ScheduleWakeup`, `/loop`): in Claude Code, a
+  then stay idle. When you submit, sign off or kick back during a drain, the board's answer says work is paused:
+  end your turn there and start nothing new. `ticket-board-read mine` and `queue` show the pause at the top. If the
+  same turn is still running two minutes after you handed in (counted from the drain's start, for a hand-in shortly
+  before it), the listener interrupts it with your CLI's own interrupt and keeps the conversation.
+  Schedule nothing for yourself (`CronCreate`, `ScheduleWakeup`, `/loop`): in Claude Code, a
   scheduled prompt that fires during a drain is interrupted, and you are told nothing then. Board writes still work. The page's Drain button, and `ticket-board-read pause`, read **Draining**
   until every pane is idle and then **Drained**; your turn and your background commands are what they wait for.
 - **Stop now.** Your running turn is interrupted on purpose with your CLI's own interrupt; the conversation is kept.
@@ -1143,6 +1147,7 @@ mode, who set it, why and since when; the board page shows a banner.
   left running and reported to the Director.
 - **Resumed.** After either, if a turn of yours was interrupted or you hold a ticket you can work on, you get one
   notice starting `WORK RESUMED`: carry on from where you recorded you were.
+  A turn interrupted after a hand-in during a drain is told at the resume to carry on with its queue.
   Notices that waited while paused arrive then, once each, if they are still current.
 
 Only the Director and the User can pause or resume. The board refuses anyone else.

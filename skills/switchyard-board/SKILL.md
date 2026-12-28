@@ -287,9 +287,10 @@ the ticket's `workflow_actions` where the workflow declares it.
 ## Background commands
 
 A command you leave running under your pane can hold back your next ticket: the
-board does not type into a pane whose children are still working. The one
-exception for implementers is a ticket sent back to you (a kick-back) that is
-now your active ticket and has not yet been handed over in this stage: once your
+board does not type into a pane whose children are still working. (The Director's pane is the
+exception for a finished turn's commands; see the Director guide.) The one exception for
+implementers is a ticket sent back to you (a kick-back) that is now your active ticket and has
+not yet been handed over in this stage: once your
 turn is over and your composer is empty, if every running command under your
 pane belongs to another ticket of yours (by its lease or worktree), the
 kick-back is delivered anyway (leaving the pane on its current model so the

@@ -43,6 +43,9 @@ the sweep SYRD-101 protects is untouched — but the record now distinguishes:
 | `stale_prior_turn_child_work` | a finished turn's descendant, progressing not at all |
 | `orphaned_prior_turn_waiter` | a handoff released past a finished turn's hold |
 
+Since SYRD-1226 neither prior-turn reason holds the Director's pane, and neither does a `pane_child_work` whose
+holders all trace to a finished turn's detached command (a sweep's own sessions). Every other role is as above.
+
 **The wait is bounded, where the wait is known.** A probe cannot know how long a
 build should be allowed to run. The handoff can know how long it has been
 waiting, so the bound lives in the delivery loop: after fifteen minutes behind a

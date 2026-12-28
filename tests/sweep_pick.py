@@ -4,7 +4,7 @@ Part of `tests/sweep.py`. A suite is taken when it is changed or new, when it im
 through its own test helpers (another suite it borrows a rig from is not one), or when it finds files by listing the
 checkout, itself or with a lint suite's scan (a guard).
 
-A suite that only opens or reaches a changed file is counted and left to the next full sweep; `--wide` takes it too
+A suite that only opens or reaches a changed file is counted and left to the next batch; `--wide` takes it too
 (SYRD-1233). Nor does a changed file that only a test helper of a suite names take it, where a record shows it never
 opened it (SYRD-1241).
 

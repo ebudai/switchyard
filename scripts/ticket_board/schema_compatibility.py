@@ -396,6 +396,10 @@ DECLARED: dict[str, OlderCode] = {
         "workflow_configuration that writes only their state, and replaces provisioned_workflow with the same signature; "
         "the workflow validator accepts batch_testing, which older code refuses when it reads the workflow",
         "NOT coalesce(ticket_board.declared_workflow() ? 'batch_testing', false)", "the workflow declares no batch_testing"),
+    "pgu1139_syrd1234_lease_declared_ticket.sql": OlderCode(
+        True, "replaces observe_execution_lease with the same signature and return value: when an open lease has no "
+        "ticket_id and a subsequent call passes a non-empty p_ticket_id, it fills in ticket_id; older listeners pass "
+        "NULL on subsequent calls and see no behaviour change"),
 }
 
 

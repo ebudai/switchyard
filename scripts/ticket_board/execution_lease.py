@@ -168,13 +168,14 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 
 def declare(directory: Path, session: int, leader_ticks: int, *, deadline: float, hard: bool, command: str,
-            label: str = "", run: str = "") -> Path:
+            label: str = "", run: str = "", ticket: str = "") -> Path:
     """Write the declaration for a session: its deadline, whether it is enforced, and what runs."""
     path = directory / (session_name(session, leader_ticks) + ".json")
     pid = os.getpid()
     _write_json(path, {"session": session, "leader_ticks": leader_ticks, "deadline": float(deadline),
                        "source": "hard" if hard else "declared", "hard": bool(hard), "command": command,
-                       "label": label, "run": run, "declared_at": time.time(), "wrapper_pid": pid,
+                       "label": label, "run": run, "ticket": str(ticket or "").strip().upper(),
+                       "declared_at": time.time(), "wrapper_pid": pid,
                        "wrapper_ticks": start_ticks(pid)})
     return path
 
@@ -195,6 +196,7 @@ def declaration(directory: Path, session: int, leader_ticks: int, *, now: float,
     return {"deadline": min(deadline, declared_at + cap), "source": "hard" if hard else "declared", "hard": hard,
             "declared_at": declared_at, "command": str(record.get("command") or "")[:COMMAND_CHARS],
             "label": str(record.get("label") or "")[:120], "run": str(record.get("run") or "")[:120],
+            "ticket": str(record.get("ticket") or "").strip().upper()[:64],
             "wrapper_pid": record.get("wrapper_pid"), "wrapper_ticks": record.get("wrapper_ticks")}
 
 
@@ -224,13 +226,13 @@ class SessionLease:
         """Whether this session already carries a declaration (an outer `switchyard-bounded`, say)."""
         return bool(self.leader) and (self.directory / (session_name(self.session, self.leader) + ".json")).is_file()
 
-    def declare(self, budget: float, *, hard: bool, command: str, label: str = "", run: str = "",
+    def declare(self, budget: float, *, hard: bool, command: str, label: str = "", run: str = "", ticket: str = "",
                 now: float | None = None) -> Path | None:
         """Declare `budget` seconds from now for this session; None when it has no readable leader."""
         if not self.leader:
             return None
         self.declared = declare(self.directory, self.session, self.leader, deadline=(time.time() if now is None else now)
-                                + float(budget), hard=hard, command=command, label=label, run=run)
+                                + float(budget), hard=hard, command=command, label=label, run=run, ticket=ticket)
         return self.declared
 
     def withdraw(self) -> None:

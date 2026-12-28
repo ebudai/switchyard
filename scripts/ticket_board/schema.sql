@@ -20146,6 +20146,12 @@ BEGIN
     PERFORM ticket_board.require_ticket_board_listener('observe_execution_lease');
     SELECT * INTO l FROM ticket_board.execution_leases WHERE role = p_role AND child = p_child FOR UPDATE;
     IF FOUND THEN
+        IF l.ended_at IS NULL AND l.ticket_id IS NULL AND btrim(coalesce(p_ticket_id, '')) <> '' THEN
+            UPDATE ticket_board.execution_leases
+               SET ticket_id = (SELECT t.id FROM ticket_board.tickets t WHERE t.id = p_ticket_id)
+             WHERE id = l.id
+            RETURNING * INTO l;
+        END IF;
         RETURN ticket_board.observe_execution_lease_again(l, p_turn_started_at, p_deadline, p_source, p_hard, p_evidence);
     END IF;
     INSERT INTO ticket_board.execution_leases (role, child, ticket_id, turn_started_at, pid, pgid, start_ticks, started_at,
@@ -20160,6 +20166,12 @@ BEGIN
     END IF;
     -- Another listener recorded it in between.
     SELECT * INTO l FROM ticket_board.execution_leases WHERE role = p_role AND child = p_child FOR UPDATE;
+    IF l.ended_at IS NULL AND l.ticket_id IS NULL AND btrim(coalesce(p_ticket_id, '')) <> '' THEN
+        UPDATE ticket_board.execution_leases
+           SET ticket_id = (SELECT t.id FROM ticket_board.tickets t WHERE t.id = p_ticket_id)
+         WHERE id = l.id
+        RETURNING * INTO l;
+    END IF;
     RETURN ticket_board.observe_execution_lease_again(l, p_turn_started_at, p_deadline, p_source, p_hard, p_evidence);
 END;
 $$;

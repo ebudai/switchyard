@@ -18,6 +18,9 @@ a test, a mutation plan, a comparison.
   scaled to it (SYRD-882): N mutants, each up to F (10) times the measured
   clean run and at least 60s, as SYRD-845 bounds one case. Nothing is stopped
   at it; the board hears only of a plan that outlives its own hang bound.
+* `--ticket ID` names the open ticket the command is for, so the board files
+  the lease under it even outside a ticket's worktree or when a role holds
+  several tickets at once (SYRD-1234).
 * The declaration is written beside the pane-state files for the listener
   (`execution_lease.declare`) and withdrawn when the command ends.
 * SIGINT, SIGTERM or SIGHUP sent to this wrapper -- a person, or the
@@ -228,7 +231,7 @@ def _run_budget(directory: Path, name: str, total: float, now: float) -> float:
 
 def run(argv: Sequence[str], *, deadline: float | None = None, expect: float | None = None, grace: float = DEFAULT_GRACE_SECONDS,
         stdout_limit: int | None = DEFAULT_OUTPUT_LIMIT, stderr_limit: int | None = DEFAULT_OUTPUT_LIMIT,
-        label: str = "", run_name: str = "", total: float | None = None,
+        label: str = "", run_name: str = "", total: float | None = None, ticket: str = "",
         directory: Path | None = None, cwd: str | None = None) -> Result:
     """Run `argv` under its deadline; see the module docstring.
 
@@ -257,7 +260,7 @@ def run(argv: Sequence[str], *, deadline: float | None = None, expect: float | N
         if budget is not None:
             try:
                 own.declare(budget, hard=hard, label=label, now=wall,
-                            command=lease.sanitize_command(argv, cwd=cwd or os.getcwd()), run=run_name)
+                            command=lease.sanitize_command(argv, cwd=cwd or os.getcwd()), run=run_name, ticket=ticket)
             except OSError as exc:
                 print(f"switchyard-bounded: the board will not see this budget ({exc})", file=sys.stderr)
 
@@ -318,6 +321,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--clean", type=lease.parse_duration, help="the plan's measured clean run (with --mutants)")
     parser.add_argument("--factor", type=float, default=10.0, help="each mutant's bound, times the clean run (default 10)")
     parser.add_argument("--label", default="", help="what this run is, for the board")
+    parser.add_argument("--ticket", default="", help="the ticket this run is for, for the board")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -345,7 +349,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return DEFAULT_OUTPUT_LIMIT if os.isatty(fd) else None
 
     result = run(command, deadline=args.deadline, expect=args.expect, grace=args.grace, stdout_limit=limit(1),
-                 stderr_limit=limit(2), label=args.label, run_name=args.run, total=args.total)
+                 stderr_limit=limit(2), label=args.label, run_name=args.run, total=args.total, ticket=args.ticket)
     for output, stream in ((result.stdout, sys.stdout), (result.stderr, sys.stderr)):
         if output is not None:
             stream.flush()

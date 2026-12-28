@@ -117,13 +117,25 @@ def _present(listener: Any, conn: Any) -> bool:
     return present
 
 
-def role_ticket(conn: Any, role: str, terminal: set[str], holder: background_child.Holder | None = None) -> str:
+def _declared_role_ticket(conn: Any, role: str, terminal: set[str], declared_ticket: str) -> str:
+    """`declared_ticket` normalized if it is an open ticket currently assigned to `role`; "" otherwise."""
+    declared = declared_ticket.strip().upper()
+    if not declared:
+        return ""
+    found = _one(conn, "SELECT id FROM ticket_board.tickets WHERE id = %s AND assignee = %s "
+                       "AND NOT (state = ANY(%s::text[]))", (declared, role, sorted(terminal)))
+    return _text(found)
+
+
+def role_ticket(conn: Any, role: str, terminal: set[str], holder: background_child.Holder | None = None,
+                *, declared_ticket: str = "") -> str:
     """The ticket of the role's that a command under its pane is for, or, with no command given, the role's active work;
     "" when that is not known.
 
-    The role's open ticket whose worktree the command runs in or names; else the role's active ticket. A ticket the role
-    submitted keeps its serial slot while it is in review, and is not the role's work any more (SYRD-1120): only a command
-    that was already running when it left is that ticket's. A later one is for the one other ticket the role had by then;
+    The role's open ticket declared by `switchyard-bounded --ticket`, or whose worktree the command runs in or names;
+    else the role's active ticket. A ticket the role submitted keeps its serial slot while it is in review, and is not
+    the role's work any more (SYRD-1120): only a command that was already running when it left is that ticket's. A later
+    one, or a command under a role with no serial slot (SYRD-1234), is for the one open ticket the role had by then;
     with several, nothing says which.
     """
     own = [(_text(row["id"]), _epoch(row["assigned_at"]) if row["assigned_at"] is not None else 0.0) for row in _rows(
@@ -131,14 +143,15 @@ def role_ticket(conn: Any, role: str, terminal: set[str], holder: background_chi
               "ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id WHERE t.assignee = %s "
               "AND NOT (t.state = ANY(%s::text[])) ORDER BY t.updated_at DESC", (role, sorted(terminal)))]
     mine = {ticket for ticket, _ in own}
+    declared = declared_ticket.strip().upper()
+    if declared and declared in mine:
+        return declared
     named = next((ticket for ticket in holder.candidate_tickets() if ticket in mine), "") if holder else ""
     if named:
         return named
     active = _text(_one(conn, "SELECT active_ticket FROM ticket_board.serial_queue() WHERE implementer = %s "
                               "AND active_ticket <> '' LIMIT 1", (role,)))
-    if not active:
-        return own[0][0] if own else ""
-    if active in mine or (holder and holder.started_at < _left_at(conn, role, active)):
+    if active and (active in mine or (holder and holder.started_at < _left_at(conn, role, active))):
         return active
     had = [ticket for ticket, assigned in own if holder is None or assigned <= holder.started_at]
     return had[0] if len(had) == 1 else ""
@@ -396,7 +409,14 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
                  for number in sorted(nested.get(holder.session, set()) - {number for number, _ in fold})]
         if (row is None or now - seen_at.get(f"{role}:{key}", 0.0) >= OBSERVE_EVERY_SECONDS or declared is not None
                 or fold != recorded):
-            ticket = role_ticket(conn, role, terminal, holder) if first_look else ""  # the board keeps the one it has
+            declared_ticket = declared["ticket"] if declared else ""
+            if first_look:
+                ticket = role_ticket(conn, role, terminal, holder, declared_ticket=declared_ticket)
+            elif not _text(row.get("ticket_id")) and declared_ticket:
+                # SYRD-1234: a late --ticket declaration fills in a lease that had no ticket; once set, it stays.
+                ticket = _declared_role_ticket(conn, role, terminal, declared_ticket)
+            else:
+                ticket = ""  # the board keeps the one it has
             deadline = declared["deadline"] if declared else holder.started_at + observe_seconds
             observed = _one(conn, "SELECT ticket_board.observe_execution_lease(%s, %s, %s, %s, %s, to_timestamp(%s), %s, "
                                   "%s, to_timestamp(%s), to_timestamp(%s), %s, %s, %s)",

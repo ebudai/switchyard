@@ -258,6 +258,11 @@ Else run all of it yourself on one commit of main, from a checkout of that commi
    project's VM kit has for a batch);
 3. the release smoke ([above](#reviewing-verify-do-not-trust)).
 
+Start a long run such as the sweep in the background and end your turn: a command a finished turn of yours left
+running does not hold your notices (SYRD-1226). A notice starts a new turn beside it and leaves it running. A
+command your current turn is still running, an open prompt and typing still hold your pane, and `restart-role`
+still refuses while any command from your pane runs, a finished turn's included.
+
 **A batch that fails or stops half-way.**
 
 - A break a batch finds is a new ticket at the front of the queue, not a kick-back. It names the

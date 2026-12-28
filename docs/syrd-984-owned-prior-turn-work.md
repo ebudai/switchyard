@@ -63,6 +63,9 @@ ticket's work held it while the turn ran.
   SYRD-636 decided that a quiet job a queued ticket's worktree left behind is
   delivered past and reported at the hand-over, and that stays so.
 
+The Director's pane is outside this rule (SYRD-1226): its own finished turn's leftovers never hold its notices,
+whatever ticket they are leased for.
+
 ### Where it applies
 
 - **The stale verdict.** On `stale_prior_turn_child_work`, the gate keeps what

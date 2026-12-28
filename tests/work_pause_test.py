@@ -369,7 +369,8 @@ def scenario(root: Path) -> dict:
               f"ticket-board-read pause says so: {shown.stdout[-400:]} {shown.stderr[-300:]}")
         resume_help = subprocess.run([sys.executable, str(root / "scripts/ticket-board-write"), "resume-work", "--help"],
                                      capture_output=True, text=True, timeout=30).stdout
-        check("A reason is optional" in resume_help, f"its help says the reason is optional: {resume_help[:300]}")
+        check("A reason is optional" in " ".join(resume_help.split()),
+              f"its help says the reason is optional: {resume_help[:300]}")
         help_text = subprocess.run([sys.executable, str(root / "scripts/ticket-board-write"), "pause-work", "--help"],
                                    capture_output=True, text=True, timeout=30).stdout
         check("--mode {drain,stop}" in help_text and "resume-work" in help_text,

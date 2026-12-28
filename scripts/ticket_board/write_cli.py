@@ -703,15 +703,15 @@ def _build_parser() -> argparse.ArgumentParser:
         account = subparsers.add_parser(name, help=f"{verb} (SYRD-672; the Director or the User)")
         account.add_argument("runtime", choices=("claude", "claude-sdk", "claude-glm", "codex", "agy", "hermes", "copilot"), help="the account's CLI")
         add_free_text_argument(account, "--reason", required=True, help=why)
-    pause_help = ("pause all work in this project, or change the pause's mode (the Director or the User): drain -- "
-                  "nothing is typed into any role pane but the Director's, and a turn already running finishes; stop "
-                  "-- that, and each busy role's turn is interrupted with its runtime's own interrupt, then the role "
-                  "is told once to record where it is. Undo with resume-work")
+    pause_help = ("pause all work in this project, or change its mode (the Director or the User): drain -- no notice "
+                  "is typed into any role pane but the Director's, a turn on unfinished work finishes, and a turn still "
+                  "running two minutes after its role handed in, or a scheduled prompt, is interrupted; stop -- that, and "
+                  "each busy role's running turn is interrupted, then the role is told once to record where it is. Undo with resume-work")
     pause = subparsers.add_parser("pause-work", help=pause_help, description=pause_help)  # SYRD-756
     pause.add_argument("--mode", required=True, choices=("drain", "stop"), help="drain, or stop now")
     add_free_text_argument(pause, "--reason", required=True, help="why work is paused")
-    resume_help = ("end the pause, whichever mode; after a stop, each interrupted role is told once. A reason is "
-                   "optional (SYRD-768)")
+    resume_help = ("end the pause, whichever mode; each role a stop or a drain interrupted, and each role holding "
+                   "active work, is told once that work resumed. A reason is optional (SYRD-768)")
     resume = subparsers.add_parser("resume-work", help=resume_help, description=resume_help)
     add_free_text_argument(resume, "--reason", help="why work resumes now, if you want it recorded")
     reopen = subparsers.add_parser("reopen-project", help="clear the project's completed flag, which only the User sets, from its board page; its empty-board notices re-arm (SYRD-924)")

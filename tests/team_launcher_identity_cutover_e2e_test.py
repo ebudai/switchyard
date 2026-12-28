@@ -211,6 +211,19 @@ def _tenant(tmp: Path, accounts: list[str], owner: str) -> tuple[Path, dict[str,
     return config_path, mapping
 
 
+def _wait_until_server_gone(socket: str) -> None:
+    """`kill-server` returns before the server has finished ending; a new-session sent at once is refused
+    ("server exited unexpectedly", SYRD-1267). Wait until tmux no longer answers that way -- it then reports no server,
+    or no socket at all -- with a hang guard."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        asked = subprocess.run(["tmux", "-S", socket, "list-sessions"], capture_output=True, text=True, timeout=30)
+        if asked.returncode != 0 and "server exited unexpectedly" not in asked.stderr:
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"the tmux server on {socket} did not end")
+
+
 def _session_launcher(mapping: dict[str, str], runner: _RealRunner, *, wrong_uid_for: str = ""):
     """Start each role's session under its own account, for real."""
 
@@ -219,6 +232,7 @@ def _session_launcher(mapping: dict[str, str], runner: _RealRunner, *, wrong_uid
             account = mapping.get(role.role, "")
             socket = _RealRunner.socket_for(f"syrd45-{role.role}")
             runner(["tmux", "-S", socket, "kill-server"], check=False)
+            _wait_until_server_gone(socket)
             command = [
                 "tmux", "-S", socket, "new-session", "-d", "-s", role.tmux_session,
                 "-c", str(role.workdir), "sleep 120",

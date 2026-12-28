@@ -57,6 +57,7 @@ import tarfile
 import io
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import live_boundary  # noqa: E402
@@ -322,6 +323,30 @@ def owner_tmux(*argv: str) -> subprocess.CompletedProcess:
     return as_user(OWNER, ["tmux", *argv])
 
 
+def owner_restart_session(name: str, command: str) -> None:
+    """Kill the owner's tmux server, then start `name` on the new one.
+
+    `kill-server` returns before the old server has finished ending, and a `new-session` sent then is refused with
+    "server exited unexpectedly" (SYRD-1267: 299 of 300 tries). So wait until tmux no longer says that -- it then
+    reports no server, or no socket at all -- with a hang guard, and check that the session really starts and is there.
+    """
+    owner_tmux("kill-server")
+    deadline = time.monotonic() + 30
+    gone = False
+    while time.monotonic() < deadline:
+        asked = owner_tmux("list-sessions")
+        if asked.returncode != 0 and "server exited unexpectedly" not in asked.stderr:
+            gone = True
+            break
+        time.sleep(0.1)
+    check(gone, f"the owner's old tmux server is gone before {name} starts")
+    if not gone:
+        return
+    made = owner_tmux("new-session", "-d", "-s", name, command)
+    check(made.returncode == 0, f"{name} starts on the new server: {(made.stdout + made.stderr)[-300:]}")
+    check(owner_tmux("has-session", "-t", name).returncode == 0, f"{name} is there")
+
+
 def in_process_switch(tree: Path, **kwargs) -> str:
     """`switch_role_runtime` itself, as root, with the real runner: the authority past the command's own checks."""
     from scripts import role_runtime, team_launcher
@@ -385,10 +410,9 @@ def inner(base: Path, tree: Path, before: Path | None) -> int:
     check(ran.returncode != 0 and f"director is running ({PROJECT}-director)" in out and "could not tell" not in out,
           f"root is refused while the Director runs: {out[-300:]}")
     check(snapshot() == original, "and nothing changed")
-    owner_tmux("kill-server")
 
     # Root while the role itself has a session: refused.
-    owner_tmux("new-session", "-d", "-s", f"{PROJECT}-designer", "sleep 600")
+    owner_restart_session(f"{PROJECT}-designer", "sleep 600")
     ran = as_root_via_sudo([sys.executable, "-B", *asked[1:]])
     out = ran.stdout + ran.stderr
     check(ran.returncode != 0 and f"designer is running ({PROJECT}-designer)" in out and "could not tell" not in out,

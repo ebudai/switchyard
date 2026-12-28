@@ -644,6 +644,24 @@ ended the hold: `PGU-12 -- Title is active again in Audit, released by director:
 separate update, and it waits while that other ticket is still open with the owner. An owner that ends
 its own wait is told nothing.
 
+**A kick-back does not wait behind another ticket's background command** (SYRD-1247). A finished
+turn's running command normally holds a role's pane (SYRD-984), but a ticket sent back to a role is
+delivered although a command runs under its pane when all three hold:
+- the runtime's own trusted hook says the turn is over, and nothing is in the composer;
+- the returned ticket is the role's active ticket and this return has not yet been handed over in
+  its current stage;
+- every command holding the pane belongs to another ticket of the role, by its execution lease or its
+  worktree (a command whose ticket is unknown, or that belongs to the returned ticket itself, still
+  holds). A run started for a ticket that is not the active one (for example in a clean clone) needs
+  `--ticket <ID>` or its worktree, or its lease is filed under the active ticket and holds.
+
+Nothing is stopped, and the pane stays on its current model while the other ticket's command runs
+(the complexity record notes why the ticket's level was not applied). The notice names each running
+command and its ticket, tells the role not to work in its worktree, and notes that its run goes on,
+its result is kept, and that ticket can be submitted once it is the active ticket again. Ordinary
+hand-offs and later notices after the kick-back was handed over (such as unblocking) still wait as
+before.
+
 **A review stage with two owners balances itself, and your placement wins.** A waiting review goes
 to an idle, empty owner of the same stage. Two exceptions:
 - **A review you move stays where you put it.** It is the board's to move only again after it

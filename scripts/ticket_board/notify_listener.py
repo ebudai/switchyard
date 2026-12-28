@@ -49,7 +49,7 @@ from .pane_activity_gate import (
 )
 from .idle_nudges import IdleNudges
 from . import reminder_snooze
-from . import background_authorization, batch_detective, batch_testing, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, complexity_session, delivery_proof, execution_lease_pass, guides_left, handoff_children, listener_health, open_ticket_hold, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, role_session_loss, session_scratchpads, shared_allowance, stall_episode, tool_denials, work_pause, turn_end_wake, drain_watch
+from . import background_authorization, batch_detective, batch_testing, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, complexity_session, delivery_proof, execution_lease_pass, guides_left, handoff_children, kickback_background_bypass, listener_health, open_ticket_hold, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, role_session_loss, session_scratchpads, shared_allowance, stall_episode, tool_denials, work_pause, turn_end_wake, drain_watch
 from .notification_ledger import NotificationLedger
 from .notification_activity_hold import (
     NotificationActivityHold, ActivityTrace, StartingTrace, SELF_REMINDER_KINDS,
@@ -906,50 +906,25 @@ WHERE (r.definition->>'active')::boolean
             if release == PRIOR_TURN_HOLD_DISCARD or self.dispatch.park_left_alone(  # SYRD-979: held by its own text
                     conn, activity_trace, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, target=target, message=message):
                 continue
-            if self.activity_hold._should_defer_for_activity(activity_trace) and release != PRIOR_TURN_HOLD_DELIVER:
+            if (self.activity_hold._should_defer_for_activity(activity_trace) and release != PRIOR_TURN_HOLD_DELIVER
+                    and not kickback_background_bypass.check_listener_bypass(self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, payload=payload, target=target, activity_trace=activity_trace, composer_before=composer_before, phase="activity_gate")):
                 if self.activity_hold._reminder_is_stale_for_activity(kind, activity_trace):
                     self.activity_hold._drop_stale_reminder(
-                        conn,
-                        notification_id=notification_id,
-                        ticket_id=ticket_id,
-                        target_role=target_role,
-                        kind=kind,
-                        target=target,
-                        message=message,
-                        attempts=attempts,
-                        activity_trace=activity_trace,
-                        composer_before=composer_before,
-                        phase="activity_gate",
+                        conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role,
+                        kind=kind, target=target, message=message, attempts=attempts,
+                        activity_trace=activity_trace, composer_before=composer_before, phase="activity_gate",
                     )
                     continue
                 self.logger.info("Pane %s is active; requeueing notification %s for %s (%s)", target, notification_id, ticket_id, activity_trace.reason)
                 self.ledger.trace_deferral_once(
-                    conn,
-                    notification_id=notification_id,
-                    ticket_id=ticket_id,
-                    target_role=target_role,
-                    kind=kind,
-                    event="gate_defer",
-                    pane_busy=True,
-                    busy_reason=activity_trace.reason,
-                    region_digest=activity_trace.region_digest,
+                    conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind,
+                    event="gate_defer", pane_busy=True, busy_reason=activity_trace.reason, region_digest=activity_trace.region_digest,
                     detail=lambda: self.dispatch._delivery_diagnostic_detail(
-                        target=target,
-                        message=message,
-                        attempts=attempts,
-                        activity_trace=activity_trace,
-                        before=composer_before,
-                        decision="defer",
-                        reason=activity_trace.reason,
+                        target=target, message=message, attempts=attempts, activity_trace=activity_trace,
+                        before=composer_before, decision="defer", reason=activity_trace.reason,
                     ),
                 )
-                self.ledger.requeue(
-                    conn,
-                    notification_id,
-                    attempts,
-                    PANE_BUSY_REQUEUE_ERROR,
-                    delay_seconds=getattr(activity_trace, "retry_after", None),
-                )
+                self.ledger.requeue(conn, notification_id, attempts, PANE_BUSY_REQUEUE_ERROR, delay_seconds=getattr(activity_trace, "retry_after", None))
                 continue
             if self.pre_send_recheck_delay_seconds > 0:
                 self.sleeper(self.pre_send_recheck_delay_seconds)
@@ -962,56 +937,27 @@ WHERE (r.definition->>'active')::boolean
                                                           target_role=target_role, kind=kind, activity_trace=activity_trace)
             if release == PRIOR_TURN_HOLD_DISCARD:
                 continue
+            kickback_bypass = []
             if self.activity_hold._should_defer_for_activity(activity_trace) and release != PRIOR_TURN_HOLD_DELIVER:
+                kickback_bypass = kickback_background_bypass.check_listener_bypass(self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, payload=payload, target=target, activity_trace=activity_trace, composer_before=composer_before, phase="pre_send_recheck")
+            if self.activity_hold._should_defer_for_activity(activity_trace) and release != PRIOR_TURN_HOLD_DELIVER and not kickback_bypass:
                 if self.activity_hold._reminder_is_stale_for_activity(kind, activity_trace):
                     self.activity_hold._drop_stale_reminder(
-                        conn,
-                        notification_id=notification_id,
-                        ticket_id=ticket_id,
-                        target_role=target_role,
-                        kind=kind,
-                        target=target,
-                        message=message,
-                        attempts=attempts,
-                        activity_trace=activity_trace,
-                        composer_before=composer_before,
-                        phase="pre_send_recheck",
+                        conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role,
+                        kind=kind, target=target, message=message, attempts=attempts,
+                        activity_trace=activity_trace, composer_before=composer_before, phase="pre_send_recheck",
                     )
                     continue
-                self.logger.info(
-                    "Pane %s became active before send; requeueing notification %s for %s (%s)",
-                    target, notification_id, ticket_id, activity_trace.reason,
-                )
+                self.logger.info("Pane %s became active before send; requeueing notification %s for %s (%s)", target, notification_id, ticket_id, activity_trace.reason)
                 self.ledger.trace_deferral_once(
-                    conn,
-                    notification_id=notification_id,
-                    ticket_id=ticket_id,
-                    target_role=target_role,
-                    kind=kind,
-                    event="gate_defer",
-                    pane_busy=True,
-                    busy_reason=activity_trace.reason,
-                    region_digest=activity_trace.region_digest,
-                    detail=lambda: {
-                        **self.dispatch._delivery_diagnostic_detail(
-                            target=target,
-                            message=message,
-                            attempts=attempts,
-                            activity_trace=activity_trace,
-                            before=composer_before,
-                            decision="defer",
-                            reason=activity_trace.reason,
-                        ),
-                        "phase": "pre_send_recheck",
-                    },
+                    conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind,
+                    event="gate_defer", pane_busy=True, busy_reason=activity_trace.reason, region_digest=activity_trace.region_digest,
+                    detail=lambda: {**self.dispatch._delivery_diagnostic_detail(
+                        target=target, message=message, attempts=attempts, activity_trace=activity_trace,
+                        before=composer_before, decision="defer", reason=activity_trace.reason,
+                    ), "phase": "pre_send_recheck"},
                 )
-                self.ledger.requeue(
-                    conn,
-                    notification_id,
-                    attempts,
-                    PANE_BUSY_REQUEUE_ERROR,
-                    delay_seconds=getattr(activity_trace, "retry_after", None),
-                )
+                self.ledger.requeue(conn, notification_id, attempts, PANE_BUSY_REQUEUE_ERROR, delay_seconds=getattr(activity_trace, "retry_after", None))
                 continue
             # Activity probing can take time, and a deferred reminder can have
             # been waiting far longer than that. Recheck immediately before
@@ -1069,6 +1015,7 @@ WHERE (r.definition->>'active')::boolean
                     target=target,
                     message=message,
                     attempts=attempts,
+                    keep_model_reason=kickback_background_bypass.keep_model_reason(kickback_bypass),
                 ):
                     continue
             # The hold comes after every step of the listener's own that locks the ticket (a context continuation
@@ -1088,12 +1035,12 @@ WHERE (r.definition->>'active')::boolean
                     hold.release()
                     self.ledger.requeue(conn, notification_id, attempts, DELIVERY_HOLD_REQUEUE_ERROR)
                     continue
+                kickback_background_bypass.record_bypass(self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, activity_trace=activity_trace, pairs=kickback_bypass)
                 if self.dispatch.send(
                     conn, notification_id=notification_id, ticket_id=ticket_id,
                     target_role=target_role, kind=kind, target=target,
-                    message=self.session_clear.announced(conn, ticket_id, target_role, kind, self.eligibility.delivered_text(kind, payload, message, conn=conn, notification_id=notification_id, attempts=attempts)), payload=payload, attempts=attempts,
-                    pane_busy=pane_busy, activity_trace=activity_trace,
-                    composer_before=composer_before,
+                    message=kickback_background_bypass.append_note(self.session_clear.announced(conn, ticket_id, target_role, kind, self.eligibility.delivered_text(kind, payload, message, conn=conn, notification_id=notification_id, attempts=attempts)), ticket_id, kickback_bypass),
+                    payload=payload, attempts=attempts, pane_busy=pane_busy, activity_trace=activity_trace, composer_before=composer_before,
                 ):
                     self.delivered_count += 1; complexity_session.on_delivered(self, conn, ticket_id=ticket_id, target_role=target_role, kind=kind, payload=payload)
                     delivered += 1

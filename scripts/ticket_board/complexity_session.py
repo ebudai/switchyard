@@ -968,6 +968,7 @@ def before_clear(
     kind: str,
     target: str,
     attempts: int,
+    keep_model_reason: str = "",
     switcher: Callable[..., dict[str, Any]] | None = None,
     available_models: list[str] | None = None,
     configured_lookup: Callable[[str], tuple[str, str] | None] | None = None,
@@ -1016,6 +1017,15 @@ def before_clear(
                 ignored_reason=res.ignored_reason or ("" if res.applied else res.reason),
                 primary_family=plan["primary_family"],
             )
+        return None
+
+    if keep_model_reason:
+        _note_applied(
+            conn, ticket_id=ticket_id, role=target_role,
+            runtime=str(plan.get("from_runtime") or plan["base_rt"]),
+            model=plan["cur_model"], effort=plan["cur_effort"], complexity=plan["level"],
+            applied=False, ignored_reason=keep_model_reason, primary_family=plan["primary_family"],
+        )
         return None
 
     hold = _rec.failure_hold_decision(
@@ -1068,6 +1078,7 @@ def before_subsequent_handoff(
     kind: str,
     target: str,
     attempts: int,
+    keep_model_reason: str = "",
     switcher: Callable[..., dict[str, Any]] | None = None,
 ) -> bool | None:
     """Ensure the pane runs the right model on subsequent hand-offs (Audit raise, returning ticket, rework; F3).
@@ -1097,6 +1108,15 @@ def before_subsequent_handoff(
                 ignored_reason=res.ignored_reason or ("" if res.applied else res.reason),
                 primary_family=plan["primary_family"],
             )
+        return None
+
+    if keep_model_reason:
+        _note_applied(
+            conn, ticket_id=ticket_id, role=target_role,
+            runtime=str(plan.get("from_runtime") or plan["base_rt"]),
+            model=plan["cur_model"], effort=plan["cur_effort"], complexity=plan["level"],
+            applied=False, ignored_reason=keep_model_reason, primary_family=plan["primary_family"],
+        )
         return None
 
     pulled = _is_pull_board(conn)

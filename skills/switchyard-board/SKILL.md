@@ -287,8 +287,22 @@ the ticket's `workflow_actions` where the workflow declares it.
 ## Background commands
 
 A command you leave running under your pane can hold back your next ticket: the
-board does not type into a pane whose children are still working. Give every
-background command an end, and finish it before you move the ticket on.
+board does not type into a pane whose children are still working. The one
+exception for implementers is a ticket sent back to you (a kick-back) that is
+now your active ticket and has not yet been handed over in this stage: once your
+turn is over and your composer is empty, if every running command under your
+pane belongs to another ticket of yours (by its lease or worktree), the
+kick-back is delivered anyway (leaving the pane on its current model so the
+running command is not disturbed). Nothing is stopped — the notice names each
+running command and its ticket, says not to work in its worktree, and notes that
+its run continues and can be submitted once that ticket is active again. If you
+start a run for a ticket that is not your active ticket (for example in a clean
+clone), pass `--ticket <ID>` to `switchyard-bounded` or start it from that
+ticket's worktree; otherwise its lease is filed under your active ticket and
+holds that active ticket's kick-back. Ordinary hand-offs, later notices after
+the kick-back was handed over (such as unblocking), commands of the returned
+ticket itself, and commands whose ticket is not known still hold your pane. Give
+every background command an end, and finish it before you move the ticket on.
 
 - **Wait on the exact process you started, never on a search.** A loop like
   `while pgrep -f "sweep.sh my-worktree"; do sleep 20; done` carries that

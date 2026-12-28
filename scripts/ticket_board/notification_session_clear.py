@@ -260,6 +260,7 @@ class NotificationSessionClear:
         target: str,
         message: str,
         attempts: int,
+        keep_model_reason: str = "",
     ) -> bool:
         """Send the role's CLI its clear command, and say whether the ticket may follow.
 
@@ -290,6 +291,7 @@ class NotificationSessionClear:
                 cx_sub = complexity_session.before_subsequent_handoff(
                     self, conn, notification_id=notification_id, ticket_id=ticket_id,
                     target_role=target_role, kind=kind, target=target, attempts=attempts,
+                    keep_model_reason=keep_model_reason,
                 )
                 if cx_sub is False:
                     return False
@@ -338,7 +340,8 @@ class NotificationSessionClear:
                 return False
         # SYRD-1036: per-ticket complexity selects an ephemeral implementer's model and effort at session start.
         cx_switched = None if batch else complexity_session.before_clear(
-            self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, target=target, attempts=attempts)
+            self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, target=target, attempts=attempts,
+            keep_model_reason=keep_model_reason)
         if cx_switched is not None:
             return cx_switched
         if not command:

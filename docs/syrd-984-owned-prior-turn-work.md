@@ -84,6 +84,16 @@ ticket's work held it while the turn ran.
   held-notice alert still applies to the hold.
 - **SYRD-538 holds reminders only,** and its transitions are not held by it, as
   before.
+- **SYRD-1247 kick-back exception:** when a ticket sent back to a role is that
+  role's active ticket (and this return has not yet been handed over in the
+  stage), the runtime's trusted hook says the turn is over with an empty
+  composer, and every command holding the pane belongs to another ticket of the
+  role (by lease or worktree), that kick-back is delivered without stopping the
+  command, keeps the pane on its current model, and names the command in the
+  notice. A run for a non-active ticket in a clean clone needs `--ticket <ID>`
+  or its worktree so its lease is not filed under the active ticket. Ordinary
+  hand-offs, later notices (such as unblocking), unknown commands, and commands
+  of the returned ticket itself still hold as above.
 
 ## Not changed here (follow-ups)
 

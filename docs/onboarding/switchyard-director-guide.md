@@ -676,6 +676,15 @@ that had already been handed to it, and `scheduling` is your board's pull policy
 | A ticket it had, with another handed to it in between | One `/clear`, then the hand-off | That ticket's saved conversation is restored, no `/clear` |
 | A ticket it had, released from a hold, nothing else handed since | One update, no `/clear`; nothing when manual control ends | The same; a reviewer whose provider restarted has its saved conversation restored, then one hand-off |
 | A ticket it had, released from a hold, another handed in between | One `/clear`, then one hand-off | That ticket's saved conversation is restored, then one hand-off, no `/clear` |
+| **A new ticket in Research**, as the stage's owner | Kept, no `/clear`; one `/clear` when its brief says `--new-topic` | The same |
+
+**The exception for research.** The research role keeps its conversation from one research ticket to the next, so a
+follow-up question can build on what it just found; you say when it should not (see
+[Research spikes](#research-spikes-the-optional-research-stage)). A ticket taken up that way is not "another handed to it
+in between": the earlier one is still in the conversation. A `/clear` or a restored conversation in between ends that, and
+the earlier ticket follows the rows above when it comes back. So does a new pane (a restart, or a provider switch with
+nothing open) under a pull policy. Without one, the earlier ticket is handed over with no `/clear`, into the conversation the
+pane has now. In any other stage the same role follows the rows above.
 
 **A ticket that comes back** means a rework, a review's next round, or a question about it
 (SYRD-1188). These are not "another ticket handed to it": news of another ticket (a comment or an
@@ -1373,7 +1382,23 @@ ticket-board-write start-research PGU-123
 ```
 
 The brief turns the ticket's `needs_research` gate on, and is recorded as your
-comment; rewriting it replaces it. A ticket carrying the gate is not routed
+comment; rewriting it replaces it.
+
+**The researcher keeps its conversation** between research tickets, so it
+still knows what it found for the last one. Say `--new-topic` on
+`create-ticket --research` or `research-brief` only when the question has
+nothing to do with what was researched before: the researcher then starts on a
+cleared conversation, and the brief says so. A brief rewritten without it takes
+it back. It is refused while the researcher is working on that ticket. If the
+ticket comes back to the researcher later, its conversation is not cleared
+again for that.
+
+A restart or a provider switch still starts a fresh conversation, and a full one
+is compacted by the CLI, which keeps only a summary. So the notice that hands
+over a research ticket also names the latest earlier findings, unless the topic
+is new.
+
+A ticket carrying the gate is not routed
 into Implementation; start it with `start-research`, or turn the gate off
 (`set-workflow-flags PGU-123 --patch-json '{"needs_research": false}'`) to
 implement it as an ordinary ticket.

@@ -60,7 +60,9 @@ A new **Researcher** has these properties:
 - `name: researcher`;
 - kind `support`, which carries no board semantics of its own;
 - capabilities `add_comment`, `await_role` and `clear_awaiting_role`;
-- detached, `ephemeral` and never `serial`;
+- detached, `ephemeral` and never `serial`. Since SYRD-1260 it keeps its
+  conversation between research tickets all the same
+  ([design](syrd-1260-research-keeps-conversation.md));
 - `RESEARCHER_PROMPT` as its onboarding prompt;
 - its template role's model, and the window's next free display slot.
 

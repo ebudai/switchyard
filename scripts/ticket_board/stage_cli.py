@@ -73,6 +73,9 @@ def _brief_arguments(parser: argparse.ArgumentParser, free_text: Callable[..., A
               help="the one question the research answers")
     parser.add_argument("--timebox", required=required, default=None,
                         help="how long the research may take before you are told, e.g. 90m, 4h, 2d (15m to 30d)")
+    parser.add_argument("--new-topic", action="store_true",
+                        help="the question has nothing to do with what was researched before, so the researcher starts "
+                             "on a cleared conversation; without it, it keeps the one it has")
     free_text(parser, "--usable-answer", required=required, default=None,
               help="what a usable answer looks like: the form and detail that would let you decide")
 
@@ -200,7 +203,8 @@ def check_create(args: argparse.Namespace) -> None:
     if args.plan and (args.deliverable or str(args.unplanned_reason or "").strip()):
         raise _refused("a plan ticket changes the plan itself, so it serves no deliverable and is not unplanned")
     given = [flag for flag, value in (("--question", args.question), ("--timebox", args.timebox),
-                                      ("--usable-answer", args.usable_answer)) if value not in (None, "")]
+                                      ("--usable-answer", args.usable_answer),
+                                      ("--new-topic", args.new_topic or None)) if value not in (None, "")]
     if not args.research:
         if given:
             raise _refused(f"{', '.join(given)} belong to a research ticket; add --research")
@@ -217,7 +221,8 @@ def check_create(args: argparse.Namespace) -> None:
 
 def _brief(client: Any, ticket_id: str, args: argparse.Namespace) -> dict[str, Any]:
     return client.set_research_brief(ticket_id, question=args.question,
-                                     timebox=research_stage.timebox_seconds(args.timebox), usable_answer=args.usable_answer)
+                                     timebox=research_stage.timebox_seconds(args.timebox), usable_answer=args.usable_answer,
+                                     new_topic=args.new_topic)
 
 
 def after_create(client: Any, args: argparse.Namespace, response: dict[str, Any]) -> dict[str, Any]:

@@ -246,7 +246,9 @@ to you. The full guide is the "Research spikes" section of
   runtime. `disable` once Research is empty.
 - A research ticket states the question, a timebox and what a usable answer looks
   like: `ticket-board-write research-brief <id> --question-file ... --timebox 4h
-  --usable-answer-file ...` (or `create-ticket --research`). Then
+  --usable-answer-file ...` (or `create-ticket --research`). The researcher keeps
+  its conversation from the last research ticket; add `--new-topic` only when the
+  question has nothing to do with what was researched before. Then
   `start-research <id>`. The board refuses Research without the brief, and the
   ordinary route into Implementation for a ticket carrying `needs_research`.
 - The finding comes back to triage, named in your notice: `close-on-finding`

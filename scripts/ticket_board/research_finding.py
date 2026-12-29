@@ -18,6 +18,9 @@ module is the rest:
   - the hand-back, Audit's kick-back, the Director's return and close carry a
     bounded reason and no commit.
 * `perform` is the Director's `set_research_brief`, through the extension route.
+* `keeps_conversation` is asked by the listener before a clear: a research ticket
+  is taken up in the conversation its researcher is in, unless the brief says a
+  new topic (SYRD-1260).
 * `run`, each listener pass, asks the board to tell the Director once about
   each research round whose timebox passed with no finding.
 * `handoff` adds the brief or the finding to a research ticket's transition
@@ -115,18 +118,22 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
     """set_research_brief: the Director's brief for one ticket, which makes it a research ticket."""
     if operation not in OPERATIONS or ticket_id is None:
         raise ValueError(f"{operation} is for one ticket")
-    unknown = set(payload) - {"question", "timebox", "usable_answer"}
+    unknown = set(payload) - {"question", "timebox", "usable_answer", "new_topic"}
     if unknown:
         raise ValueError(f"{operation} does not take {', '.join(sorted(unknown))}")
     question, answer = payload.get("question"), payload.get("usable_answer")
     if not isinstance(question, str) or not isinstance(answer, str):
         raise ValueError("a research brief's question and usable answer are text")
+    new_topic = payload.get("new_topic", False)
+    if not isinstance(new_topic, bool):
+        raise ValueError("a research brief's new_topic is true or false")
     timebox = payload.get("timebox")
     seconds = timebox if type(timebox) is int else timebox_seconds(timebox if isinstance(timebox, str) else "")
     with app._pg_connect() as conn:
         with conn.transaction():
             app._pg_set_caller_role(conn, caller_role)
-            row = conn.execute("SELECT ticket_board.set_research_brief(%s, %s, %s, %s) AS result",
+            # The new topic only where one is said: a board not yet upgraded takes every other brief.
+            row = conn.execute(f"SELECT ticket_board.set_research_brief(%s, %s, %s, %s{', true' if new_topic else ''}) AS result",
                                (ticket_id, question, seconds, answer)).fetchone()
     result = row["result"] if isinstance(row, dict) else row[0]
     return {"ticket_id": ticket_id, "research": result}
@@ -135,6 +142,16 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
 def _present(conn: Any, signature: str) -> bool:
     row = conn.execute("SELECT to_regprocedure(%s) IS NOT NULL AS present", (signature,)).fetchone()
     return bool(row["present"] if isinstance(row, dict) else row[0]) if row is not None else False
+
+
+def keeps_conversation(conn: Any, ticket_id: str, role: str, *, record: bool = False) -> bool:
+    """Whether `role` takes this ticket up in the conversation its pane is in, with no clear (SYRD-1260); with `record`,
+    written down in place of the clear. A failed read raises: it is no evidence for either."""
+    if not _present(conn, "ticket_board.research_keeps_conversation(text,text,boolean)"):
+        return False  # a board from before the function
+    row = conn.execute("SELECT ticket_board.research_keeps_conversation(%s::text, %s::text, %s::boolean) AS kept",
+                       (ticket_id, role, record)).fetchone()
+    return (row.get("kept") if isinstance(row, dict) else row and row[0]) is True
 
 
 def run(listener: Any, conn: Any) -> int | None:

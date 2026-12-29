@@ -133,6 +133,15 @@ def _relaunch_started_at(conn: Any, ticket: str, role: str) -> float | None:
     return _epoch(val) if val is not None else None
 
 
+def _kept(conn: Any, ticket: str, role: str) -> bool:
+    """Whether the ticket was taken up in the conversation the pane was in, with no clear (SYRD-1260)."""
+    try:
+        return bool(_scalar(conn, "SELECT count(*) FROM ticket_board.ticket_role_session_clears "
+                                  "WHERE ticket_id = %s AND role = %s AND kept_at = cleared_at", (ticket, role)))
+    except Exception:  # a board from before the column
+        return False
+
+
 def bind_pass(listener: Any, conn: Any, gate: Any, now: float) -> None:
     """Bind each new ticket to the session its clear (or complexity pane relaunch) started, when proven."""
     for row in _rows(conn, "SELECT * FROM ticket_board.pending_ticket_contexts()"):
@@ -143,11 +152,14 @@ def bind_pass(listener: Any, conn: Any, gate: Any, now: float) -> None:
         runtime = listener.role_runtimes.get(role, "")
         relaunch_at = _relaunch_started_at(conn, ticket, role)
         earliest = min(cleared, relaunch_at) if relaunch_at is not None else cleared
-        fresh = bool(start) and float(start.get("at", 0)) > earliest - CLEAR_SKEW_SECONDS
+        kept = _kept(conn, ticket, role)  # the pane's own conversation, however it began and whose ever it was before
+        fresh = bool(start) and (kept or float(start.get("at", 0)) > earliest - CLEAR_SKEW_SECONDS)
         allowed_sources = ("clear", "startup") if relaunch_at is not None else ("clear",)
-        if fresh and start.get("source") in allowed_sources and not _other_process(gate, role, start) \
-                and not _bound_elsewhere(conn, role, start["session_id"]):
+        if fresh and (kept or start.get("source") in allowed_sources) and not _other_process(gate, role, start) \
+                and (kept or not _bound_elsewhere(conn, role, start["session_id"])):
             evidence = {"session_start": start, "cleared_at": cleared}
+            if kept:
+                evidence.update(kept=True, observed={"checkout": current_checkout(gate, role)})
             if relaunch_at is not None:
                 evidence["relaunch_started_at"] = relaunch_at
             conn.execute("SELECT ticket_board.record_ticket_context(%s, %s, %s, %s, %s::jsonb)",
@@ -168,11 +180,12 @@ def bind_pass(listener: Any, conn: Any, gate: Any, now: float) -> None:
                 session_id=str(start["session_id"] or ""),
             )
         elif now - cleared > BIND_SECONDS:
-            reason = "no SessionStart after the clear" if not fresh \
+            reason = ("no SessionStart from the pane" if not fresh else "its SessionStart was not from the registered process") \
+                if kept else "no SessionStart after the clear" if not fresh \
                 else f"the SessionStart after the clear reported source {start.get('source')!r}" \
                 if start.get("source") not in allowed_sources else "the SessionStart after the clear was not from its registered process"
             conn.execute("SELECT ticket_board.record_ticket_context(%s, %s, %s, NULL, %s::jsonb)",
-                         (ticket, role, runtime, json.dumps({"reason": reason, "cleared_at": cleared})))
+                         (ticket, role, runtime, json.dumps({"reason": reason, "cleared_at": cleared, **({"kept": True} if kept else {})})))
 
 
 def _bound_elsewhere(conn: Any, role: str, session_id: str) -> bool:

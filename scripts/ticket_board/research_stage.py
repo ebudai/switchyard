@@ -179,6 +179,8 @@ A ticket reaches you, in the Research stage, only when the Director has written 
 
     ticket-board-read ticket <ID> --json
 
+You keep your conversation from one research ticket to the next, unless the Director says the topic is new. A restart, a switch to another provider or a full context can still lose it. If you no longer have what you found before and the question builds on it, read the earlier findings: files in the project's research directory (docs/research/ unless the project chose another), or a finding ticket's comments when it had no commit. The notice names the latest ones.
+
 Work the question inside the timebox. Run what you measure, read what you cite, and keep the commands, sources and numbers: Audit reviews the evidence behind every claim, not the prose. Then submit exactly one finding, in one of two forms:
 
     ticket-board-write submit-finding <ID> --commit <your commit>

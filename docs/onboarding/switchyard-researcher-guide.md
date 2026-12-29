@@ -30,6 +30,13 @@ Triage ──start-research──▶ Research ──finding──▶ Research re
   the ticket's comments, and the notice that brings the ticket to you repeats
   it. The board refuses a ticket into Research without one.
 - **The stage.** Research is yours. Work only the ticket you were given.
+- **Your conversation.** You keep it from one research ticket to the next, unless
+  the Director says the topic is new. Build on what you found before, but give
+  each finding its own evidence: Audit reads the finding, not your conversation.
+  A restart, a switch to another provider or a full context can lose it. The
+  notice names the latest earlier findings: files in the project's research
+  directory, with their commit (`git show <commit>:<file>` reads one that is not
+  in your checkout), or the comments of a ticket whose finding had no commit.
 - **The review.** When the ticket keeps `needs_audit` (the default), Audit
   reviews your finding's evidence: is every claim backed by what was run or
   cited? Without it the finding goes straight back to the Director.

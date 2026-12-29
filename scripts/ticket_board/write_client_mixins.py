@@ -58,10 +58,12 @@ class TicketRepairWrites:
         return self._ticket_action(ticket_id, "restore_reopened", {"reason": reason}, caller_role=caller_role)
 
     def set_research_brief(self, ticket_id: str, *, question: str, timebox: int | str, usable_answer: str,
-                           caller_role: str | None = None) -> dict[str, Any]:
-        """The Director's research brief -- question, timebox, usable answer -- which makes a research ticket (SYRD-842)."""
+                           new_topic: bool = False, caller_role: str | None = None) -> dict[str, Any]:
+        """The Director's research brief -- question, timebox, usable answer -- which makes a research ticket (SYRD-842),
+        and whether its topic has nothing to do with the research before it (SYRD-1260)."""
         return self._ticket_action(ticket_id, "set_research_brief",
-                                   {"question": question, "timebox": timebox, "usable_answer": usable_answer},
+                                   {"question": question, "timebox": timebox, "usable_answer": usable_answer,
+                                    **({"new_topic": True} if new_topic else {})},
                                    caller_role=caller_role)
 
     def set_ticket_deliverable(self, ticket_id: str, *, deliverable: str = "", unplanned_reason: str = "",

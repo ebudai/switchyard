@@ -492,6 +492,11 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds a nullable column to ticket_role_contexts and two functions only a new listener calls, and replaces "
         "hand_over_after_hold with the same signature: an older listener leaves the note unread, and a reviewer restarted "
         "while its ticket was held stays untold, as before"),
+    "pgu1163_syrd1260_research_keeps_conversation.sql": OlderCode(
+        True, "adds a nullable column to ticket_role_session_clears, a defaulted one to ticket_research_briefs, a function "
+        "only a new listener calls and a five-argument set_research_brief beside the old one, and replaces "
+        "record_ticket_context, ticket_context_entries, ticket_context_superseded and ticket_research_handoff with the same "
+        "signatures: an older listener clears before every new research ticket, as before"),
 }
 
 

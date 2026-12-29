@@ -692,6 +692,10 @@ def same_on_both() -> None:
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
     migration = (ROOT / "scripts/ticket_board/migrations/pgu1151_syrd1246_pull_released_after_another_ticket.sql").read_text()
     functions = re.findall(r"^CREATE OR REPLACE FUNCTION .*?^\$\$;", migration, re.S | re.M)
+    # Two were replaced since (SYRD-1260): the latest migration's is the one both run.
+    later = (ROOT / "scripts/ticket_board/migrations/pgu1163_syrd1260_research_keeps_conversation.sql").read_text()
+    replaced = {one.split("(")[0]: one for one in re.findall(r"^CREATE OR REPLACE FUNCTION .*?^\$\$;", later, re.S | re.M)}
+    functions = [replaced.get(one.split("(")[0], one) for one in functions]
     assert len(functions) == 4 and all(schema.count(one) == 1 for one in functions), len(functions)
 
 

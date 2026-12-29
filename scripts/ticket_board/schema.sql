@@ -588,6 +588,9 @@ CREATE TABLE IF NOT EXISTS ticket_board.ticket_role_session_clears (
     cleared_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (ticket_id, role)
 );
+-- SYRD-1260: equal to cleared_at while the role took the ticket up in the conversation it was in, with no clear. A clear
+-- or a provider switch recorded later moves cleared_at alone, and the row says a clear again.
+ALTER TABLE ticket_board.ticket_role_session_clears ADD COLUMN IF NOT EXISTS kept_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS ticket_board.notification_trace (
     id bigserial PRIMARY KEY,
@@ -15428,8 +15431,9 @@ BEGIN
     GET DIAGNOSTICS inserted = ROW_COUNT;
     IF inserted = 1 AND nullif(btrim(coalesce(p_session, '')), '') IS NULL THEN
         PERFORM ticket_board.notify_ticket_context_exception(p_ticket, p_role, 'unconfirmed',
-            format('%s''s conversation for %s was not confirmed after its clear (%s); if it is reworked later, it cannot be restored.',
-                   p_role, p_ticket, coalesce(p_evidence->>'reason', 'no SessionStart')),
+            format('%s''s conversation for %s was not confirmed%s (%s); if it is reworked later, it cannot be restored.',
+                   p_role, p_ticket, CASE WHEN p_evidence ? 'kept' THEN '' ELSE ' after its clear' END,  -- SYRD-1260
+                   coalesce(p_evidence->>'reason', 'no SessionStart')),
             'ticket-context-unconfirmed:' || p_ticket || ':' || p_role);
     END IF;
     RETURN inserted = 1;
@@ -18513,7 +18517,9 @@ $$;
 CREATE OR REPLACE FUNCTION ticket_board.ticket_context_entries(p_role text)
 RETURNS TABLE(ticket_id text, at timestamptz, kind text, checkout jsonb, bound boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
-    SELECT c.ticket_id, c.cleared_at, 'clear', x.evidence->'session_start'->'checkout', x.ticket_id IS NOT NULL
+    SELECT c.ticket_id, c.cleared_at, 'clear',
+           -- SYRD-1260: a kept conversation began tickets ago, so its SessionStart does not say where the last one was left.
+           coalesce(x.evidence->'observed'->'checkout', x.evidence->'session_start'->'checkout'), x.ticket_id IS NOT NULL
       FROM ticket_board.ticket_role_session_clears c
       LEFT JOIN ticket_board.ticket_role_contexts x ON x.ticket_id = c.ticket_id AND x.role = c.role
      WHERE c.role = p_role
@@ -18563,6 +18569,8 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_bo
                LATERAL (SELECT max(other.at) AS at FROM (
                             SELECT c.cleared_at AS at FROM ticket_board.ticket_role_session_clears c
                              WHERE c.role = p_role AND c.ticket_id <> p_ticket
+                               -- SYRD-1260: a research ticket taken up in the same conversation left none behind.
+                               AND c.kept_at IS DISTINCT FROM c.cleared_at
                             UNION ALL
                             SELECT r.resolved_at AS at FROM ticket_board.ticket_context_restores r
                              WHERE r.role = p_role AND r.ticket_id <> p_ticket AND r.outcome = 'confirmed'
@@ -28441,6 +28449,8 @@ CREATE TABLE IF NOT EXISTS ticket_board.ticket_research_briefs (
     -- The last submission out of Research this round: {"action", "commit_hash", "actor", "at"}.
     finding jsonb
 );
+-- SYRD-1260: the Director's word that the question has nothing to do with what was researched before.
+ALTER TABLE ticket_board.ticket_research_briefs ADD COLUMN IF NOT EXISTS new_topic boolean NOT NULL DEFAULT false;
 
 -- Whether this board runs the research stage: its declared workflow has the stage and the gate.
 CREATE OR REPLACE FUNCTION ticket_board.research_declared()
@@ -28537,13 +28547,15 @@ CREATE TRIGGER tickets_zz_research_round AFTER UPDATE ON ticket_board.tickets
 
 -- The Director writes (or rewrites) a ticket's research brief, which makes it a research ticket.
 CREATE OR REPLACE FUNCTION ticket_board.set_research_brief(
-    p_ticket text, p_question text, p_timebox_seconds integer, p_usable_answer text)
+    p_ticket text, p_question text, p_timebox_seconds integer, p_usable_answer text, p_new_topic boolean)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE
     who text;
     ticket ticket_board.tickets;
     question text := btrim(coalesce(p_question, ''));
     answer text := btrim(coalesce(p_usable_answer, ''));
+    fresh boolean := coalesce(p_new_topic, false);
+    had text;
     saved ticket_board.ticket_research_briefs;
 BEGIN
     PERFORM ticket_board.require_actor(ARRAY['director'], 'director_edit');
@@ -28572,12 +28584,25 @@ BEGIN
         RAISE EXCEPTION 'a research timebox is from 15 minutes to 30 days, not %',
             coalesce(ticket_board.research_timebox_text(p_timebox_seconds), 'none');
     END IF;
+    IF fresh AND ticket.state = 'research' AND ticket_board.ticket_context_entered_at(p_ticket, ticket.assignee) IS NOT NULL THEN
+        RAISE EXCEPTION '% is already with %, whose conversation is not cleared in the middle of it. Leave --new-topic out, or say it once the ticket is back in triage',
+            p_ticket, ticket.assignee;
+    END IF;
+    IF fresh THEN
+        -- SYRD-1260: handed over before, the ticket would come back to its old conversation. This makes its next
+        -- hand-off a first one again.
+        FOR had IN SELECT o FROM jsonb_array_elements(ticket_board.declared_workflow()->'stages') x,
+                                 jsonb_array_elements_text(x->'owners') o
+                    WHERE x->>'name' = 'research' AND ticket_board.ticket_context_entered_at(p_ticket, o) IS NOT NULL LOOP
+            PERFORM ticket_board.set_aside_conversation(p_ticket, had, who, 'the research brief was written anew, for a new topic');
+        END LOOP;
+    END IF;
     INSERT INTO ticket_board.ticket_research_briefs AS b
-        (ticket_id, question, timebox_seconds, usable_answer, written_by, written_at)
-    VALUES (p_ticket, question, p_timebox_seconds, answer, who, clock_timestamp())
+        (ticket_id, question, timebox_seconds, usable_answer, new_topic, written_by, written_at)
+    VALUES (p_ticket, question, p_timebox_seconds, answer, fresh, who, clock_timestamp())
     ON CONFLICT (ticket_id) DO UPDATE
        SET question = EXCLUDED.question, timebox_seconds = EXCLUDED.timebox_seconds,
-           usable_answer = EXCLUDED.usable_answer, written_by = EXCLUDED.written_by, written_at = EXCLUDED.written_at
+           usable_answer = EXCLUDED.usable_answer, new_topic = EXCLUDED.new_topic, written_by = EXCLUDED.written_by, written_at = EXCLUDED.written_at
     RETURNING * INTO saved;
     IF NOT ticket_board.workflow_flag(to_jsonb(ticket), 'needs_research', ticket_board.declared_workflow()) THEN
         UPDATE ticket_board.tickets
@@ -28585,13 +28610,45 @@ BEGIN
          WHERE id = p_ticket;
     END IF;
     PERFORM ticket_board.append_ticket_comment(p_ticket, who,
-        format(E'Research brief.\nQuestion: %s\nTimebox: %s\nA usable answer: %s',
-               saved.question, ticket_board.research_timebox_text(saved.timebox_seconds), saved.usable_answer));
+        format(E'Research brief.\nQuestion: %s\nTimebox: %s\nA usable answer: %s%s',
+               saved.question, ticket_board.research_timebox_text(saved.timebox_seconds), saved.usable_answer,
+               CASE WHEN saved.new_topic THEN E'\nNew topic: the research starts on a cleared conversation.' ELSE '' END));
     RETURN jsonb_build_object('ticket_id', p_ticket, 'question', saved.question,
                               'timebox_seconds', saved.timebox_seconds,
                               'timebox', ticket_board.research_timebox_text(saved.timebox_seconds),
-                              'usable_answer', saved.usable_answer, 'written_by', saved.written_by,
-                              'written_at', ticket_board.utc_text(saved.written_at));
+                              'usable_answer', saved.usable_answer, 'new_topic', saved.new_topic,
+                              'written_by', saved.written_by, 'written_at', ticket_board.utc_text(saved.written_at));
+END;
+$$;
+
+-- SYRD-1260: the brief as an older board service writes it, which knows no new topic.
+CREATE OR REPLACE FUNCTION ticket_board.set_research_brief(
+    p_ticket text, p_question text, p_timebox_seconds integer, p_usable_answer text)
+RETURNS jsonb LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    SELECT ticket_board.set_research_brief(p_ticket, p_question, p_timebox_seconds, p_usable_answer, false);
+$$;
+
+-- SYRD-1260: whether p_role takes p_ticket up in the conversation its pane is in, with no clear: a research ticket's
+-- first hand-off to the owner of the Research stage it is in, unless its brief says a new topic or the Director asked for
+-- a fresh context. With p_record that is also written down, in place of the clear: true for the one call that wrote it.
+CREATE OR REPLACE FUNCTION ticket_board.research_keeps_conversation(p_ticket text, p_role text, p_record boolean)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE moment timestamptz := clock_timestamp();
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('research_keeps_conversation');
+    IF NOT ticket_board.research_declared()
+       OR NOT EXISTS (SELECT FROM ticket_board.tickets t JOIN ticket_board.ticket_research_briefs b ON b.ticket_id = t.id
+                       WHERE t.id = p_ticket AND t.state = 'research' AND t.assignee = p_role AND NOT b.new_topic)
+       OR EXISTS (SELECT FROM ticket_board.ticket_context_fresh_requests f WHERE f.ticket_id = p_ticket)
+       OR ticket_board.ticket_context_entered_at(p_ticket, p_role) IS NOT NULL THEN
+        RETURN false;
+    END IF;
+    IF p_record THEN
+        INSERT INTO ticket_board.ticket_role_session_clears(ticket_id, role, cleared_at, kept_at)
+        VALUES (p_ticket, p_role, moment, moment) ON CONFLICT (ticket_id, role) DO NOTHING;
+        RETURN FOUND;
+    END IF;
+    RETURN true;
 END;
 $$;
 
@@ -28655,7 +28712,17 @@ BEGIN
     dir := coalesce(ticket_board.declared_workflow()->'research'->>'directory', 'docs/research');
     IF t.state = 'research' THEN
         RETURN format('Research question: %s Timebox: %s. A usable answer: %s A findings commit changes only %s/%s.md.',
-                      b.question, ticket_board.research_timebox_text(b.timebox_seconds), b.usable_answer, dir, t.id);
+                      b.question, ticket_board.research_timebox_text(b.timebox_seconds), b.usable_answer, dir, t.id)
+            -- SYRD-1260: a restart, a switch of provider or the CLI's own compaction may have taken what the researcher
+            -- found before. The board cannot see which, so it says where that is, unless the topic has nothing to do with it.
+            || CASE WHEN b.new_topic THEN '' ELSE coalesce(
+                   (SELECT ' Earlier findings, if you no longer have them: ' || string_agg(f.said, ', ' ORDER BY f.at DESC) || '.'
+                      FROM (SELECT CASE WHEN o.finding->>'action' = 'submit_finding'
+                                        THEN format('%s/%s.md (commit %s)', dir, o.ticket_id, left(o.finding->>'commit_hash', 12))
+                                        ELSE format('%s (in its comments)', o.ticket_id) END AS said, (o.finding->>'at')::timestamptz AS at
+                              FROM ticket_board.ticket_research_briefs o
+                             WHERE o.ticket_id <> t.id AND o.finding IS NOT NULL
+                             ORDER BY 2 DESC LIMIT 5) f), '') END;
     END IF;
     IF b.finding IS NULL OR NOT (t.state = 'research_review' OR t.state = ticket_board.research_triage()) THEN
         RETURN NULL;
@@ -28674,6 +28741,8 @@ REVOKE ALL ON ticket_board.ticket_research_briefs FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.require_research_brief() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.note_research_round() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.set_research_brief(text, text, integer, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION ticket_board.set_research_brief(text, text, integer, text, boolean) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION ticket_board.research_keeps_conversation(text, text, boolean) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.note_research_timeboxes(timestamptz) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.ticket_research_handoff(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION ticket_board.research_timebox_notice_is_current(jsonb) FROM PUBLIC;

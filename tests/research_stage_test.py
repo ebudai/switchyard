@@ -287,7 +287,7 @@ def test_the_researcher_and_the_director_are_taught() -> None:
                   "evidence", "confidence", "recommendation", "timebox"):
         check(words in guide and words in rs.RESEARCHER_PROMPT or words in guide,
               f"the Researcher's guide teaches {words!r}")
-    for words in ("research-brief", "start-research", "close-on-finding", "return-finding", "--usable-answer",
+    for words in ("research-brief", "start-research", "close-on-finding", "return-finding", "--usable-answer", "--new-topic",
                   "switchyard research-stage"):
         check(words in director, f"the Director guide says {words!r}")
     check("research-stage" in (ROOT / "docs/documentation-map.md").read_text(), "the documentation map finds it")
@@ -657,6 +657,9 @@ def cli(board: Board) -> None:
           f"create-ticket --research needs its whole brief, before anything is created: {done.stderr[-300:]}")
     done = run("director", "create-ticket", "--title", "Spike", "--body", "b", "--question", "q?")
     check(done.returncode != 0 and "add --research" in done.stderr, f"a brief belongs to a research ticket: {done.stderr}")
+    done = run("director", "create-ticket", "--title", "Spike", "--body", "b", "--new-topic")
+    check(done.returncode != 0 and "--new-topic" in done.stderr and "add --research" in done.stderr,
+          f"so does a new topic (SYRD-1260): {done.stderr}")
     done = run("director", "create-ticket", "--title", "Spike", "--body", "b", "--research", "--question", "q?",
                "--timebox", "5m", "--usable-answer", "a")
     check(done.returncode != 0 and "15 minutes to 30 days" in done.stderr, f"a timebox out of range: {done.stderr}")
@@ -667,9 +670,16 @@ def cli(board: Board) -> None:
     check(row(board, ticket)["flags"].get("needs_research") is True
           and "Question: Does the parser stream?" in last_comment(board, ticket),
           f"the new ticket is a research ticket with its brief: {row(board, ticket)}")
-    done = run("director", "research-brief", ticket, "--question", "Does the parser stream input?", "--timebox", "4h",
-               "--usable-answer", "Yes or no.")
-    check(done.returncode == 0 and json.loads(done.stdout)["id"] == ticket, f"research-brief: {done.stderr[-300:]}")
+    check("New topic" not in last_comment(board, ticket), "which says no new topic unless told")
+    done = run("director", "create-ticket", "--title", "Spike", "--body", "b", "--research", "--question",
+               "Which font?", "--timebox", "3h", "--usable-answer", "Its name.", "--new-topic")
+    check(done.returncode == 0 and "New topic: the research starts on a cleared conversation."
+          in last_comment(board, json.loads(done.stdout)["id"]), f"create-ticket --research --new-topic: {done.stderr[-400:]}")
+    for topic in (["--new-topic"], []):
+        done = run("director", "research-brief", ticket, "--question", "Does the parser stream input?", "--timebox", "4h",
+                   "--usable-answer", "Yes or no.", *topic)
+        check(done.returncode == 0 and json.loads(done.stdout)["id"] == ticket
+              and ("New topic" in last_comment(board, ticket)) == bool(topic), f"research-brief {topic}: {done.stderr[-300:]}")
     done = run("main", "research-brief", ticket, "--question", "x", "--timebox", "1h", "--usable-answer", "y")
     check(done.returncode != 0, "only the Director writes one")
     check(run("director", "start-research", ticket).returncode == 0 and board.where(ticket)[0] == "research", "start-research")

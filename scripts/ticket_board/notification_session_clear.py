@@ -250,6 +250,24 @@ class NotificationSessionClear:
             return False
         recorded = row["record_role_session_clear"] if isinstance(row, dict) else row[0]
         return bool(recorded)
+
+    def _note_session(self, conn: Any, ticket_id: str, target_role: str, runtime: str, *, session_id: str = "") -> None:
+        """Record the session row of a ticket's first hand-off; `session_id` when it goes on in one that is known."""
+        from . import provider_fallback
+
+        live_model, live_effort = complexity_session._running_model_effort(self.gate(), target_role, conn=conn)
+        cx_lvl, _ = complexity_session._ticket_complexity_row(conn, ticket_id)
+        provider_fallback.note_session(
+            conn, ticket_id=ticket_id, role=target_role, runtime=runtime,
+            model=live_model or "", effort=live_effort or "", complexity=cx_lvl, session_id=session_id,
+            new_round=attempt_restart.begins(attempt_restart.status(conn, ticket_id)),
+        )
+
+    def _pane_session(self, target_role: str) -> str:
+        """The conversation the role's registered process last said it is in, or ""."""
+        start = session_context.last_session_start(self.gate(), target_role)
+        return str(start["session_id"]) if start and not session_context._other_process(self.gate(), target_role, start) else ""
+
     def _clear_role_session(
         self,
         conn: Any,
@@ -263,7 +281,7 @@ class NotificationSessionClear:
         attempts: int,
         keep_model_reason: str = "",
     ) -> bool:
-        """Send the role's CLI its clear command, and say whether the ticket may follow.
+        """Send the role's CLI its clear command, or go on without one, and say whether the ticket may follow.
 
         Recording happens after the send returns, never before: a row written
         first would mark a clear that did not happen, and the ticket would then
@@ -329,9 +347,11 @@ class NotificationSessionClear:
                 self.ledger.requeue(conn, notification_id, attempts,
                                     f"{hermes_ticket_boundary.HERMES_BOUNDARY_OPEN_ERROR}: {reason}")
                 return False
+        # SYRD-1260: a research ticket goes on in the conversation the pane is in, so nothing else is asked to continue it.
+        research = not batch and research_finding.keeps_conversation(conn, ticket_id, target_role)
         # SYRD-626/1036: continue a sibling conversation only when the pane's model matches
         # the child ticket's resolved complexity; otherwise start fresh on the target model.
-        if not batch and not complexity_session.should_skip_continuation(self, conn, ticket_id, target_role):
+        if not batch and not research and not complexity_session.should_skip_continuation(self, conn, ticket_id, target_role):
             continued = context_continuation.before_clear(self, conn, notification_id=notification_id, ticket_id=ticket_id,
                                                           target_role=target_role, kind=kind, target=target, attempts=attempts)
             if continued is True:
@@ -345,6 +365,12 @@ class NotificationSessionClear:
             keep_model_reason=keep_model_reason)
         if cx_switched is not None:
             return cx_switched
+        if research and research_finding.keeps_conversation(conn, ticket_id, target_role, record=True):
+            self._note_session(conn, ticket_id, target_role, runtime, session_id=self._pane_session(target_role))
+            self.ledger.trace(conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role,
+                              kind=kind, event="research_conversation_kept",
+                              detail={"target": target, "runtime": runtime, "attempts": attempts})
+            return True
         if not command:
             self.logger.error(
                 "Holding notification %s for %s: no clear command is known for runtime %r of ephemeral role %s",
@@ -404,15 +430,7 @@ class NotificationSessionClear:
             return False
         recorded = not batch and self._record_session_clear(conn, ticket_id, target_role)
         if not batch and not returning:  # a further round is recorded when delivered; noted here, it would rewrite the last round's row
-            from . import provider_fallback
-
-            live_model, live_effort = complexity_session._running_model_effort(self.gate(), target_role, conn=conn)
-            cx_lvl, _ = complexity_session._ticket_complexity_row(conn, ticket_id)
-            provider_fallback.note_session(
-                conn, ticket_id=ticket_id, role=target_role, runtime=runtime,
-                model=live_model or "", effort=live_effort or "", complexity=cx_lvl,
-                new_round=attempt_restart.begins(attempt_restart.status(conn, ticket_id)),
-            )
+            self._note_session(conn, ticket_id, target_role, runtime)
         if not batch:
             self.cleared.add((ticket_id, target_role))
         self.ledger.trace(

@@ -434,7 +434,8 @@ def switchyard_main(argv: list[str] | None = None) -> int:
             ) if publisher else (
                 "Turn the optional research stage on or off. With it, the Director writes a research ticket's "
                 "brief -- the question, a timebox and what a usable answer looks like (ticket-board-write "
-                "research-brief, or create-ticket --research) -- and starts it (start-research). The research "
+                "research-brief, or create-ticket --research) -- and starts it (start-research). The researcher keeps "
+                "its conversation between research tickets unless the brief says --new-topic. The research "
                 "role submits one finding: a commit of one file, the ticket's own under the research directory, "
                 "or a no-commit reason that is the finding. Audit reviews its evidence when the ticket keeps "
                 "needs_audit, and the finding comes back to the Director in triage to close on (publish-finding, "

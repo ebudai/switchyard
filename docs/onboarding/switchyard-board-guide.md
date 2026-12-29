@@ -336,7 +336,8 @@ the project runs the plan gate)
 - `cancel` — → cancelled
 - `mark-done` — director_review → done (with `--commit-hash`)
 - `research-brief` / `start-research` — where the project runs the research stage: write
-  a ticket's brief (also `create-ticket --research`), then analysis → research.
+  a ticket's brief (also `create-ticket --research`), then analysis → research. The research
+  role keeps its conversation between research tickets; `--new-topic` clears it first.
   `return-finding` sends a finding back to the research role; `close-on-finding` closes the
   ticket as Done on it. Where the project also runs the Publisher, a finding with a
   commit is accepted with `publish-finding` instead: the Publisher publishes the findings

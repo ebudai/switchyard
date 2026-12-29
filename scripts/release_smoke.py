@@ -539,7 +539,8 @@ def _remove_scratch(scratch: Path, *, timeout: float | None = None) -> None:
 
     A single `shutil.rmtree(..., ignore_errors=True)` can race with a stopping PostgreSQL
     backend or other child still creating files in `scratch` and silently leave `/tmp/sy-smoke-*`
-    behind (SYRD-1264). If `scratch` still cannot be removed by the deadline, report it with its path.
+    behind (SYRD-1264). If `scratch` still cannot be removed by the deadline, make one final
+    `ignore_errors=True` pass to clear everything removable, then report what remains with its path.
     """
     if not scratch.exists():
         return
@@ -556,8 +557,10 @@ def _remove_scratch(scratch: Path, *, timeout: float | None = None) -> None:
             if not scratch.exists():
                 return
             if time.monotonic() >= deadline:
-                print(f"release smoke: could not remove {scratch}: {last_error}",
-                      file=sys.stderr, flush=True)
+                shutil.rmtree(scratch, ignore_errors=True)
+                if scratch.exists():
+                    print(f"release smoke: could not remove {scratch}: {last_error}",
+                          file=sys.stderr, flush=True)
                 return
             time.sleep(0.05)
 
@@ -789,8 +792,12 @@ def run_as(release: Path, *, project: str, owner: str, database: str, python: st
         done = runner(argv, cwd="/", stdin=subprocess.DEVNULL, capture_output=True, text=True,
                       timeout=STEP_SECONDS * 4)
     out = str(done.stdout or "")
+    err = str(done.stderr or "")
     for line in out.splitlines():
         if line.startswith("release smoke: "):
+            say(f"switchyard: {line}")
+    for line in err.splitlines():
+        if line.startswith("release smoke: could not remove "):
             say(f"switchyard: {line}")
     if done.returncode == 0 and "release smoke: READY" in out.splitlines():
         return []  # only a smoke that said READY is one: an exit 0 that said nothing proved nothing

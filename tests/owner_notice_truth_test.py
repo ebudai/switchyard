@@ -146,7 +146,7 @@ def test_owner_notices() -> None:
             make_due(board, T)
             standing = to_main(board.one_pass(), T)
             check(own["who"] == "main" and own["ts"] != approved and len(standing) == 1
-                  and f"director answered your wait: read its comment at {approved}, then act or clear-awaiting-role."
+                  and f"director answered your wait: read its comments from {approved} on, then act or clear-awaiting-role."
                   in standing[0] and board.sql(
                       "SELECT awaiting_role FROM ticket_board.ticket_notification_state WHERE ticket_id = 'PGU-69';") == "director",
                   f"with main's own comment newest, the answer's notice names the Director's approval while the wait on the "

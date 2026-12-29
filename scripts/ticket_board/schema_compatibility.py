@@ -505,6 +505,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds one function, called only by the two it replaces, and replaces the reminder of a wait and answer_awaiting_role "
         "with the same signatures: an older listener names the reader a wait's answer goes to as the assignee did, and "
         "the answer goes to the same reader as before where it was already right"),
+    "pgu1168_syrd1290_answered_notice_reads_from_answer.sql": OlderCode(
+        True, "replaces answer_awaiting_role and reword_overtaken_answers with the same signatures: an older listener "
+        "delivers the answered notice's words as SYRD-1283 has them, naming the answer's one comment by its time, and "
+        "a later comment by the awaited role is told no more than before"),
 }
 
 

@@ -30,8 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 #: Main's commit this ticket is cut from: the before-run's tree.
 BEFORE = "4956b96b84f4f17a1c5291572efdae78e6f5c1da"
 MIGRATION = "pgu1155_syrd1276_awaited_role_answers.sql"
-#: SYRD-1283: the answered notice and its rewording name the answer's time.
-NAMING = "pgu1158_syrd1283_answered_notice_names_comment.sql"
+#: SYRD-1283 named the answer's time; SYRD-1290 reads from it on, for every comment of the answer.
+NAMING = "pgu1168_syrd1290_answered_notice_reads_from_answer.sql"
 CHECKS = 0
 
 
@@ -147,7 +147,9 @@ def scenario(root: Path, upgrade_from: Path | None = None) -> dict:
             noted("b", b)
             out["b_awaiting"] = awaiting(b)
             out["b_after_10"] = elapse(b, 10)
+            time.sleep(1.1)  # a comment's time is to the second: the second answer must not share the first's
             out["b_second"] = say(b, "audit", "Still tomorrow.")
+            noted("b_second", b)
             out["b_after_29"] = elapse(b, 29)
             out["b_after_31"] = elapse(b, 2)
             out["b_after_all"] = later(b)
@@ -416,7 +418,7 @@ def candidate(got: dict) -> None:
     # -- the Librarian
     check(got["a_asked"][0][1].endswith("Your comment answers it and ends the wait."),
           f"the reminder says what the Librarian's comment does: {got['a_asked']}")
-    a = f"PGU-1: librarian answered your wait: read its comment at {at['a']}, then act; the wait has ended. -- Fixture PGU-1"
+    a = f"PGU-1: librarian answered your wait: read its comments from {at['a']} on, then act; the wait has ended. -- Fixture PGU-1"
     check(got["a_answer"] == [["director", a]], f"the Director is told once, at once: {got['a_answer']}")
     check(got["a_awaiting"] == "" and got["a_later"] == [],
           f"the wait has ended: no reminder, no escalation: {got['a_awaiting']!r} {got['a_later']}")
@@ -426,11 +428,15 @@ def candidate(got: dict) -> None:
     check("comment: these reminders stop and app is told." in got["b_asked"][0][1],
           f"the reminder says what a comment does: {got['b_asked']}")
     def answered(number: int, who: str, key: str) -> str:
-        return (f"PGU-{number}: {who} answered your wait: read its comment at {at[key]}, then act or clear-awaiting-role. "
+        return (f"PGU-{number}: {who} answered your wait: read its comments from {at[key]} on, then act or clear-awaiting-role. "
                 f"-- Fixture PGU-{number}")
 
     check(got["b_answer"] == [["app", answered(2, "audit", "b")]],
           f"the asker is told once who answered, and when: {got['b_answer']}")
+    # SYRD-1290, Audit's case: the notice names the first comment, and a later one before the owner looks is the same answer.
+    check(got["b_second"] == [] and at["b_second"] > at["b"],
+          f"the second comment is no notice, and it is later than the time named: {at['b']} then {at['b_second']}: "
+          f"{got['b_second']}")
     check(got["b_awaiting"] == "audit" == got["b_awaiting_end"], f"the wait still stands: {got['b_awaiting']!r}")
     check(got["b_after_10"] == [] and got["b_second"] == [],
           f"no reminder to audit, and nothing more to app: {got['b_after_10']} {got['b_second']}")
@@ -460,7 +466,7 @@ def candidate(got: dict) -> None:
           f"its comment is an ordinary one, not an answer to the reviewer: {got['j_comment']}")
     # -- a newer wait
     def newer(number: int, who: str, on: str) -> str:
-        return (f"PGU-{number}: {who} answered an earlier wait: read its comment at {at[str(number)]}. A newer wait on "
+        return (f"PGU-{number}: {who} answered an earlier wait: read its comments from {at[str(number)]} on. A newer wait on "
                 f"{on} stands; leave it. -- Fixture PGU-{number}")
 
     for key, number, who, on in (("passed_on", 13, "app", "ops"), ("asked_same", 14, "audit", "audit"),
@@ -526,8 +532,8 @@ def mirrors() -> None:
     # SYRD-1282: the reminder's and the answer's reader moved to the newest migration, which holds both bodies.
     for migration_name, names in (
             (MIGRATION, ("wait_follows_approval", "set_awaiting_role", "add_comment")),
-            (NAMING, ("reword_overtaken_answers",)),
-            ("pgu1165_syrd1282_awaited_answer_recipient.sql", ("enqueue_awaiting_role_handoff", "answer_awaiting_role"))):
+            (NAMING, ("answer_awaiting_role", "reword_overtaken_answers")),
+            ("pgu1165_syrd1282_awaited_answer_recipient.sql", ("enqueue_awaiting_role_handoff",))):
         migration = (ROOT / "scripts/ticket_board/migrations" / migration_name).read_text()
         for name in names:
             at = schema.rindex(f"CREATE OR REPLACE FUNCTION ticket_board.{name}(")

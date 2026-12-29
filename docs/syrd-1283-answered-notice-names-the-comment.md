@@ -45,3 +45,6 @@ A notice already queued when a board is upgraded keeps its old words.
   still standing, the owner's own comment newest.
 - `tests/awaited_role_answers_test.py`: the exact words of the answered and the
   reworded notices, each with its own comment's time.
+
+SYRD-1290 changed these words to "read its comments from <time> on", so that a second
+comment by the awaited role is covered too. See `docs/syrd-1290-answered-notice-reads-from-answer.md`.

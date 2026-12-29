@@ -27964,8 +27964,8 @@ BEGIN
     SELECT c.ts_text INTO comment_at FROM ticket_board.ticket_comments c
      WHERE c.ticket_id = p_ticket ORDER BY c.position DESC LIMIT 1;
     -- The instruction first: a Director's notice is cut at 200 characters.
-    message := format('%s: %s answered your wait: read its comment%s, then %s. -- %s', t.id, p_role,
-                      coalesce(' at ' || comment_at, ''),
+    message := format('%s: %s answered your wait: read its comments%s, then %s. -- %s', t.id, p_role,
+                      coalesce(' from ' || comment_at || ' on', ''),  -- SYRD-1290: first_answer holds, so this is the answer's first comment; a later one before the owner looks is read from it on
                       CASE WHEN ends_wait THEN 'act; the wait has ended' ELSE 'act or clear-awaiting-role' END, t.title);
     -- Its own key: a later comment's ordinary notice must not replace this one before it is read.
     PERFORM ticket_board.enqueue_notification(
@@ -27999,8 +27999,8 @@ BEGIN
     DELETE FROM ticket_board.ticket_notification_queue q
      WHERE q.ticket_id = NEW.ticket_id AND q.payload ? 'wait_answered' AND q.target_role = NEW.awaiting_role;
     UPDATE ticket_board.ticket_notification_queue q
-       SET message = format('%s: %s answered an earlier wait: read its comment%s. A newer wait on %s stands; leave it. -- %s',
-                            q.ticket_id, q.payload->>'actor', coalesce(' at ' || (q.payload->>'comment_at'), ''),
+       SET message = format('%s: %s answered an earlier wait: read its comments%s. A newer wait on %s stands; leave it. -- %s',
+                            q.ticket_id, q.payload->>'actor', coalesce(' from ' || (q.payload->>'comment_at') || ' on', ''),
                             NEW.awaiting_role, q.payload->>'title'),
            payload = q.payload || jsonb_build_object('awaiting_since_at', NEW.awaiting_since_at, 'ends_wait', false),
            revision = q.revision + 1,

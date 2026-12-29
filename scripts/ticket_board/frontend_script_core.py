@@ -519,7 +519,8 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
       if (!state.lightboxEntry?.ticketId) {
         throw new Error('no ticket selected for crop attach');
       }
-      const ticketId = state.lightboxEntry.ticketId;
+      const entry = state.lightboxEntry;
+      const ticketId = entry.ticketId;
       const rect = cropRectInSourcePixels();
       const feedbackValue = String(imageCropFeedbackInput.value || '').trim();
       const payload = {
@@ -531,8 +532,10 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
       }
       setCreateStatus(`Attaching crop ${rect.x},${rect.y},${rect.w},${rect.h}…`);
       await updateTicketAction(ticketId, 'crop_attachment', payload, 'user');
-      state.cropState = null;
-      closeImageLightbox();
+      // SYRD-1284: the answer can arrive after the person has opened another picture; close only the picture the crop came from.
+      if (state.lightboxEntry === entry) {
+        closeImageLightbox();
+      }
       await requestBoardReload();
       setCreateStatus(`Attached crop to ${ticketId}.`);
     }

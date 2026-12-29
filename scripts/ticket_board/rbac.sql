@@ -1211,7 +1211,7 @@ REVOKE ALL ON FUNCTION
     ticket_board.judge_test_batch_failure(bigint, text, text, text, boolean, text, text),
     ticket_board.finish_test_batch(bigint, text, text, text),
     ticket_board.note_test_batch_due(),
-    ticket_board.test_batch_notice_is_current(jsonb),
+    ticket_board.test_batch_notice_is_current(jsonb), ticket_board.test_batch_rule_delivered_text(jsonb),
     ticket_board.test_batch_facts(ticket_board.test_batches),
     ticket_board.test_batch(bigint),
     ticket_board.test_batch_status() FROM PUBLIC;
@@ -1225,7 +1225,7 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.finish_test_batch(bigint, text, text, text) TO ticket_board_service;
 GRANT EXECUTE ON FUNCTION
     ticket_board.note_test_batch_due(), ticket_board.check_test_batch_hand_off(timestamptz),
-    ticket_board.test_batch_notice_is_current(jsonb) TO ticket_board_listener;
+    ticket_board.test_batch_notice_is_current(jsonb), ticket_board.test_batch_rule_delivered_text(jsonb) TO ticket_board_listener;
 
 -- SYRD-1230 (pgu1141): the listener starts and records the batches a program runs; the board service asks for one.
 REVOKE ALL ON FUNCTION

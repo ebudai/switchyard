@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 from typing import Any, Callable
 
-from . import background_episode, batch_testing, board_stall, held_notice_currency, project_completion, release_notice_currency, reminder_snooze, stall_episode, work_pause
+from . import background_episode, batch_rule, batch_testing, board_stall, held_notice_currency, project_completion, release_notice_currency, reminder_snooze, stall_episode, work_pause
 
 TERMINAL_STATES = {"done", "cancelled"}
 NUDGE_ELIGIBLE_STATES = {"in_progress", "inspection", "audit", "dat", "director_review", "analysis", "backlog"}
@@ -308,6 +308,7 @@ WHERE q.id = %s AND q.ticket_id = %s
         typed during a pause says it can wait (SYRD-1228), and a requeued notice delayed behind a hold carries its
         queue age (SYRD-1017)."""
         text = release_notice_currency.delivered_text(kind, payload, message)
+        text = batch_rule.delivered_text(conn, kind, payload, text)
         text = work_pause.paused_handoff_text(conn, kind, text)
         return held_notice_currency.annotate_held_text(
             conn, notification_id=notification_id, attempts=attempts, message=text,
@@ -579,6 +580,8 @@ WHERE id = %s
         if kind in batch_testing.NOTICE_KINDS:  # SYRD-1221: while no batch was started since; SYRD-1230: while it stands
             return target_role == "director" and batch_testing.notice_is_current(conn, payload)
         if kind == batch_testing.JUDGE_KIND:  # SYRD-1231: the board says whose the batch is
+            return target_role != "director" and batch_testing.notice_is_current(conn, payload)
+        if kind == batch_testing.RULE_KIND:  # SYRD-1281: while the rule still stands and the role still holds the work
             return target_role != "director" and batch_testing.notice_is_current(conn, payload)
         # SYRD-594: a capacity retry, or the Director's alert, only while its episode still wants it:
         # the ticket is in the round the episode was opened in, and a retry is the episode's latest.

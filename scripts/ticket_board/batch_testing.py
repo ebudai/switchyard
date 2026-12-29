@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import batch_detective, batch_runs
+from . import batch_detective, batch_rule, batch_runs
 
 DECLARED_KEY = "batch_testing"
 DEFAULT_EVERY = 5
@@ -36,6 +36,8 @@ NOTICE_KIND = "test_batch_due"
 NOTICE_KINDS = frozenset({NOTICE_KIND, "test_batch_result", "test_batch_cannot", "test_batch_long", "test_batch_offer"})
 #: The one notice that is the Detective's, where a project has one (`batch_detective`, SYRD-1231).
 JUDGE_KIND = batch_detective.NOTICE_KIND
+#: The immediate notice to roles holding active work when batch testing turns on, off, or changes its rule (SYRD-1281).
+RULE_KIND = batch_rule.RULE_KIND
 
 
 def validate_declared(cfg: dict[str, Any], need: Any) -> None:

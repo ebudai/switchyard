@@ -916,12 +916,13 @@ def upgraded_again(cluster, root: Path) -> None:
     rig.migrate(admin)
     for question in FACTS:
         check(rig.fixture.psql(admin, question) == rig.fixture.psql(fresh, question), ("an upgraded board is as a fresh one", question))
+    later = {"test_batch_facts": "_syrd1277_batch_corners.sql",
+             "test_batch_runs_long": "_syrd1303_batch_long_floor.sql",
+             "test_batch_notice_is_current": "_syrd1281_batch_rule_notice.sql"}
     for name in ("test_batch_run_state", "record_test_batch_run", "test_batch_notice_is_current", "test_batch_facts",
                  "test_batch_runs_long", "note_test_batch_long", "test_batch_logs_old"):
-        # SYRD-1265, SYRD-1254 and then SYRD-1277 replaced one in place (batch_known_faults_board_test, ticket_causes_test);
-        # SYRD-1303 replaced test_batch_runs_long in place again.
-        check(owning_migration(name).name.endswith("_syrd1303_batch_long_floor.sql") if name == "test_batch_runs_long"
-              else owning_migration(name).name.endswith("_syrd1277_batch_corners.sql") if name == "test_batch_facts"
+        # SYRD-1265, SYRD-1254, SYRD-1277, SYRD-1303 and SYRD-1281 replaced three in place.
+        check(owning_migration(name).name.endswith(later[name]) if name in later
               else owning_migration(name).name == LATER.name, name)
         assert_no_drift(name)
 

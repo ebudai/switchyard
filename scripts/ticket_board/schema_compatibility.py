@@ -524,6 +524,11 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1173_syrd1304_turnless_fresh_start.sql": OlderCode(
         True, "replaces note_fresh_start with the same signature: only the words of the fresh-start notice change, and "
         "older code calls nothing new; a conversation no turn began in is no longer noted, which older code never relies on"),
+    "pgu1174_syrd1281_batch_rule_notice.sql": OlderCode(
+        True, "adds helper functions called only by the new listener and the functions it replaces, and replaces "
+        "note_batch_testing_declared and test_batch_notice_is_current with the same signatures: older code's workflow "
+        "updates enqueue rule notices for active roles and an older listener delivers or drops them as ordinary ticket "
+        "updates"),
 }
 
 

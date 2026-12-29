@@ -961,9 +961,10 @@ def upgraded(cluster, root: Path) -> None:
                  "test_batch_status", "test_batch_writer", "record_test_batch_run", "test_batch_notice_is_current", "claim_ready_ticket"):
         assert_no_drift(name)
         later = {"test_batch_status": "_syrd1244_batch_when_no_work.sql",  # replaced since
-                 **dict.fromkeys(("record_test_batch_run", "test_batch_notice_is_current"), "_syrd1248_long_batches_and_old_logs.sql"),
+                 "record_test_batch_run": "_syrd1248_long_batches_and_old_logs.sql",
                  **dict.fromkeys(("finish_test_batch", "hand_over_test_batch"), "_syrd1265_known_faults.sql"),
-                 "test_batch_facts": "_syrd1277_batch_corners.sql", "file_test_batch_ticket": "_syrd1253_repair_complexity.sql"}
+                 "test_batch_facts": "_syrd1277_batch_corners.sql", "file_test_batch_ticket": "_syrd1253_repair_complexity.sql",
+                 "test_batch_notice_is_current": "_syrd1281_batch_rule_notice.sql"}
         check(owning_migration(name).name.endswith(later.get(name, MIGRATION.name)), name)
 
 

@@ -301,22 +301,25 @@ the ticket's `workflow_actions` where the workflow declares it.
 
 A command you leave running under your pane can hold back your next ticket: the
 board does not type into a pane whose children are still working. (The Director's pane is the
-exception for a finished turn's commands; see the Director guide.) The one exception for
-implementers is a ticket sent back to you (a kick-back) that is now your active ticket and has
-not yet been handed over in this stage: once your
-turn is over and your composer is empty, if every running command under your
-pane belongs to another ticket of yours (by its lease or worktree), the
-kick-back is delivered anyway (leaving the pane on its current model so the
-running command is not disturbed). Nothing is stopped — the notice names each
-running command and its ticket, says not to work in its worktree, and notes that
-its run continues and can be submitted once that ticket is active again. If you
-start a run for a ticket that is not your active ticket (for example in a clean
-clone), pass `--ticket <ID>` to `switchyard-bounded` or start it from that
-ticket's worktree; otherwise its lease is filed under your active ticket and
-holds that active ticket's kick-back. Ordinary hand-offs, later notices after
-the kick-back was handed over (such as unblocking), commands of the returned
-ticket itself, and commands whose ticket is not known still hold your pane. Give
-every background command an end, and finish it before you move the ticket on.
+exception for a finished turn's commands; see the Director guide.) There are two narrow
+exceptions once your turn is over (trusted idle hook) and your composer is empty:
+- For implementers, a ticket sent back to you (a kick-back) that is now your active ticket and has
+  not yet been handed over in this stage is delivered anyway if every running command under your
+  pane belongs to another ticket of yours (by its lease or worktree), leaving the pane on its
+  current model so the running command is not disturbed. Nothing is stopped — the notice names each
+  running command and its ticket, says not to work in its worktree, and notes that its run
+  continues and can be submitted once that ticket is active again. If you start a run for a ticket
+  that is not your active ticket (for example in a clean clone), pass `--ticket <ID>` to
+  `switchyard-bounded` or start it from that ticket's worktree; otherwise its lease is filed under
+  your active ticket and holds that active ticket's kick-back.
+- For any implementer or eligible reviewer already holding a handed-over ticket, a batch-testing
+  rule change notice (`batch-testing on`/`off` or a rule command update) is delivered past a
+  running background command so the rule reaches you before a full suite finishes.
+
+Ordinary hand-offs, other later notices after a kick-back was handed over (such as unblocking),
+commands of the returned ticket itself (for kick-backs), and commands whose ticket is not known
+still hold your pane. Give every background command an end, and finish it before you move the
+ticket on.
 
 - **Wait on the exact process you started, never on a search.** A loop like
   `while pgrep -f "sweep.sh my-worktree"; do sleep 20; done` carries that
@@ -464,10 +467,11 @@ picker where it has one (in Switchyard's checkout,
 name what changed and the guards, and leaves those that only open it to the next
 batch); only without one, choose
 by hand: the suites you changed, those that name or import a changed file, the
-direct callers' suites and the guards that scan the whole tree. No ticket runs
-the whole suite, unless
-the Director asked for `full` on it (below): the Director runs it on main once
-per batch of tickets.
+direct callers' suites and the guards that scan the whole tree. Where the
+project tests in batches (the hand-off says so), no ticket runs the whole
+suite, unless the Director asked for `full` on it (below): main is tested whole
+once per batch of tickets, by the project's own program where it declares one,
+else by the Director.
 Run tests through `switchyard-bounded` or the project's sweep tool, so the board
 can count the ticket's test time; past 60 minutes (the built-in default, or the
 project's workflow `--test-time` limit) it tells the Director once.

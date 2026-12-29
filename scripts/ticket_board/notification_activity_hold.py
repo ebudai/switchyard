@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from . import background_child, background_episode, blocked_pane, composer_hold, delivery_proof
+from . import background_child, background_episode, batch_rule, blocked_pane, composer_hold, delivery_proof
 from .notification_dispatch import ComposerSnapshot, NotificationDispatch
 from .notification_eligibility import TERMINAL_STATES, NotificationEligibility
 from .notification_ledger import NotificationLedger
@@ -476,6 +476,12 @@ class NotificationActivityHold:
             # A finished turn's background command does not hold an idle
             # Director pane, so it needs no bound, escalation, or self-alert
             # (SYRD-1226).
+            self._prior_turn_hold_started_at.pop(notification_id, None)
+            return ""
+        if kind == batch_rule.RULE_KIND and reason in CHILD_HOLD_REASONS:
+            # A batch-testing rule notice bypasses child-work holds directly when
+            # the pane is trusted-idle with an empty composer (SYRD-1281), so it
+            # never triggers a prior-turn timeout or child-process alert.
             self._prior_turn_hold_started_at.pop(notification_id, None)
             return ""
         if activity_trace is not None and not activity_trace.busy:

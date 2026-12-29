@@ -49,7 +49,7 @@ from .pane_activity_gate import (
 )
 from .idle_nudges import IdleNudges
 from . import reminder_snooze
-from . import background_authorization, batch_detective, batch_testing, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, complexity_session, delivery_proof, execution_lease_pass, guides_left, handoff_children, kickback_background_bypass, listener_health, open_ticket_hold, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, role_session_loss, session_scratchpads, shared_allowance, stall_episode, tool_denials, work_pause, turn_end_wake, drain_watch
+from . import background_authorization, batch_detective, batch_rule, batch_testing, board_stall, blocked_pane, capacity_retry, claude_background_session, commit_refresh, complexity_session, delivery_proof, execution_lease_pass, guides_left, handoff_children, kickback_background_bypass, listener_health, open_ticket_hold, project_completion, provider_fallback, publisher_pass, pull_pickup, quota_hold, replaced_delivery, report_closure, registration_wake, research_finding, review_balance, role_session_loss, session_scratchpads, shared_allowance, stall_episode, tool_denials, work_pause, turn_end_wake, drain_watch
 from .notification_ledger import NotificationLedger
 from .notification_activity_hold import (
     NotificationActivityHold, ActivityTrace, StartingTrace, SELF_REMINDER_KINDS,
@@ -907,7 +907,8 @@ WHERE (r.definition->>'active')::boolean
                     conn, activity_trace, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, target=target, message=message):
                 continue
             if (self.activity_hold._should_defer_for_activity(activity_trace) and release != PRIOR_TURN_HOLD_DELIVER
-                    and not kickback_background_bypass.check_listener_bypass(self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, payload=payload, target=target, activity_trace=activity_trace, composer_before=composer_before, phase="activity_gate")):
+                    and not kickback_background_bypass.check_listener_bypass(self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, payload=payload, target=target, activity_trace=activity_trace, composer_before=composer_before, phase="activity_gate")
+                    and not batch_rule.allows_background_bypass(self, kind=kind, target=target, activity_trace=activity_trace, composer_before=composer_before)):
                 if self.activity_hold._reminder_is_stale_for_activity(kind, activity_trace):
                     self.activity_hold._drop_stale_reminder(
                         conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role,
@@ -938,9 +939,12 @@ WHERE (r.definition->>'active')::boolean
             if release == PRIOR_TURN_HOLD_DISCARD:
                 continue
             kickback_bypass = []
+            rule_bypass = False
             if self.activity_hold._should_defer_for_activity(activity_trace) and release != PRIOR_TURN_HOLD_DELIVER:
                 kickback_bypass = kickback_background_bypass.check_listener_bypass(self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, payload=payload, target=target, activity_trace=activity_trace, composer_before=composer_before, phase="pre_send_recheck")
-            if self.activity_hold._should_defer_for_activity(activity_trace) and release != PRIOR_TURN_HOLD_DELIVER and not kickback_bypass:
+                if not kickback_bypass:
+                    rule_bypass = batch_rule.allows_background_bypass(self, kind=kind, target=target, activity_trace=activity_trace, composer_before=composer_before)
+            if self.activity_hold._should_defer_for_activity(activity_trace) and release != PRIOR_TURN_HOLD_DELIVER and not kickback_bypass and not rule_bypass:
                 if self.activity_hold._reminder_is_stale_for_activity(kind, activity_trace):
                     self.activity_hold._drop_stale_reminder(
                         conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role,
@@ -1040,6 +1044,8 @@ WHERE (r.definition->>'active')::boolean
                     self.ledger.requeue(conn, notification_id, attempts, DELIVERY_HOLD_REQUEUE_ERROR)
                     continue
                 kickback_background_bypass.record_bypass(self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, activity_trace=activity_trace, pairs=kickback_bypass)
+                if rule_bypass:
+                    batch_rule.record_background_bypass(self, conn, notification_id=notification_id, ticket_id=ticket_id, target_role=target_role, kind=kind, activity_trace=activity_trace)
                 if self.dispatch.send(
                     conn, notification_id=notification_id, ticket_id=ticket_id,
                     target_role=target_role, kind=kind, target=target,

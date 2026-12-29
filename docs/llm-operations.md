@@ -86,8 +86,10 @@ and dashes in CLI subcommands.
 - Say what you ran, where, at which SHA, and what it printed, and what you
   reused. “Tests pass” is not evidence when the run belonged to another tree,
   or names no commit, commands or output.
-- The implementer runs the suites the ticket touches, not the whole project's
-  (that runs on main once per batch of tickets), and records them exactly
+- Where the project tests in batches (the hand-off says so), the implementer
+  runs the suites the ticket touches, not the whole project's (main is tested
+  whole once per batch of tickets, by the project's own program where it
+  declares one, else by the Director), and records them exactly
   (commit and tree, base, commands, environment, outcomes, baseline
   comparison). Audit verifies it applies and runs focused checks; Final
   Sign-Off verifies the exact candidate, decisions and gates. Neither reruns the complete suite merely

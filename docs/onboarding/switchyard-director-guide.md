@@ -288,8 +288,10 @@ ticket-board-write batch-testing on [--every 5] [--pick "<command>"] [--run "<co
 ticket-board-write batch-testing off
 ```
 
-- It changes `batch_testing` in the document and nothing else. With the next hand-off the board
-  itself tells the implementer to run only the suites the ticket touches, and Audit to review the
+- It changes `batch_testing` in the document and nothing else. Each role currently holding active
+  work in Implementation or a review is told once, right away — even while a background command is
+  running, once its turn is over and its composer is empty — and every later hand-off carries the
+  rule too: the implementer to run only the suites the ticket touches, and Audit to review the
   recorded runs; on a ticket of test tier `full` it says that instead. No role is restarted, and a
   guide you have edited needs no change for it.
 - `--pick` is the project's command for picking a ticket's suites, and `--run` the one that runs
@@ -735,8 +737,11 @@ Nothing is stopped, and the pane stays on its current model while the other tick
 (the complexity record notes why the ticket's level was not applied). The notice names each running
 command and its ticket, tells the role not to work in its worktree, and notes that its run goes on,
 its result is kept, and that ticket can be submitted once it is the active ticket again. Ordinary
-hand-offs and later notices after the kick-back was handed over (such as unblocking) still wait as
-before.
+hand-offs and other later notices after the kick-back was handed over (such as unblocking) still
+wait as before. The one other exception is a batch-testing rule change notice (`batch-testing on`,
+`off`, or a rule command update, SYRD-1281): for any implementer or eligible reviewer already
+holding handed-over work, it is also delivered past a running background command once the role's
+turn is over (trusted idle hook) and composer is empty.
 
 **A review stage with two owners balances itself, and your placement wins.** A waiting review goes
 to an idle, empty owner of the same stage. Two exceptions:

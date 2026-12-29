@@ -31,8 +31,11 @@ from router_role_board_test import Board, example, fixture, migrate, to  # noqa:
 from schema_function_drift import assert_no_drift, owning_migration  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
 from scripts import new_project_workflow  # noqa: E402
-from scripts.ticket_board import batch_rule, guides_left, schema_compatibility, workflow_config  # noqa: E402
+from scripts.ticket_board import background_child, batch_rule, guides_left, schema_compatibility, workflow_config  # noqa: E402
 from scripts.ticket_board.documentation_gate import with_documentation_gate  # noqa: E402
+from scripts.ticket_board.notification_activity_hold import ActivityTrace, ChildHoldTrace  # noqa: E402
+from scripts.ticket_board.notification_dispatch import ComposerSnapshot  # noqa: E402
+from scripts.ticket_board.pane_state import PaneHookState  # noqa: E402
 from scripts.ticket_board.plan_gate import with_plan_gate  # noqa: E402
 from scripts.ticket_board.research_stage import with_research_stage  # noqa: E402
 
@@ -467,9 +470,17 @@ def upgraded_as_fresh(cluster, root: Path) -> None:
             for url in (admin, rig.build_board(cluster, "was_fresh"))]
     check(seen[0] == seen[1] and "guides_left_told" in seen[0], ("upgraded is as fresh", seen))
     for name in ("note_batch_testing_declared", "offer_batch_testing", "note_test_batch_due", "test_batch_notice_is_current",
+                 "test_batch_rule_message", "test_batch_rule_targets", "test_batch_rule_delivered_text",
                  "ticket_test_rule", "note_guides_left"):
         assert_no_drift(name)
-        later = {"test_batch_notice_is_current": "syrd1248_long_batches_and_old_logs", "note_test_batch_due": "syrd1244_batch_when_no_work"}
+        later = {
+            "note_batch_testing_declared": "syrd1281_batch_rule_notice",
+            "test_batch_notice_is_current": "syrd1281_batch_rule_notice",
+            "test_batch_rule_message": "syrd1281_batch_rule_notice",
+            "test_batch_rule_targets": "syrd1281_batch_rule_notice",
+            "test_batch_rule_delivered_text": "syrd1281_batch_rule_notice",
+            "note_test_batch_due": "syrd1244_batch_when_no_work",
+        }
         check(owning_migration(name).name.endswith(f"_{later[name]}.sql") if name in later else owning_migration(name).name == MIGRATION.name, name)
     offered = "SELECT offered_at IS NOT NULL FROM ticket_board.test_batch_state;"
     clear = "UPDATE ticket_board.test_batch_state SET offered_at = NULL, on_since = NULL;"
@@ -491,6 +502,555 @@ def upgraded_as_fresh(cluster, root: Path) -> None:
     check(fixture.psql(admin, f"SELECT {rule.holds_while};").strip() == "t", "and goes ahead without it")
 
 
+def active_roles_notified(cluster, root: Path) -> None:
+    """SYRD-1281: turning batch testing on or off (or changing its commands) tells roles already at work once, right away."""
+    board = Project(cluster, "active_roles", root, example(False))
+    try:
+        # Set up roles already holding work:
+        # - main: active normal ticket in Implementation, plus a second ticket queued behind it
+        # - app: active ticket with test_tier=full in Implementation
+        # - audit: normal ticket in Audit
+        # - inspector: ticket in Inspection (not a test-running/reviewing stage -> told nothing)
+        t_main = board.ok(board.write("create-ticket", "--title", "Main work", "--body", "b"))["id"]
+        t_main_q = board.ok(board.write("create-ticket", "--title", "Main queued", "--body", "b"))["id"]
+        t_app = board.ok(board.write("create-ticket", "--title", "App full", "--body", "b",
+                                     "--test-tier", "full", "--test-tier-reason", "changes suite"))["id"]
+        t_audit = board.ok(board.write("create-ticket", "--title", "Audit work", "--body", "b"))["id"]
+        t_insp = board.ok(board.write("create-ticket", "--title", "Inspect work", "--body", "b"))["id"]
+        board.ok(board.act(t_insp, "set_workflow_flags", "director", needs_inspection=True))
+        board.passes()
+
+        board.ok(board.write("route", t_audit, "--state", "in_progress", "--assignee", "ops"))
+        board.passes()
+        board.ok(board.act(t_audit, "submit_to_audit", "ops", commit_hash=board.commit()))
+        board.passes()
+
+        board.ok(board.write("route", t_main, "--state", "in_progress", "--assignee", "main"))
+        board.ok(board.write("route", t_main_q, "--state", "in_progress", "--assignee", "main"))
+        board.ok(board.write("route", t_app, "--state", "in_progress", "--assignee", "app"))
+        board.passes()
+
+        # Dry run enqueues nothing.
+        board.ok(board.write("batch-testing", "on", "--pick", "make pick", "--run", "make test", "--dry-run"))
+        check(board.passes() == [], "dry-run enqueues no rule notices")
+
+        # Turn batch testing ON: main, app, and audit each get told once, right away; inspector and director do not.
+        board.ok(board.write("batch-testing", "on", "--pick", "make pick", "--run", "make test"))
+        sent = board.passes()
+        main_msgs = to(sent, "main")
+        app_msgs = to(sent, "app")
+        audit_msgs = to(sent, "audit")
+        insp_msgs = to(sent, "inspector")
+        dir_msgs = [m for t, m in sent if t == batches.DIRECTOR]
+        check(len(main_msgs) == 1 and t_main in main_msgs[0] and t_main_q not in main_msgs[0]
+              and "Batch testing is now on" in main_msgs[0] and "picked with `make pick`" in main_msgs[0]
+              and len(main_msgs[0]) <= 200, ("main told once for active ticket", main_msgs))
+        check(len(app_msgs) == 1 and t_app in app_msgs[0] and "test tier full" in app_msgs[0]
+              and "run every test for this ticket: `make test`" in app_msgs[0]
+              and len(app_msgs[0]) <= 200, ("app told once with full tier rule", app_msgs))
+        check(len(audit_msgs) == 1 and t_audit in audit_msgs[0] and "Batch testing is now on" in audit_msgs[0]
+              and RECORDED in audit_msgs[0] and len(audit_msgs[0]) <= 200, ("audit told once", audit_msgs))
+        check(insp_msgs == [], ("inspector is not told", insp_msgs))
+        check(dir_msgs == [], ("director is not told", dir_msgs))
+
+        # Changing only --every enqueues nothing (no role's rule changed).
+        board.ok(board.write("batch-testing", "on", "--every", "3"))
+        check(board.passes() == [], "changing only --every tells nobody")
+
+        # Changing --pick tells main (non-full implementer), not app (full) and not audit (reviewer).
+        board.ok(board.write("batch-testing", "on", "--pick", "make pick2"))
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and "Batch testing updated" in to(sent, "main")[0]
+              and "picked with `make pick2`" in to(sent, "main")[0], ("main gets updated picker", sent))
+        check(to(sent, "app") == [] and to(sent, "audit") == [], ("app (full) and audit unchanged", sent))
+
+        # Turning OFF tells main, app, and audit once, right away.
+        board.ok(board.write("batch-testing", "off"))
+        sent = board.passes()
+        for role, tid in (("main", t_main), ("app", t_app), ("audit", t_audit)):
+            msgs = to(sent, role)
+            check(len(msgs) == 1 and tid in msgs[0] and "Batch testing is now off" in msgs[0]
+                  and len(msgs[0]) <= 200, (f"{role} told off once", msgs))
+        check(to(sent, "inspector") == [], "inspector still not told on off")
+
+        # If batch-testing on is overtaken by batch-testing off before delivery, the stale 'on' notice is dropped.
+        board.ok(board.write("batch-testing", "on"))
+        board.ok(board.write("batch-testing", "off"))
+        sent = board.passes()
+        for role in ("main", "app", "audit"):
+            msgs = to(sent, role)
+            check(len(msgs) == 1 and "Batch testing is now off" in msgs[0], (f"only off delivered to {role}", msgs))
+
+        # SYRD-1281: on -> off -> on with the SAME commands before delivery delivers "on" once, not twice.
+        board.ok(board.write("batch-testing", "on"))
+        board.ok(board.write("batch-testing", "off"))
+        board.ok(board.write("batch-testing", "on"))
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and "Batch testing is now on" in to(sent, "main")[0],
+              ("on/off/on with identical commands delivers once", to(sent, "main")))
+
+        # SYRD-1281: unrelated --every after on does not drop the queued rule notice.
+        board.ok(board.write("batch-testing", "off"))
+        board.passes()
+        board.ok(board.write("batch-testing", "on", "--pick", "make a"))
+        board.ok(board.write("batch-testing", "on", "--every", "4"))
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and "picked with `make a`" in to(sent, "main")[0],
+              ("on + unrelated --every delivers once with make a", to(sent, "main")))
+
+        # SYRD-1281: updating --pick twice before delivery delivers only the latest picker,
+        # and test_batch_notice_is_current rejects a payload carrying an older picker.
+        board.ok(board.write("batch-testing", "on", "--pick", "make p1"))
+        board.ok(board.write("batch-testing", "on", "--pick", "make p2"))
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and "picked with `make p2`" in to(sent, "main")[0],
+              ("only latest picker delivered", to(sent, "main")))
+        stale_pick_payload = json.dumps({"reason": "test_batch_rule", "id": t_main, "target_role": "main",
+                                         "part": "implementation", "on": True, "full": False, "pick": "make p1"})
+        check(board.sql(f"SELECT ticket_board.test_batch_notice_is_current($${stale_pick_payload}$$::jsonb);").strip() == "f",
+              "test_batch_notice_is_current rejects stale picker")
+
+        # SYRD-1281: changing test_tier to full before delivery drops the queued non-full rule notice.
+        board.ok(board.write("batch-testing", "off"))
+        board.passes()
+        board.ok(board.write("batch-testing", "on"))
+        board.ok(board.act(t_main, "set_workflow_flags", "director", test_tier="full", test_tier_reason="now full"))
+        check(to(board.passes(), "main") == [], "stale non-full rule notice dropped when tier becomes full")
+        board.ok(board.act(t_main, "set_workflow_flags", "director", test_tier=None))
+
+        # SYRD-1281: batch-testing off respects test_tier=partial (does not ask for a full suite),
+        # and changing tier to partial before delivery drops a queued non-partial 'off' notice.
+        board.ok(board.act(t_main, "set_workflow_flags", "director", test_tier="partial", test_tier_reason="docs only"))
+        board.ok(board.act(t_audit, "set_workflow_flags", "director", test_tier="partial", test_tier_reason="docs only"))
+        board.ok(board.write("batch-testing", "off"))
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and "partial test tier" in to(sent, "main")[0]
+              and "full test suite" not in to(sent, "main")[0], ("partial main off wording", to(sent, "main")))
+        check(len(to(sent, "audit")) == 1 and "partial test tier" in to(sent, "audit")[0]
+              and "full test run" not in to(sent, "audit")[0], ("partial audit off wording", to(sent, "audit")))
+        board.ok(board.act(t_main, "set_workflow_flags", "director", test_tier=None))
+        board.ok(board.write("batch-testing", "on"))
+        board.passes()
+        board.ok(board.write("batch-testing", "off"))
+        board.ok(board.act(t_main, "set_workflow_flags", "director", test_tier="partial", test_tier_reason="now partial"))
+        check(to(board.passes(), "main") == [], "stale non-partial off notice dropped when tier becomes partial")
+        board.ok(board.act(t_main, "set_workflow_flags", "director", test_tier=None))
+
+        # SYRD-1281: owner of an already-handed-over blocked or manually-controlled ticket still hears the rule.
+        board.ok(board.write("cancel", t_main_q, "--reason", "done"))
+        board.passes()
+        board.ok(board.write("set-blockers", t_main, "--blocked-by", "operator:Eric", "--blocked-reason", "wait"))
+        board.passes()
+        board.ok(board.write("batch-testing", "on"))
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and t_main in to(sent, "main")[0] and "Batch testing is now on" in to(sent, "main")[0],
+              ("blocked owner still receives rule notice", to(sent, "main")))
+        board.ok(board.write("release-external-blocker", t_main, "--ref", "operator:eric", "--reason", "done"))
+        board.passes()
+        board.ok(board.act(t_main, "set_manually_controlled", "director", manually_controlled=True))
+        board.passes()
+        board.ok(board.write("batch-testing", "off"))
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and t_main in to(sent, "main")[0] and "Batch testing is now off" in to(sent, "main")[0],
+              ("manually-controlled owner still receives rule notice", to(sent, "main")))
+        board.ok(board.act(t_main, "set_manually_controlled", "director", manually_controlled=False))
+        board.passes()
+
+        # If a role finishes its ticket before the rule notice is delivered, the notice is dropped as stale.
+        board.ok(board.write("batch-testing", "on"))
+        board.ok(board.write("cancel", t_main, "--reason", "done"))
+        sent = board.passes()
+        check(not any(t_main in m and "Batch testing" in m for m in to(sent, "main")),
+              ("stale rule notice dropped after ticket finished", to(sent, "main")))
+
+        # SYRD-1281: a ticket routed but not yet handed over does not get a separate rule notice;
+        # its own hand-off carries the rule once.
+        board.ok(board.write("batch-testing", "off"))
+        board.passes()
+        t_fresh = board.ok(board.write("create-ticket", "--title", "Fresh", "--body", "b"))["id"]
+        board.passes()
+        board.ok(board.write("route", t_fresh, "--state", "in_progress", "--assignee", "main"))
+        board.ok(board.write("batch-testing", "on"))
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and t_fresh in to(sent, "main")[0] and "entered Implementation" in to(sent, "main")[0]
+              and "Testing is in batches:" in to(sent, "main")[0],
+              ("un-handed ticket gets only hand-off with rule", to(sent, "main")))
+        board.ok(board.write("cancel", t_fresh, "--reason", "done"))
+        board.passes()
+
+        # Inspector (non-test-reviewing gate) is not told when batch testing toggles.
+        board.ok(board.write("route", t_insp, "--state", "in_progress", "--assignee", "main"))
+        board.passes()
+        board.ok(board.act(t_insp, "submit_to_inspection", "main", commit_hash=board.commit()))
+        board.passes()
+        board.ok(board.write("batch-testing", "off"))
+        check(to(board.passes(), "inspector") == [], "inspector is not told on batch-testing off")
+        board.ok(board.write("batch-testing", "on"))
+        check(to(board.passes(), "inspector") == [], "inspector is not told on batch-testing on")
+    finally:
+        Board.close(board)
+
+
+def rule_notice_past_background_command(cluster, root: Path) -> None:
+    """SYRD-1281: a batch-testing rule notice is typed past a running background command when idle with empty composer."""
+    board = Project(cluster, "rule_bypass", root, example(False))
+    try:
+        t_main = board.ok(board.write("create-ticket", "--title", "Long sweep", "--body", "b"))["id"]
+        board.passes()
+        board.ok(board.write("route", t_main, "--state", "in_progress", "--assignee", "main"))
+        board.passes()
+
+        target = "pgu-main:0.0"
+        holder = background_child.Holder(session=4242, pgid=4242, pid=4242, started_at=100.0,
+                                         command="python3 tests/sweep.py", cwd="/tmp/wt", finished_turn=True)
+
+        class FakeStateStore:
+            def __init__(self) -> None:
+                self.state: PaneHookState | None = PaneHookState(
+                    target=target, state="idle", updated_at=1000.0, source="claude.Stop", turn_ended_at=1000.0,
+                )
+
+            def read(self, _target: str) -> PaneHookState | None:
+                return self.state
+
+        class FakeGate:
+            def __init__(self) -> None:
+                self.state_store = FakeStateStore()
+                self.role_targets: dict[str, str] = {}
+                self.role_identities: dict[str, object] = {}
+                self.trace: ActivityTrace = ActivityTrace(False, "idle")
+
+            def is_busy(self, _target: str) -> bool:
+                return self.trace.busy
+
+            def pre_send_busy(self, _target: str) -> bool:
+                return self.trace.busy
+
+            def last_trace(self, _target: str) -> ActivityTrace:
+                return self.trace
+
+            def child_holders(self, _target: str) -> tuple[background_child.Holder, ...]:
+                return getattr(self.trace, "holders", ())
+
+        gate = FakeGate()
+        board.listener.activity_gate = gate.is_busy
+        composer = ComposerSnapshot(available=True, active=False)
+        board.listener.dispatch._composer_snapshot = lambda _target: composer
+
+        # 1. Delivered past prior_turn_child_work ("a command an earlier turn started is still running").
+        gate.trace = ChildHoldTrace(True, "prior_turn_child_work", "d1", (holder,))
+        board.ok(board.write("batch-testing", "on"))
+        sent = board.passes(2)
+        check(len(to(sent, "main")) == 1 and "Batch testing is now on" in to(sent, "main")[0],
+              ("rule notice delivered past prior_turn_child_work", sent))
+        bypass_trace = board.sql(
+            "SELECT count(*) FROM ticket_board.notification_trace "
+            f"WHERE ticket_id = '{t_main}' AND kind = 'test_batch_rule' "
+            f"AND event = 'gate_bypass' AND busy_reason = '{batch_rule.BYPASS_REASON}';"
+        ).strip()
+        check(bypass_trace == "1", ("gate_bypass trace recorded", bypass_trace))
+
+        # 2. Delivered past pane_child_work ("a command it started is still running").
+        gate.trace = ChildHoldTrace(True, "pane_child_work", "d2", (holder,))
+        board.ok(board.write("batch-testing", "off"))
+        sent = board.passes(2)
+        check(len(to(sent, "main")) == 1 and "Batch testing is now off" in to(sent, "main")[0],
+              ("rule notice delivered past pane_child_work", sent))
+
+        # 3. Delivered past orphaned_prior_turn_waiter.
+        gate.trace = ChildHoldTrace(True, "orphaned_prior_turn_waiter", "d3", (holder,))
+        board.ok(board.write("batch-testing", "on"))
+        sent = board.passes(2)
+        check(len(to(sent, "main")) == 1 and "Batch testing is now on" in to(sent, "main")[0],
+              ("rule notice delivered past orphaned_prior_turn_waiter", sent))
+
+        # 4. Ordinary comment notice is STILL held behind prior_turn_child_work.
+        gate.trace = ChildHoldTrace(True, "prior_turn_child_work", "d4", (holder,))
+        board.ok(board.write("add-comment", t_main, "--text", "Ordinary comment."))
+        sent = board.passes(2)
+        check(to(sent, "main") == [], ("ordinary comment stays held behind child work", sent))
+
+        # 5. Rule notice is HELD when a turn is under way (hook_busy).
+        gate.state_store.state = PaneHookState(target=target, state="busy", updated_at=1001.0, source="claude.UserPromptSubmit")
+        gate.trace = ActivityTrace(True, "hook_busy", "d5")
+        board.ok(board.write("batch-testing", "off"))
+        sent = board.passes(2)
+        check(to(sent, "main") == [], ("rule notice held during active turn", sent))
+
+        # 6. Rule notice is HELD when composer is non-empty (even with trusted idle + child hold).
+        gate.state_store.state = PaneHookState(target=target, state="idle", updated_at=1002.0, source="claude.Stop", turn_ended_at=1002.0)
+        gate.trace = ChildHoldTrace(True, "prior_turn_child_work", "d6", (holder,))
+        composer = ComposerSnapshot(available=True, active=True, content_length=16)
+        sent = board.passes(2)
+        check(to(sent, "main") == [], ("rule notice held when composer is non-empty", sent))
+
+        # 7. Rule notice is HELD when hook state is not a trusted idle source.
+        composer = ComposerSnapshot(available=True, active=False)
+        gate.state_store.state = PaneHookState(target=target, state="idle", updated_at=1003.0, source="team_launcher.seed")
+        sent = board.passes(2)
+        check(to(sent, "main") == [], ("rule notice held with untrusted idle source", sent))
+
+        # 8. Once trusted idle and composer empty, the held 'off' rule notice delivers past child work.
+        gate.state_store.state = PaneHookState(target=target, state="idle", updated_at=1004.0, source="claude.Stop", turn_ended_at=1004.0)
+        sent = board.passes(2)
+        check(len(to(sent, "main")) == 1 and "Batch testing is now off" in to(sent, "main")[0],
+              ("rule notice delivers once turn ends and composer is empty", sent))
+
+        # 9. If somebody begins typing between activity_gate and pre_send_recheck, delivery is held at recheck.
+        look = [0]
+        def _typed_at_recheck(_target: str) -> ComposerSnapshot:
+            look[0] += 1
+            return ComposerSnapshot(available=True, active=(look[0] % 2 == 0), content_length=9 if look[0] % 2 == 0 else 0)
+        board.listener.dispatch._composer_snapshot = _typed_at_recheck
+        board.ok(board.write("batch-testing", "on"))
+        check(to(board.passes(1), "main") == [], "rule notice held when composer becomes non-empty at pre_send_recheck")
+        board.listener.dispatch._composer_snapshot = lambda _target: ComposerSnapshot(available=True, active=False)
+        sent = board.passes(2)
+        check(len(to(sent, "main")) == 1 and "Batch testing is now on" in to(sent, "main")[0],
+              ("rule notice delivers once composer is empty at both looks", sent))
+
+        # 10. A rule notice never overtakes a hand-off held behind a previous ticket's background command.
+        gate.trace = ActivityTrace(False, "idle", "d9")
+        board.ok(board.write("cancel", t_main, "--reason", "done"))
+        board.passes()
+        t_next = board.ok(board.write("create-ticket", "--title", "Next ticket", "--body", "b"))["id"]
+        board.passes()
+        gate.trace = ChildHoldTrace(True, "prior_turn_child_work", "d10", (holder,))
+        board.ok(board.write("route", t_next, "--state", "in_progress", "--assignee", "main"))
+        check(to(board.passes(2), "main") == [], "new ticket hand-off held behind old command")
+        board.ok(board.write("batch-testing", "off"))
+        check(to(board.passes(2), "main") == [], "rule notice does not overtake un-handed ticket's held hand-off")
+        gate.trace = ActivityTrace(False, "idle", "d11")
+        sent = board.passes(2)
+        check(len(to(sent, "main")) == 1 and t_next in to(sent, "main")[0] and "entered Implementation" in to(sent, "main")[0],
+              ("hand-off delivers once command ends", sent))
+
+        # 11. Left and sent back while a command runs: the old rule notice queued before leaving is dropped,
+        # never typed before the new held hand-off.
+        gate.state_store.state = PaneHookState(target=target, state="busy", updated_at=1005.0, source="claude.UserPromptSubmit")
+        gate.trace = ActivityTrace(True, "hook_busy", "d12")
+        board.ok(board.write("batch-testing", "on"))
+        check(to(board.passes(2), "main") == [], "rule notice held during turn")
+        board.ok(board.act(t_next, "submit_to_audit", "main", commit_hash=board.commit()))
+        board.ok(board.act(t_next, "audit_kick_back", "audit", reason="needs work", problems=1,
+                           review_effort="normal", needed_complexity=1))
+        gate.state_store.state = PaneHookState(target=target, state="idle", updated_at=1006.0, source="claude.Stop", turn_ended_at=1006.0)
+        gate.trace = ChildHoldTrace(True, "prior_turn_child_work", "d13", (holder,))
+        check(to(board.passes(2), "main") == [], "old rule notice dropped after ticket left and returned un-handed")
+        gate.trace = ActivityTrace(False, "idle", "d14")
+        sent = board.passes(2)
+        check(len(to(sent, "main")) == 1 and t_next in to(sent, "main")[0] and "is active again" in to(sent, "main")[0]
+              and "Testing is in batches:" in to(sent, "main")[0],
+              ("returned ticket hand-off delivers with rule once command ends", sent))
+        board.ok(board.write("cancel", t_next, "--reason", "done"))
+        board.passes()
+
+        # 12. Two handed-over reviews on a non-ephemeral reviewer:
+        # - when both are free, most recently handed over is named;
+        # - when the newer one is blocked, the free one is preferred;
+        # - if the named review leaves before delivery, the notice re-renders for the remaining review.
+        board.ok(board.write("batch-testing", "off"))
+        board.passes()
+        t_r1 = board.ok(board.write("create-ticket", "--title", "Rev 1", "--body", "b"))["id"]
+        t_r2 = board.ok(board.write("create-ticket", "--title", "Rev 2", "--body", "b"))["id"]
+        board.passes()
+        board.ok(board.write("route", t_r1, "--state", "in_progress", "--assignee", "main"))
+        board.ok(board.write("route", t_r2, "--state", "in_progress", "--assignee", "app"))
+        board.passes()
+        board.ok(board.act(t_r1, "submit_to_audit", "main", commit_hash=board.commit()))
+        board.passes()
+        board.ok(board.act(t_r2, "submit_to_audit", "app", commit_hash=board.commit()))
+        board.passes()  # t_r2 handed over after t_r1
+        board.ok(board.write("batch-testing", "on"))
+        sent = board.passes()
+        check(len(to(sent, "audit")) == 1 and t_r2 in to(sent, "audit")[0],
+              ("most recently handed-over review named when both free", to(sent, "audit")))
+        board.ok(board.write("set-blockers", t_r2, "--blocked-by", "operator:Eric", "--blocked-reason", "wait"))
+        board.passes()
+        board.ok(board.write("batch-testing", "off"))
+        sent = board.passes()
+        check(len(to(sent, "audit")) == 1 and t_r1 in to(sent, "audit")[0],
+              ("free review preferred over blocked newer review", to(sent, "audit")))
+        board.ok(board.write("release-external-blocker", t_r2, "--ref", "operator:eric", "--reason", "done"))
+        board.passes()
+        board.ok(board.write("batch-testing", "on"))
+        board.ok(board.act(t_r2, "defer", "director", reason="later"))
+        sent = board.passes()
+        check(len(to(sent, "audit")) == 1 and t_r1 in to(sent, "audit")[0] and t_r2 not in to(sent, "audit")[0]
+              and "Batch testing is now on" in to(sent, "audit")[0],
+              ("rule notice falls back to remaining handed-over review when named review leaves", to(sent, "audit")))
+        board.ok(board.act(t_r1, "defer", "director", reason="later"))
+        board.passes()
+
+        # 13. Non-ephemeral implementer holding a blocked handed-over ticket A and an active ticket B:
+        # - if B is submitted before delivery, the rule notice falls back to A;
+        # - fallback uses A's own test tier (full on `on`, partial on `off`), live picker after `pick` changed
+        #   while B was full (`full_named_pick_changed`), `was_on` wording (`Batch testing updated`) on a picker update,
+        #   and never names an un-handed queued ticket (`fb_unhanded_beside`).
+        board.ok(board.write("batch-testing", "off"))
+        board.passes()
+        t_a = board.ok(board.write("create-ticket", "--title", "Blocked A", "--body", "b"))["id"]
+        t_b = board.ok(board.write("create-ticket", "--title", "Active B", "--body", "b"))["id"]
+        board.passes()
+        board.ok(board.write("route", t_a, "--state", "in_progress", "--assignee", "main"))
+        board.passes()
+        board.ok(board.write("set-blockers", t_a, "--blocked-by", "operator:Eric", "--blocked-reason", "wait"))
+        board.passes()
+        board.ok(board.write("route", t_b, "--state", "in_progress", "--assignee", "main"))
+        board.passes()
+        gate.state_store.state = PaneHookState(target=target, state="busy", updated_at=1007.0, source="claude.UserPromptSubmit")
+        gate.trace = ActivityTrace(True, "hook_busy", "d15")
+        board.ok(board.write("batch-testing", "on"))
+        check(to(board.passes(2), "main") == [], "rule notice held while main busy on B")
+        board.ok(board.act(t_b, "submit_to_audit", "main", commit_hash=board.commit()))
+        gate.trace = ActivityTrace(False, "idle", "d16")
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and t_a in to(sent, "main")[0] and "Batch testing is now on" in to(sent, "main")[0],
+              ("rule notice falls back to blocked handed-over A when B leaves", to(sent, "main")))
+        board.ok(board.act(t_b, "defer", "director", reason="later"))
+        board.passes()
+
+        # 13a. full_named_pick_changed: B is full, pick changes from p1 to p2 while main is busy, then B is submitted ->
+        # fallback to A (normal) is NOT dropped and delivers live `make p2`.
+        board.ok(board.write("batch-testing", "off"))
+        board.passes()
+        t_b2 = board.ok(board.write("create-ticket", "--title", "Full B2", "--body", "b",
+                                    "--test-tier", "full", "--test-tier-reason", "suite"))["id"]
+        board.passes()
+        board.ok(board.write("route", t_b2, "--state", "in_progress", "--assignee", "main"))
+        board.passes()
+        gate.state_store.state = PaneHookState(target=target, state="busy", updated_at=1008.0, source="claude.UserPromptSubmit")
+        gate.trace = ActivityTrace(True, "hook_busy", "d17")
+        board.ok(board.write("batch-testing", "on", "--pick", "make p1", "--run", "make t"))
+        board.ok(board.write("batch-testing", "on", "--pick", "make p2"))
+        check(to(board.passes(2), "main") == [], "rule notice held while main busy on B2")
+        board.ok(board.act(t_b2, "submit_to_audit", "main", commit_hash=board.commit()))
+        gate.trace = ActivityTrace(False, "idle", "d18")
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and t_a in to(sent, "main")[0]
+              and "Batch testing is now on" in to(sent, "main")[0] and "picked with `make p2`" in to(sent, "main")[0],
+              ("fallback delivers live picker after pick changed while named ticket was full", to(sent, "main")))
+        board.ok(board.act(t_b2, "defer", "director", reason="later"))
+        board.passes()
+
+        # 13b. fb_pick: picker update while batch testing is already on (`was_on=true`) falls back with "updated".
+        t_b3 = board.ok(board.write("create-ticket", "--title", "Norm B3", "--body", "b"))["id"]
+        board.passes()
+        board.ok(board.write("route", t_b3, "--state", "in_progress", "--assignee", "main"))
+        board.passes()
+        gate.state_store.state = PaneHookState(target=target, state="busy", updated_at=1009.0, source="claude.UserPromptSubmit")
+        gate.trace = ActivityTrace(True, "hook_busy", "d19")
+        board.ok(board.write("batch-testing", "on", "--pick", "make p3"))
+        check(to(board.passes(2), "main") == [], "updated notice held while main busy on B3")
+        board.ok(board.act(t_b3, "submit_to_audit", "main", commit_hash=board.commit()))
+        gate.trace = ActivityTrace(False, "idle", "d20")
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and t_a in to(sent, "main")[0]
+              and "Batch testing updated" in to(sent, "main")[0] and "picked with `make p3`" in to(sent, "main")[0],
+              ("fallback preserves updated wording when was_on is true", to(sent, "main")))
+        board.ok(board.act(t_b3, "defer", "director", reason="later"))
+        board.passes()
+
+        # 13c. fb_full: A has test_tier=full, B is normal; `on` falls back to A with full-tier wording.
+        board.ok(board.write("batch-testing", "off"))
+        board.passes()
+        board.ok(board.act(t_a, "set_workflow_flags", "director", test_tier="full", test_tier_reason="full A"))
+        t_b4 = board.ok(board.write("create-ticket", "--title", "Norm B4", "--body", "b"))["id"]
+        board.passes()
+        board.ok(board.write("route", t_b4, "--state", "in_progress", "--assignee", "main"))
+        board.passes()
+        gate.state_store.state = PaneHookState(target=target, state="busy", updated_at=1010.0, source="claude.UserPromptSubmit")
+        gate.trace = ActivityTrace(True, "hook_busy", "d21")
+        board.ok(board.write("batch-testing", "on", "--pick", "make p1", "--run", "make t"))
+        check(to(board.passes(2), "main") == [], "on notice held while main busy on B4")
+        board.ok(board.act(t_b4, "submit_to_audit", "main", commit_hash=board.commit()))
+        gate.trace = ActivityTrace(False, "idle", "d22")
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and t_a in to(sent, "main")[0]
+              and "test tier full" in to(sent, "main")[0] and "run every test for this ticket: `make t`" in to(sent, "main")[0],
+              ("fallback uses remaining ticket's full test tier on `on`", to(sent, "main")))
+        board.ok(board.act(t_b4, "defer", "director", reason="later"))
+        board.passes()
+
+        # 13d. fb_partial_off: A has test_tier=partial, B is normal; `off` falls back to A with partial-tier wording.
+        board.ok(board.act(t_a, "set_workflow_flags", "director", test_tier="partial", test_tier_reason="partial A"))
+        t_b5 = board.ok(board.write("create-ticket", "--title", "Norm B5", "--body", "b"))["id"]
+        board.passes()
+        board.ok(board.write("route", t_b5, "--state", "in_progress", "--assignee", "main"))
+        board.passes()
+        gate.state_store.state = PaneHookState(target=target, state="busy", updated_at=1011.0, source="claude.UserPromptSubmit")
+        gate.trace = ActivityTrace(True, "hook_busy", "d23")
+        board.ok(board.write("batch-testing", "off"))
+        check(to(board.passes(2), "main") == [], "off notice held while main busy on B5")
+        board.ok(board.act(t_b5, "submit_to_audit", "main", commit_hash=board.commit()))
+        gate.trace = ActivityTrace(False, "idle", "d24")
+        sent = board.passes()
+        check(len(to(sent, "main")) == 1 and t_a in to(sent, "main")[0]
+              and "test tier partial" in to(sent, "main")[0] and "full test suite" not in to(sent, "main")[0],
+              ("fallback uses remaining ticket's partial test tier on `off`", to(sent, "main")))
+        board.ok(board.act(t_b5, "defer", "director", reason="later"))
+        board.passes()
+
+        # 13e. fb_unhanded_beside: after A is cancelled, main holds active B6 with un-handed C queued behind it;
+        # when B6 is cancelled and a background command holds C's hand-off, the rule notice is dropped (must not name C).
+        board.ok(board.write("release-external-blocker", t_a, "--ref", "operator:eric", "--reason", "done"))
+        board.passes()
+        board.ok(board.write("cancel", t_a, "--reason", "done"))
+        board.passes()
+        t_b6 = board.ok(board.write("create-ticket", "--title", "Active B6", "--body", "b"))["id"]
+        t_c = board.ok(board.write("create-ticket", "--title", "Queued C", "--body", "b"))["id"]
+        board.passes()
+        board.ok(board.write("route", t_b6, "--state", "in_progress", "--assignee", "main"))
+        board.passes()
+        board.ok(board.write("route", t_c, "--state", "in_progress", "--assignee", "main"))
+        board.passes()
+        gate.state_store.state = PaneHookState(target=target, state="busy", updated_at=1012.0, source="claude.UserPromptSubmit")
+        gate.trace = ActivityTrace(True, "hook_busy", "d25")
+        board.ok(board.write("batch-testing", "on"))
+        check(to(board.passes(2), "main") == [], "on notice held while main busy on B6")
+        board.ok(board.write("cancel", t_b6, "--reason", "done"))
+        gate.state_store.state = PaneHookState(target=target, state="idle", updated_at=1013.0, source="claude.Stop", turn_ended_at=1013.0)
+        gate.trace = ChildHoldTrace(True, "prior_turn_child_work", "d26", (holder,))
+        check(to(board.passes(2), "main") == [],
+              "fallback does not name un-handed queued C before C's held hand-off")
+        gate.trace = ActivityTrace(False, "idle", "d27")
+        sent = board.passes(2)
+        c_msgs = [m for m in to(sent, "main") if t_c in m]
+        check(len(c_msgs) == 1 and "entered Implementation" in c_msgs[0] and "Testing is in batches:" in c_msgs[0]
+              and not any("Batch testing" in m for m in to(sent, "main")),
+              ("queued C hand-off delivers with rule once command ends", sent))
+    finally:
+        Board.close(board)
+
+    # 14. Ephemeral reviewer holding a handed-over review with a lower-numbered review waiting behind it
+    # is told about the handed-over review, and withdrawing the waiting one does not drop the notice.
+    eph_doc = example(False)
+    for role in eph_doc["roles"]:
+        if role["name"] == "audit":
+            role["ephemeral"] = True
+    eph_board = Project(cluster, "eph_audit_rule", root, eph_doc)
+    try:
+        t_early = eph_board.ok(eph_board.write("create-ticket", "--title", "Early", "--body", "b"))["id"]
+        t_late = eph_board.ok(eph_board.write("create-ticket", "--title", "Late", "--body", "b"))["id"]
+        eph_board.passes()
+        eph_board.ok(eph_board.write("route", t_early, "--state", "in_progress", "--assignee", "main"))
+        eph_board.ok(eph_board.write("route", t_late, "--state", "in_progress", "--assignee", "app"))
+        eph_board.passes()
+        eph_board.ok(eph_board.act(t_late, "submit_to_audit", "app", commit_hash=eph_board.commit()))
+        eph_board.passes()  # t_late handed over to ephemeral audit
+        eph_board.ok(eph_board.act(t_early, "submit_to_audit", "main", commit_hash=eph_board.commit()))
+        eph_board.passes(2)  # t_early held behind open t_late
+        eph_board.ok(eph_board.write("batch-testing", "on"))
+        eph_board.ok(eph_board.act(t_early, "defer", "director", reason="later"))
+        sent = eph_board.passes()
+        audit_msgs = to(sent, "audit")
+        check(len(audit_msgs) == 1 and t_late in audit_msgs[0] and t_early not in audit_msgs[0]
+              and "Batch testing is now on" in audit_msgs[0],
+              ("ephemeral audit told about handed-over t_late even after t_early leaves", audit_msgs))
+    finally:
+        Board.close(eph_board)
+
+
 def words() -> None:
     check(batch_rule.sentence("other") == "", "no rule for anyone else")
     class Broken:
@@ -504,7 +1064,7 @@ def words() -> None:
     check(batch_rule.handoff(Broken(), "X-1", "main", "comment", "X-1 said") == "X-1 said", "and only a hand-off asks")
 
 
-PARTS = {part.__name__: part for part in (new_project, older_project, kept_by_hand, commands, not_code, refusals, waits, chosen_first, guides, upgraded_as_fresh)}
+PARTS = {part.__name__: part for part in (new_project, older_project, kept_by_hand, commands, not_code, refusals, waits, chosen_first, guides, upgraded_as_fresh, active_roles_notified, rule_notice_past_background_command)}
 
 
 def main() -> int:

@@ -485,9 +485,13 @@ def same_on_both() -> None:
     """A fresh board and an upgraded one run the same functions: each, by its text."""
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
     migration = (ROOT / "scripts/ticket_board/migrations/pgu1136_syrd1210_released_after_another_ticket.sql").read_text()
-    # ticket_left_behind was updated in pgu1151 (SYRD-1246); the other two functions remain owned by pgu1136.
+    # ticket_left_behind was updated in pgu1151 (SYRD-1246) and hand_over_after_hold in pgu1162 (SYRD-1257).
     functions = [f for f in re.findall(r"^CREATE OR REPLACE FUNCTION .*?^\$\$;", migration, re.S | re.M)
                  if not f.startswith("CREATE OR REPLACE FUNCTION ticket_board.ticket_left_behind(")]
+    replaced = "CREATE OR REPLACE FUNCTION ticket_board.hand_over_after_hold("
+    later = (ROOT / "scripts/ticket_board/migrations/pgu1162_syrd1257_restarted_while_held.sql").read_text()
+    functions = [re.search(re.escape(replaced) + r".*?^\$\$;", later, re.S | re.M).group(0) if one.startswith(replaced) else one
+                 for one in functions]
     assert len(functions) == 2 and all(schema.count(one) == 1 for one in functions), len(functions)
 
 

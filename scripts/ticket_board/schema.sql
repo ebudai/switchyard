@@ -15359,6 +15359,9 @@ CREATE TABLE IF NOT EXISTS ticket_board.ticket_role_contexts (
     PRIMARY KEY (ticket_id, role),
     CHECK ((state = 'bound') = (session_id IS NOT NULL))
 );
+-- SYRD-1257: a hold on the ticket ended while this role already had it: what hand_over_after_hold leaves for the
+-- listener, which alone sees whether the pane still holds this conversation.
+ALTER TABLE ticket_board.ticket_role_contexts ADD COLUMN IF NOT EXISTS hold_ended jsonb;
 
 CREATE TABLE IF NOT EXISTS ticket_board.ticket_context_restores (
     id bigserial PRIMARY KEY,
@@ -15602,6 +15605,16 @@ BEGIN
        AND NOT ticket_board.ticket_context_parked(x.ticket_id, x.role);
 END;
 $$;
+
+-- SYRD-1257: the conversations hand_over_after_hold left a note on, for the listener to look at.
+CREATE OR REPLACE FUNCTION ticket_board.hold_ended_contexts()
+RETURNS SETOF jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('hold_ended_contexts');
+    RETURN QUERY SELECT to_jsonb(x) FROM ticket_board.ticket_role_contexts x WHERE x.hold_ended IS NOT NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.hold_ended_contexts() FROM PUBLIC;
 
 -- SYRD-568: assigned implementation queues
 CREATE OR REPLACE FUNCTION ticket_board.settle_serial_focus(p_implementer text, p_notify boolean DEFAULT true,
@@ -40469,7 +40482,8 @@ $$;
 REVOKE ALL ON FUNCTION ticket_board.ticket_notice_is_news(text, text) FROM PUBLIC;
 
 -- Hand the ticket to its owner, now that a hold on it ended (p_ended says how), if the owner was never handed it in this
--- assignment, or has left it for another ticket since (SYRD-1210), and nothing else holds it. The hand-off says what ended the hold, with the reason a release recorded, and
+-- assignment, or has left it for another ticket since (SYRD-1210), or its pane no longer holds the conversation
+-- (SYRD-1257), and nothing else holds it. The hand-off says what ended the hold, with the reason a release recorded, and
 -- takes the place of the owner's change notice. One hand-off: one still queued from before the hold is kept, and says so
 -- too. An owner that has the ticket, and nothing since, gets its change notice as before.
 --
@@ -40495,8 +40509,28 @@ BEGIN
     v_role := ticket_board.transition_target_role(t.state, t.assignee);
     IF v_role IS NULL OR v_role IN ('director', v_actor) OR coalesce(t.queued_for_assignee, '') <> ''
        OR EXISTS (SELECT FROM ticket_board.workflow_stages s WHERE s.name = t.state AND s.is_terminal)
-       OR ticket_board.ticket_is_held(t.id) OR ticket_board.ticket_serial_waiting(t.id)
-       OR ticket_board.ticket_was_handed_over(t.id, v_role) AND NOT ticket_board.ticket_left_behind(t.id, v_role) THEN
+       OR ticket_board.ticket_is_held(t.id) OR ticket_board.ticket_serial_waiting(t.id) THEN
+        RETURN false;
+    END IF;
+    IF ticket_board.ticket_was_handed_over(t.id, v_role) AND NOT ticket_board.ticket_left_behind(t.id, v_role)
+       AND NOT EXISTS (SELECT FROM ticket_board.ticket_role_contexts x
+                        WHERE x.ticket_id = t.id AND x.role = v_role AND x.hold_ended ? 'displaced') THEN
+        -- SYRD-1257: if the pane's provider restarted it does not hold this conversation, and outside implementation
+        -- nothing puts it back. Only the listener sees the pane, so it is left a note to look; settle_hold_ended_context
+        -- calls again when it finds it so. A row somebody holds is being set aside and is not waited for: whoever holds
+        -- it may next wait for the ticket this transaction holds.
+        UPDATE ticket_board.ticket_role_contexts x
+           SET hold_ended = jsonb_build_object(
+                   'ended', p_ended, 'actor', v_actor, 'due', clock_timestamp() + p_moment,
+                   'assigned', (SELECT ns.current_assignment_at FROM ticket_board.ticket_notification_state ns
+                                 WHERE ns.ticket_id = t.id),
+                   'told', (SELECT q.id FROM ticket_board.ticket_notification_queue q
+                             WHERE q.dedupe_key = 'ticket_update:' || t.id || ':' || v_role AND q.dead_lettered_at IS NULL))
+         WHERE (x.ticket_id, x.role) IN (SELECT c.ticket_id, c.role FROM ticket_board.ticket_role_contexts c
+                                          WHERE c.ticket_id = t.id AND c.role = v_role FOR NO KEY UPDATE SKIP LOCKED)
+           AND coalesce(ticket_board.declared_stage_kind(t.state), '') <> 'implementation'
+           AND EXISTS (SELECT FROM ticket_board.workflow_roles r
+                        WHERE r.name = v_role AND coalesce((r.definition->>'ephemeral')::boolean, false));
         RETURN false;
     END IF;
 
@@ -40588,6 +40622,44 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.hand_over_after_hold(text, text, interval) FROM PUBLIC;
+
+-- SYRD-1257: what the listener found for a note hand_over_after_hold left. A conversation the pane no longer holds is
+-- handed over after all. One it holds is done with once the change notice of the release has gone: until then a restart
+-- still loses it. A ticket that has moved since tells of itself.
+CREATE OR REPLACE FUNCTION ticket_board.settle_hold_ended_context(p_ticket text, p_role text, p_displaced boolean)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE note jsonb;
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('settle_hold_ended_context');
+    -- The ticket, then the row, as every operation that ends a hold takes them: it holds the ticket and writes the row at
+    -- its commit. Neither is waited for; what somebody is writing is looked at again on the next pass.
+    PERFORM FROM ticket_board.tickets t WHERE t.id = p_ticket FOR NO KEY UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    SELECT x.hold_ended INTO note FROM ticket_board.ticket_role_contexts x
+     WHERE x.ticket_id = p_ticket AND x.role = p_role FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    IF EXISTS (SELECT FROM ticket_board.ticket_notification_state ns
+                WHERE ns.ticket_id = p_ticket AND ns.current_assignment_at = (note->>'assigned')::timestamptz) THEN
+        IF p_displaced THEN
+            UPDATE ticket_board.ticket_role_contexts x SET hold_ended = note || '{"displaced": true}'::jsonb
+             WHERE x.ticket_id = p_ticket AND x.role = p_role;
+            -- Said, and judged, as by whoever ended the hold, for this one statement.
+            PERFORM set_config('ticket_board.caller_role', note->>'actor', true);
+            PERFORM ticket_board.hand_over_after_hold(p_ticket, note->>'ended',
+                greatest(interval '0', (note->>'due')::timestamptz - clock_timestamp()));
+        ELSIF EXISTS (SELECT FROM ticket_board.ticket_notification_queue q
+                       WHERE q.id = (note->>'told')::bigint AND q.dead_lettered_at IS NULL) THEN
+            RETURN;
+        END IF;
+    END IF;
+    UPDATE ticket_board.ticket_role_contexts x SET hold_ended = NULL WHERE x.ticket_id = p_ticket AND x.role = p_role;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.settle_hold_ended_context(text, text, boolean) FROM PUBLIC;
 
 -- Every way a hold can end, seen where it is recorded, so no operation has to say so. At the end of the transaction:
 -- replacing the blockers deletes them all first, a release tells the owner why only after it deleted the blocker, and a

@@ -248,7 +248,7 @@ GRANT EXECUTE ON FUNCTION ticket_board.open_ticket_context_restore(text, text, t
 GRANT EXECUTE ON FUNCTION ticket_board.mark_ticket_context_delivered(bigint) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.resolve_ticket_context_restore(bigint, text, jsonb) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.open_ticket_context_restores() TO ticket_board_listener;
-GRANT EXECUTE ON FUNCTION ticket_board.held_ticket_contexts() TO ticket_board_listener;
+GRANT EXECUTE ON FUNCTION ticket_board.held_ticket_contexts(), ticket_board.hold_ended_contexts(), ticket_board.settle_hold_ended_context(text, text, boolean) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.note_ticket_context_probe(bigint) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION ticket_board.set_ticket_context_checkout(bigint, text, jsonb) TO ticket_board_listener;
 
@@ -1177,7 +1177,7 @@ GRANT EXECUTE ON FUNCTION
 REVOKE ALL ON FUNCTION
     ticket_board.ticket_is_held(text),
     ticket_board.ticket_notice_is_news(text, text),
-    ticket_board.hand_over_after_hold(text, text, interval),
+    ticket_board.hand_over_after_hold(text, text, interval), ticket_board.hold_ended_contexts(), ticket_board.settle_hold_ended_context(text, text, boolean),
     ticket_board.note_hold_ended() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ticket_board.ticket_notice_is_news(text, text) TO ticket_board_listener;
 

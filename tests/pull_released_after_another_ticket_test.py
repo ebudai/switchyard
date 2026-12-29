@@ -618,6 +618,40 @@ def held_again_after_restore(rig: Rig) -> None:
           f"already back in its own conversation: {rig.typed[mark:]}")
 
 
+def held_during_second_restore(rig: Rig) -> None:
+    """A hold set again during a ticket's second restore: that one, not the finished first, says it is still left."""
+    attach_sessions(rig)
+    blockers(rig)
+    sid = review(rig, "PGU-760")
+    held(rig, "PGU-760", RELEASED)
+    review(rig, "PGU-761")
+    sign_off(rig, "PGU-761")
+    mark = len(rig.typed)
+    release(rig, "PGU-760", RELEASED)
+    settle(rig)
+    check_restored_handoff(rig, mark, "audit", "PGU-760", sid, RELEASED)
+    held(rig, "PGU-760", RELEASED)
+    review(rig, "PGU-762")
+    sign_off(rig, "PGU-762")
+    rig.resume_mode[0] = "pending"
+    mark = len(rig.typed)
+    release(rig, "PGU-760", RELEASED)
+    rig.passes()
+    check(about(rig, mark, "audit", "PGU-760") == [f"/resume {sid}"],
+          f"second resume sent and still open: {about(rig, mark, 'audit', 'PGU-760')}")
+    HOLDS[RELEASED][0](rig, "PGU-760")
+    rig.emit_session_start("audit", sid, "resume")
+    rig.passes(2)
+    mark = len(rig.typed)
+    release(rig, "PGU-760", RELEASED)
+    settle(rig)
+    got = about(rig, mark, "audit", "PGU-760")
+    check(len(got) == 2 and got[0].startswith(f"Board: your saved conversation {sid} for PGU-760 is restored")
+          and got[1] == f"PGU-760 -- PGU-760 is active again in Audit{HOLDS[RELEASED][2]}",
+          f"finished the second restore and delivered one hand-off: {got}")
+    check(queue(rig, "PGU-760") == [], f"nothing left in queue: {queue(rig, 'PGU-760')}")
+
+
 def upgraded_board(rig: Rig) -> None:
     """The base's board, upgraded while the ticket is held on a pull workflow."""
     attach_sessions(rig)
@@ -648,6 +682,7 @@ CASES = {case.__name__: (case, workflow) for case, workflow in (
     (held_while_preparing, pull_workflow),
     (package_sibling_restore, pull_workflow),
     (held_again_after_restore, pull_workflow),
+    (held_during_second_restore, pull_workflow),
     (upgraded_board, pull_workflow),
 )}
 

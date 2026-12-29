@@ -457,10 +457,20 @@ def _displaced(gate: Any, role: str, context: dict | None) -> bool:
                 and float(start.get("at", 0)) > _epoch_iso(context["recorded_at"]))
 
 
+def hold_ended_pass(listener: Any, conn: Any, gate: Any, now: float) -> None:
+    """A hold ended on a ticket its owner already had. If the pane has restarted it no longer holds that conversation, and
+    outside implementation nothing puts it back: the board then hands the ticket over (SYRD-1257)."""
+    for row in _rows(conn, "SELECT ticket_board.hold_ended_contexts() AS c"):
+        context = _json(row["c"] if isinstance(row, dict) else row[0])
+        role = context["role"]
+        conn.execute("SELECT ticket_board.settle_hold_ended_context(%s, %s, %s)",
+                     (context["ticket_id"], role, _displaced(gate, role, context)))
+
+
 def passes(listener: Any, conn: Any, gate: Any) -> None:
     """The per-pass work, under a pull policy only; every failure is logged and never stops the pass."""
     now = time.time()
-    for step in (bind_pass, confirm_pass, repair_pass):
+    for step in (bind_pass, confirm_pass, repair_pass, hold_ended_pass):
         try:
             step(listener, conn, gate, now)
         except Exception as exc:

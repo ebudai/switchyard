@@ -488,6 +488,10 @@ DECLARED: dict[str, OlderCode] = {
         "the workflow validator accepts notice_limits, which older code refuses when it reads the workflow",
         "NOT coalesce(ticket_board.declared_workflow() ? 'notice_limits', false)",
         "the workflow declares no notice_limits"),
+    "pgu1162_syrd1257_restarted_while_held.sql": OlderCode(
+        True, "adds a nullable column to ticket_role_contexts and two functions only a new listener calls, and replaces "
+        "hand_over_after_hold with the same signature: an older listener leaves the note unread, and a reviewer restarted "
+        "while its ticket was held stays untold, as before"),
 }
 
 

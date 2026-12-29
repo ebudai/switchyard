@@ -360,8 +360,11 @@ def _resolve_new_project_choices(
             reviewed = tuple(entry for entry in role_plan
                              if entry.role not in (documentation_onboarding.GATE_MARKER, research_onboarding.STAGE_MARKER,
                                                    plan_onboarding.GATE_MARKER, benches_onboarding.MARKER))
-            launcher.print_role_plan_review(role_plan if len(reviewed) == len(role_plan) else reviewed,
-                                            print_func=print_func)
+            # SYRD-1278: with ephemeral benches on, review the benches chosen rather than their template roles.
+            to_review = (benches_onboarding.reviewed_role_plan(reviewed, selected_benches, template_roles=roles)
+                         if selected_benches
+                         else (role_plan if len(reviewed) == len(role_plan) else reviewed))
+            launcher.print_role_plan_review(to_review, print_func=print_func)
         selected_role_clis = launcher._dedupe_role_cli_pairs(chosen_pairs)
         launcher._require_new_project_roles(selected_role_clis)
         selected_implementer_roles = tuple(

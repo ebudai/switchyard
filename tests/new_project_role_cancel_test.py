@@ -48,6 +48,8 @@ CASES = {
     "Router": {**OFF, "Router (optional)": ["cancel"]},
     "router model": {**OFF, "Router (optional)": ["on"], "router model": ["cancel"]},
     "documentation gate": {**OFF, "Documentation gate (optional)": ["cancel"]},
+    "librarian model": {**OFF, "Documentation gate (optional)": ["librarian"], "librarian model": ["cancel"]},
+    "librarian effort": {**OFF, "Documentation gate (optional)": ["librarian"], "librarian effort": ["cancel"]},
     "research stage": {**OFF, "Research stage (optional)": ["cancel"]},
     "researcher model": {**OFF, "Research stage (optional)": ["researcher"], "researcher model": ["cancel"]},
     "plan gate": {**OFF, "Plan gate (optional)": ["cancel"]},
@@ -61,7 +63,9 @@ CASES = {
     "ops": {**OFF, "Implementer roles": ["ops"]},
 }
 #: The same cancels for main, which asked a runtime before each model (SYRD-1096 removed that question).
-NOW_ASKED_AS_A_MODEL = ("director model", "router model", "researcher model", "model attempts")
+#: SYRD-1278: SYRD-1096 also added the Cancelled handler for the Librarian's model and effort questions.
+NOW_ASKED_AS_A_MODEL = ("director model", "router model", "librarian model", "librarian effort", "researcher model",
+                        "model attempts")
 BEFORE_CASES = {
     **{label: answers for label, answers in CASES.items() if label not in NOW_ASKED_AS_A_MODEL},
     "director runtime": {**OFF, "director runtime": ["cancel"]},
@@ -146,7 +150,9 @@ def cancelled_at(case: dict, prefix: str) -> bool:
 
 PREFIX = {"picker": "Implementer roles", "custom entry": "Your roles", "director model": "director model",
           "main model": "main model", "Router": "Router (optional)", "router model": "router model",
-          "documentation gate": "Documentation gate (optional)", "research stage": "Research stage (optional)",
+          "documentation gate": "Documentation gate (optional)",
+          "librarian model": "librarian model", "librarian effort": "librarian effort",
+          "research stage": "Research stage (optional)",
           "researcher model": "researcher model", "plan gate": "Plan gate (optional)",
           "ephemeral benches": "Ephemeral benches (optional)"}
 

@@ -102,6 +102,40 @@ def summary_line(benches: Sequence[tuple[str, str]]) -> str:
             "(auditor-1..), each ticket in a fresh session; any free implementer takes the next admitted ticket")
 
 
+def reviewed_role_plan(
+    reviewed: Sequence[Any],
+    benches: Sequence[tuple[str, str]],
+    *,
+    template_roles: Sequence[Any] = (),
+) -> tuple[Any, ...]:
+    """The role plan shown before confirmation: with benches on, show the benches instead of their template roles.
+
+    Replaces `audit` with `ephemeral auditors (N)` and collapses the template
+    implementer roles (e.g. `main`, `ops`) into one `ephemeral implementers (N)`
+    entry keeping their runtime, model and effort (SYRD-1278).
+    """
+    from scripts import team_launcher as launcher
+
+    n = concurrency(benches)
+    if not n:
+        return tuple(reviewed)
+    implementer_templates = frozenset(
+        entry.role for entry in template_roles if entry.role not in launcher.NEW_PROJECT_RESERVED_ROLE_NAMES
+    )
+    out: list[Any] = []
+    emitted_implementers = False
+    for entry in reviewed:
+        if entry.role == "audit":
+            out.append(launcher.RoleSelection(f"ephemeral auditors ({n})", entry.cli, entry.model, entry.effort))
+        elif entry.role in implementer_templates:
+            if not emitted_implementers:
+                out.append(launcher.RoleSelection(f"ephemeral implementers ({n})", entry.cli, entry.model, entry.effort))
+                emitted_implementers = True
+        else:
+            out.append(entry)
+    return tuple(out)
+
+
 NEEDS_AUDIT = ("switchyard: ephemeral benches need Audit: the auditor bench is modelled on the project's "
                "auditor. Include audit in the role plan, or leave the benches off")
 

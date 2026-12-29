@@ -476,6 +476,79 @@ def test_ephemeral_flag_skips_benches_question_and_matches_interactive() -> None
           f"same roles, benches record comes from flags: {roles} {bench_record}")
 
 
+def test_ephemeral_review_summary_shows_benches_not_template_roles() -> None:
+    """SYRD-1278: before 'Proceed?', a project with ephemeral workers lists the chosen ephemeral auditors and
+    implementers with their count, runtime, model and effort -- not the template roles `audit`, `main` or `ops`."""
+    from scripts import new_project_phases
+
+    def run_resolve(answers: list[str], *, benches_flag: tuple[tuple[str, str], ...] | None = None) -> list[str]:
+        it = iter(answers)
+        said: list[str] = []
+        with tempfile.TemporaryDirectory(prefix="syrd1278-review.") as tmp:
+            base = Path(tmp)
+            try:
+                new_project_phases._resolve_new_project_choices(
+                    slug="syrd1278", agent_name="syrd1278", project_name="Syrd1278",
+                    project_path=str(base / "repo"), from_artifact=None, role_clis=None, yes=False,
+                    desktop_policy=None, headless=True, desktop_gui_user=None,
+                    desktop_approval_settings_path=None, allow_existing_owner_user=False,
+                    agy_credential_source=None, no_agy_credential=True, agy_credential_settings_path=None,
+                    home_base=base / "homes", euid_getter=lambda: 0, runner=None,
+                    config_dir=base / "config", registry_dir=base / "registry",
+                    input_func=lambda _p: next(it), print_func=said.append,
+                    upstream_report_url="", upstream_report_board="", no_upstream_report=True,
+                    benches=benches_flag, workflow_config=None, commercial=True,
+                )
+            except SystemExit as exc:
+                check(str(exc) == "switchyard: cancelled", f"stopped at Proceed?: {exc!r}")
+        check(not list(it), "every scripted answer was consumed")
+        return said
+
+    def review_block(said: list[str]) -> list[str]:
+        start = said.index("switchyard: roles to create:") + 1
+        end = start
+        while end < len(said) and said[end].startswith("  "):
+            end += 1
+        return said[start:end]
+
+    # Interactive: designer=n, ephemeral=concurrency 2 ("3"), director=default (2 Enters),
+    # auditors=codex gpt-5.5 / low ("3"), implementers=claude claude-sonnet-5-6 / medium ("2"),
+    # detective=off, documentation=librarian (default claude / default effort), research=off, plan=off, proceed=n.
+    inter = run_resolve(["n", "3", "", "", "GPT-5.5", "3", "Claude Sonnet 5.6", "2",
+                         "", "librarian", "", "", "", "", "n"])
+    inter_lines = review_block(inter)
+    check(inter_lines == [
+        "  director: claude -> claude-opus-5-6 -> effort high",
+        "  ephemeral auditors (2): codex -> gpt-5.5 -> effort low",
+        "  ephemeral implementers (2): claude -> claude-sonnet-5-6 -> effort medium",
+        "  librarian: claude -> claude-opus-5-6 -> effort high",
+    ], f"interactive ephemeral review shows benches and keeps dedicated roles: {inter_lines}")
+    check(not any(line.lstrip().startswith(("main:", "ops:", "audit:")) for line in inter_lines),
+          f"no template roles listed for interactive ephemeral: {inter_lines}")
+
+    # Flag: --ephemeral --concurrency 3 (skips benches prompt), designer=y, defaults for all 4 roles,
+    # detective/documentation/research/plan off, proceed=n.
+    flagged = run_resolve(["", *([""] * 8), "", "", "", "", "n"], benches_flag=(("concurrency", "3"),))
+    flagged_lines = review_block(flagged)
+    check(flagged_lines == [
+        "  designer: claude -> claude-opus-5-6 -> effort high",
+        "  director: claude -> claude-opus-5-6 -> effort high",
+        "  ephemeral auditors (3): claude -> claude-opus-5-6 -> effort high",
+        "  ephemeral implementers (3): codex -> gpt-5.6-sol -> effort high",
+    ], f"flagged ephemeral review shows benches with concurrency 3: {flagged_lines}")
+
+    # Non-ephemeral: designer=n, benches=off, audit=y, implementers=default (main; ops always added),
+    # 4 roles * 2 Enters, router/detective/documentation/research/plan off, proceed=n.
+    plain = run_resolve(["n", "", "", "", *([""] * 8), "", "", "", "", "", "n"])
+    plain_lines = review_block(plain)
+    check(plain_lines == [
+        "  director: claude -> claude-opus-5-6 -> effort high",
+        "  audit: claude -> claude-opus-5-6 -> effort high",
+        "  main: codex -> gpt-5.6-sol -> effort high",
+        "  ops: codex -> gpt-5.6-sol -> effort high",
+    ], f"non-ephemeral review keeps persistent roles unchanged: {plain_lines}")
+
+
 def test_cancel_at_ephemeral_wizard_questions() -> None:
     """SYRD-1259: `cancel` at each question on the ephemeral path ends cleanly with nothing created."""
     from scripts import role_plan_prompt

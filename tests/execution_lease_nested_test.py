@@ -197,7 +197,11 @@ def zombies_of(pid: int) -> list[int]:
 
 
 def sleeping(marker: str) -> list[int]:
-    """Live processes whose command line is `sleep <marker>`."""
+    """Live processes whose command line is `sleep <marker>`.
+
+    For finding or confirming live ones only; wait on `lp._exited(PROC, pid)` for an end, because a killed process
+    loses its command line before `/proc/PID/stat` reports it dead.
+    """
     found = []
     for entry in PROC.iterdir():
         if entry.name.isdigit():
@@ -205,7 +209,7 @@ def sleeping(marker: str) -> list[int]:
                 argv = (entry / "cmdline").read_bytes().split(b"\0")
             except OSError:
                 continue
-            if argv[:2] == [b"sleep", marker.encode()] and stat_of(int(entry.name))[:1] != ["Z"]:
+            if argv[:2] == [b"sleep", marker.encode()] and not lp._exited(PROC, int(entry.name)):
                 found.append(int(entry.name))
     return found
 
@@ -332,7 +336,7 @@ def test_an_interrupt_reaches_a_session_the_command_started_and_nothing_beside_i
                                        AssertionError(a[0] % a[1:]))))
             check(lp.carry_out_interrupts(fake, board) == 1 and board.recorded == [(7100, "int")],
                   f"the first step is SIGINT: {board.recorded}")
-            check(wait_until(lambda: not sleeping("840.6"), 3),
+            check(wait_until(lambda: lp._exited(PROC, stage), 3),
                   f"the stage in a session of its own was sent it too, as the command's (pid {stage})")
             check(sleeping("840.8") == [beside.pid], "a command beside it, not started by it, was sent nothing")
         finally:
@@ -385,11 +389,11 @@ def test_a_folded_stage_that_outlives_its_command_keeps_the_lease_open_and_inter
                                        AssertionError(a[0] % a[1:]))))
             check(lp.carry_out_interrupts(fake, board) == 1 and board.recorded == [(rows["840.9"]["id"], "int")],
                   f"an interrupt of the dead command's lease still has something to signal: {board.recorded}")
-            check(wait_until(lambda: not sleeping("840.9"), 3), "its escaped stage was sent SIGINT and ended")
+            check(wait_until(lambda: lp._exited(PROC, stages["840.9"]), 3), "its escaped stage was sent SIGINT and ended")
             check(sleeping("840.7") == [stages["840.7"]], "the other command's stage was sent nothing")
 
             os.kill(stages["840.7"], signal.SIGKILL)
-            check(wait_until(lambda: not sleeping("840.7"), 3), "the last stage is gone")
+            check(wait_until(lambda: lp._exited(PROC, stages["840.7"]), 3), "the last stage is gone")
             role_pass(board, state, observe_seconds=3600)
             check(board.ended == [(rows["840.7"]["id"], "the process exited")],
                   f"once nothing it holds runs, the lease ends as exited: {board.ended}")
@@ -516,7 +520,7 @@ def test_a_stage_two_levels_deep_is_recorded_on_the_top_lease_and_kept_when_both
                                        AssertionError(a[0] % a[1:]))))
             check(lp.carry_out_interrupts(fake, board) == 1 and board.recorded == [(row["id"], "int")],
                   f"interrupt-lease on A's lease still has something to signal: {board.recorded}")
-            check(wait_until(lambda: not sleeping("841.3"), 3), "the two-deep C was sent SIGINT and ended")
+            check(wait_until(lambda: lp._exited(PROC, c), 3), "the two-deep C was sent SIGINT and ended")
         finally:
             if b:
                 with contextlib.suppress(ProcessLookupError, PermissionError):

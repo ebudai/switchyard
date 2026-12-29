@@ -464,6 +464,10 @@ DECLARED: dict[str, OlderCode] = {
         "a trigger that rewords an unread answered notice when a newer wait starts, and replaces the reminders of a wait, "
         "set_awaiting_role and add_comment with the same signatures: an older listener delivers the answered notice as "
         "any change notice, and drops a reminder the answer deleted or moved"),
+    "pgu1156_syrd1254_undo_commit.sql": OlderCode(
+        True, "adds a nullable column to test_batch_repairs, and replaces reading a test batch, filing its repair and "
+        "telling of it with the same signatures: an older read does not read the column, and words the recommendation "
+        "from the cause as it did"),
 }
 
 

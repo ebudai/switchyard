@@ -394,7 +394,9 @@ One that was red every time keeps the batch from passing, also when it is red on
 failed. The batch then reads "passed, with known faults" with each suite and ticket, in `batches` and in the notice. The
 notice is one line: a recommended undo and a repair to route come first, then as many suites as it holds, each with its
 ticket, and how many more; name them all to the User from `batches`. An undo recommended with a passed batch is yours
-to decide as with a failed one. The batch
+to decide as with a failed one. A recommendation keeps the
+commit it was given for. If the repair's cause no longer names it, the line and `batches` call it the earlier commit;
+judge that one, not the commit the cause names now. The batch
 is the base and the version to offer, and the next batch shows such a failure as known, not new; judge it and name its
 ticket (`batch-judge <suite> --fault ... --ticket <id>`) rather than filing another. A program never passes such a batch
 by itself: it passes only when nothing is left over.

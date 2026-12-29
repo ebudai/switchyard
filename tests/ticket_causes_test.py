@@ -4,16 +4,20 @@
 * On a real board: the Director says, corrects and clears what caused a ticket; a circle is refused, also when two
   writes race; the ticket shows it both ways; the figures per model, the tries and the trials move with it; an unknown
   part is unknown and never zero; nobody but the Director writes it.
-* A repair a test batch files says what caused it, in one record that the batch's views follow (SYRD-1231).
+* A repair a test batch files says what caused it, in one record that the batch's views follow (SYRD-1231). A
+  recommendation to undo a commit keeps the commit it was given for, whatever is done to the cause (SYRD-1254).
 * The same on a board upgraded from before this change, whose functions, table and grants are a fresh board's, and whose
   earlier filed repairs are carried over.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import re
+import subprocess
 import sys
+import tarfile
 import threading
 from pathlib import Path
 from unittest import mock
@@ -27,8 +31,10 @@ import schema_function_drift  # noqa: E402
 from review_trial_board import Board, Repo, check, fixture, read_cli, run, write_cli_run  # noqa: E402
 from router_role_board_test import build_board, migrate  # noqa: E402
 from scripts.ticket_board import model_outcomes, model_results, review_comparison, ticket_causes  # noqa: E402
+from scripts.ticket_board.frontend_script_detail import SCRIPT_DETAIL  # noqa: E402
 
 MIGRATION = ROOT / "scripts/ticket_board/migrations/pgu1149_syrd1232_ticket_causes.sql"
+UNDO = MIGRATION.with_name("pgu1156_syrd1254_undo_commit.sql")
 OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
 FUNCTIONS = ("ticket_first_cause", "repair_causes", "ticket_cause_status", "cause_writer", "set_ticket_cause",
              "model_results_facts", "model_try_facts", "file_test_batch_ticket", "tell_test_batch_result")
@@ -448,6 +454,37 @@ def trials_nowhere(cluster, root: Path) -> None:
         board.close()
 
 
+def among_others(cluster, root: Path) -> None:
+    """A trial read by its name: a repair whose first ticket is among the others counts there, and is not called lost."""
+    w = Work(cluster, "among", root)
+    board = w.board
+    Q, O, R = w.names[:3]
+    try:
+        check("ok" in board.trial(do="start", role="app", name="t1", model=SONNET), "a trial")
+        w.done(Q, tokens=500, audit=50)
+        w.done(O, role="main", model=OPUS, tokens=1000, audit=100)
+        w.done(R, role="main", model=OPUS, tokens=3000, audit=300)
+        w.said(R, O)
+        report = board.trial(do="report", name="t1")["ok"]["report"]
+        others = report["levels"][0]["groups"]["others"]
+        check(others["figures"]["implementer_tokens"] == {"median": 4000, "tickets": 1}, others)
+        check("repairs_in_no_group" not in report and "in no group" not in review_comparison.describe(report), report)
+    finally:
+        board.close()
+
+
+def page(_cluster, _root: Path) -> None:
+    """The board page's lines for a cause, with and without a commit, run in node."""
+    source = SCRIPT_DETAIL[SCRIPT_DETAIL.index("    function causeLines"):SCRIPT_DETAIL.index("    function sizeReviewText")]
+    for cause, lines in (
+            ({"ticket": "A-1", "set_by": "detective", "first": "A-1"}, ["Caused by A-1 (set by detective)"]),
+            ({"ticket": "A-1", "commit": "1234567890abcdef", "set_by": "director", "first": "A-0"},
+             ["Caused by A-1 at 1234567890ab (set by director)", "First ticket of that chain: A-0"])):
+        out = subprocess.run(["node", "-e", source + f"\nconsole.log(JSON.stringify(causeLines({json.dumps({'caused_by': cause})})))"],
+                             capture_output=True, text=True, check=True).stdout
+        check(json.loads(out) == lines, out)
+
+
 def filed(cluster, root: Path) -> None:
     """A repair that a test batch files says what caused it, so its cost counts there, with one record of the cause."""
     from scripts.ticket_board import batch_testing_ops
@@ -481,10 +518,31 @@ def filed(cluster, root: Path) -> None:
             line = board.sql("SELECT ticket_board.test_batch_repair_line((SELECT max(id) FROM ticket_board.test_batches));")
             return facts["repairs"][0], line, "\n".join(batch_testing_ops._repair_lines(facts["repairs"]))
 
-        def result() -> str:
-            director("SELECT ticket_board.finish_test_batch(NULL, 'failed', NULL, NULL);")
+        def told() -> str:
+            """The Director's line for the newest batch, as the board words it now."""
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
             number = board.sql("SELECT ticket_board.tell_test_batch_result((SELECT max(id) FROM ticket_board.test_batches));")
             return board.sql(f"SELECT message FROM ticket_board.ticket_notification_queue WHERE id = {number};")
+
+        def result() -> str:
+            director("SELECT ticket_board.finish_test_batch(NULL, 'failed', NULL, NULL);")
+            return told()
+
+        def advised(commit: str, of: str | None = None, now: str | None = "") -> None:
+            """Both views name `commit` to undo: with its ticket, or as the earlier one beside what the cause names now."""
+            line, shown = told(), of_batch()[2]
+            what, named = commit[:12], now[:12] if now else ""
+            check(f"undoing {what} is recommended" in shown and shown.count("undoing ") == 1, ("batches", shown))
+            if of:
+                check(f"decide whether to undo {what} of {of}, as recommended" in line and "the earlier one" not in shown, (line, shown))
+                return
+            said, names = (named, f"names {named} now") if now else ("names none", "names no commit now")
+            check(f"decide whether to undo {what} (the earlier commit; cause now {said}), as recommended" in line, line)
+            check(f"the cause {names}: the recommendation was for {what}, the earlier one" in shown, shown)
+
+        def kept(ticket: str) -> str:
+            return board.sql("SELECT coalesce(cause_ticket_id, '-') || ' ' || coalesce(cause_commit, '-') FROM "
+                             f"ticket_board.test_batch_repairs WHERE ticket_id = '{ticket}';")
 
         def status(ticket: str) -> dict:
             return json.loads(board.get(f"/api/tickets/{ticket}"))["cause"]
@@ -504,23 +562,56 @@ def filed(cluster, root: Path) -> None:
         w.done(R, tokens=3000, audit=300)
         check(tokens() == (4000, 500), ("the repair's cost counts with what caused it", tokens()))
 
-        # One record: corrected and then cleared, the batch's views follow and name nothing else.
+        # One record: corrected and then cleared, the batch's views follow. The commit to undo stays the one judged.
+        check(f"decide whether to undo {blamed[:12]} of {O}, as recommended" in result(), told())
+        advised(blamed, O)
         w.said(R, N)
         repair, line, text = of_batch()
         check((repair["cause"], repair["commit"]) == (N, other) and line.endswith(f"from {N})"), (repair, line))
-        check(f"caused by {N} at {other[:12]}" in text and O not in text and f"undoing {other[:12]} is recommended" in text, text)
+        check(f"caused by {N} at {other[:12]}" in text and O not in text, text)
+        advised(blamed, now=other)
         check(tokens() == (1000, 3500), tokens())
         w.said(R, None)
         repair, line, text = of_batch()
         check((repair["cause"], repair["commit"]) == (None, None) and "from" not in line, (repair, line))
-        check("-- no known cause" in text and "undoing the blamed commit is recommended" in text, text)
+        check("-- no known cause" in text, text)
+        advised(blamed, now=None)
         check(tokens() == (1000, 500) and status(R) is None, tokens())
-        said = result()
-        check(said.startswith("TEST BATCH FAILED") and "undo" not in said, ("a cleared cause leaves nothing to undo", said))
+        w.said(R, O)  # set back
+        advised(blamed, O)
+        w.said(R, None)
         batch(blamed)
-        file(undo="still broken")
+        later = file(undo="still broken")
         said = result()
         check(f"decide whether to undo {blamed[:12]} of {O}" in said, said)
+        advised(blamed, O)
+
+        # A judged commit no ticket records, with a cause named by hand: filing records that commit, not the one the cause's
+        # ticket records, and it stays the one to undo when a cause is then said without one.
+        stray = w.repo.commit("stray", w.repo.main[0], {"stray.txt": "x\n"})
+        first_batch = kept(later)
+        batch(stray)
+        hand = file(O, undo="bad")
+        check(status(hand)["caused_by"] == {"ticket": O, "commit": stray, "set_by": "director", "first": O}, status(hand))
+        result()
+        advised(stray, O)
+        w.said(hand, N)
+        advised(stray, now=other)
+        # A correction changes its own repair's record and no other batch's.
+        check(kept(later) == first_batch == f"{O} {blamed}" and kept(hand) == f"{N} {other}", (kept(later), kept(hand)))
+        w.said(hand, O)
+        advised(stray, now=blamed)
+        w.said(hand, None)
+        check(kept(later) == first_batch and kept(hand) == "- -", (kept(later), kept(hand)))
+        # The same commit, written short on either side, is the same commit.
+        director(f"SELECT ticket_board.set_ticket_cause('{hand}', '{O}', '{stray[:9]}');")
+        advised(stray, O)
+        batch(blamed[:9])
+        short = file(undo="bad")
+        w.said(short, O)
+        result()
+        check(kept(short) == f"{O} {blamed}", kept(short))
+        advised(blamed[:9], O)
 
         # No commit judged: the cause's own, and where it records none the cause stands without one.
         batch(None)
@@ -751,6 +842,11 @@ def made_up_results(_cluster, _root: Path) -> None:
               and "of a ticket in no block: that cost is in none" in text and "cost counted with the ticket" not in text, text)
     report, text, _lines = told(on(1), on(2, OPUS))
     check("repair_in_no_line" not in report["left_out"] and "in no block" not in text, text)
+    # An open repair and a cancelled one have no cost to lose yet, so neither is said to be in no block.
+    for state in ("in_progress", "cancelled"):
+        report = model_results.report({"tickets": [fact(1, round_(), round_(model=OPUS))], "finished": 1, "cancelled": 0,
+                                       "causes": [{"id": "PGU-2", "first": "PGU-1", "state": state}]})
+        check("repair_in_no_line" not in report["left_out"], (state, report["left_out"]))
 
     # Two models compared: a repair's tokens are on neither side again. Ten tickets each, one of Opus's repairing Sonnet's.
     ten = [on(n) for n in range(1, 11)] + [on(n, OPUS, auditor=AUDITOR) for n in range(11, 21)]
@@ -843,20 +939,55 @@ def made_up_tries(_cluster, _root: Path) -> None:
     check(level.get("repairs_in_no_row") == 1 and "1 repair of a ticket that is in no row" in text, level)
 
 
-def upgraded(cluster, root: Path) -> None:
-    """A board from before this change, upgraded, is a fresh one in the same place."""
-    before = root / "before"
-    import io
-    import subprocess
-    import tarfile
-
+def tree_before(into: Path, migration: Path) -> Path:
+    """The scripts as they stood before `migration` joined the tree."""
     def git(*args: str) -> bytes:
         return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True).stdout
 
-    adding = git("log", "--format=%H", "--diff-filter=A", "--", str(MIGRATION.relative_to(ROOT))).decode().split()
+    adding = git("log", "--format=%H", "--diff-filter=A", "--", str(migration.relative_to(ROOT))).decode().split()
     with tarfile.open(fileobj=io.BytesIO(git("archive", f"{adding[-1]}^" if adding else "HEAD", "scripts"))) as tar:
-        tar.extractall(before, filter="data")
-    check(not (before / "scripts/ticket_board/migrations" / MIGRATION.name).exists(), "the before tree predates the change")
+        tar.extractall(into, filter="data")
+    check(not (into / "scripts/ticket_board/migrations" / migration.name).exists(), "the before tree predates the change")
+    return into
+
+
+def upgraded_undo(cluster, root: Path) -> None:
+    """Recommendations made before the commit was stored get the one they were given for, once."""
+    old = build_board(cluster, "undoold", before=tree_before(root / "beforeundo", UNDO))
+    tickets = [f"PGU-{n}" for n in range(1, 8)]
+    for ticket in tickets:
+        fixture.seed_postgres_ticket(old, ticket, title=ticket, assignee="director")
+    # PGU-2: filed with cause commit 1111111, judged anew and corrected since. PGU-3: no filing record. PGU-4: neither
+    # that nor a judgment. PGU-5: no undo recommended. PGU-6: filed with no cause, and one said by hand since.
+    repairs = ", ".join(f"('PGU-{n}', 1, 'PGU-1', '3333333', '{'' if n == 5 else 'why'}', 'detective')" for n in range(2, 7))
+    failures = ", ".join(f"(1, 's{n}', 'detective', 'product', 'corrected', '2222222', now(), 'PGU-{n}')" for n in (2, 3, 5, 6))
+    audit = ", ".join(f"('PGU-{n}', 'director', '{reason}', 'caused_by', '{{\"commit\": \"{commit}\"}}')" for n, reason, commit in (
+        (2, "Filed by test batch 1", "1111111"), (2, "Set caused by PGU-1", "4444444"), (6, "Set caused by PGU-1", "4444444")))
+    fixture.psql(old, "BEGIN; SET LOCAL session_replication_role = replica; "
+                      "INSERT INTO ticket_board.test_batches (id, commit_hash, reason, state, started_by, finished_at) "
+                      "VALUES (1, 'abc1234', 'by_hand', 'failed', 'director', now()); "
+                      "INSERT INTO ticket_board.test_batch_repairs (ticket_id, batch_id, cause_ticket_id, cause_commit, undo, filed_by) "
+                      f"VALUES {repairs}; INSERT INTO ticket_board.test_batch_failures (batch_id, suite, recorded_by, fault, commit_verdict, "
+                      f"judged_commit, judged_at, ticket_id) VALUES {failures}; INSERT INTO ticket_board.ticket_field_audit (ticket_id, actor, "
+                      f"reason, field, new_value) VALUES {audit}; COMMIT;")
+    given = ("SELECT string_agg(ticket_id || ':' || coalesce(undo_commit, '-'), ' ' ORDER BY ticket_id) "
+             "FROM ticket_board.test_batch_repairs;")
+    wanted = "PGU-2:1111111 PGU-3:2222222 PGU-4:3333333 PGU-5:- PGU-6:2222222"
+    fixture.psql(old, UNDO.read_text())  # by itself: rbac.sql, run after it, would hide a grant left open
+    check(fixture.psql(old, given).strip() == wanted, fixture.psql(old, given))
+    open_to_all = fixture.psql(old, "SELECT string_agg(p.proname, ' ') FROM pg_proc p WHERE p.pronamespace = 'ticket_board'::regnamespace "
+                                    "AND p.proname IN ('test_batch_facts', 'file_test_batch_ticket', 'tell_test_batch_result') "
+                                    "AND has_function_privilege('public', p.oid, 'EXECUTE');").strip()
+    check(open_to_all == "", ("the migration leaves none of its functions to everybody", open_to_all))
+    # Run again after the cause was corrected, it gives none another commit.
+    fixture.psql(old, "UPDATE ticket_board.test_batch_repairs SET cause_commit = '5555555';")
+    migrate(old)
+    check(fixture.psql(old, given).strip() == wanted, fixture.psql(old, given))
+
+
+def upgraded(cluster, root: Path) -> None:
+    """A board from before this change, upgraded, is a fresh one in the same place."""
+    before = tree_before(root / "before", MIGRATION)
     old = build_board(cluster, "old", before=before)
     # Repairs a batch filed before causes were recorded: with a commit, without one, of a ticket that records none, and
     # of no ticket at all.
@@ -884,6 +1015,7 @@ def upgraded(cluster, root: Path) -> None:
     fixture.psql(old, MIGRATION.read_text())
     # As an upgrade runs them, the later ones follow: SYRD-1265 replaced one of its functions since.
     fixture.psql(old, next(MIGRATION.parent.glob("pgu*_syrd1265_known_faults.sql")).read_text())
+    fixture.psql(old, UNDO.read_text())  # and SYRD-1254 two of them again
     check(carried()[0].startswith("PGU-4:") and "PGU-3" not in carried()[0], carried())
     fresh = build_board(cluster, "fresh")
 
@@ -917,15 +1049,22 @@ def copies(_cluster, _root: Path) -> None:
         schema_function_drift.assert_no_drift(*names)
     except AssertionError as exc:
         check(False, str(exc))
-    # SYRD-1265 replaced one in place (batch_known_faults_board_test).
-    later = {"tell_test_batch_result": "_syrd1265_known_faults.sql"}
+    # SYRD-1254 replaced two in place.
+    later = dict.fromkeys(("tell_test_batch_result", "file_test_batch_ticket"), UNDO.name)
     check(all(schema_function_drift.owning_migration(name).name.endswith(later.get(name, MIGRATION.name)) for name in names),
           "the newest copy")
     schema = schema_function_drift.SCHEMA.read_text()
     table = text[text.index("CREATE TABLE IF NOT EXISTS ticket_board.ticket_causes"):text.index("-- The first ticket of a chain")]
     check(table in schema, "schema.sql carries the table as the migration makes it")
+    added = UNDO.read_text()
+    try:
+        schema_function_drift.assert_no_drift(*re.findall(r"CREATE OR REPLACE FUNCTION ticket_board\.(\w+)\(", added))
+    except AssertionError as exc:
+        check(False, str(exc))
+    column = added[added.index("-- SYRD-1254: the commit an undo"):added.index("-- Recommendations made before")]
+    check(column.strip() in schema, "schema.sql carries the column as the migration adds it")
 
 
 if __name__ == "__main__":
-    raise SystemExit(run("ticket_causes_test", copies, made_up, made_up_results, made_up_tries, the_field, the_figures, mixed_payment,
-                         trials_nowhere, filed, the_tries, upgraded))
+    raise SystemExit(run("ticket_causes_test", copies, made_up, made_up_results, made_up_tries, page, the_field, the_figures,
+                         mixed_payment, trials_nowhere, among_others, filed, the_tries, upgraded, upgraded_undo))

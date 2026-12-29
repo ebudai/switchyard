@@ -331,6 +331,18 @@ def undo(cluster, root: Path) -> None:
         check(said == f"{HEAD}decide whether to undo {board.built[one][:12]} of {one} (recommended). Offer {tip[:12]}. "
                       f"Batch {number}: a_test ({filed})", said)
 
+        def told_again(number: int) -> str:
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            queued = board.sql(f"SELECT ticket_board.tell_test_batch_result({number});")
+            return board.sql(f"SELECT message FROM ticket_board.ticket_notification_queue WHERE id = {queued};")
+
+        # The cause corrected (SYRD-1254): still the commit it was recommended for, called the earlier one.
+        board.ok(board.write("set-caused-by", filed, "--by", two))
+        said = told_again(number)
+        check(said.startswith(f"{HEAD}decide whether to undo {board.built[one][:12]} (the earlier commit; cause now "
+                              f"{board.built[two][:12]}) (recommended). Offer {tip[:12]}. "), said)
+        board.ok(board.write("set-caused-by", filed, "--by", one))
+
         # The most it has to say: two commits to undo, three repairs to route, long names. All that is asked stays whole.
         board.finished("main")
         names = [f"some_quite_long_suite_name_{n}_board_test" for n in range(5)]
@@ -344,6 +356,12 @@ def undo(cluster, root: Path) -> None:
         said = passed_with(board)
         check(said == f"{HEAD}decide whether to undo 2 commits (recommended). Offer {tip[:12]}. Route 3 repairs. "
                       f"Batch {number}: 5 suites{REST}", (len(said), said))
+        # Several are counted, not named: that a cause changed since is said with the count.
+        of_one = next(r["ticket"] for r in board.record()["batches"][0]["repairs"] if r["cause"] == one)
+        board.ok(board.write("set-caused-by", of_one, "--clear"))
+        said = told_again(number)
+        check(said.startswith(f"{HEAD}decide whether to undo 2 commits, a cause changed since (recommended). Offer {tip[:12]}. "
+                              f"Route 3 repairs. Batch {number}: "), (len(said), said))
     finally:
         shut(board)
 

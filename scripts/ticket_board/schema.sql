@@ -40743,6 +40743,9 @@ CREATE TABLE IF NOT EXISTS ticket_board.test_batch_repairs (
     filed_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS test_batch_repairs_batch ON ticket_board.test_batch_repairs (batch_id);
+-- SYRD-1254: the commit an undo was recommended for. It stays when the cause is corrected or cleared.
+ALTER TABLE ticket_board.test_batch_repairs
+    ADD COLUMN IF NOT EXISTS undo_commit text CHECK (undo_commit ~ '^[0-9a-f]{7,40}$');
 REVOKE ALL ON ticket_board.test_batch_repairs FROM PUBLIC;
 REVOKE ALL ON ticket_board.test_batch_state, ticket_board.test_batches, ticket_board.test_batch_tickets,
     ticket_board.test_batch_failures FROM PUBLIC;
@@ -41106,15 +41109,23 @@ DECLARE
     waiting text[];
     head text;
     shown integer;
+    changed boolean;
 BEGIN
     SELECT * INTO b FROM ticket_board.test_batches WHERE id = p_batch;
     IF anchor IS NULL OR b.state NOT IN ('passed', 'failed') THEN
         RETURN NULL;
     END IF;
-    SELECT string_agg(format('%s of %s', left(r.cause_commit, 12), coalesce(r.cause_ticket_id, 'no ticket')), ', ' ORDER BY r.ticket_id),
-           count(*)
-      INTO undo, shown FROM ticket_board.test_batch_repairs r
-     WHERE r.batch_id = b.id AND r.undo <> '' AND r.cause_commit IS NOT NULL;  -- cleared: nothing to undo
+    -- The commit the recommendation was given for (SYRD-1254), whatever was done to the cause since: where the cause
+    -- names that one still, with its ticket; else it is called the earlier one, and no other is named as recommended.
+    SELECT string_agg(CASE WHEN w.same THEN format('%s of %s', left(w.undo_commit, 12), coalesce(w.cause_ticket_id, 'no ticket'))
+                           ELSE format('%s (the earlier commit; cause now %s)', left(w.undo_commit, 12),
+                                       coalesce(left(w.cause_commit, 12), 'names none')) END, ', ' ORDER BY w.ticket_id),
+           count(*), bool_or(w.same IS NOT TRUE)
+      INTO undo, shown, changed
+      FROM (SELECT r.ticket_id, r.undo_commit, r.cause_commit, r.cause_ticket_id,
+                   starts_with(r.cause_commit, r.undo_commit) OR starts_with(r.undo_commit, r.cause_commit) AS same
+              FROM ticket_board.test_batch_repairs r
+             WHERE r.batch_id = b.id AND r.undo <> '' AND r.undo_commit IS NOT NULL) w;
     SELECT array_agg(format('%s (%s)', f.suite, coalesce(f.ticket_id, 'no ticket')) ORDER BY f.suite) INTO known
       FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id AND f.fault IN ('product', 'test');
     IF b.state = 'passed' AND known IS NOT NULL THEN
@@ -41126,7 +41137,9 @@ BEGIN
         head := 'TEST BATCH PASSED, WITH KNOWN FAULTS: '
              || CASE WHEN undo IS NULL THEN ''
                      ELSE format('decide whether to undo %s (recommended). ',
-                                 CASE WHEN shown > 1 THEN shown || ' commits' ELSE undo END) END
+                                 CASE WHEN shown = 1 THEN undo
+                                      WHEN changed THEN shown || ' commits, a cause changed since'
+                                      ELSE shown || ' commits' END) END
              || format('Offer %s. ', left(b.commit_hash, 12))
              || CASE WHEN waiting IS NULL THEN ''
                      ELSE format('Route %s. ', CASE WHEN cardinality(waiting) > 2 THEN cardinality(waiting) || ' repairs'
@@ -41377,8 +41390,8 @@ BEGIN
                                                'comments', '[]'::jsonb, 'created', ticket_board.utc_text(now_at),
                                                'updated', ticket_board.utc_text(now_at)), new_id || '.json');  -- written anew below
     INSERT INTO ticket_board.first_in_queue (ticket_id, placed_by) VALUES (new_id, actor);
-    INSERT INTO ticket_board.test_batch_repairs (ticket_id, batch_id, cause_ticket_id, cause_commit, undo, filed_by)
-    VALUES (new_id, b.id, cause, at_commit, undo_reason, actor);
+    INSERT INTO ticket_board.test_batch_repairs (ticket_id, batch_id, cause_ticket_id, cause_commit, undo, undo_commit, filed_by)
+    VALUES (new_id, b.id, cause, at_commit, undo_reason, CASE WHEN undo_reason <> '' THEN broke END, actor);
     IF cause IS NOT NULL THEN  -- so that its cost counts with that ticket; the Director corrects it (set-caused-by)
         INSERT INTO ticket_board.ticket_causes (ticket_id, cause_ticket_id, cause_commit, set_by)
         VALUES (new_id, cause, at_commit, actor);
@@ -41846,7 +41859,8 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_boar
                                FROM ticket_board.test_batch_tickets c WHERE c.batch_id = b.id), '[]'::jsonb),
         'repairs', coalesce((SELECT jsonb_agg(jsonb_build_object(
                                  'ticket', r.ticket_id, 'title', t.title, 'state', t.state, 'assignee', t.assignee,
-                                 'cause', r.cause_ticket_id, 'commit', r.cause_commit, 'undo', r.undo, 'filed_by', r.filed_by)
+                                 'cause', r.cause_ticket_id, 'commit', r.cause_commit, 'undo', r.undo, 'undo_commit', r.undo_commit,
+                                 'filed_by', r.filed_by)
                                  ORDER BY t.ticket_number)
                                FROM ticket_board.test_batch_repairs r JOIN ticket_board.tickets t ON t.id = r.ticket_id
                               WHERE r.batch_id = b.id), '[]'::jsonb),

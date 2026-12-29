@@ -298,8 +298,13 @@ def _repair_lines(repairs: list[dict[str, Any]]) -> list[str]:
             else f"caused by {_short(repair['commit'])}, which no ticket records" if repair["commit"] else "no known cause"
         lines.append(f"      {repair['ticket']} ({repair['state']}, {repair['assignee']}): {repair['title']} -- {cause}")
         if repair["undo"]:
-            what = _short(repair["commit"]) if repair["commit"] else "the blamed commit"  # its cause was cleared since
+            # The commit it was given for (SYRD-1254), not the one the cause names now.
+            given, now = repair.get("undo_commit"), repair["commit"]
+            what = _short(given) if given else "the blamed commit"
             lines.append(f"        undoing {what} is recommended, for the Director to decide: {repair['undo']}")
+            if given and not (now and (now.startswith(given) or given.startswith(now))):
+                names = f"names {_short(now)} now" if now else "names no commit now"
+                lines.append(f"        the cause {names}: the recommendation was for {what}, the earlier one")
     return lines
 
 

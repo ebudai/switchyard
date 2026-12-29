@@ -474,6 +474,9 @@ DECLARED: dict[str, OlderCode] = {
         "at the next hand-over; replaces set_aside_review_conversation, model_try_facts, model_tries_to_count and "
         "save_model_try_level with the same signatures: an older listener does a given-up attempt again on the model it would "
         "choose anyway, and settles a level again where a restart is waiting to count"),
+    "pgu1158_syrd1283_answered_notice_names_comment.sql": OlderCode(
+        True, "replaces the answered notice of a wait and its rewording with the same signatures: an older listener "
+        "delivers the words as any change notice and ignores the new key in the payload"),
 }
 
 

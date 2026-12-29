@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 import fixture_processes  # SYRD-1252: a scenario child dies with this test, its cleanup first
@@ -29,6 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 #: Main's commit this ticket is cut from: the before-run's tree.
 BEFORE = "4956b96b84f4f17a1c5291572efdae78e6f5c1da"
 MIGRATION = "pgu1155_syrd1276_awaited_role_answers.sql"
+#: SYRD-1283: the answered notice and its rewording name the answer's time.
+NAMING = "pgu1158_syrd1283_answered_notice_names_comment.sql"
 CHECKS = 0
 
 
@@ -104,6 +107,10 @@ def scenario(root: Path, upgrade_from: Path | None = None) -> dict:
                 deliver()
                 return t
 
+            def noted(key: object, t: str) -> None:
+                """The time the ticket shows for its newest comment, which a notice about that comment names."""
+                out.setdefault("at", {})[str(key)] = board.ticket(t)["comments"][-1]["ts"]
+
             def awaiting(t: str) -> str:
                 return board.sql(f"SELECT awaiting_role FROM ticket_board.ticket_notification_state WHERE ticket_id = '{t}';")
 
@@ -127,6 +134,7 @@ def scenario(root: Path, upgrade_from: Path | None = None) -> dict:
             out["a_asked"] = ask(a, "director", "librarian")
             out["a_bystander"] = say(a, "audit", "Passing by.")
             out["a_answer"] = say(a, "librarian", "Five findings.")
+            noted("a", a)
             out["a_awaiting"] = awaiting(a)
             out["a_later"] = later(a)
             out["a_second"] = say(a, "librarian", "And a sixth.")
@@ -136,6 +144,7 @@ def scenario(root: Path, upgrade_from: Path | None = None) -> dict:
             b = ticket(2, "in_progress", "app")
             out["b_asked"] = ask(b, "app", "audit")
             out["b_answer"] = say(b, "audit", "I will look tomorrow.")
+            noted("b", b)
             out["b_awaiting"] = awaiting(b)
             out["b_after_10"] = elapse(b, 10)
             out["b_second"] = say(b, "audit", "Still tomorrow.")
@@ -146,6 +155,7 @@ def scenario(root: Path, upgrade_from: Path | None = None) -> dict:
             out["b_asked_again"] = ask(b, "app", "audit")
             out["b_reminded_again"] = elapse(b, 5)
             out["b_answer_again"] = say(b, "audit", "Now I have looked.")
+            noted("b_again", b)
 
             # -- nobody answers: everything as before -------------------------------------------------------------------
             c = ticket(3, "audit", "audit")
@@ -170,6 +180,7 @@ def scenario(root: Path, upgrade_from: Path | None = None) -> dict:
             f = ticket(6, "in_progress", "ops")
             out["f_asked"] = ask(f, "director", "ops")
             out["f_answer"] = say(f, "ops", "It is the staging host.")
+            noted("f", f)
             out["f_later"] = later(f)
 
             # -- the answer comes while the listener holds the escalation: the old version cannot be discarded --------
@@ -233,6 +244,8 @@ def scenario(root: Path, upgrade_from: Path | None = None) -> dict:
                 t = ticket(number, "in_progress" if owner != "director" else "analysis", owner)
                 ask(t, owner, first)
                 act(t, "add_comment", first, text="Answer.")
+                noted(number, t)
+                time.sleep(1.1)  # the newer wait's own comment must not share the answer's second
                 act(t, "request_dependency", asker, role=second, reason="One more question.")
                 got = about(deliver(), t)
                 out.setdefault("overtaken_wait", {})[t] = awaiting(t)
@@ -241,12 +254,15 @@ def scenario(root: Path, upgrade_from: Path | None = None) -> dict:
             chain = ticket(13, "analysis", "director")
             ask(chain, "director", "app")
             act(chain, "request_dependency", "app", role="ops", reason="Ops knows this.")
+            noted(13, chain)
             out["passed_on"] = about(deliver(), chain)
             out["asked_same"] = overtaken(14, "director", "audit", "audit", "director", "audit")
             out["asked_other"] = overtaken(15, "director", "audit", "audit", "director", "ops")
             lib = ticket(16, "analysis", "director")
             ask(lib, "director", "librarian")
             act(lib, "add_comment", "librarian", text="One finding.")
+            noted(16, lib)
+            time.sleep(1.1)
             act(lib, "request_dependency", "director", role="librarian", reason="And the guide?")
             out["asked_librarian"] = about(deliver(), lib)
 
@@ -333,7 +349,7 @@ def scenario(root: Path, upgrade_from: Path | None = None) -> dict:
 
             if upgrade_from is not None:
                 out["migrations"] = board.sql("SELECT count(*) FROM ticket_board.schema_migrations "
-                                              f"WHERE name = '{MIGRATION}';")
+                                              f"WHERE name IN ('{MIGRATION}', '{NAMING}');")
         finally:
             board.close()
     return out
@@ -396,10 +412,11 @@ def before(got: dict) -> None:
 
 def candidate(got: dict) -> None:
     common(got)
+    at = got["at"]
     # -- the Librarian
     check(got["a_asked"][0][1].endswith("Your comment answers it and ends the wait."),
           f"the reminder says what the Librarian's comment does: {got['a_asked']}")
-    a = "PGU-1: librarian answered your wait: read its comment, then act; the wait has ended. -- Fixture PGU-1"
+    a = f"PGU-1: librarian answered your wait: read its comment at {at['a']}, then act; the wait has ended. -- Fixture PGU-1"
     check(got["a_answer"] == [["director", a]], f"the Director is told once, at once: {got['a_answer']}")
     check(got["a_awaiting"] == "" and got["a_later"] == [],
           f"the wait has ended: no reminder, no escalation: {got['a_awaiting']!r} {got['a_later']}")
@@ -408,8 +425,12 @@ def candidate(got: dict) -> None:
     # -- an implementer
     check("comment: these reminders stop and app is told." in got["b_asked"][0][1],
           f"the reminder says what a comment does: {got['b_asked']}")
-    b = "PGU-2: audit answered your wait: read its comment, then act or clear-awaiting-role. -- Fixture PGU-2"
-    check(got["b_answer"] == [["app", b]], f"the asker is told once who answered: {got['b_answer']}")
+    def answered(number: int, who: str, key: str) -> str:
+        return (f"PGU-{number}: {who} answered your wait: read its comment at {at[key]}, then act or clear-awaiting-role. "
+                f"-- Fixture PGU-{number}")
+
+    check(got["b_answer"] == [["app", answered(2, "audit", "b")]],
+          f"the asker is told once who answered, and when: {got['b_answer']}")
     check(got["b_awaiting"] == "audit" == got["b_awaiting_end"], f"the wait still stands: {got['b_awaiting']!r}")
     check(got["b_after_10"] == [] and got["b_second"] == [],
           f"no reminder to audit, and nothing more to app: {got['b_after_10']} {got['b_second']}")
@@ -420,7 +441,8 @@ def candidate(got: dict) -> None:
     check(got["b_after_all"] == [], f"and only once: {got['b_after_all']}")
     check(roles(got["b_asked_again"]) == ["audit"] and roles(got["b_reminded_again"]) == ["audit"],
           f"asked again after its answer, it is asked and reminded anew: {got['b_asked_again']} {got['b_reminded_again']}")
-    check(got["b_answer_again"] == [["app", b]], f"and that answer is told too: {got['b_answer_again']}")
+    check(got["b_answer_again"] == [["app", answered(2, "audit", "b_again")]],
+          f"and that answer is told too, by its own time: {got['b_answer_again']}")
     # -- the Director awaited: an urgent comment, one notice
     check([r for r, _m in got["e_answer"]] == ["inspector"] and "director answered your wait" in got["e_answer"][0][1],
           f"one notice, not also 'new comment': {got['e_answer']}")
@@ -438,8 +460,8 @@ def candidate(got: dict) -> None:
           f"its comment is an ordinary one, not an answer to the reviewer: {got['j_comment']}")
     # -- a newer wait
     def newer(number: int, who: str, on: str) -> str:
-        return (f"PGU-{number}: {who} answered an earlier wait: read its comment. A newer wait on {on} stands; "
-                f"leave it. -- Fixture PGU-{number}")
+        return (f"PGU-{number}: {who} answered an earlier wait: read its comment at {at[str(number)]}. A newer wait on "
+                f"{on} stands; leave it. -- Fixture PGU-{number}")
 
     for key, number, who, on in (("passed_on", 13, "app", "ops"), ("asked_same", 14, "audit", "audit"),
                                  ("asked_other", 15, "audit", "ops"), ("asked_librarian", 16, "librarian", "librarian")):
@@ -487,8 +509,7 @@ def candidate(got: dict) -> None:
     check(roles(got["m_at_once"]) == ["director"] and "librarian answered your wait" in got["m_at_once"][0][1],
           f"the Librarian's answer ends the wait and is not held: {got['m_at_once']}")
     # -- the owner awaited
-    f = "PGU-6: ops answered your wait: read its comment, then act or clear-awaiting-role. -- Fixture PGU-6"
-    check(got["f_answer"] == [["director", f]], f"the owner was asked, so the Director is told: {got['f_answer']}")
+    check(got["f_answer"] == [["director", answered(6, "ops", "f")]], f"the owner was asked, so the Director is told: {got['f_answer']}")
     check(roles(got["f_later"]) == ["director"], f"only the escalation is left: {got['f_later']}")
     # -- races
     check(got["g_escalation"] == [[True, 30]] and got["g_reminders_left"] == "4",
@@ -496,18 +517,20 @@ def candidate(got: dict) -> None:
           f"{got['g_reminders_left']}")
     check(got["h_later"] == [[], []], f"a reminder already queued is not sent after an answer: {got['h_later']}")
     if "migrations" in got:
-        check(got["migrations"] == "1", f"main's board takes this tree's migration once: {got['migrations']}")
+        check(got["migrations"] == "2", f"main's board takes this tree's two migrations once each: {got['migrations']}")
 
 
 def mirrors() -> None:
-    """schema.sql's last copy of each function is the migration's, so fresh and upgraded boards agree."""
-    migration = (ROOT / "scripts/ticket_board/migrations" / MIGRATION).read_text()
+    """schema.sql's last copy of each function is its newest migration's, so fresh and upgraded boards agree."""
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
-    for name in ("wait_follows_approval", "enqueue_awaiting_role_handoff", "set_awaiting_role", "answer_awaiting_role",
-                 "reword_overtaken_answers", "add_comment"):
-        at = schema.rindex(f"CREATE OR REPLACE FUNCTION ticket_board.{name}(")
-        body = schema[at:schema.index("\n$$;", schema.index("AS $$", at))]
-        check(body in migration, f"schema.sql's last {name} is the migration's")
+    for migration_name, names in (
+            (MIGRATION, ("wait_follows_approval", "enqueue_awaiting_role_handoff", "set_awaiting_role", "add_comment")),
+            (NAMING, ("answer_awaiting_role", "reword_overtaken_answers"))):
+        migration = (ROOT / "scripts/ticket_board/migrations" / migration_name).read_text()
+        for name in names:
+            at = schema.rindex(f"CREATE OR REPLACE FUNCTION ticket_board.{name}(")
+            body = schema[at:schema.index("\n$$;", schema.index("AS $$", at))]
+            check(body in migration, f"schema.sql's last {name} is {migration_name}'s")
 
 
 def main() -> int:

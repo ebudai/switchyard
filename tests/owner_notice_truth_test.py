@@ -10,7 +10,8 @@ On SAPI-69 (2026-11-15) ops kept being woken by Director notices whose event was
 
 Now a wait's clearing wakes its owner after a 30-second moment, and the decision's comment, when it follows, replaces
 that wake and goes at once; a "wait cleared" notice is dropped while a wait stands on the ticket; and a comment's
-notice names it, by the time the ticket shows for it.
+notice names it, by the time the ticket shows for it. So does the notice that the awaited role answered the wait
+(SYRD-1276, SYRD-1283), which is held for that moment too.
 
 On a production-built board (schema.sql, roles, rbac.sql, every migration) with the shipped workflow, the real HTTP
 server and the real notify listener with an injected sender (SYRD-772's rig).
@@ -19,6 +20,7 @@ server and the real notify listener with an injected sender (SYRD-772's rig).
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,15 +130,27 @@ def test_owner_notices() -> None:
             check(len(crossed) == 1 and f"new comment at {approval}" in crossed[0] and comments(board, T)[-1]["who"] == "main",
                   f"with main's own comment newest, the wake still names the Director's approval: {crossed}")
             # SAPI-69's real flow: main waits on the Director, which comments its approval without clearing the wait.
-            # Only a "wait cleared" notice is dropped while a wait stands; the comment's wake must still reach main.
+            # Only a "wait cleared" notice is dropped while a wait stands; the answer's wake must still reach main. It is
+            # held a moment (SYRD-1276), and main's own comment crosses it: it names the approval, not the newest comment.
             board.act(T, "request_dependency", "main", role="director", reason="Approve step 3 exactly as posted.")
             board.one_pass()
+            time.sleep(1.1)  # a comment's time is to the second: the three comments below must not share one
             board.act(T, "add_comment", "director", text="Director: step 3 APPROVED as posted.")
             approved = comments(board, T)[-1]["ts"]
+            time.sleep(1.1)
+            board.act(T, "add_comment", "main", text="Step 3 ready; no later approval seen.")
+            own = comments(board, T)[-1]
+            held = to_main(board.one_pass(), T)
+            check(held == [] and 25 < due_in(board, T) <= 30,
+                  f"the answer is held its moment: {held} due in {due_in(board, T):.1f}s")
+            make_due(board, T)
             standing = to_main(board.one_pass(), T)
-            check(len(standing) == 1 and f"new comment at {approved}" in standing[0] and board.sql(
+            check(own["who"] == "main" and own["ts"] != approved and len(standing) == 1
+                  and f"director answered your wait: read its comment at {approved}, then act or clear-awaiting-role."
+                  in standing[0] and board.sql(
                       "SELECT awaiting_role FROM ticket_board.ticket_notification_state WHERE ticket_id = 'PGU-69';") == "director",
-                  f"a comment's wake reaches main while its wait on the Director stands: {standing}")
+                  f"with main's own comment newest, the answer's notice names the Director's approval while the wait on the "
+                  f"Director stands: {standing} approved at {approved}, main's at {own['ts']}")
         finally:
             board.close()
 

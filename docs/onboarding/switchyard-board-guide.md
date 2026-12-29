@@ -365,7 +365,7 @@ the project runs the plan gate)
   you wait (SYRD-133). Prefer it over bare `await-role`: same wait, plus the sentence the
   awaited role needs in order to act. It does not reassign; the work is still yours.
   A comment the awaited role makes after it was told answers it (SYRD-1276): its reminders
-  stop and the owner is told once, to read it and then act or `clear-awaiting-role`. A
+  stop and the owner is told once, to read it (named by its time) and then act or `clear-awaiting-role`. A
   Librarian's ends the wait; after any other, escalation is 30 minutes from its last comment.
 - `set-blocked-reason <id> --blocked-reason-file PATH` (or `--clear`) — implementers: keep
   the ticket's blocker explanation current while you own it in an implementation stage,

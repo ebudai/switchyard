@@ -23,10 +23,10 @@ is an answer.
 | The ticket's owner | told once | told once |
 
 - **The notice to the owner** reads "`<role>` answered your wait: read its
-  comment, then act or clear-awaiting-role" (for the Librarian, "then act; the
-  wait has ended"). It goes to the Director where the awaited role is itself the
-  owner. The instruction comes first, because a Director notice is cut at 200
-  characters.
+  comment at `<time>`, then act or clear-awaiting-role" (for the Librarian,
+  "then act; the wait has ended"). The time was added by SYRD-1283. It goes to
+  the Director where the awaited role is itself the owner. The instruction comes
+  first, because a Director notice is cut at 200 characters.
 - It replaces the ordinary "new comment" notice for that one comment. It has its
   own queue key, so a later comment's notice does not overwrite it unread.
 - **Held for 30 seconds**, except a Librarian's: a role often comments and then
@@ -35,9 +35,9 @@ is an answer.
   drops it too whenever no wait stands any more.
 - **A newer wait** can start before the notice is read: the role passes the wait
   on, or the owner asks a follow-up. The unread notice is then reworded - "
-  `<role>` answered an earlier wait: read its comment. A newer wait on `<role>`
-  stands; leave it" - at a new revision, and the listener sends an answered
-  notice only while the wait its words speak of is the one standing.
+  `<role>` answered an earlier wait: read its comment at `<time>`. A newer wait
+  on `<role>` stands; leave it" - at a new revision, and the listener sends an
+  answered notice only while the wait its words speak of is the one standing.
 - **Asked back**: where the newer wait names the notice's own reader, the notice
   is dropped instead. That wait's hand-off tells the reader to read the ticket
   and act, and nothing may tell it to leave the wait.

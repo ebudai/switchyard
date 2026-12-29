@@ -27749,6 +27749,7 @@ DECLARE
     ends_wait boolean := p_role = 'librarian';
     first_answer boolean;
     asker text;
+    comment_at text;
     message text;
 BEGIN
     SELECT * INTO t FROM ticket_board.tickets WHERE id = p_ticket;
@@ -27806,8 +27807,13 @@ BEGIN
     IF asker = p_role THEN
         RETURN false;
     END IF;
+    -- SYRD-1283: the answer is named by the time the ticket shows for it, as SYRD-797's ordinary notice names a comment:
+    -- the reader's own may be the newest by now. add_comment has just appended it, holding the ticket's row.
+    SELECT c.ts_text INTO comment_at FROM ticket_board.ticket_comments c
+     WHERE c.ticket_id = p_ticket ORDER BY c.position DESC LIMIT 1;
     -- The instruction first: a Director's notice is cut at 200 characters.
-    message := format('%s: %s answered your wait: read its comment, then %s. -- %s', t.id, p_role,
+    message := format('%s: %s answered your wait: read its comment%s, then %s. -- %s', t.id, p_role,
+                      coalesce(' at ' || comment_at, ''),
                       CASE WHEN ends_wait THEN 'act; the wait has ended' ELSE 'act or clear-awaiting-role' END, t.title);
     -- Its own key: a later comment's ordinary notice must not replace this one before it is read.
     PERFORM ticket_board.enqueue_notification(
@@ -27815,7 +27821,8 @@ BEGIN
         jsonb_build_object('kind', 'ticket_update', 'id', t.id, 'title', t.title, 'state', t.state,
             'assignee', t.assignee, 'updated_at', t.updated_at, 'ticket_number', t.ticket_number,
             'target_role', asker, 'message', message, 'actor', p_role, 'change_summary', 'answered your wait',
-            'wait_answered', true, 'ends_wait', ends_wait, 'awaiting_since_at', ns.awaiting_since_at),
+            'wait_answered', true, 'ends_wait', ends_wait, 'awaiting_since_at', ns.awaiting_since_at,
+            'comment_at', comment_at),
         format('wait_answered:%s:%s:%s', t.id, p_role, ns.awaiting_since_at),
         -- Held for a moment unless the wait has ended: a role often comments and then clears, and the clear's own
         -- notice says it all.
@@ -27840,8 +27847,9 @@ BEGIN
     DELETE FROM ticket_board.ticket_notification_queue q
      WHERE q.ticket_id = NEW.ticket_id AND q.payload ? 'wait_answered' AND q.target_role = NEW.awaiting_role;
     UPDATE ticket_board.ticket_notification_queue q
-       SET message = format('%s: %s answered an earlier wait: read its comment. A newer wait on %s stands; leave it. -- %s',
-                            q.ticket_id, q.payload->>'actor', NEW.awaiting_role, q.payload->>'title'),
+       SET message = format('%s: %s answered an earlier wait: read its comment%s. A newer wait on %s stands; leave it. -- %s',
+                            q.ticket_id, q.payload->>'actor', coalesce(' at ' || (q.payload->>'comment_at'), ''),
+                            NEW.awaiting_role, q.payload->>'title'),
            payload = q.payload || jsonb_build_object('awaiting_since_at', NEW.awaiting_since_at, 'ends_wait', false),
            revision = q.revision + 1,
            claimed_at = NULL,

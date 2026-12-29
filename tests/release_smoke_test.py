@@ -473,16 +473,47 @@ raise SystemExit(smoke.main(["--release", {str(head)!r}, "--project", "audit1264
                     pass
             shutil.rmtree(scratch, ignore_errors=True)
 
-    # If the directory still cannot be removed by the deadline, report it with its path on stderr.
+    # If the directory still cannot be removed by the deadline, make one ignore_errors=True pass and report it on stderr.
     stuck = tmp / "syrd1264-stuck"
     stuck.mkdir()
     stderr = io.StringIO()
-    with mock.patch.object(shutil, "rmtree", side_effect=OSError("Directory not empty")), \
+    rmtree_calls: list[bool] = []
+
+    def fake_rmtree(_path: object, ignore_errors: bool = False) -> None:
+        rmtree_calls.append(ignore_errors)
+        if not ignore_errors:
+            raise OSError("Directory not empty")
+
+    with mock.patch.object(shutil, "rmtree", side_effect=fake_rmtree), \
             mock.patch.object(sys, "stderr", stderr):
         release_smoke._remove_scratch(stuck, timeout=0.1)
     err = stderr.getvalue()
+    check(rmtree_calls and rmtree_calls[-1] is True and not any(rmtree_calls[:-1]),
+          f"final cleanup pass uses ignore_errors=True after retrying without it: {rmtree_calls!r}")
     check(str(stuck) in err and "Directory not empty" in err,
           f"unremovable scratch dir is reported with its path on stderr: {err!r}")
+
+    # SYRD-1272: when one subfolder cannot be removed, the final pass removes everything else and still reports it.
+    partial = tmp / "syrd1272-partial"
+    partial.mkdir()
+    for name in ("a", "b", "c", "locked", "d", "e", "f"):
+        (partial / name).mkdir()
+        (partial / name / "file").write_text("x")
+    (partial / "locked").chmod(0o500)
+    stderr = io.StringIO()
+    try:
+        with mock.patch.object(sys, "stderr", stderr):
+            release_smoke._remove_scratch(partial, timeout=0.1)
+        left_dirs = sorted(p.name for p in partial.iterdir())
+        err = stderr.getvalue()
+        check(left_dirs == ["locked"],
+              f"one locked folder of seven leaves only the locked folder: left={left_dirs!r}")
+        check(str(partial) in err and "release smoke: could not remove " in err,
+              f"partial removal is reported with its path on stderr: {err!r}")
+    finally:
+        if (partial / "locked").exists():
+            (partial / "locked").chmod(0o700)
+        shutil.rmtree(partial, ignore_errors=True)
 
 
 class Runuser:
@@ -532,6 +563,28 @@ def test_root_entries(tmp: Path, head: Path) -> None:
     problems = release_smoke.for_tenant(status, "cerulean", head, runner=silent_run, say=said.append)
     check(problems and "never said READY" in problems[0],
           f"a smoke that exits 0 without saying READY proved nothing: NOT READY: {problems}")
+
+    # SYRD-1272: root's entry relays a cleanup-failure line from stderr without changing the verdict.
+    ready_left_dir = Runuser(json.dumps(workflow()))
+    left_msg = "release smoke: could not remove /tmp/sy-smoke-left: [Errno 39] Directory not empty"
+    ready_left_run = lambda argv, **kwargs: (  # noqa
+        subprocess.CompletedProcess(argv, 0, "release smoke: working in /tmp/sy-smoke-left\nrelease smoke: READY\n",
+                                    f"other stderr noise\n{left_msg}\n")
+        if argv[2] != "postgres" else ready_left_dir(argv, **kwargs))
+    said_left: list[str] = []
+    problems = release_smoke.for_tenant(status, "cerulean", head, runner=ready_left_run, say=said_left.append)
+    check(problems == [] and f"switchyard: {left_msg}" in said_left
+          and not any("other stderr noise" in line for line in said_left),
+          f"run_as relays the could-not-remove stderr line while keeping READY: problems={problems} said={said_left}")
+
+    not_ready_left_dir = Runuser(json.dumps(workflow()))
+    not_ready_left_run = lambda argv, **kwargs: (  # noqa
+        subprocess.CompletedProcess(argv, 1, "release smoke: NOT READY\nboom\n", f"{left_msg}\n")
+        if argv[2] != "postgres" else not_ready_left_dir(argv, **kwargs))
+    said_fail: list[str] = []
+    problems = release_smoke.for_tenant(status, "cerulean", head, runner=not_ready_left_run, say=said_fail.append)
+    check(problems == ["boom"] and f"switchyard: {left_msg}" in said_fail,
+          f"run_as relays the could-not-remove stderr line while keeping NOT READY: problems={problems} said={said_fail}")
 
     from scripts.ticket_board import privileged_operations
 

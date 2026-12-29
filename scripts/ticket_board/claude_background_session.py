@@ -558,7 +558,10 @@ def run(
                 return 0  # one recovery child in flight at a time
             _report_recovery(listener, conn, child)
             listener._claude_bg_recover_child = None
-        table = list(gate.process_table_reader())
+        # Pass-scoped process table (SYRD-1263): once-per-pass background-session detection; any process
+        # starting or ending mid-pass is seen on the next pass. `filter_child_sample` keeps a fresh read.
+        table_fn = getattr(gate, "pass_process_table", gate.process_table_reader)
+        table = list(table_fn())
         proc_root = Path(gate.proc_root)
         backoff = _backoff_seconds(environ)
         last_attempt: dict[str, float] = listener.__dict__.setdefault("_claude_bg_recovery_at", {})

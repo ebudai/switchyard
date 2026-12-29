@@ -1072,16 +1072,23 @@ WHERE (r.definition->>'active')::boolean
             self.logger.info("LISTEN %s established", self.channel)
             self._log_missing_hook_state()
             while not self.stop_event.is_set():
-                self.refresh_workflow(conn); quota_hold.run(self, conn); shared_allowance.run(self, conn); provider_fallback.run(self, conn); role_session_loss.run(self, conn)  # SYRD-644/1104/1025/1155: holds and fallbacks before anything is generated or sent
-                # SYRD-537: a due batch's notice is written before any producer runs, so it is the oldest optional row about its members.
-                self.process_reminder_snooze_due(conn)
-                blocked_pane.run(self, conn)  # SYRD-633: every blocked pane, before the reminders that then leave it alone
-                self.process_idle_turn_end_nudges(conn)
-                self.process_idle_stall_nudges(conn)
-                self.process_serial_focus_queue_wakeups(conn)
-                pull_pickup.run(self, conn); review_balance.run(self, conn); delivery_proof.run(self, conn); replaced_delivery.run(self, conn); capacity_retry.run(self, conn); stall_episode.run(self, conn); publisher_pass.run(self, conn); board_stall.run(self, conn); project_completion.run(self, conn); batch_testing.run(self, conn); batch_detective.run(self, conn); guides_left.run(self, conn); handoff_children.run(self, conn); claude_background_session.run(self, conn); execution_lease_pass.run(self, conn); report_closure.run(self, conn); research_finding.run(self, conn); tool_denials.run(self, conn); complexity_session.run_usage(self, conn); session_scratchpads.run(self, conn); listener_health.run(self, conn); open_ticket_hold.release(self, conn); drain_watch.run(self, conn)  # SYRD-1231/1223/1221/1179/1173/539/745/565/589/594/595/625/637/924/636/1024/616/827/842/891/1036/1153/904
-                image_handoff.run(self)  # SYRD-247: images the desktop owner handed over
-                delivered = self.process_due_notifications(conn, max_notifications=max_notifications)
+                gate = getattr(self.activity_gate, "__self__", None)
+                if hasattr(gate, "begin_pass"):
+                    gate.begin_pass()
+                try:
+                    self.refresh_workflow(conn); quota_hold.run(self, conn); shared_allowance.run(self, conn); provider_fallback.run(self, conn); role_session_loss.run(self, conn)  # SYRD-644/1104/1025/1155: holds and fallbacks before anything is generated or sent
+                    # SYRD-537: a due batch's notice is written before any producer runs, so it is the oldest optional row about its members.
+                    self.process_reminder_snooze_due(conn)
+                    blocked_pane.run(self, conn)  # SYRD-633: every blocked pane, before the reminders that then leave it alone
+                    self.process_idle_turn_end_nudges(conn)
+                    self.process_idle_stall_nudges(conn)
+                    self.process_serial_focus_queue_wakeups(conn)
+                    pull_pickup.run(self, conn); review_balance.run(self, conn); delivery_proof.run(self, conn); replaced_delivery.run(self, conn); capacity_retry.run(self, conn); stall_episode.run(self, conn); publisher_pass.run(self, conn); board_stall.run(self, conn); project_completion.run(self, conn); batch_testing.run(self, conn); batch_detective.run(self, conn); guides_left.run(self, conn); handoff_children.run(self, conn); claude_background_session.run(self, conn); execution_lease_pass.run(self, conn); report_closure.run(self, conn); research_finding.run(self, conn); tool_denials.run(self, conn); complexity_session.run_usage(self, conn); session_scratchpads.run(self, conn); listener_health.run(self, conn); open_ticket_hold.release(self, conn); drain_watch.run(self, conn)  # SYRD-1231/1223/1221/1179/1173/539/745/565/589/594/595/625/637/924/636/1024/616/827/842/891/1036/1153/904
+                    image_handoff.run(self)  # SYRD-247: images the desktop owner handed over
+                    delivered = self.process_due_notifications(conn, max_notifications=max_notifications)
+                finally:
+                    if hasattr(gate, "end_pass"):
+                        gate.end_pass()
                 if max_notifications is not None and self.delivered_count >= max_notifications:
                     break
                 if not delivered and max_notifications is not None and self.poll_seconds <= 0:

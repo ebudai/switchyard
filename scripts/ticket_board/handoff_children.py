@@ -205,11 +205,22 @@ def _open_non_slot_assignments(conn: Any, role: str, terminal: set[str]) -> list
 def leftovers(gate: Any, conn: Any, role: str, sent_at: float, terminal: set[str],
               now: float, *, active_at: float | None = None) -> list[tuple[background_child.Holder, dict[str, Any] | None]]:
     """The sessions under `role`'s pane that were running at its hand-over and are no current or bounded work of its."""
+    from . import notify_listener as listener
+
     target = gate.role_targets.get(role)
     pane_pid = gate._pane_pid(target) if target else None
     if pane_pid is None:
         return []
-    sample = gate._child_work_sample(pane_pid)
+    # Pass-scoped process table (SYRD-1263): leftover reporting runs once per pass, types into no pane and
+    # stops no process; a process starting or ending mid-pass is seen on the next pass.
+    if hasattr(gate, "pass_process_table"):
+        try:
+            table = gate.pass_process_table()
+        except OSError:
+            return []
+        sample = listener.descendant_work_sample(pane_pid, table) if table else listener.ChildWorkSample(False)
+    else:
+        sample = gate._child_work_sample(pane_pid)
     if not sample.observed or not sample.detached:
         return []
     proc_root = Path(gate.proc_root)

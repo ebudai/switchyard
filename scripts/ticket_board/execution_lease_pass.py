@@ -337,7 +337,10 @@ def run(listener: Any, conn: Any) -> int:
 
         now = time.time()
         terminal = listener.activity_hold._terminal_states()
-        table = list(gate.process_table_reader())
+        # Pass-scoped process table (SYRD-1263): once-per-pass lease observation; a process starting or ending
+        # mid-pass is seen on the next pass. `carry_out_interrupts` / `interrupt_watch` keeps a fresh read.
+        table_fn = getattr(gate, "pass_process_table", gate.process_table_reader)
+        table = list(table_fn())
         proc_root = Path(gate.proc_root)
         directory = lease.lease_dir(Path(gate.state_store.state_dir))
         observe_seconds = lease.configured_seconds(lease.OBSERVE_ENV, lease.DEFAULT_OBSERVE_SECONDS)

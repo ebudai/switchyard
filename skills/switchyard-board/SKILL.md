@@ -328,8 +328,12 @@ every background command an end, and finish it before you move the ticket on.
   `switchyard-bounded --deadline 20m -- <command>` stops the command's own
   process group at the deadline (SIGINT, then SIGTERM, then SIGKILL) and exits
   124, never 0; `--run NAME --total 45m` gives a run of commands one shared
-  budget. A command that may legitimately run longer than 15 minutes and must
-  not be stopped declares it: `--expect 2h`. An output that is not a terminal
+  budget. A command that may legitimately run longer than 60 minutes (or the
+  project's workflow `--lease` limit) and must not be stopped declares it:
+  `--expect 2h`. If a command is only waiting in a project's own turn queue
+  for a shared resource, wrap the wait with `switchyard-bounded --wait -- <wait-cmd>`
+  so the waiting time does not count against the lease or per-ticket test time.
+  An output that is not a terminal
   (a file or a pipe) passes through byte for byte and whole. A terminal's is
   cut at 1 MiB, head and tail; the cut is named on stderr, and a command that
   exited 0 then exits 123. Redirect to a file to keep everything. When the
@@ -343,7 +347,8 @@ every background command an end, and finish it before you move the ticket on.
   up to ten times the clean run you measured, with a minute's floor. Nothing is
   stopped at that budget; the director hears only of a run that outlives it.
 - **The Director hears of a long command, not you.** Any command under your
-  pane still running after 15 minutes, or past the budget it declared, is
+  pane still running after 60 minutes (the built-in default, or the project's
+  workflow `--lease` limit), or past the budget it declared, is
   reported to the director once, with your ticket, its pid and how to inspect,
   extend or interrupt it. Nothing is stopped for you. If the director
   interrupts it, you are told who and why; take that as a failed run.
@@ -464,8 +469,8 @@ the whole suite, unless
 the Director asked for `full` on it (below): the Director runs it on main once
 per batch of tickets.
 Run tests through `switchyard-bounded` or the project's sweep tool, so the board
-can count the ticket's test time; past 30 minutes (the project's limit) it tells
-the Director once.
+can count the ticket's test time; past 60 minutes (the built-in default, or the
+project's workflow `--test-time` limit) it tells the Director once.
 
 If the Director set the ticket's test tier (`partial` or `full`, under Flags;
 `test_tier` in `--json`; also said in your hand-off), the implementer runs at

@@ -153,16 +153,17 @@ def scenario(tmp: Path) -> None:
         holders = [proc.holder(SWEEP, finished_turn=True), *(proc.holder(2835139 + n) for n in range(4))]
         lease_id = lease(SWEEP, WORK)
 
-        # 1. Without any authorization, the board's own boundary: told at 30 minutes, not at 29.
+        # 1. Without any authorization, the board's own boundary: told at 60 minutes, not at 59.
         first = notice(WORK)
         hold(first, WORK, holders)
-        held_for(29)
+        held_for(59)
         hold(first, WORK, holders)
-        check(alerts() == [], f"a hold of 29 minutes is not told: {alerts()}")
-        held_for(31)
+        check(alerts() == [], f"a hold of 59 minutes is not told: {alerts()}")
+        held_for(61)
         hold(first, WORK, holders)
-        check(len(alerts()) == 1 and "for 31 minutes" in alerts()[0], f"one of 31 minutes is: {alerts()}")
+        check(len(alerts()) == 1 and "for 61 minutes" in alerts()[0], f"one of 61 minutes is: {alerts()}")
         reset()
+        os.environ[background_hold.ALERT_AFTER_ENV] = "1800"
 
         # 2. SYRD-706's: the exact process under a Director's extension, PostgreSQL's children under it.
         extend(lease_id)

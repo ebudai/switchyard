@@ -14,13 +14,14 @@ import sys
 from typing import Any, Callable
 
 try:
-    from . import attempt_restart, batch_testing_ops, batch_testing_switch, documentation_gate, model_tries_ops, read_client, research_stage, review_answers, review_trials, ticket_causes, ticket_complexity, ticket_size, write_client
+    from . import attempt_restart, batch_testing_ops, batch_testing_switch, documentation_gate, model_tries_ops, notice_limits, read_client, research_stage, review_answers, review_trials, ticket_causes, ticket_complexity, ticket_size, write_client
 except ImportError:  # pragma: no cover - `python write_client.py` runs outside the package
     import attempt_restart  # type: ignore[no-redef]
     import documentation_gate  # type: ignore[no-redef]
     import batch_testing_ops  # type: ignore[no-redef]
     import batch_testing_switch  # type: ignore[no-redef]
     import model_tries_ops  # type: ignore[no-redef]
+    import notice_limits  # type: ignore[no-redef]
     import read_client  # type: ignore[no-redef]
     import research_stage  # type: ignore[no-redef]
     import review_answers  # type: ignore[no-redef]
@@ -153,10 +154,10 @@ def add_plan_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
     planned.add_argument("--off", action="store_true", help="it is not a plan ticket after all")
 
 
-#: What only the Director is offered: the trials (SYRD-1082), the tries (SYRD-1102), the test batches (SYRD-1221) and
-#: whether the project tests in batches (SYRD-1223).
+#: What only the Director is offered: the trials (SYRD-1082), the tries (SYRD-1102), the test batches (SYRD-1221),
+#: whether the project tests in batches (SYRD-1223), and the project's long-command notice limits (SYRD-1274).
 DIRECTOR_COMMANDS = frozenset({*review_trials.COMMANDS, model_tries_ops.COMMAND, *batch_testing_ops.COMMANDS,
-                               batch_testing_switch.COMMAND})
+                               batch_testing_switch.COMMAND, notice_limits.COMMAND})
 
 
 def add_director_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
@@ -164,9 +165,12 @@ def add_director_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None
     model_tries_ops.add_write_parser(subparsers)
     batch_testing_ops.add_write_parsers(subparsers, free_text)
     batch_testing_switch.add_write_parser(subparsers)
+    notice_limits.add_write_parser(subparsers)
 
 
 def director_command(client: Any, args: argparse.Namespace, command: str) -> dict[str, Any]:
+    if command == notice_limits.COMMAND:
+        return notice_limits.run_write(client, args)
     if command == batch_testing_switch.COMMAND:
         return batch_testing_switch.run_write(client, args)
     if command in batch_testing_ops.COMMANDS:

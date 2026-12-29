@@ -233,7 +233,7 @@ def scenario(root: Path) -> dict:
             one_pass()
             one_pass()
             seen["build_held"] = [held("PGU-801"), episodes("app"), director_heard("PGU-801")]
-            backdate("app", 29)
+            backdate("app", 59)
             one_pass()
             seen["build_under_threshold"] = [episodes("app"), director_heard("PGU-801")]
             backdate("app", 2)
@@ -451,19 +451,20 @@ def candidate(after: dict) -> None:
           and held_build[1] == [["owner_background_work", False, "", ["PGU-801"]]] and held_build[2] == [],
           f"the repair prompt is held behind app's background work, and an episode opened -- nobody told yet: {held_build}")
     check(after["build_under_threshold"] == [[["owner_background_work", False, "", ["PGU-801"]]], []],
-          f"29 minutes in, under the default half hour: still nobody told: {after['build_under_threshold']}")
+          f"59 minutes in, under the default 60 minutes: still nobody told: {after['build_under_threshold']}")
     alerted = after["build_alerted"]
     check(alerted[0] == held_build[0] and alerted[1] == [["owner_background_work", True, "", ["PGU-801"]]]
-          and len(alerted[2]) == 1 and alerted[2][0].startswith("app's pane has held 1 ticket notice (PGU-801) for 31 minutes")
-          and "owner_background_work" in alerted[2][0] and "Nothing was interrupted" in alerted[2][0],
+          and len(alerted[2]) == 1 and alerted[2][0].startswith("app's pane has held 1 ticket notice (PGU-801) for 61 minutes")
+          and "owner_background_work" in alerted[2][0] and "Nothing was interrupted" in alerted[2][0]
+          and "set-notice-limits --hold" in alerted[2][0],
           f"past it, the Director is told once, the hold untouched: {alerted}")
     once = after["build_once"]
     check(once[0] == held_build[0] and once[1] == alerted[1] and once[2] == alerted[2] and once[3] == 1,
           f"three more passes, each a restarted listener: the same episode, still one alert, the reminder never sent: {once}")
     done = after["build_delivered"]
     check(done[0] == [] and done[1] == [["owner_background_work", True, "delivered", ["PGU-801"]]] and done[3] == 2
-          and len(done[2]) == 2 and done[2][0] == alerted[2][0] and "has ended: its ticket notices were delivered" in done[2][1],
-          f"the build ends: the reminder is delivered, the episode cleared, and the Director told it is over: {done}")
+          and len(done[2]) == 1 and done[2][0] == alerted[2][0],
+          f"the build ends: the reminder is delivered, the episode cleared, and no follow-up 'has ended' notice is sent (SYRD-1274): {done}")
 
     # 2. The pathological job: a self-matching wait loop, never interrupted.
     loop_held = after["loop_held"]
@@ -485,8 +486,8 @@ def candidate(after: dict) -> None:
           f"the loop ends; one notice out and the other behind the turn it started: the episode is not over yet: {one_out}")
     loop_done = after["loop_delivered"]
     check(loop_done[0] == [] and loop_done[1] == [["pane_child_work", True, "delivered", ["PGU-802"]]] and loop_done[3] == 2
-          and len(loop_done[2]) == 2 and "has ended: its ticket notices were delivered" in loop_done[2][1],
-          f"once somebody ends the loop the ticket is delivered once and the episode cleared: {loop_done}")
+          and len(loop_done[2]) == 1 and loop_done[2][0] == loop_alerted[2][0],
+          f"once somebody ends the loop the ticket is delivered once and the episode cleared quietly (SYRD-1274): {loop_done}")
 
     # 3. Superseded while held: the alert that had not gone yet is withdrawn.
     waits = after["superseded_alert_waits"]
@@ -515,10 +516,10 @@ def candidate(after: dict) -> None:
           f"a notice held behind app's own turn opens no episode: {foreground}")
 
     config = configuration()
-    check(config["thresholds"] == {"": 1800.0, "600": 600.0, "0": 0.0, "-5": 1800.0, "half an hour": 1800.0}
-          and config["unset"] == 1800.0 and config["other_holds_reached_the_board"] == []
+    check(config["thresholds"] == {"": 3600.0, "600": 600.0, "0": 0.0, "-5": 3600.0, "half an hour": 3600.0}
+          and config["unset"] == 3600.0 and config["other_holds_reached_the_board"] == []
           and len(config["failing_board"]) == 1 and "notification 7" in config["failing_board"][0],
-          f"half an hour unless configured, a bad value falls back, and no other hold reaches the board: {config}")
+          f"an hour unless configured, a bad value falls back, and no other hold reaches the board: {config}")
 
     check(after["grantees"] == {"note_background_hold(bigint, text, interval, text)": "ticket_board_listener",
                                 "background_hold_notice_left()": ""},

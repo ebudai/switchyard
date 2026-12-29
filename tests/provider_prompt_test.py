@@ -643,8 +643,8 @@ def main() -> int:
           f"past it, the Director is told once what the pane is stopped at and what answers it: {alerted}")
     answered = after["retirement_answered"]
     check(answered[0] == [] and answered[1] == [["provider_prompt:model_retirement", True, "delivered"]]
-          and answered[3] == ["ready"] and len(answered[2]) == 2 and "has ended" in answered[2][1],
-          f"once it is answered, the notice goes to the ready prompt, once, and the hold is cleared: {answered}")
+          and answered[3] == ["ready"] and len(answered[2]) == 1 and answered[2][0] == alerted[2][0],
+          f"once it is answered, the notice goes to the ready prompt, once, and the hold clears quietly (SYRD-1274): {answered}")
     menu = after["new_menu"]
     check(menu[0] == [["transition", "ops", "pane busy"]] and menu[1] == ["provider_prompt:new_conversation_location"]
           and menu[2] == [["provider_prompt:new_conversation_location", True, ""]] and menu[4] == []

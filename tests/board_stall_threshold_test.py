@@ -801,7 +801,7 @@ def mirrored() -> None:
     # copy is that migration's. SYRD-1221 and SYRD-1230 (pgu1141) replaced provisioned_workflow in place: it keeps
     # batch_testing too.
     owners = {"declared_board_stall_seconds": MIGRATION, "board_stall_status": MIGRATION,
-              "provisioned_workflow": ROOT / "scripts/ticket_board/migrations/pgu1141_syrd1230_test_batch_runs.sql"}
+              "provisioned_workflow": ROOT / "scripts/ticket_board/migrations/pgu1161_syrd1274_notice_limits_and_queue_wait.sql"}
 
     def last_copy(text: str, name: str) -> str:
         at = text.rfind(f"CREATE OR REPLACE FUNCTION ticket_board.{name}(")

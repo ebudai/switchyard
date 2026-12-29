@@ -20,8 +20,9 @@ from typing import Any
 
 OPERATIONS = frozenset({"extend_lease", "interrupt_lease"})
 SHOWN = ("id", "role", "ticket_id", "state", "pid", "pgid", "started_at", "command", "deadline", "deadline_source",
-         "hard", "turn_started_at", "evidence", "extensions", "alert_kind", "alerted_at", "alert_cleared_at",
-         "alert_clear_reason", "interrupt", "first_seen_at", "last_seen_at", "ended_at", "end_reason")
+         "hard", "waiting_since", "waited_seconds", "turn_started_at", "evidence", "extensions", "alert_kind",
+         "alerted_at", "alert_cleared_at", "alert_clear_reason", "interrupt", "first_seen_at", "last_seen_at",
+         "ended_at", "end_reason")
 
 
 def _lease_id(payload: dict[str, Any]) -> int:
@@ -98,11 +99,17 @@ def describe(payload: dict[str, Any], *, now: float | None = None) -> str:
     lines = []
     for lease in leases:
         interrupt = lease.get("interrupt") or {}
+        waited = float(lease.get("waited_seconds") or 0)
+        wait_note = ""
+        if lease.get("waiting_since"):
+            wait_note = f"; waiting in queue since {_ago(lease['waiting_since'], now)}"
+        elif waited >= 1:
+            wait_note = f"; waited {int(waited) // 60} min {int(waited) % 60} s"
         lines.append(
             f"lease {lease['id']}  {lease['role']}  {lease.get('ticket_id') or '(no ticket)'}  {lease['state']}  "
             f"pid {lease['pid']} pgid {lease['pgid']}\n"
             f"  started {_ago(lease['started_at'], now)}; deadline {_ago(lease['deadline'], now)} ({lease['deadline_source']}"
-            f"{', hard' if lease.get('hard') else ''})\n"
+            f"{', hard' if lease.get('hard') else ''}{wait_note})\n"
             f"  `{lease['command']}`"
             + (f"\n  alerted {_ago(lease['alerted_at'], now)} ({lease['alert_kind']})"
                + (f", cleared: {lease['alert_clear_reason']}" if lease.get("alert_cleared_at") else "")

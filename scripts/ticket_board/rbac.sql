@@ -1236,14 +1236,14 @@ REVOKE ALL ON FUNCTION
     ticket_board.note_test_batch_cannot(text), ticket_board.note_test_batch_long(bigint, jsonb), ticket_board.test_batch_logs_old(bigint[]),  -- SYRD-1248
     ticket_board.request_test_batch_run(text, text),
     ticket_board.start_test_batch_run(text, text[]),
-    ticket_board.record_test_batch_run(bigint, jsonb) FROM PUBLIC;
+    ticket_board.record_test_batch_run(bigint, jsonb), ticket_board.note_execution_lease_alerts(bigint[], text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
     ticket_board.ticket_test_rule(text, text), ticket_board.note_guides_left(jsonb, text),  -- SYRD-1223
     ticket_board.test_batch_run_state(), ticket_board.note_test_batch_ahead(jsonb),
     ticket_board.note_test_batch_cannot(text), ticket_board.note_test_batch_long(bigint, jsonb), ticket_board.test_batch_logs_old(bigint[]),
     ticket_board.test_batch_pending(text),
     ticket_board.start_test_batch_run(text, text[]),
-    ticket_board.record_test_batch_run(bigint, jsonb), ticket_board.ticket_cause_status(text), ticket_board.attempt_restart_status(text), ticket_board.note_restart_kept(text, integer, text, text), ticket_board.restart_needs_director(text, integer, text) TO ticket_board_listener;  -- SYRD-1232, 1262
+    ticket_board.record_test_batch_run(bigint, jsonb), ticket_board.ticket_cause_status(text), ticket_board.attempt_restart_status(text), ticket_board.note_restart_kept(text, integer, text, text), ticket_board.restart_needs_director(text, integer, text), ticket_board.note_execution_lease_alerts(bigint[], text, text) TO ticket_board_listener;  -- SYRD-1232, 1262, 1274
 GRANT EXECUTE ON FUNCTION ticket_board.request_test_batch_run(text, text), ticket_board.set_ticket_cause(text, text, text), ticket_board.repair_causes(), ticket_board.ticket_cause_status(text), ticket_board.restart_attempt(text, text) TO ticket_board_service;  -- SYRD-1232, 1262
 REVOKE ALL ON ticket_board.ticket_causes, ticket_board.ticket_restarts FROM director, "user", ops, app, audit, inspector, perf, research, main;  -- SYRD-1232: read through the board
 

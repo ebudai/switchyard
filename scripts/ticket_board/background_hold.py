@@ -31,9 +31,9 @@ from typing import Any
 from . import background_authorization, background_child, provider_prompt
 
 #: How long background work may hold a role's notices before the Director is
-#: told. Otto's own tenant watchdog settled on half an hour, and an ordinary
-#: mutation run or suite sweep finishes inside it.
-DEFAULT_ALERT_AFTER_SECONDS = 1800.0
+#: told (SYRD-1274: 60 minutes by default; override in the workflow with
+#: `ticket-board-write set-notice-limits --hold <duration>`).
+DEFAULT_ALERT_AFTER_SECONDS = 3600.0
 ALERT_AFTER_ENV = "TICKET_BOARD_BACKGROUND_HOLD_ALERT_SECONDS"
 
 #: The holds that are background work. The owner's own turn-end background
@@ -101,14 +101,20 @@ def _present(ledger: Any, conn: Any) -> Any:
     return present
 
 
-def child_hold_description(conn: Any, holders: Any) -> str:
+def child_hold_description(conn: Any, holders: Any, *, limit: float | None = None) -> str:
     """What the Director is told a pane held by its children is: each child, its ticket, how to end only it (SYRD-583)."""
     parsed = [holder for holder in map(background_child.Holder.from_detail, holders or ()) if holder is not None]
     if not parsed:
         return ""
     origins = background_child.origins(conn, parsed)
     children = " ".join(background_child.sentence(holder, origins.get(holder.key)) for holder in parsed)
-    return (f"behind background work under its pane. {children} They go out by themselves when that work ends. "
+    prefix = ""
+    if limit is not None:
+        from . import notice_limits
+
+        prefix = (f"(limit: {notice_limits.format_duration(limit)}; "
+                  f"`ticket-board-write set-notice-limits --hold <dur>`) ")
+    return (f"{prefix}behind background work under its pane. {children} They go out by themselves when that work ends. "
             f"A job that never ends -- a wait loop whose pgrep matches itself, say -- holds them for good.")
 
 
@@ -140,10 +146,13 @@ def note(ledger: Any, conn: Any, notification_id: int, reason: str, holders: Any
                 (notification_id, reason, f"{prompt_alert_after_seconds():g} seconds", prompt_hold_description(prompt)),
             )
             return
+        from . import notice_limits
+
         parsed = [holder for holder in map(background_child.Holder.from_detail, holders or ()) if holder is not None]
         authorized = background_authorization.covered(conn, role, parsed, ticket=ticket_id) if ticket_id else ""
-        after = AUTHORIZED_ALERT_AFTER if authorized else f"{alert_after_seconds():g} seconds"
-        children = child_hold_description(conn, holders) if holders and present == "described" else ""
+        limit = notice_limits.background_hold_seconds(conn if present == "described" else None)
+        after = AUTHORIZED_ALERT_AFTER if authorized else f"{limit:g} seconds"
+        children = child_hold_description(conn, holders, limit=limit) if holders and present == "described" else ""
         if children:
             conn.execute(
                 "SELECT ticket_board.note_background_hold(%s::bigint, %s::text, %s::interval, %s::text)",

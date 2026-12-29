@@ -36,8 +36,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-#: The default observation threshold for a command nobody bounded (ticket requirement 5).
-DEFAULT_OBSERVE_SECONDS = 15 * 60.0
+#: The default observation threshold for a command nobody bounded (SYRD-1274: 60 minutes; override in workflow).
+DEFAULT_OBSERVE_SECONDS = 60 * 60.0
 OBSERVE_ENV = "TICKET_BOARD_LEASE_OBSERVE_SECONDS"
 #: The longest budget a role may declare for itself before launch.
 DEFAULT_MAX_DECLARED_SECONDS = 6 * 3600.0
@@ -168,13 +168,14 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 
 def declare(directory: Path, session: int, leader_ticks: int, *, deadline: float, hard: bool, command: str,
-            label: str = "", run: str = "", ticket: str = "") -> Path:
-    """Write the declaration for a session: its deadline, whether it is enforced, and what runs."""
+            label: str = "", run: str = "", ticket: str = "", wait: bool = False) -> Path:
+    """Write the declaration for a session: its deadline, whether it is enforced, whether it is a queue wait, and what runs."""
     path = directory / (session_name(session, leader_ticks) + ".json")
     pid = os.getpid()
     _write_json(path, {"session": session, "leader_ticks": leader_ticks, "deadline": float(deadline),
                        "source": "hard" if hard else "declared", "hard": bool(hard), "command": command,
                        "label": label, "run": run, "ticket": str(ticket or "").strip().upper(),
+                       "wait": bool(wait or label == TURN_WAIT_LABEL),
                        "declared_at": time.time(), "wrapper_pid": pid,
                        "wrapper_ticks": start_ticks(pid)})
     return path
@@ -193,10 +194,12 @@ def declaration(directory: Path, session: int, leader_ticks: int, *, now: float,
         return None
     cap = configured_seconds(MAX_DECLARED_ENV, DEFAULT_MAX_DECLARED_SECONDS, environ)
     hard = record.get("hard") is True
+    label = str(record.get("label") or "")[:120]
     return {"deadline": min(deadline, declared_at + cap), "source": "hard" if hard else "declared", "hard": hard,
             "declared_at": declared_at, "command": str(record.get("command") or "")[:COMMAND_CHARS],
-            "label": str(record.get("label") or "")[:120], "run": str(record.get("run") or "")[:120],
+            "label": label, "run": str(record.get("run") or "")[:120],
             "ticket": str(record.get("ticket") or "").strip().upper()[:64],
+            "wait": bool(record.get("wait") is True or label == TURN_WAIT_LABEL),
             "wrapper_pid": record.get("wrapper_pid"), "wrapper_ticks": record.get("wrapper_ticks")}
 
 
@@ -227,12 +230,13 @@ class SessionLease:
         return bool(self.leader) and (self.directory / (session_name(self.session, self.leader) + ".json")).is_file()
 
     def declare(self, budget: float, *, hard: bool, command: str, label: str = "", run: str = "", ticket: str = "",
-                now: float | None = None) -> Path | None:
+                wait: bool = False, now: float | None = None) -> Path | None:
         """Declare `budget` seconds from now for this session; None when it has no readable leader."""
         if not self.leader:
             return None
         self.declared = declare(self.directory, self.session, self.leader, deadline=(time.time() if now is None else now)
-                                + float(budget), hard=hard, command=command, label=label, run=run, ticket=ticket)
+                                + float(budget), hard=hard, command=command, label=label, run=run, ticket=ticket,
+                                wait=wait)
         return self.declared
 
     def withdraw(self) -> None:

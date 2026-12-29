@@ -71,6 +71,8 @@ from typing import Sequence
 from . import execution_lease as lease
 
 DEFAULT_GRACE_SECONDS = 5.0
+#: Rolling soft-lease window renewed while `--wait` runs without a hard deadline (SYRD-1274).
+WAIT_LEASE_SECONDS = 1800.0
 DEFAULT_OUTPUT_LIMIT = 1024 * 1024  # a terminal's; an output the caller redirected is never cut (SYRD-926)
 EXIT_TRUNCATED = 123
 EXIT_TIMEOUT = 124
@@ -231,7 +233,7 @@ def _run_budget(directory: Path, name: str, total: float, now: float) -> float:
 
 def run(argv: Sequence[str], *, deadline: float | None = None, expect: float | None = None, grace: float = DEFAULT_GRACE_SECONDS,
         stdout_limit: int | None = DEFAULT_OUTPUT_LIMIT, stderr_limit: int | None = DEFAULT_OUTPUT_LIMIT,
-        label: str = "", run_name: str = "", total: float | None = None, ticket: str = "",
+        label: str = "", run_name: str = "", total: float | None = None, ticket: str = "", wait: bool = False,
         directory: Path | None = None, cwd: str | None = None) -> Result:
     """Run `argv` under its deadline; see the module docstring.
 
@@ -256,11 +258,13 @@ def run(argv: Sequence[str], *, deadline: float | None = None, expect: float | N
     previous = {sig: signal.signal(sig, ask_to_stop) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     with _captured(stdout_limit) as out, _captured(stderr_limit) as err:
         proc = subprocess.Popen(list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, process_group=0)
-        budget = limit if hard else expect
+        budget = limit if hard else (expect if expect is not None else (WAIT_LEASE_SECONDS if wait else None))
+        cmd_summary = lease.sanitize_command(argv, cwd=cwd or os.getcwd())
+        renew_at = started + WAIT_LEASE_SECONDS / 3 if (wait and not hard and expect is None) else None
         if budget is not None:
             try:
                 own.declare(budget, hard=hard, label=label, now=wall,
-                            command=lease.sanitize_command(argv, cwd=cwd or os.getcwd()), run=run_name, ticket=ticket)
+                            command=cmd_summary, run=run_name, ticket=ticket, wait=wait)
             except OSError as exc:
                 print(f"switchyard-bounded: the board will not see this budget ({exc})", file=sys.stderr)
 
@@ -276,6 +280,11 @@ def run(argv: Sequence[str], *, deadline: float | None = None, expect: float | N
                 if hard and time.monotonic() - started >= limit:
                     status, reason = "timeout", f"no result within {limit:g}s"
                     break
+                if renew_at is not None and time.monotonic() >= renew_at:
+                    with contextlib.suppress(OSError):
+                        own.declare(WAIT_LEASE_SECONDS, hard=False, label=label, command=cmd_summary,
+                                    run=run_name, ticket=ticket, wait=True)
+                    renew_at = time.monotonic() + WAIT_LEASE_SECONDS / 3
                 _reap(gained())  # an adopted orphan that exited is reaped now, not left a zombie under the pane (SYRD-840)
                 time.sleep(0.05)
         finally:
@@ -322,6 +331,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--factor", type=float, default=10.0, help="each mutant's bound, times the clean run (default 10)")
     parser.add_argument("--label", default="", help="what this run is, for the board")
     parser.add_argument("--ticket", default="", help="the ticket this run is for, for the board")
+    parser.add_argument("--wait", action="store_true",
+                        help="mark this command as waiting for a project queue: does not count as running or test time")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -337,8 +348,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"switchyard-bounded: {args.mutants} mutants at up to max(60s, {args.factor:g} x {args.clean:g}s) each: "
               f"expecting {args.expect:g}s" + (f", capped at the board's {cap:g}s" if honoured < args.expect else ""),
               file=sys.stderr)
-    if args.deadline is None and args.expect is None and args.total is None:
-        parser.error("give --deadline, --expect, --mutants with --clean, or --run with --total")
+    if args.deadline is None and args.expect is None and args.total is None and not args.wait:
+        parser.error("give --deadline, --expect, --wait, --mutants with --clean, or --run with --total")
     if (args.total is None) != (not args.run):
         parser.error("--run and --total go together")
 
@@ -349,7 +360,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return DEFAULT_OUTPUT_LIMIT if os.isatty(fd) else None
 
     result = run(command, deadline=args.deadline, expect=args.expect, grace=args.grace, stdout_limit=limit(1),
-                 stderr_limit=limit(2), label=args.label, run_name=args.run, total=args.total, ticket=args.ticket)
+                 stderr_limit=limit(2), label=args.label, run_name=args.run, total=args.total, ticket=args.ticket,
+                 wait=args.wait)
     for output, stream in ((result.stdout, sys.stdout), (result.stderr, sys.stderr)):
         if output is not None:
             stream.flush()

@@ -281,7 +281,8 @@ def scenario(root: Path, full: bool) -> dict:
             waiting = json.loads(sql("SELECT coalesce(json_agg(message ORDER BY id), '[]')::text "
                                      "FROM ticket_board.ticket_notification_queue WHERE target_role = 'director' "
                                      "AND payload->>'kind' IN ('execution_lease', 'background_child');"))
-            return [m for t, m in sends if t == targets["director"] and (EXPIRED in m or STALE in m or "was handed" in m
+            return [m for t, m in sends if t == targets["director"] and (EXPIRED in m or "have run past their lease" in m
+                                                                         or STALE in m or "was handed" in m
                                                                          or "went out past" in m)] + waiting
 
         def about(pid: int, messages: list) -> list:
@@ -642,17 +643,16 @@ def candidate(after: dict) -> None:
     children = after["children"]
     check({name: len(told) for name, told in per.items()}
           == {"loop": 1, "quiet": 0, "short": 0, "stubborn": 1, "hard": 0, "forged": 0, "decoy": 1}
-          and len(expired["heard"]) == 3,
-          f"past the threshold the Director is told once about each unbounded command, and nothing else: {per}")
+          and len(expired["heard"]) == 1,
+          f"past the threshold the Director is told once (coalesced) about the unbounded commands, and nothing else: {per}")
     loop = per["loop"][0] if per["loop"] else ""
     lease_id = rows[str(children["loop"])]["id"] if str(children["loop"]) in rows else 0
-    check(loop.startswith("app's command has run past its lease: ") and f"lease {lease_id} on PGU-700" in loop
-          and "running " in loop and "past the default observation threshold" in loop
-          and "`bash -c [redacted]`" in loop and "CPU ticks" in loop
-          and "evidence only" in loop and "Nothing was stopped." in loop
-          and f"`ticket-board-read leases --role app`" in loop and f"`ticket-board-write extend-lease {lease_id}" in loop
-          and f"`ticket-board-write interrupt-lease {lease_id}" in loop and "leave it running" in loop,
-          f"the alert names the role, ticket, age, command, pid and group, the evidence, and every action: {loop}")
+    check(loop.startswith("app's 3 commands on PGU-700 have run past their lease") and f"lease {lease_id}" in loop
+          and "`bash -c [redacted]`" in loop and "Nothing was stopped." in loop
+          and "`ticket-board-read leases --role app`" in loop and "`ticket-board-write extend-lease " in loop
+          and "`ticket-board-write interrupt-lease " in loop and "leave them running" in loop
+          and "set-notice-limits --lease" in loop,
+          f"the coalesced alert names the role, ticket, leases, commands, pid and group, and every action: {loop}")
     check(all(expired["alive"][name] for name in ("loop", "quiet", "stubborn")) and expired["providers_alive"]
           and not expired["alive"]["hard"],
           f"nothing unbounded is killed and the providers stand; only the hard deadline's own loop is stopped: {expired['alive']}")

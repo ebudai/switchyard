@@ -510,7 +510,8 @@ def upgraded(cluster, root: Path) -> None:
         # SYRD-1230 (pgu1141) replaced two of these in place and SYRD-1223 (pgu1145) another; test_batch_runs_board_test
         # and batch_testing_switch_test hold what they added; SYRD-1231 three more (batch_detective_board_test).
         # SYRD-1244 three, two of those again (batch_when_no_work_test). SYRD-1265 one of them again (batch_known_faults_board_test).
-        owner = {"provisioned_workflow": LATER, "test_batch_status": NO_WORK, "note_test_batch_due": NO_WORK, "start_test_batch": NO_WORK,
+        owner = {"provisioned_workflow": ROOT / "scripts/ticket_board/migrations/pgu1161_syrd1274_notice_limits_and_queue_wait.sql",
+                 "test_batch_status": NO_WORK, "note_test_batch_due": NO_WORK, "start_test_batch": NO_WORK,
                  "finish_test_batch": KNOWN, "judge_test_batch_failure": JUDGED}.get(name, MIGRATION)
         check(owning_migration(name).name == owner.name, name)
 

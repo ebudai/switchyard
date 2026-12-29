@@ -20,8 +20,10 @@ the ticket, the total and the longest runs. Nothing is stopped, and the
 implementer is not told. The Director's own runs, a batch run among them, count
 for no ticket.
 
-The limit is the project's, in its listener env file:
-`TICKET_BOARD_TEST_TIME_NOTICE`, a duration (default 30m), or `off`.
+The limit is in the declared workflow under `notice_limits.test_time_seconds`
+(set with `ticket-board-write set-notice-limits --test-time <duration|off>`),
+falling back to `TICKET_BOARD_TEST_TIME_NOTICE` in the listener env file, or
+the built-in default of 60m.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from typing import Any
 from . import execution_lease as lease
 
 NOTICE_ENV = "TICKET_BOARD_TEST_TIME_NOTICE"
-DEFAULT_NOTICE_SECONDS = 30 * 60.0
+DEFAULT_NOTICE_SECONDS = 60 * 60.0
 
 
 def limit_seconds(environ: dict[str, str] | None = None) -> float | None:
@@ -54,8 +56,9 @@ def describe(ticket: str, found: dict[str, Any], limit: float) -> str:
     longest = "; ".join(
         f"{run['role']} {minutes(run['seconds'])} `{run['command']}`" + (f" ({run['label']})" if run.get("label") else "")
         for run in found.get("longest") or [])
-    return (f"{ticket} has spent {minutes(found['seconds'])} testing, over the {minutes(limit)} limit, in "
-            f"{found['runs']} run(s). Longest: {longest}. Nothing was stopped, and you are told once for this ticket. "
+    return (f"{ticket} has spent {minutes(found['seconds'])} testing, over the {minutes(limit)} limit "
+            f"(`ticket-board-write set-notice-limits --test-time <dur|off>`), in {found['runs']} run(s). "
+            f"Longest: {longest}. Nothing was stopped, and you are told once for this ticket. "
             f"If testing is what is slow, file a ticket on the slow suites; `ticket-board-read ticket {ticket}` shows "
             f"the time as it grows.")
 
@@ -104,13 +107,15 @@ def record(listener: Any, conn: Any, lease_id: int, declared: dict[str, Any], *,
     """Record one look at a declared run; tell the Director the first time its ticket passes the limit. Never fatal:
     the lease watch goes on."""
     try:
-        if (declared.get("label") == lease.TURN_WAIT_LABEL or not _declared_alive(declared, proc_root)
-                or not _present(listener, conn)):
+        if (declared.get("wait") or declared.get("label") == lease.TURN_WAIT_LABEL
+                or not _declared_alive(declared, proc_root) or not _present(listener, conn)):
             return False
         seen = _value(conn, "SELECT ticket_board.record_ticket_test_run(%s, to_timestamp(%s), %s, %s)",
                       (lease_id, declared.get("declared_at"), _plain(declared.get("command"), lease.COMMAND_CHARS),
                        _plain(declared.get("label"), 120)))
-        limit = limit_seconds()
+        from . import notice_limits
+
+        limit = notice_limits.test_time_seconds(conn)
         if not isinstance(seen, dict) or limit is None or seen.get("told") or float(seen.get("seconds") or 0) <= limit:
             return False
         found = _value(conn, "SELECT ticket_board.ticket_test_time(%s)", (seen["ticket"],))

@@ -73,7 +73,7 @@ from typing import Any, Iterator
 
 from psycopg.types.json import Jsonb
 
-from . import background_child, claude_background_session as cbs, execution_lease as lease, ticket_test_time
+from . import background_child, claude_background_session as cbs, execution_lease as lease, notice_limits, ticket_test_time
 
 #: How long a session runs before it is recorded at all: a short command can reach no deadline.
 MIN_AGE_SECONDS = 60.0
@@ -89,6 +89,9 @@ INTERRUPT_WATCH_JOIN_SECONDS = 30.0
 PRUNE_EVERY_SECONDS = 3600.0
 #: A hard deadline is the wrapper's to enforce; only a command still running this long after it means the wrapper failed.
 HARD_SLACK_SECONDS = 60.0
+#: SYRD-1274: wait up to this long for a sibling lease on the same (role, ticket) whose deadline is also within it,
+#: so commands started seconds apart emit one combined notice. Isolated commands have zero delay.
+COALESCE_WINDOW_SECONDS = 120.0
 
 
 def _text(value: Any) -> str:
@@ -310,6 +313,22 @@ def _when(epoch: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(epoch))
 
 
+def _batch_alert_present(listener: Any, conn: Any) -> bool:
+    present = getattr(listener, "_execution_lease_batch_alert_present", None)
+    if present is None:
+        try:
+            value = _one(
+                conn,
+                "SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                "WHERE n.nspname = 'ticket_board' AND p.proname = %s)",
+                ("note_execution_lease_alerts",),
+            )
+        except Exception:
+            value = False
+        present = listener._execution_lease_batch_alert_present = value is True or value in ("t", b"t", 1)
+    return present
+
+
 def _actions(lease_id: int, role: str) -> str:
     return (f"Nothing was stopped. Inspect it: `ticket-board-read leases --role {role}`; extend it: "
             f"`ticket-board-write extend-lease {lease_id} --minutes 30 --reason-file PATH`; interrupt only it: "
@@ -343,7 +362,7 @@ def run(listener: Any, conn: Any) -> int:
         table = list(table_fn())
         proc_root = Path(gate.proc_root)
         directory = lease.lease_dir(Path(gate.state_store.state_dir))
-        observe_seconds = lease.configured_seconds(lease.OBSERVE_ENV, lease.DEFAULT_OBSERVE_SECONDS)
+        observe_seconds = notice_limits.lease_observe_seconds(conn)
         seen_at: dict[str, float] = listener.__dict__.setdefault("_execution_lease_seen", {})
         for role, target in sorted(gate.role_targets.items()):
             if role == "director":
@@ -398,9 +417,20 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
     open_leases = {_text(row["child"]): row for row in _rows(
         conn, "SELECT * FROM ticket_board.execution_leases WHERE role = %s AND ended_at IS NULL", (role,))}
     told = 0
+    expired_groups: dict[str, list[tuple[dict[str, Any], background_child.Holder, float]]] = {}
+    upcoming_by_anchor: dict[str, list[float]] = {}
     for key, holder in holders.items():
         ticks = lease.start_ticks(holder.pid, proc_root)
         declared = lease.declaration(directory, holder.session, ticks, now=now) if ticks else None
+        if declared and declared.get("wait") and not declared.get("hard"):
+            wait_alive = (float(declared.get("deadline") or 0.0) > now
+                          and ticket_test_time._declared_alive(declared, proc_root))
+            is_waiting = wait_alive
+            if not wait_alive:
+                # SYRD-1274: a dead or expired wait declaration must not silence the lease.
+                declared = None
+        else:
+            is_waiting = False
         row = open_leases.get(key)
         if row is None and declared is None and now - holder.started_at < MIN_AGE_SECONDS:
             continue
@@ -410,8 +440,9 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
                 if lease_session({"pid": number, "start_ticks": ticks}, table, proc_root) is not None]
         fold += [_identity(number, table, proc_root)
                  for number in sorted(nested.get(holder.session, set()) - {number for number, _ in fold})]
+        wait_changed = row is not None and (is_waiting != (row.get("waiting_since") is not None))
         if (row is None or now - seen_at.get(f"{role}:{key}", 0.0) >= OBSERVE_EVERY_SECONDS or declared is not None
-                or fold != recorded):
+                or fold != recorded or wait_changed):
             declared_ticket = declared["ticket"] if declared else ""
             if first_look:
                 ticket = role_ticket(conn, role, terminal, holder, declared_ticket=declared_ticket)
@@ -420,21 +451,45 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
                 ticket = _declared_role_ticket(conn, role, terminal, declared_ticket)
             else:
                 ticket = ""  # the board keeps the one it has
-            deadline = declared["deadline"] if declared else holder.started_at + observe_seconds
+            soft_wait = is_waiting and not bool(declared and declared["hard"])
+            deadline = (holder.started_at + observe_seconds if (declared is None or soft_wait) else declared["deadline"])
+            source = "default" if (declared is None or soft_wait) else declared["source"]
+            ev = evidence(table, holder.session, proc_root, now)
+            if fold:
+                ev["folded"] = [list(item) for item in fold]
+            if is_waiting:
+                ev["waiting"] = True
             observed = _one(conn, "SELECT ticket_board.observe_execution_lease(%s, %s, %s, %s, %s, to_timestamp(%s), %s, "
                                   "%s, to_timestamp(%s), to_timestamp(%s), %s, %s, %s)",
                             (role, key, holder.pid, holder.pgid, ticks, holder.started_at, holder.summary,
-                             ticket or None, turn, deadline, declared["source"] if declared else "default",
-                             bool(declared and declared["hard"]),
-                             Jsonb(evidence(table, holder.session, proc_root, now)
-                                   | ({"folded": [list(item) for item in fold]} if fold else {}))))
+                             ticket or None, turn, deadline, source,
+                             bool(declared and declared["hard"]), Jsonb(ev)))
             row = observed if isinstance(observed, dict) else row
             seen_at[f"{role}:{key}"] = now
             if declared is not None and row is not None:
                 ticket_test_time.record(listener, conn, int(row["id"]), declared, proc_root=proc_root)  # SYRD-1127
         if row is None:
             continue
-        told += _decide(conn, row, holder, role, turn, terminal, directory, table, proc_root, now, first_look=first_look)
+        outcome = _decide(conn, row, holder, role, turn, terminal, directory, table, proc_root, now,
+                          first_look=first_look, waiting=is_waiting)
+        if outcome is None:
+            continue
+        kind, payload = outcome
+        if kind == "stale_sent":
+            told += 1
+        elif kind == "expired":
+            anchor, eff_deadline = payload
+            expired_groups.setdefault(anchor, []).append((row, holder, eff_deadline))
+        elif kind == "upcoming":
+            anchor, eff_deadline = payload
+            upcoming_by_anchor.setdefault(anchor, []).append(eff_deadline)
+    window = min(COALESCE_WINDOW_SECONDS, observe_seconds / 10.0)
+    for anchor, items in expired_groups.items():
+        earliest = min(eff for _, _, eff in items)
+        siblings_soon = [eff for eff in upcoming_by_anchor.get(anchor, ()) if eff <= now + window]
+        if siblings_soon and now - earliest < window:
+            continue  # hold off briefly so sibling commands on this (role, ticket) coalesce into one notice
+        told += _emit_expired(listener, conn, role, anchor, items, observe_seconds, now)
     for key, row in open_leases.items():
         # SYRD-1024: a legacy open lease on Claude's own background-session daemon is not ticket work; end it cleanly
         # so it neither invites interrupt-lease nor blocks restart-role.
@@ -451,10 +506,11 @@ def _role_pass(listener: Any, conn: Any, gate: Any, nl: Any, role: str, target: 
 
 
 def _decide(conn: Any, row: dict[str, Any], holder: background_child.Holder, role: str, turn: float | None,
-            terminal: set[str], directory: Path, table: list, proc_root: Path, now: float, *, first_look: bool = False) -> int:
+            terminal: set[str], directory: Path, table: list, proc_root: Path, now: float, *,
+            first_look: bool = False, waiting: bool = False) -> tuple[str, Any] | None:
     lease_id = int(row["id"])
     if row.get("interrupt"):
-        return 0  # carry_out_interrupts' (SYRD-740)
+        return None  # carry_out_interrupts' (SYRD-740)
     ticket = _text(row.get("ticket_id"))
     if ticket and not first_look and _text(row.get("state")) != "stale":
         current, found = still_role_work(conn, role, ticket, terminal)
@@ -465,27 +521,89 @@ def _decide(conn: Any, row: dict[str, Any], holder: background_child.Holder, rol
                     f"({'unassigned' if owner == 'unassigned' else 'assigned to ' + owner}): `{_text(row['command'])}`"
                     f"{' in ' + holder.cwd if holder.cwd else ''}. It no longer holds {role}'s later work. "
                     f"Nothing was stopped. To end only it: `ticket-board-write interrupt-lease {lease_id} --reason-file PATH`")
-            return int(bool(_one(conn, "SELECT ticket_board.note_execution_lease_alert(%s, 'stale', %s, %s)",
-                                 (lease_id, ticket, what))))
+            if _one(conn, "SELECT ticket_board.note_execution_lease_alert(%s, 'stale', %s, %s)", (lease_id, ticket, what)):
+                return ("stale_sent", None)
+            return None
     if turn is not None and row.get("turn_started_at") is not None and abs(_epoch(row["turn_started_at"]) - turn) > 0.001:
         _one(conn, "SELECT ticket_board.note_execution_lease_turn(%s, to_timestamp(%s))", (lease_id, turn))
+    if _text(row.get("state")) == "stale":
+        return None
+    if (waiting or row.get("waiting_since") is not None) and not row.get("hard"):
+        return None  # SYRD-1274: waiting in a project queue does not count as running
+    if row.get("alerted_deadline") is not None and abs(_epoch(row["alerted_deadline"]) - _epoch(row["deadline"])) < 0.001:
+        return None  # already told for this deadline
     deadline = _epoch(row["deadline"])
     if not row.get("hard"):  # SYRD-756: an observation deadline does not run while work is paused; a hard one is the wrapper's
         from . import work_pause
 
         deadline += work_pause.paused_seconds(conn, holder.started_at)
-    # Once per deadline: the database says whether this one was already told (note_execution_lease_alert).
-    if now < deadline + (HARD_SLACK_SECONDS if row.get("hard") else 0.0) or _text(row.get("state")) == "stale":
-        return 0
     anchor = _anchor(conn, role, ticket, terminal)
-    source = {"default": "the default observation threshold", "declared": "a budget it declared",
-              "hard": "its own hard deadline", "extended": "the Director's extension"}.get(_text(row["deadline_source"]), "")
-    what = (f"lease {lease_id}{' on ' + ticket if ticket else ''}: pid {holder.pid} (process group {holder.pgid}), running "
-            f"{background_child._elapsed(now - holder.started_at)} since {_when(holder.started_at)}, past {source} at "
-            f"{_when(deadline)}: `{_text(row['command'])}`{' in ' + holder.cwd if holder.cwd else ''}. Activity "
-            f"{describe_evidence(list(row.get('evidence') or []))}. {_actions(lease_id, role)}")
-    return int(bool(anchor and _one(conn, "SELECT ticket_board.note_execution_lease_alert(%s, 'expired', %s, %s)",
-                                    (lease_id, anchor, what))))
+    if not anchor:
+        return None
+    threshold = deadline + (HARD_SLACK_SECONDS if row.get("hard") else 0.0)
+    if now < threshold:
+        return ("upcoming", (anchor, threshold))
+    return ("expired", (anchor, deadline))
+
+
+def _single_what(row: dict[str, Any], holder: background_child.Holder, role: str, deadline: float,
+                 observe_seconds: float, now: float) -> str:
+    lease_id = int(row["id"])
+    ticket = _text(row.get("ticket_id"))
+    waited = float(row.get("waited_seconds") or 0)
+    wait_part = f" (excluding {background_child._elapsed(waited)} waited)" if waited >= 1 else ""
+    src_key = _text(row["deadline_source"])
+    limit_prefix = (f"limit {notice_limits.format_duration(observe_seconds)} "
+                    f"(`ticket-board-write set-notice-limits --lease <dur>`). "
+                    if src_key == "default" else "")
+    source = {
+        "default": "the default observation threshold",
+        "declared": "a budget it declared",
+        "hard": "its own hard deadline",
+        "extended": "the Director's extension",
+    }.get(src_key, "")
+    return (f"{limit_prefix}lease {lease_id}{' on ' + ticket if ticket else ''}: pid {holder.pid} (process group {holder.pgid}), running "
+            f"{background_child._elapsed(max(0.0, now - holder.started_at - waited))}{wait_part} since "
+            f"{_when(holder.started_at)}, past {source} at {_when(deadline)}: `{_text(row['command'])}`"
+            f"{' in ' + holder.cwd if holder.cwd else ''}. Activity {describe_evidence(list(row.get('evidence') or []))}. "
+            f"{_actions(lease_id, role)}")
+
+
+def _emit_expired(listener: Any, conn: Any, role: str, anchor: str,
+                  items: list[tuple[dict[str, Any], background_child.Holder, float]],
+                  observe_seconds: float, now: float) -> int:
+    if len(items) == 1 or not _batch_alert_present(listener, conn):
+        sent = 0
+        for row, holder, deadline in items:
+            what = _single_what(row, holder, role, deadline, observe_seconds, now)
+            sent += int(bool(_one(conn, "SELECT ticket_board.note_execution_lease_alert(%s, 'expired', %s, %s)",
+                                  (int(row["id"]), anchor, what))))
+        return sent
+    items = sorted(items, key=lambda entry: int(entry[0]["id"]))
+    ids = [int(row["id"]) for row, _, _ in items]
+    parts = [
+        f"lease {int(row['id'])} (pid {holder.pid} (process group {holder.pgid}), "
+        f"{background_child._elapsed(max(0.0, now - holder.started_at - float(row.get('waited_seconds') or 0)))}, "
+        f"`{_text(row['command'])}`)"
+        for row, holder, _ in items
+    ]
+    ticket_label = f" on {anchor}" if anchor else ""
+    has_default = any(_text(row["deadline_source"]) == "default" for row, _, _ in items)
+    all_default = all(_text(row["deadline_source"]) == "default" for row, _, _ in items)
+    if all_default:
+        limit_part = (f" (limit: {notice_limits.format_duration(observe_seconds)}; "
+                      f"`ticket-board-write set-notice-limits --lease <dur>`)")
+    elif has_default:
+        limit_part = (f" (default limit: {notice_limits.format_duration(observe_seconds)}; "
+                      f"`ticket-board-write set-notice-limits --lease <dur>`)")
+    else:
+        limit_part = ""
+    notice = (f"{role}'s {len(items)} commands{ticket_label} have run past their lease{limit_part}: "
+              f"{'; '.join(parts)}. Nothing was stopped. Inspect them: `ticket-board-read leases --role {role}`; "
+              f"extend one: `ticket-board-write extend-lease <id> --minutes 30 --reason-file PATH`; interrupt one: "
+              f"`ticket-board-write interrupt-lease <id> --reason-file PATH`; or leave them running.")
+    return int(bool(_one(conn, "SELECT ticket_board.note_execution_lease_alerts(%s::bigint[], %s, %s)",
+                         (ids, anchor, notice))))
 
 
 def lease_session(row: dict[str, Any], table: list, proc_root: Path) -> int | None:

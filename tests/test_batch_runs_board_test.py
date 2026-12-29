@@ -945,7 +945,8 @@ def upgraded(cluster, root: Path) -> None:
         # SYRD-1231 replaced two of these in place (batch_detective_board_test), SYRD-1244 two more (batch_when_no_work_test),
         # SYRD-1248 one of the first two again.
         later = {"record_test_batch_run": "syrd1248_long_batches_and_old_logs", "test_batch_writer": "syrd1231_detective",
-                 "test_batch_status": "syrd1244_batch_when_no_work", "next_test_batch_run": "syrd1244_batch_when_no_work"}
+                 "test_batch_status": "syrd1244_batch_when_no_work", "next_test_batch_run": "syrd1244_batch_when_no_work",
+                 "provisioned_workflow": "syrd1274_notice_limits_and_queue_wait"}
         check(owning_migration(name).name.endswith(f"_{later[name]}.sql") if name in later else owning_migration(name).name == MIGRATION.name, name)
         assert_no_drift(name)
     entry = schema_compatibility.DECLARED[MIGRATION.name]

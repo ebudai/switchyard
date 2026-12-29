@@ -852,7 +852,8 @@ def candidate(after: dict) -> None:
           f"past SYRD-212's fifteen minutes it goes out once, the Director is told what holds it, and nothing is stopped: {past}")
 
     alert = after["alert"]
-    check(len(alert) == 1 and "for 11 minutes: behind background work under its pane." in alert[0]
+    check(len(alert) == 1 and "for 11 minutes:" in alert[0]
+          and "behind background work under its pane." in alert[0]
           and "its ticket is not known" in alert[0] and "can never end by itself" in alert[0]
           and len(after["stop"]) == 1 and after["stop"][0] in alert[0],
           f"SYRD-557's hold alert names the child and the one stop, which is a command that runs: {alert} {after['stop']}")

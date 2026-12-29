@@ -481,6 +481,13 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds a second form of filing a batch's repair with a level and its reason, and keeps the old form with the same "
         "signature: an older board service calls that one and the repair takes the level of the ticket that caused it, which "
         "an older listener applies as any level"),
+    "pgu1161_syrd1274_notice_limits_and_queue_wait.sql": OlderCode(
+        True, "adds nullable/defaulted queue-wait columns to execution_leases, adds note_execution_lease_alerts only the "
+        "new listener calls, and replaces note_background_hold, background_hold_notice_left, observe_execution_lease, "
+        "observe_execution_lease_again, clear_execution_lease_alert and provisioned_workflow with the same signatures; "
+        "the workflow validator accepts notice_limits, which older code refuses when it reads the workflow",
+        "NOT coalesce(ticket_board.declared_workflow() ? 'notice_limits', false)",
+        "the workflow declares no notice_limits"),
 }
 
 

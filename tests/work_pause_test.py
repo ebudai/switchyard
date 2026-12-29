@@ -860,8 +860,9 @@ def scenario(root: Path) -> dict:
             with psycopg.connect(listener_url, autocommit=True) as conn:
                 row = conn.execute("SELECT to_jsonb(l) FROM ticket_board.execution_leases l WHERE child = 'lease-paused'"
                                    ).fetchone()[0]
-                return execution_lease_pass._decide(conn, row, holder, "main", None, set(), Path(state_dir), [],
-                                                    Path(state_dir), time.time())
+                outcome = execution_lease_pass._decide(conn, row, holder, "main", None, set(), Path(state_dir), [],
+                                                       Path(state_dir), time.time())
+                return 1 if outcome and outcome[0] == "expired" else 0
 
         check(lease_alerts() == 0, "a lease run 50 minutes, 35 of them paused, has not reached its 30-minute deadline")
         sql("DELETE FROM ticket_board.work_pauses;")

@@ -63,14 +63,15 @@ def module_checks() -> None:
     from scripts.ticket_board import execution_lease as lease_mod, ticket_test_time as tt
 
     env = lambda value: {tt.NOTICE_ENV: value}
-    check(tt.limit_seconds({}) == 1800.0, "the default limit is 30 minutes")
+    check(tt.limit_seconds({}) == 3600.0, "the default limit is 60 minutes")
     check(tt.limit_seconds(env("45m")) == 2700.0, "the project's limit is read")
     check(tt.limit_seconds(env("off")) is None and tt.limit_seconds(env(" OFF ")) is None, "it can be turned off")
-    check(tt.limit_seconds(env("soon")) == 1800.0, "a value that is no duration is the default, not off")
+    check(tt.limit_seconds(env("soon")) == 3600.0, "a value that is no duration is the default, not off")
     text = tt.describe("PGU-1", {"seconds": 2460, "runs": 2, "longest": [
         {"role": "main", "seconds": 1200, "command": "sweep.py --all", "label": "sweep of 9 suites"},
         {"role": "audit", "seconds": 40, "command": "x", "label": ""}]}, 1800.0)
-    check("PGU-1 has spent 41 min testing" in text and "30 min limit" in text, f"the notice names the ticket, total, limit: {text}")
+    check("PGU-1 has spent 41 min testing" in text and "30 min limit" in text and "set-notice-limits --test-time" in text,
+          f"the notice names the ticket, total, limit, and how to adjust it: {text}")
     check("main 20 min `sweep.py --all` (sweep of 9 suites)" in text and "audit 40 s `x`" in text,
           f"and the longest runs: {text}")
 
@@ -175,21 +176,21 @@ def main() -> int:
               f"implementers' and Audit's runs count: {counted}")
 
         # ---- overlapping runs count once ----------------------------------------------------------------------------
-        first, second = lease("main", "PGU-1", "a@1", 20), lease("audit", "PGU-1", "b@1", 20)
-        check(look(first, 20) is False and look(second, 20) is False, "20 minutes and a run over it: under the limit")
-        check(1195 <= total("PGU-1") <= 1210, f"two overlapping 20-minute runs count as 20 minutes: {total('PGU-1')}")
+        first, second = lease("main", "PGU-1", "a@1", 40), lease("audit", "PGU-1", "b@1", 40)
+        check(look(first, 40) is False and look(second, 40) is False, "40 minutes and a run over it: under the limit")
+        check(2395 <= total("PGU-1") <= 2410, f"two overlapping 40-minute runs count as 40 minutes: {total('PGU-1')}")
         check(notices() == [], f"and nobody is told: {notices()}")
 
         # ---- one after the other: past the limit, told once ----------------------------------------------------------
-        move_back(first, 30)  # the first ran from 50 to 30 minutes ago
-        check(2395 <= total("PGU-1") <= 2410, f"one after the other they add up: {total('PGU-1')}")
-        check(look(second, 20) is True, "the next look, past the limit, tells the Director")
+        move_back(first, 50)  # the first ran from 90 to 50 minutes ago
+        check(4795 <= total("PGU-1") <= 4810, f"one after the other they add up: {total('PGU-1')}")
+        check(look(second, 40) is True, "the next look, past the limit, tells the Director")
         found = notices()
         check([n["role"] for n in found] == ["director"], f"one notice, to the Director only: {found}")
         message = found[0]["payload"]["message"]
-        check("PGU-1 has spent 40 min testing" in message and "30 min limit" in message and "`sweep.py --all`" in message
+        check("PGU-1 has spent 80 min testing" in message and "60 min limit" in message and "`sweep.py --all`" in message
               and "(sweep of 3 suites)" in message, f"it names the ticket, the total and the runs: {message}")
-        check(look(second, 20) is False and len(notices()) == 1, "and not again")
+        check(look(second, 40) is False and len(notices()) == 1, "and not again")
         check(sql("SELECT count(*) FROM ticket_board.ticket_notification_queue WHERE target_role IN ('main','audit') "
                   "AND payload->>'kind' = 'test_time';") == "0", "the implementer is not told")
 
@@ -310,14 +311,14 @@ def main() -> int:
         check(tt._plain("a\nb\x1b[2J\u00e9" + "x" * 300, 12) == "a b [2J?xxxx", "a role's own text is one bounded line")
 
         # ---- more than three runs: the notice names the three longest, never the shortest ---------------------------
-        durations = (("run 1", 1, 100), ("run 2", 9, 80), ("run 3", 3, 60), ("run 4", 12, 40), ("run 5", 7, 0))
+        durations = (("run 1", 2, 200), ("run 2", 18, 160), ("run 3", 6, 120), ("run 4", 24, 80), ("run 5", 14, 0))
         told = []
         for index, (label, mins, back) in enumerate(durations, start=1):
             run = lease("main", "PGU-5", f"l{index}@1", mins)
             told.append(look(run, mins, label=label))
             if back:
                 move_back(run, back)
-        check(told == [False, False, False, False, True], f"only the fifth run passes 30 min: {told}")
+        check(told == [False, False, False, False, True], f"only the fifth run passes 60 min: {told}")
         found = notices("PGU-5")
         check(len(found) == 1, f"one notice for five runs: {found}")
         message = found[0]["payload"]["message"]

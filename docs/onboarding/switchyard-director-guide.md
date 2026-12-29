@@ -428,15 +428,44 @@ traced it to, with no commit where none is known. You correct or clear it the sa
 Its complexity is the one whoever filed it gave, else that of the ticket that caused it; change it as any ticket's
 (`set-complexity`). The Detective can rate only a repair, and only as it files it.
 
-**Test time.** When the runs of one ticket, the implementer's and Audit's over all its rounds,
-have taken more than 30 minutes of clock time, the board tells you once: the ticket, the total
-and the longest runs. Runs side by side count once. It stops nothing and does not tell the
-implementer. It counts only what declares itself, `switchyard-bounded` and `tests/sweep.py`;
-a command run without either is not counted. Your own runs, a batch among them, count for no
-ticket. If testing is what is slow, file a ticket on the slow suites. `ticket-board-read
-ticket <id>` shows a ticket's test time (`test_time`), to compare tickets later. The limit is
-`TICKET_BOARD_TEST_TIME_NOTICE` in the project's listener env file: a duration such as `45m`,
-or `off`; the listener reads it at its next start.
+**Long-command notice limits (leases, background holds, test time).** Three limits govern when
+the board tells you about a role's long-running command. Each defaults to **60 minutes** and
+lives in the declared workflow under `notice_limits`, overriding the listener env file with no
+restart:
+
+```
+ticket-board-write set-notice-limits [--lease DUR|default] [--hold DUR|default] [--test-time DUR|off|default] [--dry-run]
+```
+
+Running `set-notice-limits` with no flags (or `--dry-run`) shows the workflow's declared overrides
+and the built-in 60-minute defaults without writing (note: any limit not declared in the workflow
+may still be overridden by the listener's environment file). Each notice names the limit in force
+and the flag that changes it:
+
+- **Execution lease (`--lease`, env fallback `TICKET_BOARD_LEASE_OBSERVE_SECONDS`):** how long an
+  unbounded command under a role's pane may run before you are told once. Several commands of one
+  role on one ticket that pass the limit together make one combined notice.
+- **Background hold (`--hold`, env fallback `TICKET_BOARD_BACKGROUND_HOLD_ALERT_SECONDS`):** how
+  long background work under a role's pane may hold queued ticket notices before you are told
+  once. When the held notices are later delivered or dropped as superseded, the hold closes
+  quietly (no follow-up "The hold has ended" notice); a follow-up is sent only if notices were
+  dead-lettered.
+- **Test time (`--test-time`, env fallback `TICKET_BOARD_TEST_TIME_NOTICE`, or `off`):** when the
+  declared runs of one ticket (`switchyard-bounded` and `tests/sweep.py`), across the implementer
+  and Audit over all its rounds, pass the limit of clock time (runs side by side count once), you
+  are told once with the ticket, the total and the longest runs. Nothing is stopped and the
+  implementer is not told; your own runs, a batch among them, count for no ticket.
+  `ticket-board-read ticket <id>` shows a ticket's test time (`test_time`).
+
+**Queue waits.** A project with its own shared-machine turn queue can mark a wait so it counts
+neither as running time on the lease nor as test time:
+
+```
+switchyard-bounded --wait [--label LABEL] [--ticket ID] -- <wait-command>
+```
+
+While `--wait` runs (without `--deadline`), the lease clock pauses; once the wait ends, the
+waited duration is excluded from the command's running time.
 
 ---
 

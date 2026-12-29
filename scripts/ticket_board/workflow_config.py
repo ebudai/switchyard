@@ -13,7 +13,7 @@ from .plan_gate import validate_plan_gate
 from .publisher_stage import validate_publisher
 from .router_role import router_holds, validate_router
 from .user_wait import validate_user_waits
-from .board_stall import validate_declared as validate_board_stall
+from .board_stall import validate_declared as validate_board_stall; from .notice_limits import validate_declared as validate_notice_limits
 from . import batch_detective, batch_testing
 from .role_kinds import IMPLEMENTER, has_kind, validate_role_kinds
 from .audit_return import advertise as advertise_audit_return
@@ -445,7 +445,7 @@ def validate(document: Any, *, project: str | None = None) -> dict[str, Any]:
         <= {
             "schema", "roles", "stages", "transitions", "flags",
             "reassign", "queue", "project", "remove_stages", "migrations", "reservation", "scheduling",
-            "user_waits", "board_stall", "batch_testing",  # SYRD-662, SYRD-724, SYRD-1221
+            "user_waits", "board_stall", "batch_testing", "notice_limits",  # SYRD-662, SYRD-724, SYRD-1221, SYRD-1274
             "research", "plan", "provider_ranking",  # SYRD-842, SYRD-843, SYRD-1039
         },
         "unknown workflow configuration field",
@@ -1099,7 +1099,7 @@ def validate(document: Any, *, project: str | None = None) -> dict[str, Any]:
     validate_documentation_gate(cfg, need)
     validate_publisher(cfg, need)  # SYRD-625
     validate_user_waits(cfg, need)  # SYRD-662
-    validate_board_stall(cfg, need); batch_testing.validate_declared(cfg, need)  # SYRD-724, SYRD-1221
+    validate_board_stall(cfg, need); batch_testing.validate_declared(cfg, need); validate_notice_limits(cfg, need)  # SYRD-724, SYRD-1221, SYRD-1274
     validate_role_kinds(cfg, need)  # SYRD-678
     validate_research_stage(cfg, need)  # SYRD-842
     validate_plan_gate(cfg, need)  # SYRD-843

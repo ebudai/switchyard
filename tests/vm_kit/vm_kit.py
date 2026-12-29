@@ -261,10 +261,35 @@ def qemu_argv(directory: Path, info: dict) -> list[str]:
             "-name", f"switchyard-test-vm-{info['name']}",
             # discard: a trim in the guest frees the overlay's blocks, so a prepared image keeps no deleted file
             "-drive", f"file={directory / 'overlay.qcow2'},if=virtio,discard=unmap",
-            "-drive", f"file={directory / 'seed.iso'},media=cdrom,readonly=on",
+            # The seed is a disk on the root disk's own driver, so it is there whenever the root is (SYRD-1269). As a
+            # CD its driver could load after cloud-init had looked for it, and cloud-init then switched itself off.
+            "-drive", f"file={directory / 'seed.iso'},if=virtio,format=raw,readonly=on",
             "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{info['port']}-:22", "-device", "virtio-net-pci,netdev=n0",
             "-display", "none", "-serial", f"file:{directory / 'serial.log'}",
             "-qmp", f"unix:{directory / 'qmp.sock'},server=on,wait=off"]
+
+
+def without_seed(directory: Path) -> bool:
+    """The console shows a login prompt and cloud-init never said a word: the guest finished booting without its seed,
+    so it has neither the operator account nor the host key, and no wait will bring them (SYRD-1269)."""
+    try:
+        console = (directory / "serial.log").read_bytes()
+    except OSError:
+        return False
+    return b" login: " in console and b"Cloud-init v." not in console
+
+
+def give_up(root: Path, directory: Path, name: str, why: str) -> NotUp:
+    """Power off a VM that did not come up, its console log kept first (`down` removes its directory)."""
+    kept = root / "consoles" / f"{name}.serial.log"
+    try:
+        kept.parent.mkdir(exist_ok=True)
+        shutil.copy(directory / "serial.log", kept)
+        console = f"its console is in {kept}"
+    except OSError as exc:
+        console = f"its console could not be kept ({exc})"
+    down(root, name)
+    return NotUp(f"{name}: {why}; {console}; powered off")
 
 
 def boot(root: Path, name: str, *, image: str | None, cpus: int, mem: int, lifetime: int, wait: int = 300,
@@ -335,10 +360,12 @@ def boot(root: Path, name: str, *, image: str | None, cpus: int, mem: int, lifet
             ssh(directory, info, ["cloud-init", "status", "--wait"], timeout=wait, check=False, quiet=True)
             say(f"{name}: up")
             return info
+        if without_seed(directory):
+            raise give_up(root, directory, name, "the guest booted without its seed (a login prompt, and cloud-init "
+                                                 "never ran)")
         time.sleep(3)
-    down(root, name)
-    raise NotUp(f"{name}: no ssh within {wait}s (or the guest never showed the host key the kit seeded); "
-                   "powered off")
+    raise give_up(root, directory, name,
+                  f"no ssh within {wait}s (or the guest never showed the host key the kit seeded)")
 
 
 def supervise(directory: Path) -> int:

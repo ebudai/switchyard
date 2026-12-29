@@ -343,7 +343,7 @@ def test_qemu_gives_the_guest_nothing_of_the_host() -> None:
           f"qemu gets only the options it needs, none that shares anything of the host: {pairs}")
     values = lambda name: [value for option, value in pairs if option == name]  # noqa: E731
     check(values("-drive") == [f"file={directory / 'disk.qcow2'},if=virtio,discard=unmap",
-                               f"file={directory / 'seed.iso'},media=cdrom,readonly=on"],
+                               f"file={directory / 'seed.iso'},if=virtio,format=raw,readonly=on"],
           f"its only disks are the VM's own and the read-only seed: {values('-drive')}")
     check(values("-device") == ["virtio-net-pci,netdev=n0", "virtio-balloon-pci,free-page-reporting=on"],
           f"its only devices are passt's network and the balloon (no 9p, virtiofs or vhost-user): {values('-device')}")

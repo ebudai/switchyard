@@ -103,7 +103,8 @@ def qemu_argv(directory: Path, info: dict) -> list[str]:
     return ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", str(info["cpus"]),
             "-m", str(info["mem_mib"]), "-name", f"switchyard-project-vm-{info['slug']}",
             "-drive", f"file={directory / 'disk.qcow2'},if=virtio,discard=unmap",
-            "-drive", f"file={directory / 'seed.iso'},media=cdrom,readonly=on",
+            # A disk, not a CD, so the first boot cannot miss it: it is on the root disk's own driver (SYRD-1269).
+            "-drive", f"file={directory / 'seed.iso'},if=virtio,format=raw,readonly=on",
             "-netdev", f"stream,id=n0,server=off,addr.type=unix,addr.path={directory / 'passt.sock'}",
             "-device", "virtio-net-pci,netdev=n0",
             # Host memory follows the guest's: pages the guest frees go back to the host (SYRD-901 section 3).

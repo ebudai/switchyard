@@ -221,6 +221,34 @@ tests/vm_kit/vm_kit.py remove-image --stale # or by name, or --all
   VM of the same name that was there before it: it refuses that name, and
   `boot` creates a VM's directory atomically, so two runs cannot share one.
 
+## The first-boot seed (SYRD-1269)
+
+The seed is a read-only virtio disk labelled `cidata`, not a CD. cloud-init
+looks for it very early, just after the initramfs hands over to the root
+filesystem, and switches itself off for that boot when it is not there. A guest
+that does that has the default host name, host keys of its own and no
+`operator` account.
+
+- **The cause.** A CD's driver (`sr_mod`) is loaded on its own, after the ATA
+  ports have been probed. On a loaded host that probe was often late, the
+  initramfs handed over first, and the CD appeared only 10 to 27 seconds into
+  the boot, after cloud-init had looked. The seed now sits on the root disk's
+  own driver, so it is there whenever the root is.
+- **Making it happen.** In a booted guest, add `blacklist sr_mod` to a file in
+  `/etc/modprobe.d`, run `mkinitcpio -P`, remove the file and run the image's
+  clean-up (`prepared.FINALIZE`). Booting that disk with the seed attached as
+  `media=cdrom` then loses the seed every time.
+- **When it happens anyway.** `boot` watches the serial console. A login prompt
+  with no line from cloud-init means the guest came up without its seed: `boot`
+  powers it off and says so at once, without waiting out the 300 seconds. It
+  does not try again.
+- **The console is kept.** When a VM does not come up, its `serial.log` is
+  copied to `consoles/<name>.serial.log` in the state directory, and the error
+  names that file.
+
+A project VM (`switchyard-project-vm`) attaches its seed the same way, so its
+first boot cannot miss it either.
+
 **Effect on the host.** The kit refuses to run as root, and never uses sudo on
 the host. It changes nothing on the host except its own directory
 (`$XDG_CACHE_HOME/switchyard-test-vm`, or `--state-dir`). It looks at no other

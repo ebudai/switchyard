@@ -985,6 +985,81 @@ def test_boot_refuses_a_state_dir_whose_socket_path_is_too_long() -> None:
                     vm_kit.down(root, name, wait=1)
 
 
+#: A qemu that says what the guest's console said, then runs until something stops it.
+CONSOLE_QEMU = """#!{python}
+import sys, time
+log = sys.argv[sys.argv.index("-serial") + 1].removeprefix("file:")
+open(log, "w").write({console!r})
+while True: time.sleep(1)
+"""
+
+#: An ssh nobody answers, except that `down`'s poweroff stops the VM's qemu, as a guest powering off would.
+POWEROFF_SSH = """#!{python}
+import os, signal, sys
+from pathlib import Path
+if "poweroff" in sys.argv[-1]:
+    vm = Path(sys.argv[sys.argv.index("-i") + 1]).parent
+    os.kill(int((vm / "qemu.pid").read_text()), signal.SIGTERM)
+sys.exit(255)
+"""
+
+
+def boot_showing(root: Path, name: str, console: str, *, wait: int) -> tuple[int, str, float]:
+    """`boot` of a VM whose console says `console` and whose ssh never answers: its status, error and seconds."""
+    bin_dir = boot_stand_ins(root, qemu=CONSOLE_QEMU.format(python=sys.executable, console=console))
+    (bin_dir / "ssh").write_text(POWEROFF_SSH.format(python=sys.executable))
+    image = root / "base.qcow2"
+    image.write_text("not an image")
+    saved_path, saved_access = os.environ.get("PATH", ""), vm_kit.os.access
+    os.environ["PATH"] = f"{bin_dir}:{saved_path}"
+    vm_kit.os.access = lambda path, mode: True if str(path) == "/dev/kvm" else saved_access(path, mode)
+    started = time.monotonic()
+    try:
+        with redirect_stdout(io.StringIO()):
+            vm_kit.boot(root, name, image=str(image), cpus=1, mem=64, lifetime=300, wait=wait)
+    except vm_kit.NotUp as exc:
+        return exc.status, str(exc), time.monotonic() - started
+    finally:
+        os.environ["PATH"], vm_kit.os.access = saved_path, saved_access
+    return 0, "", time.monotonic() - started
+
+
+def test_a_guest_that_booted_without_its_seed_is_given_up_at_once() -> None:
+    """SYRD-1269: a login prompt, and no word of cloud-init. The console is kept and named; nothing else is left."""
+    console = "Starting OpenSSH Daemon...\nArch Linux 7.3 (ttyS0)\n\narchlinux login: "
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        status, error, seconds = boot_showing(root, "seedless", console, wait=200)
+        kept = root / "consoles" / "seedless.serial.log"
+        check("booted without its seed" in error and status == 75, f"boot says what happened: {status} {error}")
+        check(seconds < 90, f"and says it long before the 200s wait is up: {seconds:.0f}s")
+        check(str(kept) in error and kept.is_file() and kept.read_text() == console,
+              f"the console log is kept and named: {error}")
+        check(not (root / "vms" / "seedless").exists(), "and nothing else of the VM is left")
+
+
+def test_a_guest_that_read_its_seed_is_waited_for() -> None:
+    """A login prompt after cloud-init spoke is a seeded boot: only the wait ends it, and it keeps its console too."""
+    console = "cloud-init[405]: Cloud-init v. 26.2 running 'init-local'\nseeded login: "
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        status, error, seconds = boot_showing(root, "seeded", console, wait=7)
+        kept = root / "consoles" / "seeded.serial.log"
+        check("no ssh within 7s" in error and "without its seed" not in error and status == 75 and seconds >= 7,
+              f"it is waited for, and not called seedless: {status} {seconds:.0f}s {error}")
+        check(str(kept) in error and kept.is_file(), f"the console log is kept and named: {error}")
+
+
+def test_the_seed_is_a_disk_on_the_root_disks_driver() -> None:
+    """SYRD-1269: as a CD its driver could load after cloud-init had looked for it."""
+    directory = Path("/v/vms/x")
+    argv = vm_kit.qemu_argv(directory, {"name": "x", "cpus": 1, "mem": 64, "port": 1})
+    drives = [argv[i + 1] for i, word in enumerate(argv) if word == "-drive"]
+    check(drives == [f"file={directory / 'overlay.qcow2'},if=virtio,discard=unmap",
+                     f"file={directory / 'seed.iso'},if=virtio,format=raw,readonly=on"],
+          f"the overlay, then the seed, both virtio disks: {drives}")
+
+
 def main() -> int:
     for name, case in sorted(globals().items()):
         if name.startswith("test_") and callable(case):

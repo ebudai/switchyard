@@ -1026,7 +1026,11 @@ WHERE (r.definition->>'active')::boolean
             if hold is None:
                 self.ledger.requeue(conn, notification_id, attempts, DELIVERY_HOLD_REQUEUE_ERROR)
                 continue
+            marked_sending = False
+            delivered_this = False
             try:
+                if kind == "transition":
+                    marked_sending = self.dispatch.mark_sending(conn, notification_id)
                 if self.eligibility.drop_if_stale(conn, notification_id=notification_id, ticket_id=ticket_id,
                                                   target_role=target_role, kind=kind, payload=payload,
                                                   phase="held_recheck"):
@@ -1042,10 +1046,13 @@ WHERE (r.definition->>'active')::boolean
                     message=kickback_background_bypass.append_note(self.session_clear.announced(conn, ticket_id, target_role, kind, self.eligibility.delivered_text(kind, payload, message, conn=conn, notification_id=notification_id, attempts=attempts)), ticket_id, kickback_bypass),
                     payload=payload, attempts=attempts, pane_busy=pane_busy, activity_trace=activity_trace, composer_before=composer_before,
                 ):
+                    delivered_this = True
                     self.delivered_count += 1; complexity_session.on_delivered(self, conn, ticket_id=ticket_id, target_role=target_role, kind=kind, payload=payload)
                     delivered += 1
             finally:
                 hold.release()
+                if marked_sending and not delivered_this:
+                    self.dispatch.settle_after_aborted_send(conn, target_role)
         return delivered
 
     def _wait_for_notification(self, conn: Any) -> bool:

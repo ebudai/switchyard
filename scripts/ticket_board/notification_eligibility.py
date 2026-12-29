@@ -222,12 +222,13 @@ WHERE q.id = %s AND q.ticket_id = %s
         ticket_board.hold_for_delivery takes the ticket row FOR SHARE NOWAIT, in
         a transaction on a connection of its own -- the listener's own stays in
         autocommit, where a step that catches a failed statement and goes on
-        still can. Every write that could retire the notice locks that row
-        first (a blocker is set through the ticket; a role's serial slot moves
-        only when its holder's own row changes), so none can commit between the
-        last read and the send. None when a write holds it now, or no
-        connection could be made: the notice waits a pass. An empty hold on a
-        board without the function, which has nothing to hold."""
+        still can. Every write to this ticket that could retire the notice
+        locks its row first (a blocker is set through the ticket); for a
+        transition notice, another ticket unblocking can also take the role's
+        serial slot without touching this row until `mark_notification_sending`
+        commits before `held_recheck` (SYRD-1279). None when a write holds it
+        now, or no connection could be made: the notice waits a pass. An empty
+        hold on a board without the function, which has nothing to hold."""
         present = conn.execute(
             "SELECT to_regprocedure('ticket_board.hold_for_delivery(text,text)') IS NOT NULL AS present").fetchone()
         if present is None or not bool(present["present"] if isinstance(present, dict) else present[0]):

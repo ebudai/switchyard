@@ -252,7 +252,10 @@ def scenario(root: Path, prefix: str) -> dict:
             f"SELECT set_config('ticket_board.director_edit_target', '{K}', false); "
             f"UPDATE ticket_board.tickets SET parent_id = '{P}' WHERE id = '{K}';")
         seen["parent"] = sql(f"SELECT parent_id FROM ticket_board.tickets WHERE id = '{K}';")
-        seen["family_routes"] = {t: act(t, "route", "director", state="in_progress", assignee="main") for t in (K, P)}
+        # SYRD-1279: main must be told of K before P arrives for K to keep the slot over lower-numbered P.
+        seen["family_routes"] = {K: act(K, "route", "director", state="in_progress", assignee="main")}
+        one_pass()
+        seen["family_routes"][P] = act(P, "route", "director", state="in_progress", assignee="main")
         seen["family_reservation"] = reservations().get("main")
         seen["family_blocked"] = sql(f"SELECT ticket_board.ticket_has_unresolved_blockers('{P}');")
 

@@ -219,6 +219,9 @@ def run_checks(app, admin, base, write_token, document):
     # ACCEPTANCE -- a reserved target queues instead of taking a second ticket.
     # SYRD-568: it queues in place -- assigned to app, in Implementation,
     # behind the ticket app already has -- instead of being diverted.
+    # SYRD-1279: app must have been handed PGU-2 for it to keep the slot over lower-numbered PGU-1.
+    t.psql(admin, "INSERT INTO ticket_board.notification_trace (ticket_id, target_role, kind, event) "
+                  "VALUES ('PGU-2', 'app', 'transition', 'send');")
     clear_queue(admin)
     queued = reassign("PGU-1", "app")
     assert (queued["state"], queued["assignee"]) == ("in_progress", "app"), queued

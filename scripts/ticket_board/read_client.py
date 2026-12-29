@@ -136,7 +136,11 @@ def queue_payload(board: dict[str, Any], role: str | None) -> dict[str, list[dic
     owners = {id(ticket): queue_owner(ticket, workflow) for ticket in tickets}
     roles = [role] if role else sorted({owners[id(ticket)] for ticket in tickets})
     return {
-        current_role: sort_queue_tickets(ticket for ticket in tickets if owners[id(ticket)] == current_role)
+        current_role: sort_queue_tickets(
+            (ticket for ticket in tickets if owners[id(ticket)] == current_role),
+            role=current_role,
+            workflow=workflow,
+        )
         for current_role in roles
     }
 
@@ -196,9 +200,49 @@ def queue_ticket_matches(ticket: dict[str, Any], workflow: dict[str, Any] | None
     return queue_owner(ticket, workflow) != assignee
 
 
-def sort_queue_tickets(tickets: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+def _implementation_stages(workflow: dict[str, Any] | None) -> set[str]:
+    if isinstance(workflow, dict) and isinstance(workflow.get("stages"), list):
+        stages = {
+            str(stage.get("name", ""))
+            for stage in workflow["stages"]
+            if isinstance(stage, dict) and stage.get("kind") == "implementation" and stage.get("name")
+        }
+        if stages:
+            return stages
+    return {"in_progress"}
+
+
+def _serial_queue_order(ticket: dict[str, Any], role: str | None, impl_stages: set[str]) -> tuple[int, int]:
+    """Order an implementer's implementation queue by active ticket first, then queue position (SYRD-1279)."""
+    if str(ticket.get("state", "")) not in impl_stages:
+        return (2, 0)
+    queue = ticket.get("serial_queue")
+    if not isinstance(queue, dict):
+        return (2, 0)
+    if role is not None and str(queue.get("implementer", "")) != role:
+        return (2, 0)
+    if queue.get("active"):
+        return (0, 0)
+    position = queue.get("position")
+    return (1, int(position) if isinstance(position, int) else 999999)
+
+
+def sort_queue_tickets(
+    tickets: Iterable[dict[str, Any]],
+    *,
+    role: str | None = None,
+    workflow: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     state_order = {"in_progress": 0, "inspection": 1, "audit": 2, "dat": 3, "user_review": 4, "director_review": 5, "backlog": 6}
-    return sorted(tickets, key=lambda ticket: (state_order.get(str(ticket.get("state", "")), 99), ticket_number(str(ticket.get("id", "")))))
+    impl_stages = _implementation_stages(workflow)
+    return sorted(
+        tickets,
+        key=lambda ticket: (
+            state_order.get(str(ticket.get("state", "")), 99),
+            _serial_queue_order(ticket, role, impl_stages),
+            ticket_number(str(ticket.get("id", ""))),
+        ),
+    )
 
 
 def needs_director(ticket: dict[str, Any], workflow: dict[str, Any] | None = None) -> bool:

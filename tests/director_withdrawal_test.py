@@ -345,6 +345,9 @@ def main() -> int:
                 admin, "PGU-9", title="Work main already has", state="in_progress",
                 assignee="main",
             )
+            # SYRD-1279: main must have been handed PGU-9 for it to keep the slot over lower-numbered PGU-3.
+            sql("INSERT INTO ticket_board.notification_trace (ticket_id, target_role, kind, event) "
+                "VALUES ('PGU-9', 'main', 'transition', 'send');")
             at_user_review("PGU-3")
             held = act("PGU-3", WITHDRAW, "director", reason="defect found while main is busy")["ticket"]
             # SYRD-568: it returns to main's queue, waiting there behind the

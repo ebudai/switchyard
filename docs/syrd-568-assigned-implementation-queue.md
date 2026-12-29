@@ -34,18 +34,16 @@ function every reader already asks, answers. Only its declared branch changed:
 - A ticket with an unresolved blocker holds nothing. Since SYRD-772 this holds past implementation too: a ticket
   blocked there is recorded in `blocked_slot_releases` and stays released, even once unblocked, until rework
   re-enters implementation. See `docs/syrd-772-blocked-ticket-holds-no-slot.md`.
-- Work past implementation that holds its author comes first, as it always
-  did. That means review, under the default policy, or lifecycle after a
-  reopen. Under a lifecycle reopen this keeps the implementer off other work,
-  which is the point of that policy.
-- Among implementation work, the ticket already active keeps the slot while it
-  still qualifies. It is recorded in the new table `ticket_board.serial_focus`,
-  which has one row per implementer, so two tickets can never both be active.
-  So work routed later, or unblocked later, never takes the slot from work
-  under way. Blocking the active ticket hands the slot on. Clearing that
-  blocker does not take it back.
-- Otherwise the lowest ticket number holds it. That is the queue's stated
-  order. To order work otherwise, use `blocked_by`; `parent_id` orders nothing.
+- Since SYRD-1279, an implementation ticket recorded in `ticket_board.serial_focus` that the implementer has already
+  been told of (or started being handed, or self-claimed on a pull board) keeps the slot while it still qualifies, even
+  if an older ticket unblocks or an earlier ticket enters a review stage after a non-holding system stage. A ticket the
+  role was not told of yet yields to a lower-numbered ticket that comes free. A kick-back from a non-released review
+  stage moves `serial_focus` back to the returned ticket. Blocking the active ticket hands the slot on; clearing that
+  blocker does not take it back from work begun meanwhile.
+- Otherwise, work past implementation that holds its author comes first (review under the default policy, or lifecycle
+  after a reopen), then a ticket returning from review or a lifecycle stage that already held `serial_focus`, then
+  `first_in_queue` repairs (SYRD-1231), and finally the lowest ticket number. To order work otherwise, use `blocked_by`;
+  `parent_id` orders nothing.
 
 **Recording the slot.** `settle_serial_focus(role)` records the slot after
 every change that can move it, from AFTER triggers:

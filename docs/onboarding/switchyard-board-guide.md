@@ -1182,11 +1182,14 @@ on a waiting ticket does not hand it over either. When the active ticket finishe
 blocked, parked or reassigned), the next one becomes active and its owner is told, once.
 Under the default policy that also happens when the active ticket reaches the User's review:
 the implementer is free while the User reviews, and a User kick-back waits in their queue
-behind whatever they took next. Order is the lowest ticket number unless you set `blocked_by`; a
-blocked ticket waits until its blockers resolve, and `parent_id` orders nothing. The ticket
-view and `ticket-board-read ticket` show each ticket's place ("Queue: #2 in app's queue,
-behind SYRD-601"). A board with a pull policy keeps work in its ready stage instead. This is
-the design, not a failure (SYRD-568, SYRD-582).
+behind whatever they took next. Once the role has been told of its active ticket (or started
+receiving its hand-off), that ticket stays active even if a lower-numbered ticket comes free;
+a ticket the role has not been told of yet gives way to an older ticket that comes free. Order
+among waiting tickets is the lowest ticket number unless you set `blocked_by`; a blocked ticket
+waits until its blockers resolve, and `parent_id` orders nothing. The ticket view and
+`ticket-board-read ticket` show each ticket's place ("Queue: #2 in app's queue, behind
+SYRD-601"). A board with a pull policy keeps work in its ready stage instead. This is the
+design, not a failure (SYRD-568, SYRD-582, SYRD-1279).
 
 **Who claims on a pull board.** On a pull board, every active, ephemeral implementer that owns
 Implementation may claim, whatever the claim transition's actor list says. The board claims for

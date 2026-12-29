@@ -419,6 +419,22 @@ class NotificationDispatch:
                 return False, NO_SUBMISSION_WITNESSED
             self.sleeper(self.submission_poll_seconds())
 
+    def mark_sending(self, conn: Any, notification_id: int) -> bool:
+        """SYRD-1279: mark a claimed transition notice as sending before held_recheck."""
+        try:
+            conn.execute("SELECT ticket_board.mark_notification_sending(%s::bigint)", (notification_id,))
+            return True
+        except Exception as exc:
+            self.logger.warning("Failed to mark notification %s as sending: %s", notification_id, exc)
+            return False
+
+    def settle_after_aborted_send(self, conn: Any, target_role: str) -> None:
+        """SYRD-1279: settle the role's serial slot in its own statement after a marked send did not type."""
+        try:
+            conn.execute("SELECT ticket_board.settle_aborted_sending_focus(%s::text)", (target_role,))
+        except Exception as exc:
+            self.logger.warning("Failed to settle serial focus for %s after aborted send: %s", target_role, exc)
+
     def send(
         self, conn: Any, *, notification_id: int, ticket_id: str,
         target_role: str, kind: str, target: str, message: str,

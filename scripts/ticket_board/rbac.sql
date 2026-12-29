@@ -1163,14 +1163,14 @@ GRANT EXECUTE ON FUNCTION
     ticket_board.note_shared_allowance_reading(jsonb) TO ticket_board_listener;
 GRANT EXECUTE ON FUNCTION
     ticket_board.shared_allowance_state(),
-    ticket_board.answer_shared_allowance(jsonb, jsonb) TO ticket_board_service;
+    ticket_board.answer_shared_allowance(jsonb, jsonb), ticket_board.ticket_active_handed_at(text, text) TO ticket_board_service;
 
--- SYRD-1167 (pgu1115): what a role is on, for the listener's passes.
+-- SYRD-1167 (pgu1115), SYRD-1279 (pgu1169): what a role is on, for the listener's passes and serial slot.
 REVOKE ALL ON FUNCTION
-    ticket_board.ticket_was_handed_over(text, text),
+    ticket_board.ticket_was_handed_over(text, text), ticket_board.ticket_active_handed_at(text, text), ticket_board.note_review_return_serial_focus(), ticket_board.clear_notification_sending_on_unclaim(), ticket_board.mark_notification_sending(bigint), ticket_board.settle_aborted_sending_focus(text),
     ticket_board.role_current_tickets(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
-    ticket_board.ticket_was_handed_over(text, text),
+    ticket_board.ticket_was_handed_over(text, text), ticket_board.ticket_active_handed_at(text, text), ticket_board.mark_notification_sending(bigint), ticket_board.settle_aborted_sending_focus(text),
     ticket_board.role_current_tickets(text) TO ticket_board_listener;
 
 -- SYRD-1150 (pgu1120): whether a notice the listener sends is only news of a ticket that is still to be handed over.

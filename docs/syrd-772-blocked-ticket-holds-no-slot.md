@@ -30,9 +30,12 @@ ticket past implementation that is blocked is recorded in `ticket_board.blocked_
 - **Unaffected:** work past implementation that was never blocked holds exactly as before, ahead of implementation work.
 
 `ticket_current_reserved_ticket` gains one condition: a non-implementation ticket with a release record holds nothing.
-The order of the candidates is unchanged:
-- work past implementation first;
-- then the active ticket;
+Since SYRD-1279, the order of the candidates is:
+- the implementation ticket in `serial_focus` that the implementer has already been told of (or started being handed, or
+  self-claimed);
+- work past implementation that still holds its author;
+- a ticket returning from a non-released review stage or a lifecycle stage that held `serial_focus`;
+- `first_in_queue` repairs (SYRD-1231);
 - then the lowest ticket number.
 
 Implementation-stage blockers work as SYRD-568 made them.

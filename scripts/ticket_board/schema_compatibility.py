@@ -509,6 +509,11 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces answer_awaiting_role and reword_overtaken_answers with the same signatures: an older listener "
         "delivers the answered notice's words as SYRD-1283 has them, naming the answer's one comment by its time, and "
         "a later comment by the awaited role is told no more than before"),
+    "pgu1169_syrd1279_keep_begun_active_ticket.sql": OlderCode(
+        True, "adds nullable ticket_notification_queue.sending_at, its BEFORE UPDATE clear trigger, "
+        "mark_notification_sending and settle_aborted_sending_focus (called only by the new listener), "
+        "ticket_active_handed_at and the review-return focus trigger, and replaces ticket_current_reserved_ticket "
+        "with the same signature: older board and listener code reads the same serial slot and keeps a begun ticket active"),
 }
 
 

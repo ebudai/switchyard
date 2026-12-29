@@ -4,11 +4,12 @@
     ticket-board-write batch-testing off [--dry-run]
 
 It changes `batch_testing` in the board's live workflow document and nothing else in it, whether the document was made by
-Switchyard or is kept by hand, and applies through the board's own validation and revision check. The next hand-off of each
-role says the new rule; nobody is restarted. `on` keeps what is declared already and changes what it is given; an empty
-value takes a command out. `--dry-run` writes nothing. Either way the answer shows the declaration before and after, and
-the sentence each role gets. Turning it off keeps the record of batches, and the answer has the command that brings the
-same declaration back.
+Switchyard or is kept by hand, and applies through the board's own validation and revision check. Each role currently
+holding active work in Implementation or a review is told once, right away (past any running background command once its
+turn is over and its composer is empty), and the next hand-off of each role says the new rule; nobody is restarted. `on`
+keeps what is declared already and changes what it is given; an empty value takes a command out. `--dry-run` writes
+nothing. Either way the answer shows the declaration before and after, and the sentence each role gets. Turning it off
+keeps the record of batches, and the answer has the command that brings the same declaration back.
 """
 
 from __future__ import annotations

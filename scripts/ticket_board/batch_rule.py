@@ -2,7 +2,8 @@
 
 The board says the rule when it hands a ticket over, so that a role follows it whatever its guide says: an upgrade leaves a
 guide the project has edited as it is. It is read when the notice is sent, from the declared workflow, so turning batch
-testing on, changing it or turning it off reaches every role with its next ticket and restarts nobody.
+testing on, changing it or turning it off reaches every role with its next ticket — and, via an immediate `test_batch_rule`
+notice (SYRD-1281), every implementer or eligible reviewer already holding handed-over work — and restarts nobody.
 
 `sentence` is the words, used for the hand-off and for what `ticket-board-write batch-testing` shows. It names only commands
 the project declares, and says the rule in words without them. `handoff` adds it after the ticket's test tier
@@ -17,6 +18,10 @@ from typing import Any
 
 #: The notices that hand a ticket to a role, as for the test tier.
 HANDOFF_KINDS = frozenset({"transition"})
+#: The immediate notice sent to roles already holding active work when batch testing turns on, off, or changes its rule (SYRD-1281).
+RULE_KIND = "test_batch_rule"
+#: `notification_trace.busy_reason` recorded when a batch-testing rule notice bypasses a running background command.
+BYPASS_REASON = "batch_rule_background_child"
 IMPLEMENTATION, REVIEW = "implementation", "review"
 
 
@@ -50,3 +55,77 @@ def handoff(conn: Any, ticket_id: str, target_role: str, kind: str, message: str
     if not said:
         return message
     return f"{message.rstrip()}{' ' if message.rstrip().endswith(('.', '!', '?')) else '. '}{said}"
+
+
+def delivered_text(conn: Any, kind: str, payload: str, message: str) -> str:
+    """Re-render a queued rule notice if its named ticket left before delivery and the role still holds another (SYRD-1281)."""
+    if kind != RULE_KIND or conn is None:
+        return message
+    try:
+        result = conn.execute("SELECT ticket_board.test_batch_rule_delivered_text(%s::jsonb)", (payload,))
+        row = result.fetchone() if result is not None and hasattr(result, "fetchone") else None
+        value = (next(iter(row.values())) if isinstance(row, dict) else row[0]) if row else None
+        if isinstance(value, (bytes, bytearray)):
+            value = value.decode("utf-8")
+        return value if isinstance(value, str) and value else message
+    except Exception:
+        return message
+
+
+def allows_background_bypass(
+    listener: Any,
+    *,
+    kind: str,
+    target: str,
+    activity_trace: Any,
+    composer_before: Any = None,
+) -> bool:
+    """Whether a batch-testing rule notice may be typed past a running background command (SYRD-1281).
+
+    The notice is about a rule change (such as turning batch testing on while a role is running a full suite).
+    It is delivered past a child-work hold when the runtime's own trusted hook says no turn is under way and
+    the composer is empty; active turns, blocked prompts, non-empty composers, and untrusted hook state still hold.
+    """
+    if kind != RULE_KIND:
+        return False
+    from . import kickback_background_bypass
+
+    gate = getattr(listener.activity_gate, "__self__", None)
+    return kickback_background_bypass.trusted_idle_empty_composer(gate, target, activity_trace, composer_before)
+
+
+def record_background_bypass(
+    listener: Any,
+    conn: Any,
+    *,
+    notification_id: int,
+    ticket_id: str,
+    target_role: str,
+    kind: str,
+    activity_trace: Any,
+) -> None:
+    """Log and trace `gate_bypass` when a batch-testing rule notice is delivered past a running background command."""
+    holders = tuple(getattr(activity_trace, "holders", ()) or ())
+    listener.logger.info(
+        "Delivering batch-testing rule notification %s for %s (%s) past %s",
+        notification_id,
+        ticket_id,
+        target_role,
+        activity_trace.reason,
+    )
+    listener.ledger.trace(
+        conn,
+        notification_id=notification_id,
+        ticket_id=ticket_id,
+        target_role=target_role,
+        kind=kind,
+        event="gate_bypass",
+        pane_busy=True,
+        busy_reason=BYPASS_REASON,
+        region_digest=activity_trace.region_digest,
+        detail={
+            "held_reason": activity_trace.reason,
+            "holders": [holder.as_detail() for holder in holders],
+            "phase": "pre_send_recheck",
+        },
+    )

@@ -46,7 +46,7 @@ STYLE_COMPLEXITY = """    .complexity-report-strip {
 MARKUP_COMPLEXITY = """        <div id="complexityReportStrip" class="complexity-report-strip" aria-label="Complexity and token usage" hidden></div>
 """
 
-SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket) {
+SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket, draftFields = null) {
       const wrap = document.createElement('div');
       wrap.className = 'detail-complexity-box';
       wrap.setAttribute('data-complexity-panel', '');
@@ -175,6 +175,11 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket) {
       fableBox.type = 'checkbox';
       fableBox.checked = Boolean(cx && cx.allow_fable);
       fableLabel.append(fableBox, document.createTextNode('Allow Fable (User only)'));
+      if (draftFields) {  // SYRD-1293: what is half set here survives a redraw
+        bindDetailDraftField(draftFields, levelSelect, 'complexityLevel', levelSelect.value);
+        bindDetailDraftField(draftFields, reasonInput, 'complexityReason', reasonInput.value);
+        bindDetailDraftField(draftFields, fableBox, 'complexityFable', fableBox.checked ? 'true' : 'false');
+      }
 
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
@@ -205,6 +210,9 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket) {
             if (!response.ok) throw new Error(await response.text());
           }
           statusEl.textContent = 'Saved.';
+          markDetailDraftFieldsSaved(ticket.id, {
+            complexityLevel: val, complexityReason: reason, complexityFable: String(fableBox.checked),
+          });
           if (typeof requestBoardReload === 'function') await requestBoardReload();
           if (typeof refreshComplexityReport === 'function') await refreshComplexityReport();
         } catch (error) {

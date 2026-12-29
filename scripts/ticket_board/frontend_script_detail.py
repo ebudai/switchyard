@@ -415,6 +415,21 @@ SCRIPT_DETAIL = """    function selectedTicket() {
       availableBlockerTickets(ticket).forEach((candidate) => {
         buildOption(blockerPicker, candidate.id, `${candidate.id} - ${candidate.title}`);
       });
+      // SYRD-1293: the page redraws whenever the board changes; the choice stays until it is used.
+      bindDetailDraftField(draftFields, blockerPicker, 'blockerChoice', '');
+      // Said here and not on the status line, which is behind the ticket page.
+      const blockerNotice = document.createElement('div');
+      blockerNotice.className = 'field-warning';
+      blockerNotice.setAttribute('data-blocker-notice', '');
+      blockerNotice.setAttribute('role', 'alert');
+      blockerNotice.textContent = 'Choose a ticket to add as a blocker first.';
+      blockerNotice.hidden = state.blockerNoticeFor !== ticket.id;
+      blockerPicker.addEventListener('change', () => {
+        if (blockerPicker.value) {
+          state.blockerNoticeFor = '';
+          blockerNotice.hidden = true;
+        }
+      });
       const addBlockedByButton = document.createElement('button');
       addBlockedByButton.type = 'button';
       addBlockedByButton.textContent = 'Add Blocker';
@@ -422,6 +437,8 @@ SCRIPT_DETAIL = """    function selectedTicket() {
       addBlockedByButton.addEventListener('click', async () => {
         const blockerId = blockerPicker.value.trim().toUpperCase();
         if (!blockerId) {
+          state.blockerNoticeFor = ticket.id;
+          blockerNotice.hidden = false;
           return;
         }
         const nextBlockedBy = Array.from(new Set([...(ticket.blocked_by || []), blockerId]));
@@ -429,6 +446,7 @@ SCRIPT_DETAIL = """    function selectedTicket() {
         blockedReasonInput.value = blockedReasonValue;
         try {
           await runBoardUiOperation(ticket, 'set_blockers', { blocked_by: nextBlockedBy, blocked_reason: blockedReasonValue });
+          markDetailDraftFieldsSaved(ticket.id, { blockerChoice: '' });
         } catch (error) {
           // reported by the confirmation flow
         }
@@ -468,7 +486,7 @@ SCRIPT_DETAIL = """    function selectedTicket() {
         });
         blockedByLinks.appendChild(removeBlockedByActions);
       }
-      blockedBy.append(blockerPickerLabel, blockedByActions, blockedByNote, blockedByLinks);
+      blockedBy.append(blockerPickerLabel, blockedByActions, blockerNotice, blockedByNote, blockedByLinks);
 
       const blockedReason = document.createElement('div');
       blockedReason.innerHTML = '<div class="field-label">Blocked Reason</div>';
@@ -588,6 +606,9 @@ SCRIPT_DETAIL = """    function selectedTicket() {
       detailLabelInput.type = 'text';
       detailLabelInput.placeholder = 'uat rework, zoom-in, feedback';
       detailLabelLabel.appendChild(detailLabelInput);
+      bindDetailDraftField(draftFields, detailSetSelect, 'attachSet', '');
+      bindDetailDraftField(draftFields, detailAttemptInput, 'attachAttempt', '');
+      bindDetailDraftField(draftFields, detailLabelInput, 'attachLabel', '');
       detailSetGrid.append(detailSetLabel, detailAttemptLabel, detailLabelLabel);
       const detailAttachButton = document.createElement('button');
       detailAttachButton.type = 'button';
@@ -617,7 +638,7 @@ SCRIPT_DETAIL = """    function selectedTicket() {
         workflowActions,
         controls,
         toggles,
-        ...(typeof renderComplexityDetail === 'function' ? [renderComplexityDetail(ticket)] : []),
+        ...(typeof renderComplexityDetail === 'function' ? [renderComplexityDetail(ticket, draftFields)] : []),
         linkedTickets,
         blockedReason,
         body,

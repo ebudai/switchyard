@@ -49,6 +49,9 @@ SCRIPT_APP = """    function ticketBoardWriteToken() {
       return payload.image;
     }
 
+    // SYRD-1293: the ticket page keeps these through a redraw, so a finished attach is what empties them.
+    const BLANK_ATTACH_DRAFT = { attachSet: '', attachAttempt: '', attachLabel: '' };
+
     function readAttachmentSetOptions(root) {
       if (!root) {
         return {};
@@ -94,6 +97,7 @@ SCRIPT_APP = """    function ticketBoardWriteToken() {
         await updateTicket(ticket.id, {
           screenshots: uniquePaths([...ticketScreenshotPaths(ticket), ...uploadedPaths]),
         }, 'user');
+        markDetailDraftFieldsSaved(ticket.id, BLANK_ATTACH_DRAFT);
         setCreateStatus(`Attached ${label} to ${ticket.id}.`);
         return;
       }
@@ -155,6 +159,7 @@ SCRIPT_APP = """    function ticketBoardWriteToken() {
         await updateTicket(ticket.id, {
           screenshots: uniquePaths([...ticketScreenshotPaths(ticket), uploaded.path]),
         }, 'user');
+        markDetailDraftFieldsSaved(ticket.id, BLANK_ATTACH_DRAFT);
         setCreateStatus(`Attached pasted image to ${ticket.id}.`);
         return;
       }

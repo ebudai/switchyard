@@ -514,6 +514,11 @@ STYLE = """    :root {
       font-size: 12px;
       line-height: 1.4;
     }
+    .field-warning {
+      color: var(--warn);
+      font-size: 13px;
+      line-height: 1.4;
+    }
     .child-ticket-list {
       display: grid;
       gap: 8px;

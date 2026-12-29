@@ -34,6 +34,7 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
       showDone: false,
       showCancelled: false,
       detailDraft: null,
+      blockerNoticeFor: '',
       eventSource: null,
       eventReconnectTimer: null,
       eventFailures: 0,
@@ -329,6 +330,9 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
       if (!ticketId || state.detailDraft?.ticketId === ticketId) {
         state.detailDraft = null;
       }
+      if (!ticketId || state.blockerNoticeFor === ticketId) {
+        state.blockerNoticeFor = '';
+      }
     }
 
     function markDetailDraftFieldsSaved(ticketId, savedFields) {
@@ -576,6 +580,10 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
         return;
       }
       element.value = value ?? '';
+      // SYRD-1293: a choice the list no longer offers leaves a select showing nothing; show its first, empty, entry.
+      if (element.tagName === 'SELECT' && element.selectedIndex < 0) {
+        element.selectedIndex = 0;
+      }
     }
 
     function rememberDetailDraft() {

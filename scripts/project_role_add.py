@@ -1,7 +1,8 @@
 """Adding a role to a provisioned tenant: `switchyard add-role`'s command and its helpers.
 
 `add_project_role_command` validates the role and its CLI (an operator at a
-terminal chooses from the supported list), checks the regenerated plan's SQL
+terminal chooses a model from every CLI's list, which decides the CLI, unless
+`--cli` or `--model` named one: SYRD-1096), checks the regenerated plan's SQL
 before anything is written, then -- unless it is recovering a half-added role --
 appends the role to the configuration (`_write_added_role_config`, with
 `_add_role_payload`, the slot and layout rules and the design artifact). It
@@ -383,17 +384,35 @@ def add_project_role_command(
 
     cli, profile = hermes_local_profile.opt_in(role_name, cli, print_func=print_func) if local_qwen else (cli, None)
     if not cli:
-        # The same list `switchyard new` and a runtime switch offer. A flag
-        # still decides it for a script; what changes is that an operator at a
-        # terminal no longer has to know the four names (SYRD-115).
-        if sys.stdin.isatty() if interactive is None else interactive:
+        held = next((candidate for candidate in config.roles if candidate.role == role_name.strip().lower()), None)
+        if held is not None:  # already configured: it runs what it is configured with, so nothing is asked
+            cli = launcher._role_cli_name(held)
+        elif not (sys.stdin.isatty() if interactive is None else interactive):
+            cli = "codex"
+        elif model.strip():  # --model named the model; only its runtime is left to ask
             cli = launcher.terminal_select.select_one(
                 launcher._runtime_field(role_name, default="codex"),
                 input_func=input_func,
                 print_func=print_func,
             )
         else:
-            cli = "codex"
+            # One list of every CLI's models, as everywhere else: the row chosen decides the runtime, and Enter
+            # names no model, as a role added without one always has (SYRD-1096).
+            from scripts import model_rows
+
+            try:
+                cli, model = model_rows.for_new_role(
+                    config, role_name.strip().lower(),
+                    runtimes=tuple(choice.value for choice in launcher._runtime_choices()),
+                    owner_args=launcher._owner_catalog_args(config)[1], runner=runner, input_func=input_func,
+                    print_func=print_func)
+            except launcher.terminal_select.Back:
+                print_func("switchyard: nothing was changed")
+                return 1
+            except launcher.terminal_select.Cancelled as exc:
+                print_func("switchyard: cancelled; nothing was changed" if exc.deliberate
+                           else f"switchyard: too many invalid answers for {exc}; nothing was changed")
+                return 1
     role = (
         launcher._validate_new_project_audit_role(role_name, context="audit role")
         if audit_role

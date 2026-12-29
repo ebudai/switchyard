@@ -33,6 +33,7 @@ for entry in (str(ROOT), str(ROOT / "tests")):
 from team_launcher_test_helpers import FakeRunner  # noqa: E402
 
 from scripts import team_launcher as launcher  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 OWNER = "zz599-agent"
 PROCEED = "Proceed? [y/N]: "
@@ -155,8 +156,8 @@ def test_yes_flag_reviews_without_asking() -> None:
 def test_router_on_is_reviewed_and_then_confirmed() -> None:
     result = run(proceed="n", answers={"Router (optional)": "2"})
     questions = asked(result)
-    check(questions[-1] == PROCEED and any(q.startswith("router runtime") for q in questions),
-          f"Router's own runtime, model and effort come before the confirmation, which is last: {questions[-5:]}")
+    check(questions[-1] == PROCEED and any(q.startswith("router model") for q in questions),
+          f"Router's own model and effort come before the confirmation, which is last: {questions[-5:]}")
     review = said_before(result, PROCEED)
     check(any(line.strip().startswith("router: ") for line in review)
           and any(line.startswith("switchyard: Router: on") for line in review),

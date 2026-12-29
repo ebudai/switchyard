@@ -40,6 +40,11 @@ PROBE = r'''
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from scripts import team_launcher as L
+try:  # no public model list is fetched (SYRD-1096); an older tree has no such read
+    from scripts import model_menu
+    model_menu._public_openrouter_models = lambda: '{"data": []}'
+except ImportError:
+    pass
 from scripts.ticket_board import terminal_select as ts
 from scripts.ticket_board.prompt_schema import Choice, Field, KIND_MULTI
 
@@ -160,19 +165,22 @@ def _without_the_detective(case: dict) -> dict:
     return {**case, "transcript": out}
 
 
-def _without_model_screens(case: dict) -> dict:
-    """A transcript without the model questions' screens. SYRD-1096 redrew them; which models are asked about, when,
-    and what Enter takes are still compared, through the prompts and the plan."""
-    out, inside = [], False
+def _picker_part(case: dict) -> list:
+    """A transcript up to the first role's own question: what the picker was told, and how it answered."""
+    out = []
     for kind, line in case["transcript"]:
-        if kind == "show" and isinstance(line, str):
-            if inside or re.fullmatch(r"\S+ model:", line) or line.startswith(("  (recorded", "  (UNVERIFIED", "  (listed")):
-                inside = inside or bool(re.fullmatch(r"\S+ model:", line))
-                continue
-        else:
-            inside = False
+        if kind == "show" and isinstance(line, str) and (
+                re.fullmatch(r"director (runtime|model):", line) or line.startswith(("  (from the release", "  (lists",
+                                                                                    "  (UNVERIFIED", "  (recorded"))):
+            break
         out.append([kind, line])
-    return {**case, "transcript": out}
+    return out
+
+
+def _questions(case: dict) -> list[str]:
+    """Every question after that, in order. SYRD-1096 made a role's runtime and model one question, so the runtime
+    one is not counted and a model question is known by its role: which roles are asked, and what else, still are."""
+    return [line.split(" [")[0] if " model [" in line else line for line in asks(case) if " runtime [" not in line]
 
 
 def _normalize_catalog(case: dict) -> dict:
@@ -237,10 +245,13 @@ def candidate(got: dict, base: dict) -> None:
     mixed = got["three refused, ops among unknowns, then main"]
     check(mixed["plan"] == ["director", "main", "ops"] and "switchyard: no choice matches 'zz'" in shown(mixed),
           f"a line refused for an unknown name is one attempt, not one more for the ops on it: {mixed['plan']}")
-    check(_without_model_screens(_normalize_catalog(_without_the_detective(got["main director"])))
-          == _without_model_screens(_normalize_catalog(_without_the_detective(base["main director"])))
+    here, there = (_normalize_catalog(_without_the_detective(case["main director"])) for case in (got, base))
+    check(_picker_part(here) == _picker_part(there)
           and "switchyard: no choice matches 'director'" in shown(got["main director"]),
-          f"director on the numbered line is answered as on main: {shown(got['main director'])[-12:]}")
+          f"director on the numbered line is answered as on main: {_picker_part(here)[-8:]} {_picker_part(there)[-8:]}")
+    check(got["main director"]["plan"] == base["main director"]["plan"] and _questions(here) == _questions(there)
+          and "main model" in _questions(here),
+          f"and the same roles are then asked, to the same plan: {_questions(here)} against {_questions(there)}")
     check(got["plain field"] == base["plain field"] and "switchyard: no choice matches 'ops'" in shown(got["plain field"]),
           f"a field whose validator declares nothing still refuses ops, as on main: {got['plain field']}")
     check(got["declared field"]["got"] == ["main", "ops", "app"] and not any("no choice" in x for x in shown(got["declared field"])),

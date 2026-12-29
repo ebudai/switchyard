@@ -27,9 +27,11 @@ restarts, reboots, upgrades and a tenant made again with `switchyard new
 --from`, and nothing is edited by hand. `--dry-run` names each of those files
 and fields before anything changes (SYRD-899).
 
-At a terminal without `--model` it shows a numbered list of every model the
-runtime offers, with keeping the current one and going back
-([the model list](syrd-1096-model-list.md)).
+At a terminal with neither `--cli` nor `--model` it shows one numbered list of
+every runtime's models, and the model chosen decides the runtime; with `--cli`
+and no `--model`, that runtime's models. Both offer keeping the current one
+([the model list](syrd-1096-model-list.md)). With `--effort` and neither, the role keeps its runtime and model and
+nothing is asked.
 
 ## Where an agy role compacts its conversation
 

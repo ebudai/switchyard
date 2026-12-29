@@ -47,6 +47,7 @@ from team_launcher_test_helpers import (  # noqa: E402
 )
 
 from model_policy_fixture import not_commercial  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 not_commercial("otto")  # SYRD-1092: its fixtures name made-up models
 
@@ -268,10 +269,9 @@ def test_provisioning_offers_the_owners_models_not_the_operators() -> None:
             return "n"
         if "implementer" in prompt:
             return "1"
-        if "runtime" in prompt:
-            return number_of("Antigravity", shown)
         if "model" in prompt:
-            return "1"  # whatever the owner's list offers first
+            # Filtered to the owner's Gemini rows first, then one by name: its runtime comes with it (SYRD-1096).
+            return "gemini" if sum("model" in p for p in asked) == 1 else "gemini-3.7-pro"
         return ""
 
     # The owner is a rig account: say it exists, or the answer depends on who has an account on this host.
@@ -508,10 +508,8 @@ def test_provisioning_says_the_account_is_not_there_rather_than_pretending() -> 
             return "n"
         if "implementer" in prompt:
             return "1"
-        if "runtime" in prompt:
-            return number_of("Antigravity", shown)
         if "model" in prompt:
-            return "1"
+            return "Gemini Neon (Medium)"  # agy's recorded row (SYRD-1096)
         return ""
 
     plan = team_launcher._prompt_switchyard_role_plan(

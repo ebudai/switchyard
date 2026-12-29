@@ -105,20 +105,27 @@ def prompt_research(
     """The stage's selection for the role plan, or None for off. Called inside the owner-catalog guard."""
     from scripts import team_launcher as launcher
 
-    try:
-        answer = launcher.terminal_select.select_one(research_field(implementers), input_func=input_func,
-                                                     print_func=print_func)
-    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
-        raise SystemExit(exc.refusal("the research stage")) from None
-    if isinstance(answer, str) and answer.startswith("role:"):
-        return launcher.RoleSelection(STAGE_MARKER, answer.split(":", 1)[1])
-    if answer != "researcher":
-        return None
-    if RESEARCHER_ROLE in implementers:
-        raise SystemExit(f"switchyard: an implementer is named {RESEARCHER_ROLE!r}, which the Researcher needs; "
-                         "rename it, or let that implementer do the research")
-    return prompt_researcher_runtime(runner=runner, owner_args=owner_args, unverified_because=unverified_because,
-                                     input_func=input_func, print_func=print_func)
+    from scripts import model_rows
+
+    def gate() -> Any:
+        try:
+            return launcher.terminal_select.select_one(research_field(implementers), input_func=input_func,
+                                                       print_func=print_func)
+        except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+            raise SystemExit(exc.refusal("the research stage")) from None
+
+    def selection(answer: Any) -> Any:
+        if isinstance(answer, str) and answer.startswith("role:"):
+            return launcher.RoleSelection(STAGE_MARKER, answer.split(":", 1)[1])
+        if answer != "researcher":
+            return None
+        if RESEARCHER_ROLE in implementers:
+            raise SystemExit(f"switchyard: an implementer is named {RESEARCHER_ROLE!r}, which the Researcher needs; "
+                             "rename it, or let that implementer do the research")
+        return prompt_researcher_runtime(runner=runner, owner_args=owner_args, unverified_because=unverified_because,
+                                         input_func=input_func, print_func=print_func)
+
+    return model_rows.after_gate(gate, selection)
 
 
 def prompt_researcher_runtime(
@@ -129,35 +136,20 @@ def prompt_researcher_runtime(
     input_func: Callable[[str], str],
     print_func: Callable[[str], None],
 ) -> Any:
-    """The Researcher's runtime, then that runtime's model and effort: the fields every role is asked with
-    (`_prompt_role_runtime_plan`), with the model's default chosen once the runtime is known, as Router's is. On agy,
-    Gemini Neon (Low) (SYRD-1034); on any other runtime, its own first model, as before. agy takes no effort, so
-    none is asked for it."""
+    """The Researcher's model, which decides its runtime, and effort: the questions every role is asked
+    (`_prompt_role_runtime_plan`). Enter takes agy's Gemini Neon (Low) (SYRD-1034). agy takes no effort, so none is
+    asked for it."""
     from scripts import team_launcher as launcher
 
-    select = launcher.terminal_select.select_one
-    answers: dict[str, Any] = {}
     try:
-        while True:
-            answers["runtime"] = select(launcher._runtime_field(RESEARCHER_ROLE, default=RESEARCHER_DEFAULT_CLI), answers,
-                                        input_func=input_func, print_func=print_func)
-            try:
-                model_field = dataclasses.replace(
-                    launcher._model_field(RESEARCHER_ROLE, runner=runner, owner_args=owner_args,
-                                          unverified_because=unverified_because, print_func=print_func),
-                    default=researcher_default_model(answers["runtime"]) or None)
-                answers["model"] = select(model_field, answers, input_func=input_func, print_func=print_func) \
-                    if model_field.choices_for(answers) or model_field.allow_custom else ""
-                break
-            except launcher.terminal_select.Back:
-                continue  # to the runtime question (SYRD-1096)
-        answers["effort"] = select(launcher._effort_field(RESEARCHER_ROLE), answers, input_func=input_func,
-                                   print_func=print_func) \
-            if launcher.runtime_catalog.runtime_takes_effort(answers["runtime"]) else ""
+        return launcher._prompt_role_runtime_plan(
+            RESEARCHER_ROLE, default_cli=RESEARCHER_DEFAULT_CLI, runner=runner, owner_args=owner_args,
+            unverified_because=unverified_because, input_func=input_func, print_func=print_func, back_label="Go back",
+            recommended=researcher_default_model)
+    except launcher.terminal_select.Back:
+        raise
     except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
         raise SystemExit(exc.refusal("the Researcher")) from None
-    return launcher.RoleSelection(role=RESEARCHER_ROLE, cli=answers["runtime"], model=answers["model"],
-                                  effort=answers["effort"])
 
 
 def split_role_plan(role_plan: Sequence[Any]) -> tuple[tuple[Any, ...], tuple[tuple[str, str], ...]]:

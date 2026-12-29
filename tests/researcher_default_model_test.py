@@ -53,6 +53,7 @@ from scripts.ticket_board import research_stage as rs  # noqa: E402
 from scripts.ticket_board import router_setup  # noqa: E402
 from scripts.ticket_board import runtime_catalog as catalog  # noqa: E402
 from scripts.ticket_board import workflow_config  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 CHECKS = 0
 NEON_LOW = "gemini-4-neon-low"
@@ -179,15 +180,14 @@ def test_new_offers_agy_and_neon_low_first() -> None:
           f"the menu says where a Researcher starts: {researcher.description}")
     check(onboarding.RESEARCHER_DEFAULT_CLI == "agy", "agy is the runtime offered first")
 
-    asked = Asked("4", "", "")
+    asked = Asked("4", "")
     chosen, out = choose(asked)
     check(chosen == launcher.RoleSelection(rs.RESEARCHER_ROLE, "agy", model=NEON_LOW, effort=""),
           f"Enter, Enter: a Researcher on agy with Neon Low and no effort: {chosen}")
-    check(len(asked.prompts) == 3 and not any("effort" in p for p in asked.prompts),
+    check(len(asked.prompts) == 2 and not any("effort" in p for p in asked.prompts),
           f"no effort is asked on agy: {asked.prompts}")
-    check(asked.prompts[1] == "researcher runtime [Antigravity]: "
-          and asked.prompts[2] == "researcher model [Gemini Neon (Low)]: ",
-          f"Enter's answer, shown in each question: agy, then Neon Low: {asked.prompts}")
+    check(asked.prompts[1] == "researcher model [Gemini Neon (Low)]: ",
+          f"one question, Enter's answer shown in it: agy's Neon Low (SYRD-1096): {asked.prompts}")
     rest, record = onboarding.split_role_plan([chosen])
     check(rest == () and record == (("stage", "researcher"), ("runtime", "agy"), ("model", NEON_LOW)),
           f"and the plan records it: {record}")
@@ -205,19 +205,19 @@ def test_new_offers_agy_and_neon_low_first() -> None:
     def runner(argv, **_kwargs):
         return subprocess.CompletedProcess(argv, 0 if argv[-2:] == ["agy", "models"] else 1, listing, "")
 
-    chosen, out = choose(Asked("4", "", ""), runner=runner)
-    check(chosen.model == NEON_LOW and any("listed by agy models" in line for line in out),
+    chosen, out = choose(Asked("4", ""), runner=runner)
+    check(chosen.model == NEON_LOW and any("lists read in this account" in line and "Antigravity" in line for line in out),
           f"from the account's own list too: {chosen} {out[-2:]}")
     check(not any("gemini-4-hydrogen" in line for line in out),
           f"live agy models listing Hydrogen still hides it from the picker: {out}")
 
-    chosen, _ = choose(Asked("4", "claude", "", ""))
+    chosen, _ = choose(Asked("4", "Claude Opus 5.6", ""))
     check(chosen == launcher.RoleSelection(rs.RESEARCHER_ROLE, "claude", model="claude-opus-5-6", effort="high"),
           f"choosing Claude offers Opus 5.6 at high (SYRD-1042): {chosen}")
-    chosen, _ = choose(Asked("4", "codex", "", ""))
+    chosen, _ = choose(Asked("4", catalog.RECORDED_MODELS["codex"][0].label, ""))
     check(chosen.cli == "codex" and chosen.model == catalog.RECORDED_MODELS["codex"][0].value,
           f"and Codex its own first model: {chosen}")
-    chosen, _ = choose(Asked("4", "", HELIUM_HIGH))
+    chosen, _ = choose(Asked("4", HELIUM_HIGH))
     check(chosen.model == HELIUM_HIGH, f"Helium High is offered and selectable: {chosen}")
 
 
@@ -294,12 +294,13 @@ def test_new_configuration_refuses_hydrogen_everywhere() -> None:
 
     for runner_label, r in (("recorded", None), ("live", live_runner)):
         # Typing Hydrogen directly at the model prompt refuses naming Helium, then accepting Helium succeeds.
-        chosen, out = choose(Asked("4", "", "gemini-4-hydrogen-high", "gemini-helium-high"), runner=r)
+        chosen, out = choose(Asked("4", "gemini-4-hydrogen-high", "gemini-helium-high"), runner=r)
         check(chosen.model == "gemini-helium-high"
               and any("gemini-4-hydrogen-high" in l and "gemini-helium-high" in l for l in out),
               f"new ({runner_label}) direct Hydrogen entry refused naming Helium: {chosen} {out}")
         # Typing Hydrogen through `c` (custom) refuses naming Helium, then typing Helium succeeds.
-        chosen, out = choose(Asked("4", "", "c", "gemini-4-hydrogen-low", "gemini-helium-low"), runner=r)
+        # A typed name the recorded list has not got also asks which way runs it (SYRD-1096).
+        chosen, out = choose(Asked("4", "c", "gemini-4-hydrogen-low", "gemini-helium-low", "Antigravity"), runner=r)
         check(chosen.model == "gemini-helium-low"
               and any("gemini-4-hydrogen-low" in l and "gemini-helium-low" in l for l in out),
               f"new ({runner_label}) custom Hydrogen entry refused naming Helium: {chosen} {out}")

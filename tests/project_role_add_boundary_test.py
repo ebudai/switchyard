@@ -161,10 +161,12 @@ def test_the_seams_the_modules_own_names_and_the_launchers_file() -> None:
     # SYRD-702: `_install_and_restart_board_unit` a second time, to put the previous unit back when the board under
     # root's exact render does not attest (80).
     # SYRD-886: the payload reads `runtime_catalog` for a Claude role's default model (81).
-    check(sum(through_all.values()) == 81 and through_all.get("__file__") == 1 and through_all.get("TEAM_LAUNCHER_NAME") == 1
+    # SYRD-1096: the one model list reads the runtimes and the owner's catalog arguments, and a role already
+    # configured keeps its runtime, read with `_role_cli_name`.
+    check(sum(through_all.values()) == 86 and through_all.get("__file__") == 1 and through_all.get("TEAM_LAUNCHER_NAME") == 1
           and through_all.get("write_owner_file") == 3 and through_all.get("read_owner_json") == 2
           and through_all.get("_read_layout_text") == 1,
-          f"81 call-time reads, the launcher's own file once: {sum(through_all.values())} {through_all.get('__file__')}")
+          f"86 call-time reads, the launcher's own file once: {sum(through_all.values())} {through_all.get('__file__')}")
     bare_file = [n for n in ast.walk(module) if isinstance(n, ast.Name) and n.id == "__file__"]
     check(not bare_file, "this module's own file is never used")
     default = functions["add_project_role_command"].args.kw_defaults[functions["add_project_role_command"].args.kwonlyargs.index(
@@ -220,6 +222,8 @@ class Command:
         self.records: list[tuple] = []
 
     def names(self) -> dict[str, object]:
+        from scripts.ticket_board import terminal_select
+
         L = self.log
 
         def select_one(field, *, input_func, print_func):
@@ -241,7 +245,11 @@ class Command:
 
         return dict(
             _runtime_field=lambda role, *, default: L.append(("field", role, default)) or "FIELD",
-            terminal_select=SimpleNamespace(select_one=select_one),
+            _runtime_choices=lambda: (SimpleNamespace(value="claude"), SimpleNamespace(value="agy")),
+            _owner_catalog_args=lambda config: L.append(("owner?",)) or (OWNER, ("PREFIX", OWNER)),
+            _role_cli_name=lambda role: getattr(role, "cli", "codex"),
+            terminal_select=SimpleNamespace(select_one=select_one, Back=terminal_select.Back,
+                                            Cancelled=terminal_select.Cancelled),
             _validate_new_project_audit_role=lambda name, *, context: L.append(("audit-role?", name, context)) or name.lower(),
             _validate_new_project_implementer_role=lambda name, *, context: L.append(("role?", name, context)) or name.lower(),
             _validate_new_project_cli=lambda cli, *, context: L.append(("cli?", cli, context)) or cli,
@@ -297,11 +305,33 @@ class Command:
 
 
 def test_the_cli_is_chosen_at_a_terminal_or_defaults_to_codex() -> None:
+    from scripts import model_rows
+
+    asked: list[tuple] = []
+
+    def one_list(config, role, **kwargs):
+        asked.append((config.name, role, kwargs["runtimes"], kwargs["owner_args"]))
+        return ("agy", "m-chosen")
+
     fx = Command()
-    fx.run(interactive=True, start=False, input_func=lambda _p: "x")
+    with patched(model_rows, for_new_role=one_list):
+        fx.run(interactive=True, start=False)
+    check(asked == [("config", "perf", ("claude", "agy"), ("PREFIX", OWNER))]
+          and "field" not in fx.kinds() and "select" not in fx.kinds()
+          and next(e for e in fx.log if e[0] == "cli?")[1] == "agy"
+          and next(e for e in fx.log if e[0] == "write-config")[1]["model"] == "m-chosen",
+          f"at a terminal, one question: the model, and its row decides the runtime: {asked} {fx.log[:4]}")
+    fx = Command()
+    fx.run(interactive=True, start=False, model="m-named", input_func=lambda _p: "x")
     check(fx.kinds()[:3] == ["field", "select", "role?"] and fx.log[0] == ("field", "Perf", "codex")
           and next(e for e in fx.log if e[0] == "cli?")[1] == "claude",
-          f"at a terminal, the operator chooses: {fx.log[:4]}")
+          f"with --model named, only its runtime is asked: {fx.log[:4]}")
+    fx = Command(roles=(Role("main", slot=0, workdir="/w/main", user=OWNER), Role("perf", slot=1, workdir="/w/perf", user=OWNER)))
+    asked.clear()
+    with patched(model_rows, for_new_role=one_list):
+        fx.run(interactive=True, start=False)
+    check(not asked and "select" not in fx.kinds() and next(e for e in fx.log if e[0] == "cli?")[1] == "codex",
+          f"a role already configured runs what it is configured with, so nothing is asked: {fx.log[:4]}")
     fx = Command()
     fx.run(interactive=False, start=False)
     check("select" not in fx.kinds() and next(e for e in fx.log if e[0] == "cli?")[1] == "codex", "no terminal: codex")
@@ -310,9 +340,26 @@ def test_the_cli_is_chosen_at_a_terminal_or_defaults_to_codex() -> None:
     check("select" not in fx.kinds() and next(e for e in fx.log if e[0] == "cli?") == ("cli?", "hermes", "CLI for perf"),
           "a named CLI is never asked about, and is validated for the role")
     fx = Command()
-    with patched(sys, stdin=SimpleNamespace(isatty=lambda: True)):
-        fx.run(start=False, input_func=lambda _p: "x")
-    check("select" in fx.kinds(), "with no preference stated, a terminal on stdin decides")
+    asked.clear()
+    with patched(sys, stdin=SimpleNamespace(isatty=lambda: True)), patched(model_rows, for_new_role=one_list):
+        fx.run(start=False)
+    check(len(asked) == 1, "with no preference stated, a terminal on stdin decides")
+
+
+def test_going_back_or_cancelling_the_model_question_adds_nothing() -> None:
+    from scripts import model_rows
+    from scripts.ticket_board import terminal_select
+
+    for stop, said in ((terminal_select.Back("model", deliberate=True), "switchyard: nothing was changed"),
+                       (terminal_select.Cancelled("model", deliberate=True), "switchyard: cancelled; nothing was changed")):
+        def one_list(config, role, **kwargs):
+            raise stop
+
+        fx = Command()
+        with patched(model_rows, for_new_role=one_list):
+            code = fx.run(interactive=True, start=False)
+        check(code == 1 and fx.said == [said] and not {"write-config", "preflight-sql", "sql", "cli?"} & set(fx.kinds()),
+              f"{type(stop).__name__}: nothing is added: {code} {fx.said} {fx.kinds()}")
 
 
 def test_validation_and_the_sql_preflight_precede_every_write() -> None:

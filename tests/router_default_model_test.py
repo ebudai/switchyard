@@ -39,6 +39,7 @@ from scripts import router_onboarding, team_launcher  # noqa: E402
 from scripts.ticket_board import router_setup, runtime_catalog  # noqa: E402
 from scripts.ticket_board.workflow_config import validate  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 CHECKS = 0
 TEMPLATE_MODEL, TEMPLATE_EFFORT = "the-template-model", "medium"
@@ -78,16 +79,15 @@ def test_new_offers_haiku_high_and_enter_takes_them() -> None:
     selection, asked, said = router("on", "", "", "")
     check((selection.cli, selection.model, selection.effort) == ("claude", "claude-haiku-5-5", "high"),
           f"Enter at each Router question takes claude, Haiku 5.5, high: {selection}")
-    check(asked == ["Router (optional) [off]: ", "router runtime [Claude Code]: ", "router model [Haiku 5.5]: ",
-                    "router effort [high]: "], f"the defaults are shown in brackets: {asked}")
+    check(asked == ["Router (optional) [off]: ", "router model [Claude Haiku 5.5]: ", "router effort [high]: "],
+          f"one model question, the defaults shown in brackets: {asked}")
     check(any("on claude it starts on Haiku 5.5 at high effort" in line
               and "on another runtime on that runtime's own default model" in line for line in said),
           f"and the menu says so, for claude and for every other runtime: {said[:4]}")
-    check(any("Opus 5.6 --" in line for line in said) and any("Opus 5.5 --" in line for line in said)
-          and any("Opus 5 --" in line for line in said),
+    check(all(any(f") {name}" in line for line in said) for name in ("Claude Opus 5.6", "Claude Opus 5.5", "Claude Opus 5")),
           f"the other Claude models are still offered: {said}")
-    chosen, _asked, _said = router("on", "", "3", "low")
-    check((chosen.model, chosen.effort) == ("claude-opus-5", "low"), f"and chosen by number or name: {chosen}")
+    chosen, _asked, _said = router("on", "Claude Opus 5", "low")
+    check((chosen.cli, chosen.model, chosen.effort) == ("claude", "claude-opus-5", "low"), f"and chosen by name: {chosen}")
 
 
 def test_new_records_them_in_the_design_record_and_the_launcher_entry() -> None:
@@ -121,13 +121,13 @@ def test_new_records_them_in_the_design_record_and_the_launcher_entry() -> None:
 
 
 def test_new_on_another_runtime_keeps_its_own_default() -> None:
-    selection, asked, _said = router("on", "codex", "", "")
     first = runtime_catalog.RECORDED_MODELS["codex"][0]
+    selection, asked, _said = router("on", first.label, "")
     check((selection.cli, selection.model, selection.effort) == ("codex", first.value, "low"),
           f"on codex: codex's own first model, at low effort, as before: {selection}")
-    check(f"router model [{first.label}]: " in asked and "router effort [low]: " in asked,
+    check("router effort [low]: " in asked,
           f"shown in brackets: {asked}")
-    selection, asked, _said = router("on", "agy", "")
+    selection, asked, _said = router("on", runtime_catalog.RECORDED_MODELS["agy"][0].value)
     check(selection.cli == "agy" and selection.model == runtime_catalog.RECORDED_MODELS["agy"][0].value
           and selection.effort == "" and not any("effort" in prompt for prompt in asked),
           f"on agy: its own first model, and no effort question for a runtime that takes none: {selection} {asked}")

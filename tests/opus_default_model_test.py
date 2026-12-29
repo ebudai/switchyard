@@ -40,6 +40,7 @@ from pathlib import Path  # noqa: E402
 from team_launcher_test_helpers import KeywordRecordingFakeRunner, load_project_config, team_launcher  # noqa: E402
 
 from model_policy_fixture import no_records  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 no_records()  # SYRD-1092: add-role and new read a project's record; this suite reads none of the host's
 
@@ -156,13 +157,13 @@ def test_new_configures_claude_and_agy_roles_from_recorded_and_live_catalogs() -
             "off",                 # ephemeral benches: off (SYRD-1259)
             "n",                   # no audit
             "1",                   # main (+ ops)
-            "", "", "",            # director: claude, Enter (Opus 5.6), high
-            "agy", "",             # main: agy, Enter (Neon Medium)
-            "agy", "",             # ops: agy, Enter (Neon Medium)
-            "on", "", "", "",      # router: on, claude, Enter (Haiku 5.5), high
+            "", "",                # director: Enter (Opus 5.6), high
+            NEON_MEDIUM,           # main: the agy row, by name (SYRD-1096)
+            NEON_MEDIUM,           # ops: the same
+            "on", "", "",          # router: on, Enter (Haiku 5.5), high
             "off",                 # detective: off (SYRD-1231)
             "off",                 # documentation gate: off
-            "researcher", "", "",  # research stage: researcher, agy, Enter (Neon Low)
+            "researcher", "",      # research stage: researcher, Enter (Neon Low)
             "off",                 # plan gate: off
         ])
         with mock.patch.object(team_launcher, "_owner_account_exists", return_value=(runner is not None)):

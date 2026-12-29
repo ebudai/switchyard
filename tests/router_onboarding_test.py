@@ -46,6 +46,7 @@ from scripts.ticket_board.project_provision import (  # noqa: E402
     project_workflow_stages, project_workflow_transitions, workflow_record_document)
 from scripts.ticket_board.provision_workflow_sql import render_workflow_sql  # noqa: E402
 from scripts.ticket_board.router_setup import ROUTER_PROMPT  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 ROOT = rc.ROOT
 t = rc.t
@@ -101,18 +102,18 @@ def test_the_guided_plan_offers_router_off_by_default() -> None:
           f"the menu says what Router does and what it costs, in the selectable style: {out[-700:]}")
 
 
-def test_turning_router_on_walks_its_runtime_model_and_effort() -> None:
+def test_turning_router_on_walks_its_model_and_effort() -> None:
     plan, prompts, _ = guided({"Include designer role": "n", "Include audit role": "n", "Router (optional)": "on",
-                               "router runtime": "codex", "router model": "gpt-5.5"})
+                               "router model": "GPT-5.5"})  # the row of Codex's own GPT-5.5 (SYRD-1096)
     router = plan[-1]
     check((router.role, router.cli, router.model, router.effort) == ("router", "codex", "gpt-5.5", "low"),
           f"Router is chosen like any role, effort offered low first: {router}")
     # SYRD-624: then the documentation gate's menu; SYRD-842: and the research stage's, the role plan's last question.
-    check([p.split(" [")[0] for p in prompts[-8:]] == ["Router (optional)", "router runtime", "router model",
+    check([p.split(" [")[0] for p in prompts[-7:]] == ["Router (optional)", "router model",
                                                      "router effort", "Detective (optional)",  # SYRD-1231
                                                      "Documentation gate (optional)",
                                                      "Research stage (optional)", "Plan gate (optional)"],  # SYRD-843, SYRD-1259
-          f"runtime, then model, then effort, after the choice: {prompts[-8:]}")
+          f"model, then effort, after the choice: {prompts[-7:]}")
     roles, record = launcher_split(plan)
     check([p.role for p in roles] == ["director", "main", "ops"] and record == (("runtime", "codex"),
           ("model", "gpt-5.5"), ("effort", "low")), f"Router is not a role to create, it is the record: {record}")

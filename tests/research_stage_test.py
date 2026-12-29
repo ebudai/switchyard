@@ -48,6 +48,7 @@ isolate_tmux_bus()
 
 import psycopg  # noqa: E402
 from documentation_gate_board_test import Store, example, last_comment, row, short  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 from router_role_board_test import Board, fixture, temporary_cluster  # noqa: E402
 from router_role_board_test import to as _to  # noqa: E402
 from scripts.ticket_board import research_stage as rs  # noqa: E402

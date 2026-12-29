@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SYRD-1231: the Detective is a default-off choice of `switchyard new`, and one command turns it on or off later.
 
-* **Asked** after Router: off by default; on walks its runtime, model and effort, Sonnet 5.6 at high on claude.
+* **Asked** after Router: off by default; on asks its model and effort, Sonnet 5.6 at high on claude.
 * **Recorded** as `project.detective`, only when on; a malformed or impossible record is refused. `team-launcher design`
   takes `--detective-runtime/--detective-model/--detective-effort`.
 * **Applied** by the real `new_project_command`: the role in the declared workflow and the board's SQL, and a detached
@@ -30,6 +30,7 @@ from scripts import detective_onboarding, team_launcher as launcher  # noqa: E40
 from scripts.ticket_board.batch_detective import CAPABILITY  # noqa: E402
 from scripts.ticket_board.detective_setup import DETECTIVE_PROMPT, with_detective, without_detective  # noqa: E402
 from scripts.ticket_board.workflow_config import validate  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 rc, t = ro.rc, ro.t
 not_commercial("cerulean")
@@ -51,7 +52,7 @@ def role(document: dict, name: str = "detective") -> dict | None:
 
 # -- asked ----------------------------------------------------------------------------------------------------------
 
-def test_it_is_offered_off_and_walks_its_runtime() -> None:
+def test_it_is_offered_off_and_walks_its_model() -> None:
     plan, prompts, out = ro.guided(NONE)
     check([p.role for p in plan] == ["director", "main", "ops"], f"Enter creates none: {plan}")
     check(sum(p.startswith("Detective (optional)") for p in prompts) == 1 and "no extra cost" in out, "asked once, with its cost")
@@ -60,7 +61,7 @@ def test_it_is_offered_off_and_walks_its_runtime() -> None:
     check((chosen.role, chosen.cli, chosen.model, chosen.effort) == ("detective", "claude", "claude-sonnet-5-6", "high"),
           f"Enter all through takes a mid-size model: {chosen}")
     at = next(i for i, p in enumerate(prompts) if p.startswith("Detective"))
-    check([p.split(" [")[0] for p in prompts[at:at + 5]] == ["Detective (optional)", "detective runtime", "detective model",
+    check([p.split(" [")[0] for p in prompts[at:at + 4]] == ["Detective (optional)", "detective model",
                                                             "detective effort", "Documentation gate (optional)"], prompts[at:])
     roles, record = detective_onboarding.split_role_plan(plan)
     check([p.role for p in roles] == ["director", "main", "ops"]

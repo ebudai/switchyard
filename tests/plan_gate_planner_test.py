@@ -58,6 +58,7 @@ from scripts.ticket_board.documentation_gate import free_visible_slot, with_docu
 from scripts.ticket_board.publisher_stage import with_publisher  # noqa: E402
 from scripts.ticket_board.router_setup import with_router  # noqa: E402
 from scripts.ticket_board.workflow_config import pull_claimant_pool, validate  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 CHECKS = 0
 SHIPPED = json.loads((ROOT / "examples/workflows/inspection.json").read_text())
@@ -222,14 +223,14 @@ def test_switchyard_new_onboarding_preview_and_projection() -> None:
     check([c.value for c in field.choices] == ["off", "owner:main", "owner:ops", "planner"]
           and field.default == "off", f"plan_field choices: {[c.value for c in field.choices]}")
 
-    # Guided prompt choosing planner walks runtime -> model -> effort (claude) or skips effort (agy).
+    # Guided prompt choosing planner walks model (which decides the runtime) -> effort (claude), or none (agy).
     out: list[str] = []
-    answers = iter(["4", "1", "1", "2"])  # 4=planner, 1=claude, 1=Opus 5.6, 2=medium
+    answers = iter(["4", "1", "2"])  # 4=planner, 1=Claude Opus 5.6, 2=medium
     picked = onboarding.prompt_plan(["main", "ops"], input_func=lambda _p: next(answers), print_func=out.append)
     check(picked == RoleSelection("planner", "claude", "claude-opus-5-6", "medium"),
-          f"prompt_plan picks Planner with runtime/model/effort: {picked}")
+          f"prompt_plan picks Planner with the row's runtime, its model and effort: {picked}")
 
-    answers_agy = iter(["4", "4", "1"])  # 4=planner, 4=agy, 1=first model, no effort asked
+    answers_agy = iter(["4", "Gemini Neon (Medium)"])  # 4=planner, then an agy row; no effort asked
     picked_agy = onboarding.prompt_plan(["main", "ops"], input_func=lambda _p: next(answers_agy), print_func=out.append)
     check(picked_agy == RoleSelection("planner", "agy", "gemini-4-neon-medium", ""),
           f"prompt_plan skips effort on agy and takes Neon Medium: {picked_agy}")

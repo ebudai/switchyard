@@ -4,7 +4,7 @@ The Detective judges what a test batch left over (`batch_detective`). It is opti
 `switchyard new` offers it as one menu choice, default **off**, as it offers Router (`router_onboarding`):
 
 * **Asked** after Router. Every new project tests in batches (SYRD-1223), so there is always something it could judge. Its
-  runtime, model and effort follow, with the fields every role is asked with; on claude Enter takes Sonnet 5.6 at high.
+  model, which decides its runtime, and effort follow, as every role's are asked; Enter takes claude's Sonnet 5.6 at high.
 * **Recorded** in the project design artifact as `project.detective`:
   `{"enabled": true, "runtime": ..., "model": ..., "effort": ...}`. Absent, or `"enabled": false`, is off. What a
   hand-written record leaves out is the Detective's default.
@@ -62,15 +62,18 @@ def prompt_detective(
     """The Detective's selection, or None for off. Called by the role plan, inside its owner-catalog guard."""
     from scripts import team_launcher as launcher
 
-    try:
-        answer = launcher.terminal_select.select_one(detective_field(), input_func=input_func, print_func=print_func)
-    except launcher.terminal_select.Cancelled as exc:
-        raise SystemExit(exc.refusal(LABEL)) from None
-    if answer != "on":
-        return None
-    return router_onboarding.prompt_router_runtime(
+    from scripts import model_rows
+
+    def gate() -> str:
+        try:
+            return launcher.terminal_select.select_one(detective_field(), input_func=input_func, print_func=print_func)
+        except launcher.terminal_select.Cancelled as exc:
+            raise SystemExit(exc.refusal(LABEL)) from None
+
+    return model_rows.after_gate(gate, lambda answer: router_onboarding.prompt_router_runtime(
         runner=runner, owner_args=owner_args, unverified_because=unverified_because, input_func=input_func,
-        print_func=print_func, role=ROLE, label=LABEL, defaults=detective_defaults, default_cli=DETECTIVE_DEFAULT_RUNTIME)
+        print_func=print_func, role=ROLE, label=LABEL, defaults=detective_defaults,
+        default_cli=DETECTIVE_DEFAULT_RUNTIME) if answer == "on" else None)
 
 
 def split_role_plan(role_plan: Sequence[Any]) -> tuple[tuple[Any, ...], tuple[tuple[str, str], ...]]:

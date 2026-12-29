@@ -34,6 +34,7 @@ for entry in (str(ROOT), str(ROOT / "tests")):
 
 from scripts import team_launcher  # noqa: E402
 from scripts.ticket_board import runtime_catalog  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 CHECKS = 0
 NOBODY = "syrd783-nobody"
@@ -119,6 +120,7 @@ CHILD = r'''
 import builtins, sys
 from pathlib import Path
 sys.path[:0] = [sys.argv[1], sys.argv[1] + "/tests"]
+import offline_model_list  # no public model list is fetched (SYRD-1096)
 from scripts import team_launcher
 team_launcher._prompt_switchyard_role_plan(runner=None, owner_user="syrd783-nobody",
                                            owner_home=Path("/home/syrd783-nobody"), input_func=builtins.input)
@@ -127,7 +129,8 @@ print("DONE", flush=True)
 
 
 def test_the_real_prompt_on_a_terminal_says_it_once() -> None:
-    lines = "\n\n\n\n" + "\n" * 15 + "on\n" + "\n" * 4 + "librarian\n" + "\n" * 10
+    # One model and one effort question each (SYRD-1096): five roles, then Router's, then the Librarian's.
+    lines = "\n\n\n\n" + "\n" * 10 + "on\n" + "\n" * 3 + "librarian\n" + "\n" * 10
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TICKET_BOARD_", "DIRECTORCTL", "TMUX"))}
     master, slave = pty.openpty()
     proc = subprocess.Popen([sys.executable, "-c", CHILD, str(ROOT)], stdin=slave, stdout=subprocess.PIPE,

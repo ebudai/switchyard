@@ -1888,17 +1888,16 @@ Implementer roles:
 Implementer roles [main]: c
 Your roles (one or more names, separated by commas or spaces): gameplay, graphics
 Implementer roles [gameplay, graphics]:
-designer runtime [Claude Code]:
+designer model [Claude Opus 5.6]:
 ```
 
-Every new project has a Director and an `ops` implementer, so the role question asks only for the others; your own
-roles are typed as one list, separated by commas or spaces. Each role then gets its runtime, model and effort
-questions, ops included. The default project path follows the project name, not the machine slug; editing the slug
-to `otto` still defaults to `Projects/otto_scheduler`. The path itself is editable for existing checkouts or shared
-locations. If an existing path is not readable and writable by the project agent user, `new` refuses before creating
-users or files. If `new` is not run with sudo/root privileges, it fails before creating files or users. The project
-name `new` is reserved for the command; a project literally named "New" must be opened by its slug from the project
-list.
+Every new project has a Director and an `ops` implementer, so the role question asks only for the others; your own roles are
+typed as one list, separated by commas or spaces. Each role, ops included, is then asked its model, which decides its runtime,
+and its effort ([the model list](syrd-1096-model-list.md)). The default project path follows the project name, not the machine
+slug; editing the slug to `otto` still defaults to `Projects/otto_scheduler`. The path itself is editable for existing
+checkouts or shared locations. If an existing path is not readable and writable by the project agent user, `new` refuses before
+creating users or files. If `new` is not run with sudo/root privileges, it fails before creating files or users. The project
+name `new` is reserved for the command; a project literally named "New" must be opened by its slug from the project list.
 
 After confirmation, `new` creates the selected agent user, creates the derived
 project directory, initializes it as a git repo on the configured worktree branch
@@ -1942,7 +1941,7 @@ one. The options below are added to it ([SYRD-860](syrd-860-declared-by-default.
 
 **Router is a choice here, off by default (SYRD-599).** With two or more
 persistent implementers (not when ephemeral benches are chosen), after every
-role's runtime, model and effort, `new` asks:
+role's model and effort, `new` asks:
 
 ```text
 Router (optional):
@@ -1953,7 +1952,7 @@ Router (optional) [off]:
 ```
 
 With one implementer the menu is not shown, and `new` says why: every ticket
-already has its owner. Choosing `on` asks Router's runtime, model and effort; on claude Enter takes Haiku 5.5 at
+already has its owner. Choosing `on` asks Router's model and effort; Enter takes claude's Haiku 5.5 at
 high effort (SYRD-779), on another runtime its own default model at low effort. Before anything is
 created, `new` prints `switchyard: Router: on (...)` or `switchyard: Router: off`.
 The choice is recorded in the design artifact as
@@ -1977,7 +1976,7 @@ Existing projects use `switchyard router-role <project> enable|disable`.
 
 **The Detective is a choice here too, off by default (SYRD-1231).** After Router, `new` asks
 `Detective (optional) [off]:`. It judges what a [test batch](onboarding/switchyard-director-guide.md#testing-in-batches)
-left over and files the repairs; without it the Director does. `on` asks its runtime, model and effort:
+left over and files the repairs; without it the Director does. `on` asks its model and effort:
 on claude Enter takes Sonnet 5.6 at high effort, on another runtime that runtime's own default. It is recorded as
 `project.detective`, in the form of `project.router`, starts detached, and is reused and checked as Router is.
 Noninteractively: `team-launcher <project> design --detective-runtime <cli> [--detective-model M] [--detective-effort E]`.
@@ -1997,7 +1996,7 @@ Documentation gate (optional) [off]:
 ```
 
 `director` creates no role and no session. `librarian` asks the Librarian's
-runtime, model and effort the way every role's are asked. Before anything is
+model and effort the way every role's are asked. Before anything is
 created, `new` prints the choice (`switchyard: Documentation gate: off`, `...: on,
 decided by the Director`, or `...: on, decided by a Librarian (...)`). It is
 recorded in the design artifact as `project.documentation = {"gate": "director"}`
@@ -2018,10 +2017,10 @@ is historical design and rollout evidence.
 documentation gate, `new` asks `Research stage (optional)`: off; one of the
 project's persistent implementers by name (when ephemeral benches are off), which
 creates no role and no session; or
-`researcher`, a new Researcher whose runtime, model and effort are asked the way
-every role's are. agy is offered first, and on agy `gemini-4-neon-low` is
-the model preselected (SYRD-1034, superseding SYRD-889). agy takes no effort level, so none is asked.
-Any other runtime offers its own first model, as before. `new` prints the choice
+`researcher`, a new Researcher whose model and effort are asked the way
+every role's are. Enter takes agy's `gemini-4-neon-low`
+(SYRD-1034, superseding SYRD-889). agy takes no effort level, so none is asked.
+A row of another runtime may be chosen instead. `new` prints the choice
 before anything is created. It is
 recorded as `project.research = {"stage": "role", "role": <implementer>}` or
 `{"stage": "researcher", "runtime": ..., "model": ..., "effort": ...}`; no field,
@@ -2043,7 +2042,7 @@ historical design and rollout evidence.
 After the research stage, `new` asks `Plan gate (optional)`: off, an existing
 role that owns the plan (the designer, when the project has one, or one of its
 persistent implementers when ephemeral benches are off, with no extra session), or a dedicated **Planner** (a persistent
-role scoped to `plan_change` tickets whose runtime, model and effort are chosen
+role scoped to `plan_change` tickets whose model and effort are chosen
 like the Librarian's and Researcher's, taking the next free display slot or
 running detached when all six are taken). It is recorded as `project.plan =
 {"owner": <role>}` for an existing owner, or `{"owner": "planner", "runtime":
@@ -2078,7 +2077,7 @@ interchangeable implementers (`impl-1` .. `impl-N`) and N auditors (`auditor-1`
 When ephemeral benches are chosen (interactively or with `--ephemeral`), `new`
 skips `Include audit role` (audit is always included as the auditor bench's
 template) and skips `Implementer roles` (using the default template roles
-internally). It asks one runtime, model and effort for all auditors
+internally). It asks one model and effort for all auditors
 (`ephemeral auditors`) and one for all implementers (`ephemeral implementers`).
 Router is not offered, Research offers only `off` and `researcher`, and Plan
 gate offers only `off`, `designer` (when included) and `planner`, so no
@@ -2120,7 +2119,8 @@ implementer operations. A Claude role is configured with the catalog's Claude
 default, `claude-opus-5-6`, the model `switchyard new` offers first (SYRD-1042;
 in `switchyard new`, agy roles default to `gemini-4-neon-medium`). Choose
 another later with `switchyard set-role-runtime <project> <role> --cli claude
---model <model>`. Any other runtime is left to choose its own model in `add-role`; `--model` names one there, and a
+--model <model>`. Any other runtime is left to choose its own model in `add-role`; `--model` names one there (at a
+terminal with neither `--cli` nor `--model`, the model list is asked, and Enter names none, on codex), and a
 commercial project needs it for Hermes, whose own default is not known. By default the command creates a visible role and starts
 only that role's tmux session. If the project's layout template is a recognised
 generated layout, the command regenerates it for the new visible count. If the

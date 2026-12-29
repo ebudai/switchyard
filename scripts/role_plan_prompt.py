@@ -3,15 +3,16 @@
 `_prompt_switchyard_role_plan` asks whether to include the designer role and
 whether to use ephemeral benches (SYRD-1259). When ephemeral benches are chosen
 (interactively or via `--ephemeral`), it skips the audit and implementer-list
-questions, uses the default template roles underneath, asks one runtime, model
+questions, uses the default template roles underneath, asks one model
 and effort for all auditors and one for all implementers, skips Router, and
 offers no implementer owners for research or the plan gate. Otherwise it asks
 whether to include the audit role, lets the operator pick implementer roles
 from the conventional list (`NEW_PROJECT_CONVENTIONAL_IMPLEMENTER_ROLES`,
 defaulting to `NEW_PROJECT_DEFAULT_IMPLEMENTER_ROLES`, through
 `_implementer_roles_field`) or name their own, adds `ops`, which every new
-project has as it has a Director (SYRD-929), and walks every role through
-runtime, model and effort (`_prompt_role_runtime_plan`). Model lists are read as
+project has as it has a Director (SYRD-929), and walks every role through its
+model, which decides its runtime, and effort (`_prompt_role_runtime_plan`,
+SYRD-1096). Model lists are read as
 the owner account only when that account exists (`_owner_account_exists`);
 otherwise nobody is asked and the operator is told the choice is confirmed
 later. `_prompt_switchyard_role_choices` returns just the role/runtime pairs.
@@ -103,55 +104,45 @@ def _prompt_role_runtime_plan(
     input_func: Callable[[str], str] = input,
     print_func: Callable[[str], None] = print,
     label: str = "",
+    #: '' when no question comes before this one; else going back raises `terminal_select.Back`.
+    back_label: str = "",
+    #: The model and effort Enter takes on a runtime, for a role with recommendations of its own.
+    recommended: Callable[[str], str] | None = None,
+    effort_default: Callable[[str], str] | None = None,
 ) -> RoleSelection:
-    """One guided path for a role: runtime, then model, then effort.
+    """One role: its model, which decides its runtime, then its effort.
 
-    In that order because each one narrows the next. The models offered are the
-    chosen runtime's, and the effort question is not asked at all for a runtime
-    that discards it -- `agy` drops an effort level before it reaches the
-    command line, and a question whose answer is thrown away should not be
-    asked (SYRD-115).
+    The model is chosen from one list of every CLI's models (`model_rows`,
+    SYRD-1096), `default_cli`'s recommended one taken by Enter. The effort
+    question is not asked at all for a runtime that discards it -- `agy` drops
+    an effort level before it reaches the command line, and a question whose
+    answer is thrown away should not be asked (SYRD-115).
     """
     from scripts import team_launcher as launcher
+    from scripts import model_rows
 
     held = configured or launcher.RoleSelection(role=role, cli="")
-    label_kw = {"label": label} if label else {}
-    schema = launcher.Schema(
-        (
-            launcher._runtime_field(role, default=default_cli, configured=held.cli, **label_kw),
-            launcher._model_field(
-                role, configured=held.model, runner=runner,
-                owner_args=owner_args, unverified_because=unverified_because,
-                print_func=print_func, **label_kw,
-            ),
-            launcher._effort_field(role, configured=held.effort, **label_kw),
-        )
+    default_runtime = held.cli or default_cli
+    runtimes = tuple(choice.value for choice in launcher._runtime_choices())
+    if default_runtime not in runtimes:
+        runtimes = (*runtimes, default_runtime)
+    runtime, model = model_rows.ask(
+        role, runtimes=runtimes, default_runtime=default_runtime,
+        recommended=held.model or (recommended(default_runtime) if recommended else None),
+        current=(default_runtime, held.model) if held.model else None,
+        runner=runner, owner_args=owner_args, unverified_because=unverified_because, label=label,
+        back_label=back_label, interactive=interactive, input_func=input_func, print_func=print_func,
     )
-    answers: dict[str, Any] = {}
-    runtime_field, model_field, effort_field = schema.fields
-    while True:
-        answers["runtime"] = launcher.terminal_select.select_one(
-            runtime_field, answers, interactive=interactive,
-            input_func=input_func, print_func=print_func,
-        )
-        model = ""
-        try:
-            if model_field.choices_for(answers) or model_field.allow_custom:
-                model = launcher.terminal_select.select_one(
-                    model_field, answers, interactive=interactive,
-                    input_func=input_func, print_func=print_func,
-                )
-            break
-        except launcher.terminal_select.Back:
-            continue  # to the runtime question (SYRD-1096)
-    answers["model"] = model
     effort = ""
-    if launcher.runtime_catalog.runtime_takes_effort(answers["runtime"]):
+    if launcher.runtime_catalog.runtime_takes_effort(runtime):
+        field = launcher._effort_field(
+            role, configured=held.effort or (effort_default(runtime) if effort_default else ""),
+            **({"label": label} if label else {}))
         effort = launcher.terminal_select.select_one(
-            effort_field, answers, interactive=interactive,
+            field, {"runtime": runtime}, interactive=interactive,
             input_func=input_func, print_func=print_func,
         )
-    return launcher.RoleSelection(role=role, cli=answers["runtime"], model=model, effort=effort)
+    return launcher.RoleSelection(role=role, cli=runtime, model=model, effort=effort)
 
 
 def _prompt_switchyard_role_plan(
@@ -240,7 +231,7 @@ def _prompt_switchyard_role_plan(
             print_func(launcher.runtime_catalog.recorded_catalog_note(owner_user))
         plan: list[Any] = []
 
-        def ask_role(role: str, default_cli: str, *, label: str = "") -> Any:
+        def ask_role(role: str, default_cli: str, *, label: str = "", back_label: str = "") -> Any:
             policy = model_policy.Policy(commercial=commercial, declared=True)
             who = label or role
             while True:
@@ -249,32 +240,36 @@ def _prompt_switchyard_role_plan(
                         role, default_cli=default_cli, runner=catalog_runner, owner_args=owner_args,
                         unverified_because=unverified_because,
                         input_func=input_func, print_func=print_func,
-                        **({"label": label} if label else {}),
+                        **({"label": label} if label else {}), **({"back_label": back_label} if back_label else {}),
                     )
+                except launcher.terminal_select.Back:
+                    raise
                 except launcher.terminal_select.Cancelled as exc:
-                    # A cancel at a runtime, model or effort question used to escape as a traceback (SYRD-931).
+                    # A cancel at a model or effort question used to escape as a traceback (SYRD-931).
                     raise SystemExit(exc.refusal(f"{who} {exc}")) from None
                 refused = model_policy.refusal(policy, chosen.cli, chosen.model, where=f"role {who}")
                 if not refused:
                     return chosen
                 print_func(f"switchyard: {refused}")  # SYRD-1092: asked again, rather than refused at the end
 
+        # The questions in order, so going back asks the one before (SYRD-1096).
+        questions = [(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude"),
+                      "ephemeral auditors" if ephemeral and role == "audit" else "") for role in fixed]
+        questions += ([(implementers[0], "codex", "ephemeral implementers")] if ephemeral
+                      else [(role, "codex", "") for role in implementers])
+        answered: list[Any] = []
+        while len(answered) < len(questions):
+            role, default_cli, label = questions[len(answered)]
+            try:
+                answered.append(ask_role(role, default_cli, label=label,
+                                         back_label="Go back to the role before" if answered else ""))
+            except launcher.terminal_select.Back:
+                answered.pop()
         if ephemeral:
-            for role in fixed:
-                if role == "audit":
-                    plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude"),
-                                         label="ephemeral auditors"))
-                else:
-                    plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude")))
-            impl_choice = ask_role(implementers[0], "codex", label="ephemeral implementers")
-            for role in implementers:
-                plan.append(launcher.RoleSelection(role=role, cli=impl_choice.cli, model=impl_choice.model,
-                                                   effort=impl_choice.effort))
-        else:
-            for role in fixed:
-                plan.append(ask_role(role, launcher.NEW_PROJECT_ROLE_CLI_DEFAULTS.get(role, "claude")))
-            for role in implementers:
-                plan.append(ask_role(role, "codex"))
+            shared = answered.pop()
+            answered += [launcher.RoleSelection(role=role, cli=shared.cli, model=shared.model, effort=shared.effort)
+                         for role in implementers]
+        plan.extend(answered)
 
         # Optional and off by default; inside the same owner-catalog guard (SYRD-599).
         # With ephemeral benches, any free implementer takes the next admitted ticket, so Router is not offered.

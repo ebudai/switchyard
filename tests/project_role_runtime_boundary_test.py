@@ -54,7 +54,9 @@ OWN = ("subprocess", "sys", "Path", "Any", "Callable")
 SEAMS = {"_role_named": 1, "_role_cli_name": 1, "_owner_catalog_args": 1, "_runtime_field": 1, "_model_field": 1,
          # SYRD-1096: one model question, in one place, and Back and Cancelled caught around the questions.
          # SYRD-534 added two: the effort check and the per-model effort catalog.
-         "runtime_catalog": 6, "terminal_select": 4}
+         # SYRD-1096 round 2: one list of every runtime's models, which reads the runtimes offered and the
+         # current one's catalog for a configured model the account no longer has.
+         "_runtime_choices": 1, "runtime_catalog": 8, "terminal_select": 4}
 CONFIG_PATH = Path("/nonexistent/syrd358/p358.json")
 
 
@@ -127,12 +129,12 @@ def test_the_seams_the_local_import_and_the_dispatch() -> None:
         if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "launcher":
             through[n.attr] = through.get(n.attr, 0) + 1
     bare = sorted({n.id for n in ast.walk(module) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in SEAMS})
-    check(through == SEAMS and not bare, f"15 reads of seven launcher names, none bare: {through} {bare}")
+    check(through == SEAMS and not bare, f"18 reads of eight launcher names, none bare: {through} {bare}")
     imports = [ast.unparse(n) for n in command.body if isinstance(n, (ast.Import, ast.ImportFrom))]
     # SYRD-692: the local model service profile comes from its own module, imported beside role_runtime.
     # SYRD-1096: the model question's policy context, the project's setting and whether a switch is pending.
     check(imports == ["from scripts import team_launcher as launcher",
-                      "from scripts import hermes_default_model, hermes_local_profile, interrupted_switch, model_menu, role_runtime",
+                      "from scripts import hermes_default_model, hermes_local_profile, interrupted_switch, model_menu, model_rows, role_runtime",
                       "from scripts.ticket_board import model_policy"]
           and not [n for n in ast.walk(command) if isinstance(n, ast.Attribute) and n.attr == "role_runtime"],
           f"role_runtime is still the command's own import, never the launcher's: {imports}")

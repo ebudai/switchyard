@@ -3,8 +3,11 @@
 
 The User's example was Hermes's `hermes model` screen: the provider's models, numbered, then entering a name and
 keeping the current one, the default named in the prompt, and no prices. Every model question of `switchyard new` and
-`set-role-runtime` now shows that screen, read where it costs no model call: `agy models`, Claude Code's and Codex's
+`set-role-runtime` shows that screen, read where it costs no model call: `agy models`, Claude Code's and Codex's
 own cached lists, `copilot help config` and, for Hermes, OpenRouter's public list, free variants included.
+
+Round 2: a role is asked one question, the model, from one list of every CLI's models; the row chosen decides the
+runtime (`model_rows`). With `--cli` named, the list holds that CLI's models.
 
 For each CLI: the default by Enter, a number, a typed name, keeping, going back, and a list that cannot be read. Each
 also runs through the real `input` on a pseudo-terminal, where no screen is wider than 80 columns or taller than 24
@@ -22,6 +25,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,10 +34,11 @@ if str(ROOT) not in sys.path:
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 
-from scripts import model_menu, role_runtime, team_launcher  # noqa: E402
+from scripts import model_menu, model_rows, role_runtime, team_launcher  # noqa: E402
 from scripts.ticket_board import model_policy, terminal_select  # noqa: E402
 from role_model_repair_test import OWNER, _agreeing_board, _idle_state, _model_in, _ready, _repair, _write_tenant  # noqa: E402
 from role_runtime_test import FakeBoard, RuntimeRunner  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 CHECKS = 0
 
@@ -137,9 +142,29 @@ class OpenRouter:
 
 
 def plan(cli: str, *answers: str, runner: Lists | None = None, router: str | None = "",
-         role: str = "main") -> tuple[object, list[str], list[str]]:
-    """One role's questions, the runtime taken by Enter, then `answers`; every later question takes Enter."""
-    queue, asked, shown = ["", *answers], [], []
+         role: str = "main") -> tuple[SimpleNamespace, list[str], list[str]]:
+    """The model question of one named runtime (`--cli`): `answers`, then Enter. Back is raised to the caller."""
+    queue, asked, shown = list(answers), [], []
+
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        return queue.pop(0) if queue else ""
+
+    with OpenRouter(openrouter() if router == "" else router):
+        try:
+            field = team_launcher._model_field(role, runner=runner or Lists(), owner_args=(), print_func=shown.append)
+            model = terminal_select.select_one(field, {"runtime": cli}, input_func=ask, print_func=shown.append)
+        except terminal_select.Back:
+            raise
+        except terminal_select.Cancelled as exc:
+            check(False, f"{cli}: the question gave up after {answers}: {type(exc).__name__} {asked}")
+    return SimpleNamespace(model=model), asked, shown
+
+
+def one_list(*answers: str, cli: str = "codex", runner: Lists | None = None, role: str = "main",
+             router: str | None = "", **kwargs: object) -> tuple[object, list[str], list[str]]:
+    """One role's questions: the model from every CLI's list, then `answers`; every later question takes Enter."""
+    queue, asked, shown = list(answers), [], []
 
     def ask(prompt: str) -> str:
         asked.append(prompt)
@@ -148,10 +173,25 @@ def plan(cli: str, *answers: str, runner: Lists | None = None, router: str | Non
     with OpenRouter(openrouter() if router == "" else router):
         try:
             chosen = team_launcher._prompt_role_runtime_plan(
-                role, default_cli=cli, runner=runner or Lists(), owner_args=(), input_func=ask, print_func=shown.append)
+                role, default_cli=cli, runner=runner or Lists(), owner_args=(), input_func=ask, print_func=shown.append,
+                **kwargs)
+        except terminal_select.Back:
+            raise
         except terminal_select.Cancelled as exc:
-            check(False, f"{cli}: the question gave up after {answers}: {type(exc).__name__} {asked}")
+            check(False, f"{role}: the question gave up after {answers}: {type(exc).__name__} {asked}")
     return chosen, asked, shown
+
+
+def rows_of(shown: list[str]) -> list[str]:
+    """Every numbered model row printed, in order, without its number and marks."""
+    rows: list[str] = []
+    inside = False
+    for line in shown:
+        if line.endswith(":") and not line.startswith(" "):
+            inside = line.endswith(" model:")
+        elif inside and line.startswith("  ") and ") " in line[:7] and not line.endswith(("('c')", "('k')", "('b')")):
+            rows.append(line.split(") ", 1)[1].split("  [")[0])
+    return rows
 
 
 def models_shown(shown: list[str]) -> list[str]:
@@ -198,9 +238,11 @@ def test_each_cli_takes_enter_a_number_a_typed_name_and_keep() -> None:
               f"{cli}: entering a name is also the number after the last model ({numbered}, {len(rows)}): {chosen}")
         chosen, _asked, _shown = plan(cli, "k")
         check(chosen.model == "", f"{cli}: a new role has no model to keep, so keeping names none: {chosen}")
-        chosen, asked, _shown = plan(cli, "b", "")
-        check(sum(prompt.startswith("main runtime [") for prompt in asked) == 2 and chosen.model == enter,
-              f"{cli}: going back asks the runtime again, then the model: {asked}")
+        try:
+            went = plan(cli, "b")
+        except terminal_select.Back:
+            went = None
+        check(went is None, f"{cli}: going back leaves the question: {went}")
 
 
 def test_a_claude_glm_role_is_asked_the_same_way() -> None:
@@ -294,8 +336,6 @@ def test_every_place_that_asks_applies_the_projects_setting() -> None:
     shown: list[str] = []
 
     def ask(prompt: str) -> str:
-        if prompt.startswith("director runtime"):
-            return "hermes"  # its list is read before any account exists
         return "cancel" if prompt.startswith("director model") else ""
 
     for commercial, expected in ((True, True), (False, False)):
@@ -427,10 +467,10 @@ def set_role(answers: list[str], *, held: str = "claude-sonnet-5-6", cli: str = 
             return queue.pop(0)
 
         kwargs.setdefault("runtime", "claude")
+        kwargs.setdefault("interactive", True)
         try:
             board = _agreeing_board() if cli == "agy" else FakeBoard()
-            code = _repair(config_path, board=board, runner=runner, interactive=True, input_func=ask,
-                           print_func=shown.append, **kwargs)
+            code = _repair(config_path, board=board, runner=runner, input_func=ask, print_func=shown.append, **kwargs)
         except (terminal_select.Cancelled, SystemExit) as exc:
             check(False, f"the command stopped with {type(exc).__name__}: {exc} after {asked}")
         restarts = sum("kill-session" in call for call in (getattr(runner, "calls", None) or []))
@@ -454,10 +494,6 @@ def test_set_role_runtime_shows_the_list_and_keeps_or_changes_the_model() -> Non
     check((code, after, restarts) == (1, "claude-sonnet-5-6", 0) and "switchyard: nothing was changed" in shown
           and any("Go back (change nothing)" in line for line in shown),
           f"with --cli there is no earlier question: going back changes nothing: {code} {after} {shown[-3:]}")
-    code, after, asked, _shown, _ = set_role(["", "b", "", "k"], runtime="")
-    check([prompt.split(" [")[0] for prompt in asked] == ["audit runtime", "audit model", "audit runtime", "audit model"]
-          and (code, after) == (0, "claude-sonnet-5-6"),
-          f"without --cli, going back asks the runtime again: {asked} {after}")
     code, after, _asked, shown, _ = set_role(["cancel"])
     check((code, after) == (1, "claude-sonnet-5-6") and "switchyard: cancelled; nothing was changed" in shown,
           f"cancel says so and changes nothing: {code} {shown[-2:]}")
@@ -505,8 +541,9 @@ def journal_left(*, undone: bool) -> Callable[[Path], None]:
 
 
 def test_taking_up_a_cut_off_switch_asks_nothing() -> None:
-    _code, _after, asked, shown, _ = set_role([], prepare=journal_left(undone=False))
-    check(asked == [], f"its journal already says what it was switching to: {asked} {shown[-3:]}")
+    for runtime in ("claude", ""):
+        _code, _after, asked, shown, _ = set_role([], prepare=journal_left(undone=False), runtime=runtime)
+        check(asked == [], f"its journal already says what it was switching to: {asked} {shown[-3:]}")
     code, after, asked, _shown, _ = set_role(["k"], prepare=journal_left(undone=True))
     check((code, after, asked) == (0, "claude-sonnet-5-6", ["audit model [Opus 5.6]: "]),
           f"an undone switch is nothing to take up, so the question is asked: {code} {after} {asked}")
@@ -584,32 +621,285 @@ def test_long_names_and_descriptions_stay_within_the_width() -> None:
           f"a long description is shortened and the marks stay: {len(row)} {row!r}")
 
 
-def test_router_and_researcher_go_back_to_their_runtime_question() -> None:
-    from scripts import research_onboarding, router_onboarding
+def test_going_back_from_an_optional_roles_model_asks_its_own_question_again() -> None:
+    from scripts import (detective_onboarding, documentation_onboarding, plan_onboarding, research_onboarding,
+                         router_onboarding)
 
-    for name, ask_runtime in (("router", router_onboarding.prompt_router_runtime),
-                              ("researcher", research_onboarding.prompt_researcher_runtime)):
+    implementers = ("main", "ops")
+    for name, prompt_role, leading, on in (
+            ("router", router_onboarding.prompt_router, (implementers,), "on"),
+            ("detective", detective_onboarding.prompt_detective, (), "on"),
+            ("librarian", documentation_onboarding.prompt_documentation, (implementers,), "librarian"),
+            ("researcher", research_onboarding.prompt_research, (implementers,), "researcher"),
+            ("planner", plan_onboarding.prompt_plan, (implementers,), "planner")):
         asked: list[str] = []
-        queue = ["", "b", "", "k"]
+        queue = [on, "b", "off"]
 
         def ask(prompt: str) -> str:
             asked.append(prompt)
             return queue.pop(0) if queue else ""
 
+        keywords = {"runner": Lists(), "owner_args": (), "unverified_because": "", "input_func": ask,
+                    "print_func": lambda _line: None}
+        with OpenRouter(openrouter()):
+            try:
+                got = prompt_role(*leading, **keywords)
+            except (SystemExit, terminal_select.Back) as exc:
+                check(False, f"{name}: going back ended the run: {type(exc).__name__} {exc} {asked}")
+        titles = [prompt.split(" [")[0] for prompt in asked]
+        check(len(titles) == 3 and titles[0] == titles[2] and titles[1] == f"{name} model" and not queue,
+              f"{name}: its question, its model, back, its question again: {titles} {got}")
+
+
+# -- one list of every CLI's models (round 2) ---------------------------------------------------------------------------
+def test_no_question_asks_for_a_runtime() -> None:
+    asked: list[str] = []
+    shown: list[str] = []
+    with OpenRouter(openrouter()):
+        plan_ = team_launcher._prompt_switchyard_role_plan(
+            runner=Lists(), commercial=False, input_func=lambda prompt: asked.append(prompt) or "",
+            print_func=shown.append)
+    check(not [line for line in [*asked, *shown] if "director runtime" in line or " runtime [" in line
+               or line.endswith(" runtime:")], f"no runtime is asked or named as a question: {asked}")
+    for chosen in plan_:
+        mine = [prompt.split(" [")[0] for prompt in asked if prompt.startswith(f"{chosen.role} ")]
+        check(mine == [f"{chosen.role} model", f"{chosen.role} effort"], f"{chosen.role}: its model, then effort: {mine}")
+
+
+class ManyWays(Lists):
+    """Copilot and agy also offer Claude Opus 5.6, which Claude Code and the API credits do."""
+
+    def answer(self, argv: list[str]) -> str | None:
+        if argv[-3:] == ["copilot", "help", "config"]:
+            return COPILOT_HELP.replace('"claude-sonnet-9"', '"claude-opus-5.6"')
+        if argv[-2:] == ["agy", "models"]:
+            return AGY_MODELS + "claude-opus-5-6-high\tClaude Opus 5.6 (High)\n"
+        return super().answer(argv)
+
+
+def test_the_ways_to_one_model_stand_together_the_makers_own_cli_first() -> None:
+    _chosen, _asked, shown = one_list(cli="claude", runner=ManyWays())
+    rows = rows_of(shown)
+    at = rows.index("Claude Opus 5.6")
+    check(rows[at:at + 4] == ["Claude Opus 5.6", "Claude Opus 5.6, on the monthly API credits",
+                              "Claude Opus 5.6 (High), through Antigravity", "Claude Opus 5.6, through GitHub Copilot"],
+          f"one row a way, next to each other, Claude Code's first: {rows}")
+    check(rows.count("Claude Opus 5.6") == 1 and not [row for row in rows if "effort" in row],
+          f"no row says how a CLI takes its effort: {rows}")
+    one = model_menu.Choice("claude-opus-5-6", "Claude Opus 5.6")
+    listed = [choice.value for choice in model_rows.rows((("agy", (one,)), ("claude", (one,))))]
+    check(listed == ["claude claude-opus-5-6", "agy claude-opus-5-6"],
+          f"the maker's own CLI comes first, whatever order the lists are read in: {listed}")
+
+
+#: For each CLI: a row of the list, and the model that runtime's own question gives.
+ROWS = (
+    ("claude", "Claude Haiku 5.5", "claude-haiku-5-5"),
+    ("claude-sdk", "Claude Haiku 5.5, on the monthly API credits", "claude-haiku-5-5"),
+    ("codex", "GPT-9-Luna", "gpt-9-luna"),
+    ("agy", "gemini-3.7-pro", "gemini-3.7-pro"),
+    ("hermes", "z-ai/glm-5.3:free, through Hermes", "z-ai/glm-5.3:free"),
+    ("copilot", "kimi-k9, through GitHub Copilot", "kimi-k9"),
+)
+
+
+def test_a_row_of_each_cli_gives_what_the_two_questions_gave() -> None:
+    for runtime, row, model in ROWS:
+        chosen, asked, shown = one_list(row, cli="codex")
+        before, _asked, _shown = plan(runtime, "c", model) if runtime != "agy" else plan(runtime, model)
+        effort = ""
+        if team_launcher.runtime_catalog.runtime_takes_effort(runtime):
+            effort = terminal_select.select_one(team_launcher._effort_field("main"), {"runtime": runtime},
+                                                input_func=lambda _p: "", print_func=lambda _l: None)
+        check((chosen.cli, chosen.model, chosen.effort) == (runtime, before.model, effort),
+              f"{row!r}: {(chosen.cli, chosen.model, chosen.effort)} against {(runtime, before.model, effort)} {shown[-6:]}")
+        check(("main effort [" in asked[-1]) is bool(effort), f"{row!r}: effort asked only where the way has levels: {asked}")
+    chosen, _asked, shown = one_list("Hermes's own default model, as its setup names it")
+    check((chosen.cli, chosen.model) == ("hermes", ""), f"Hermes's own setup has a row too: {chosen} {shown[-6:]}")
+
+
+def test_enter_takes_the_roles_recommended_model_which_is_in_the_first_part() -> None:
+    for cli, (enter, _second, _source) in EXPECTED.items():
+        chosen, asked, shown = one_list(cli=cli)
+        check((chosen.cli, chosen.model) == (cli, enter), f"{cli}: Enter takes {enter or 'no model'}: {chosen}")
+        first = shown[:next(i for i, line in enumerate(shown) if "('c')" in line)]
+        check(any("default]" in line for line in first), f"{cli}: the default stands on the first screen: {first}")
+
+
+def test_keeping_and_going_back_on_the_one_list() -> None:
+    chosen, _asked, shown = one_list("k", cli="codex")
+    check((chosen.cli, chosen.model) == ("codex", "")
+          and any("Name no model: Codex's own default  ('k')" in line for line in shown)
+          and not any("('b')" in line for line in shown),
+          f"a new role keeps by naming none; the first question has no earlier one: {chosen} {shown[-6:]}")
+    held = team_launcher.RoleSelection(role="main", cli="agy", model="gemini-3.5-flash")
+    for answer in ("k", ""):
+        chosen, _asked, shown = one_list(answer, cli="codex", configured=held)
+        check((chosen.cli, chosen.model) == ("agy", "gemini-3.5-flash")
+              and any("Keep the current one (gemini-3.5-flash)" in line for line in shown),
+              f"{answer!r} keeps what it has, on its runtime: {chosen} {shown[-6:]}")
+    for answer in ("b",):
         try:
-            chosen = ask_runtime(runner=Lists(), owner_args=(), unverified_because="", input_func=ask,
-                                 print_func=lambda _line: None)
-        except SystemExit as exc:
-            check(False, f"{name}: going back ended the run: {exc}")
-        check([prompt.split(" [")[0] for prompt in asked[:4]]
-              == [f"{name} runtime", f"{name} model", f"{name} runtime", f"{name} model"] and chosen.model == "",
-              f"{name}: {asked} {chosen}")
+            went = one_list(answer, back_label="Go back")
+        except terminal_select.Back:
+            went = None
+        check(went is None, f"back is raised to the question before: {went}")
+
+
+def test_a_typed_name_asks_for_its_way_only_when_it_must() -> None:
+    chosen, asked, _shown = one_list("c", "gpt-9-luna")
+    check((chosen.cli, chosen.model) == ("codex", "gpt-9-luna") and not any("which way" in p for p in asked),
+          f"one CLI has it, so nothing more is asked: {chosen} {asked}")
+    chosen, asked, shown = one_list("c", "claude-opus-5-6", "2")
+    check((chosen.cli, chosen.model) == ("claude-sdk", "claude-opus-5-6")
+          and any(p.startswith("main model, which way [") for p in asked)
+          and any("several ways" in line or "Which way should run it?" in line for line in shown),
+          f"two CLIs have it: {chosen} {asked}")
+    chosen, asked, shown = one_list("c", "vendor/unknown-9", "Hermes")
+    check((chosen.cli, chosen.model) == ("hermes", "vendor/unknown-9")
+          and any("no list has 'vendor/unknown-9'" in line for line in shown), f"no list has it: {chosen} {shown[-10:]}")
+    chosen, asked, shown = one_list("c", "gpt-77-zeta", "", cli="claude")
+    check((chosen.cli, chosen.model) == ("codex", "gpt-77-zeta") and "main model, which way [Codex]: " in asked,
+          f"for a name no list has, Enter takes its maker's own CLI, before the role's default: {chosen} {asked}")
+    for typed in (("c", "gemini-4-hydrogen-high"), ("gemini-4-hydrogen-high",)):
+        chosen, asked, shown = one_list(*typed, cli="codex")
+        check((chosen.cli, chosen.model) == ("codex", "gpt-9-astra") and not any("which way" in p for p in asked)
+              and any("gemini-helium-high" in line for line in shown),
+              f"{typed}: a retired name is refused, its replacement named, and the list asked again: {chosen} {shown[-8:]}")
+    chosen, asked, _shown = one_list("GPT-9-Astra", cli="claude")
+    check((chosen.cli, chosen.model) == ("codex", "gpt-9-astra") and len(asked) == 2,
+          f"a row's whole name takes that row: {chosen} {asked}")
+    chosen, asked, _shown = one_list("Claude Opus 5.6", cli="codex")
+    check((chosen.cli, chosen.model) == ("claude", "claude-opus-5-6") and len(asked) == 2,
+          f"a row's whole name takes it, though other ways have the same model: {chosen} {asked}")
+    chosen, _asked, shown = one_list("claude-opus-5-6", "2")
+    check((chosen.cli, chosen.model) == ("claude-sdk", "claude-opus-5-6"),
+          f"an id of two rows typed at the list shows those rows: {chosen} {shown[-8:]}")
+
+
+def test_a_list_that_cannot_be_read_is_said_once_and_the_catalogue_stands_in() -> None:
+    shown: list[str] = []
+    with OpenRouter(None):
+        plan_ = team_launcher._prompt_switchyard_role_plan(
+            runner=Lists(unreadable=True), commercial=False, input_func=lambda _p: "", print_func=shown.append,
+            owner_user="")
+    check(sum("release's catalogue of" in line for line in shown) == 1
+          and sum("OpenRouter's model list could not be read" in line for line in shown) == 1,
+          f"said once for the whole run: {[line for line in shown if line.startswith('  (')]}")
+    check([(c.role, c.cli, c.model) for c in plan_][-1] == ("ops", "codex", "gpt-5.6-sol"), f"{plan_}")
+
+
+def test_the_one_list_keeps_to_the_projects_setting_row_by_row() -> None:
+    with model_menu.project_policy(model_policy.Policy(commercial=True, declared=True, project="porter")):
+        _chosen, _asked, shown = one_list()
+    text = "\n".join(shown)
+    check("glm-5.3:free" not in text and any("not shown, because this project" in line or
+                                             "not shown, because porter is commercial" in line for line in shown),
+          f"the free offer's row is left out and counted: {[line for line in shown if 'shown' in line]}")
+    # Typed rather than picked, it is refused at the question, naming the role, and the question goes on.
+    with model_menu.project_policy(model_policy.Policy(commercial=True, declared=True, project="porter")):
+        chosen, asked, shown = one_list("c", "z-ai/glm-5.3:free", "", "GPT-9-Luna")  # Hermes alone lists it: no way asked
+    refused = [line for line in shown if "role main" in line and "glm-5.3:free" in line]
+    check((chosen.cli, chosen.model) == ("codex", "gpt-9-luna") and len(refused) == 1
+          and asked.count("main model (exact name, Enter for the list): ") == 2,
+          f"a refused typed name is said and asked again: {chosen} {refused} {asked}")
+
+
+def test_add_role_asks_the_one_list_and_enter_names_no_model() -> None:
+    config = SimpleNamespace(project="syrd1096-nobody")
+
+    def ask_for(*answers: str) -> tuple[tuple[str, str], list[str]]:
+        queue, shown = list(answers), []
+        with OpenRouter(openrouter()):
+            return model_rows.for_new_role(
+                config, "perf", runtimes=("claude", "codex", "agy"), owner_args=(), runner=Lists(),
+                input_func=lambda _p: queue.pop(0) if queue else "", print_func=shown.append), shown
+
+    got, shown = ask_for("")
+    check(got == ("codex", "") and any("Go back (change nothing)" in line for line in shown), f"{got} {shown[-6:]}")
+    got, _shown = ask_for("gemini-3.7-pro")
+    check(got == ("agy", "gemini-3.7-pro"), f"the row chosen decides the runtime: {got}")
+
+
+def test_set_role_runtime_with_neither_flag_asks_the_one_list() -> None:
+    code, after, asked, shown, restarts = set_role(["k"], runtime="")
+    check((code, after, restarts) == (0, "claude-sonnet-5-6", 0) and asked == ["audit model [Claude Opus 5.6]: "],
+          f"one question, and keeping changes nothing: {code} {after} {asked}")
+    code, after, asked, shown, _ = set_role(["Claude Haiku 5.5"], runtime="")
+    check((code, after) == (0, "claude-haiku-5-5") and len(asked) == 1, f"a row on the same runtime: {after} {asked}")
+    code, after, asked, shown, restarts = set_role(["GPT-9-Luna"], runtime="", dry_run=True)
+    check((code, after, restarts) == (0, "claude-sonnet-5-6", 0) and len(asked) == 1
+          and any("would move audit from claude to codex" in line for line in shown),
+          f"a row of another CLI moves the role to it: {shown[-3:]}")
+    code, after, _asked, shown, restarts = set_role(["b"], runtime="")
+    check((code, after, restarts) == (1, "claude-sonnet-5-6", 0) and "switchyard: nothing was changed" in shown,
+          f"there is no earlier question: {code} {shown[-3:]}")
+    code, after, _asked, shown, _ = set_role(["cancel"], runtime="")
+    check((code, after) == (1, "claude-sonnet-5-6") and "switchyard: cancelled; nothing was changed" in shown,
+          f"{code} {shown[-2:]}")
+
+
+def test_naming_no_model_drops_one_the_account_refuses() -> None:
+    code, after, asked, shown, restarts = set_role(["k"], cli="agy", held="gemini-gone-9", runtime="")
+    check((code, after, restarts, len(asked)) == (0, None, 1, 1),
+          f"'k' names none, so the refused model is dropped and the role restarted: {code} {after} {restarts} {shown[-4:]}")
+    code, after, _asked, shown, restarts = set_role(["k"], cli="agy", held="gemini-3.7-pro", runtime="")
+    check((code, after, restarts) == (0, "gemini-3.7-pro", 0),
+          f"'k' on a model the account has keeps it and restarts nothing: {code} {after} {restarts} {shown[-4:]}")
+
+
+def test_set_role_runtime_refuses_on_the_way_what_the_account_cannot_run() -> None:
+    code, after, _asked, shown, restarts = set_role(["c", "gemini-nope", "Antigravity", "cancel"], runtime="")
+    check((code, after, restarts) == (1, "claude-sonnet-5-6", 0)
+          and any("does not offer 'gemini-nope'; it offers: " in line for line in shown),
+          f"agy's account does not offer it: {code} {after} {shown[-4:]}")
+    code, after, asked, shown, _ = set_role([""], cli="agy", held="gemini-gone-1", runtime="")
+    check((code, after) == (0, "gemini-4-neon-medium")
+          and any("does not offer audit's configured model 'gemini-gone-1'" in line for line in shown)
+          and not any("Keep the current one (gemini-gone-1)" in line for line in shown),
+          f"a configured model the account lost is said, not kept, and Enter repairs it: {code} {after} {shown[:3]}")
+
+
+def test_a_local_model_role_is_offered_to_keep_its_local_model() -> None:
+    from hermes_local_profile_test import MODEL, profile
+
+    def local(config_path: Path) -> None:
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+        raw["roles"][0].update(model=MODEL, hermes_local=profile().entry())
+        config_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    handed: list[dict] = []
+    saved = role_runtime.switch_role_runtime
+
+    def switch(_config: object, **kwargs: object) -> object:
+        handed.append(kwargs)
+        return SimpleNamespace(configured_changed=False, forced=False, reason="", describe=lambda: "switchyard: unchanged")
+
+    role_runtime.switch_role_runtime = switch
+    try:
+        code, after, asked, shown, _ = set_role(["k"], held="", cli="hermes", runtime="", prepare=local)
+    finally:
+        role_runtime.switch_role_runtime = saved
+    text = "\n".join(shown)
+    check((code, after, len(asked)) == (0, MODEL, 1)
+          and [(kwargs["runtime"], kwargs["model"]) for kwargs in handed] == [("hermes", None)],
+          f"keeping hands the switch no model to change: {code} {after} {handed} {shown[-6:]}")
+    check("Keep the current one (" in text and MODEL.split("/")[-1][:12] in text and "Name no model" not in text
+          and "needs --no-local-qwen" in text and "through Hermes" not in "\n".join(
+              line for line in shown if "Keep the current" not in line),
+          f"what keep names is the local model, and no hosted Hermes row is offered: {shown}")
 
 
 def test_set_role_runtime_with_flags_asks_nothing() -> None:
     for extra, expected in (({"model": "claude-haiku-5-5"}, "claude-haiku-5-5"), ({"effort": "low"}, "claude-sonnet-5-6")):
         code, after, asked, _shown, _ = set_role([], **extra)
         check((code, after, asked) == (0, expected, []), f"{extra}: {code} {after} {asked}")
+    # An effort with no --cli says what it changes too: the role keeps its runtime and its model, at a terminal or not.
+    for held, effort, terminal in (("claude-sonnet-5-6", "low", True), ("claude-sonnet-5-6", "low", False),
+                                   ("claude-sonnet-5-6", "", True), ("", "low", True)):
+        code, after, asked, shown, _ = set_role([], held=held, runtime="", effort=effort, interactive=terminal)
+        check((code, after or "", asked) == (0, held, []),
+              f"--effort {effort!r} without --cli, model {held!r}, terminal {terminal}: {code} {after} {asked} {shown[-3:]}")
     code, after, asked, shown, _ = set_role([], cli="agy", held="gemini-3.7-pro", runtime="agy", compact_at="150K")
     check((code, after, asked) == (0, "gemini-3.7-pro", []), f"--compact-at: {code} {after} {asked} {shown[-3:]}")
 
@@ -628,12 +918,15 @@ def show(line):
 def ask(prompt):
     screens.append(prompt)
     screens.append(None)
+    if " effort [" in prompt:  # the effort question is as it was; which rows have one differs
+        return ""
     return builtins.input(prompt)
 results = []
 with t.OpenRouter(t.openrouter(extra=40)):
     for _ in range(3):
-        results.append(team_launcher._prompt_role_runtime_plan(
-            "main", default_cli=cli, runner=t.Lists(), input_func=ask, print_func=show).model)
+        chosen = team_launcher._prompt_role_runtime_plan(
+            "main", default_cli=cli, runner=t.Lists(), input_func=ask, print_func=show)
+        results.append([chosen.cli, chosen.model])
 tallest, lines = 0, 0
 for line in screens:
     if line is None:
@@ -644,7 +937,7 @@ widest, inside = 0, False
 for line in screens:
     if line is None:
         inside = False
-    elif line == "main model:" or inside:  # the model screens; the runtime and effort questions are as they were
+    elif line == "main model:" or inside:  # the model screens
         inside, widest = True, max(widest, len(line))
 print("RESULT " + json.dumps({"models": results, "tallest": tallest, "widest": widest}), flush=True)
 '''
@@ -676,16 +969,14 @@ def on_a_terminal(cli: str, typed: str) -> tuple[dict, str]:
 
 
 def test_each_cli_on_a_real_terminal() -> None:
-    for cli, (enter, second, _source) in EXPECTED.items():
-        takes_effort = team_launcher.runtime_catalog.runtime_takes_effort(cli)
-        after = "\n" if takes_effort else ""
-        # Three roles' questions: runtime by Enter, then Enter, 2, and a typed name at the model.
-        typed = f"\n\n{after}\n2\n{after}\nc\nmy-model\n{after}"
-        got, out = on_a_terminal(cli, typed)
-        check(got.get("models", [None])[0] == enter and got["models"][2] == "my-model" and got["models"][1] not in (enter, "my-model"),
-              f"{cli}: Enter, a number and a typed name through the real input: {got} {out[-1200:]}")
+    for cli, (enter, _second, _source) in EXPECTED.items():
+        # Three roles' questions: Enter, the third row, and a typed name with the way Enter takes: the role's own CLI.
+        got, out = on_a_terminal(cli, "\n3\nc\nmy-model\n\n")
+        models = got.get("models", [None, None, None])
+        check(models[0] == [cli, enter] and models[2] == [cli, "my-model"] and models[1] not in (models[0], models[2]),
+              f"{cli}: Enter, a number and a typed name through the real input: {got} {out[-1500:]}")
         check(got["widest"] <= 79 and got["tallest"] <= 24,
-              f"{cli}: the question fits 80 by 24: {got['widest']} columns, {got['tallest']} lines\n{out[-2500:]}")
+              f"{cli}: the question fits 80 by 24: {got['widest']} columns, {got['tallest']} lines\n{out[-3000:]}")
 
 
 def main() -> int:

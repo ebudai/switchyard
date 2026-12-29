@@ -1,7 +1,9 @@
 """Moving an existing role to another agent runtime: `switchyard set-role-runtime`.
 
-`set_project_role_runtime_command` settles the runtime (the named one, or, at a
-terminal, one chosen from the supported list), then the model, against the
+`set_project_role_runtime_command` settles the runtime and model. At a terminal
+with neither named, one list of every CLI's models is asked and the row chosen
+decides both (`model_rows`, SYRD-1096). Otherwise the runtime is the named one
+(asked only when `--model` alone was given), then the model, against the
 project owner's own catalog rather than the caller's: an explicit model is
 checked and an unavailable one refused; a runtime that changes gets its model
 chosen again, or its own default when nobody can be asked; the same runtime with
@@ -70,7 +72,7 @@ def set_project_role_runtime_command(
 ) -> int:
     from scripts import team_launcher as launcher
 
-    from scripts import hermes_default_model, hermes_local_profile, interrupted_switch, model_menu, role_runtime
+    from scripts import hermes_default_model, hermes_local_profile, interrupted_switch, model_menu, model_rows, role_runtime
     from scripts.ticket_board import model_policy
 
     existing = launcher._role_named(config, role_name)
@@ -127,32 +129,80 @@ def set_project_role_runtime_command(
     # their OWN models -- the same account mix-up this ticket is about, in the
     # command meant to repair it (SYRD-250 DAT).
     owner_user, owner_args = launcher._owner_catalog_args(config)
-    def unoffered(chosen: str) -> str:
+    def unoffered_on(cli: str, chosen: str) -> str:
         """Why the account cannot run `chosen`, when its own list can say; else ''. Only `agy models` can."""
         unavailable = launcher.runtime_catalog.model_absent_from(
-            launcher.runtime_catalog.owner_model_catalog(runtime, runner=runner, owner_args=owner_args), chosen)
+            launcher.runtime_catalog.owner_model_catalog(cli, runner=runner, owner_args=owner_args), chosen)
         if unavailable is None:
             return ""
         offered = ", ".join(choice.value for choice in unavailable.choices)
-        return (f"{runtime} on {owner_user or 'the project account'} does not offer {chosen!r}; it offers: "
+        return (f"{cli} on {owner_user or 'the project account'} does not offer {chosen!r}; it offers: "
                 f"{offered}")
 
+    def unoffered(chosen: str) -> str:
+        return unoffered_on(runtime, chosen)
+
     def ask_model(current: str) -> str:
-        """The model question, saying which of the role's models Switchyard recommends and offering to keep its
-        own; going back leads to the runtime question when that was asked (SYRD-1096)."""
+        """The named runtime's model question, saying which of the role's models Switchyard recommends and
+        offering to keep its own (SYRD-1096)."""
         policy = model_policy.read_policy(config.project)
         with model_menu.project_policy(policy):
             return launcher.terminal_select.select_one(
                 launcher._model_field(
                     role_name, runner=runner, owner_args=owner_args, print_func=print_func, current=current,
-                    back_label="Go back" if asks_runtime else "Go back (change nothing)", typed_refusal=unoffered,
+                    back_label="Go back (change nothing)", typed_refusal=unoffered,
                 ),
                 {"runtime": runtime},
                 input_func=input_func,
                 print_func=print_func,
             )
 
+    def ask_runtime_and_model() -> tuple[str, str | None]:
+        """One list of every CLI's models: the row chosen decides the runtime (SYRD-1096). The model is None
+        when the role keeps what it has."""
+        role_runtime._role_or_refuse(config, role_name)
+        left = interrupted_switch.left_by(config, config_path=config_path, role_name=role_name, runner=runner)
+        if left is not None:  # its journal already says what it was switching to
+            print_func(f"switchyard: taking up the interrupted switch of {role_name} to {left.requested_runtime}")
+            return left.requested_runtime, left.requested_model
+        configured = str(getattr(existing, "model", "") or "")
+        current: tuple[str, str] = (current_runtime, configured)
+        runtimes = tuple(choice.value for choice in launcher._runtime_choices())
+        if current_runtime and current_runtime not in runtimes:
+            runtimes = (*runtimes, current_runtime)
+        unavailable = launcher.runtime_catalog.model_absent_from(
+            launcher.runtime_catalog.owner_model_catalog(current_runtime, runner=runner, owner_args=owner_args),
+            configured) if configured else None
+        if unavailable is not None:
+            print_func(
+                f"switchyard: {current_runtime} on {owner_user or 'the project account'} does not offer "
+                f"{role_name}'s configured model {configured!r}, so the provider would ignore it and run "
+                "something else.")
+            current = (current_runtime, "")  # not offered to keep, nor taken by Enter (SYRD-250)
+        if current_profile is not None:  # no hosted Hermes rows, and what "keep" names is the local model
+            print_func(f"switchyard: {role_name} runs {current_profile.model} on the local model service; a hosted "
+                       "Hermes model needs --no-local-qwen")
+            current = (current_runtime, current_profile.model)
+            runtimes = tuple(cli for cli in runtimes if cli != "hermes")
+        policy = model_policy.read_policy(config.project)
+        with model_menu.project_policy(policy):
+            chosen_runtime, chosen = model_rows.ask(
+                role_name, runtimes=runtimes, default_runtime=current_runtime or "codex",
+                current=current, runner=runner, owner_args=owner_args,
+                back_label="Go back (change nothing)", refuse=unoffered_on, input_func=input_func,
+                print_func=print_func,
+            )
+        # Against what is configured, not what was offered to keep: naming none drops a model the account refuses.
+        if chosen_runtime == current_runtime and (current_profile is not None or chosen == configured):
+            return chosen_runtime, None
+        return chosen_runtime, chosen
+
+    if not runtime and model is None and effort is not None and current_runtime:
+        role_runtime._role_or_refuse(config, role_name)
+        runtime = current_runtime  # an effort alone moves nothing either, so nobody is asked for a model (SYRD-1096)
+    #: Neither a runtime nor a model was named, at a terminal or not.
     asks_runtime = not runtime
+    asks_both = asks_runtime and model is None and can_ask
     if asks_runtime and not can_ask:
         raise SystemExit(
             "switchyard: set-role-runtime needs --cli when there is no terminal to choose at"
@@ -236,28 +286,24 @@ def set_project_role_runtime_command(
         answer = ask_model(configured_model)
         return None if answer == configured_model else answer
 
-    while True:
-        try:
-            if asks_runtime:
-                # The same selector `switchyard new` uses, over the same list: a runtime
-                # switch is the third place this choice was made and the third list of
-                # runtimes somebody had to keep in step (SYRD-115).
+    try:
+        if asks_both:
+            runtime, chosen_model = ask_runtime_and_model()
+        else:
+            if asks_runtime:  # --model named the model; only its runtime is left to ask
                 runtime = launcher.terminal_select.select_one(
                     launcher._runtime_field(role_name, default=current_runtime or "codex"),
                     input_func=input_func,
                     print_func=print_func,
                 )
             chosen_model = choose_model()
-            break
-        except launcher.terminal_select.Back:
-            if asks_runtime:
-                continue
-            print_func("switchyard: nothing was changed")
-            return 1
-        except launcher.terminal_select.Cancelled as exc:
-            print_func("switchyard: cancelled; nothing was changed" if exc.deliberate
-                       else f"switchyard: too many invalid answers for {exc}; nothing was changed")
-            return 1
+    except launcher.terminal_select.Back:
+        print_func("switchyard: nothing was changed")
+        return 1
+    except launcher.terminal_select.Cancelled as exc:
+        print_func("switchyard: cancelled; nothing was changed" if exc.deliberate
+                   else f"switchyard: too many invalid answers for {exc}; nothing was changed")
+        return 1
 
     agreed = None  # SYRD-1141: a yes to what the role may cost, kept only if the switch goes ahead
     if runtime == "hermes" and profile is None and (current_profile is None or local is False):

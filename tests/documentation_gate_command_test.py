@@ -52,6 +52,7 @@ from model_policy_fixture import not_commercial  # noqa: E402
 
 not_commercial("cerulean")  # SYRD-1092: its fixtures name made-up models
 from temporary_cluster import temporary_cluster  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 SHIPPED = json.loads((ROOT / "examples/workflows/inspection.json").read_text())
 SCHEMA = ROOT / "scripts/ticket_board/schema.sql"

@@ -33,6 +33,7 @@ sys.dont_write_bytecode = True
 from scripts import benches_onboarding, ephemeral_benches as benches, ephemeral_command  # noqa: E402
 from scripts import switchyard_commands, switchyard_parsers  # noqa: E402
 from scripts.ticket_board import workflow_config  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 EXAMPLE = ROOT / "examples" / "workflows" / "inspection.json"
 PROJECT = "stellaris"
@@ -370,8 +371,8 @@ def test_implementer_owned_plan_and_research_refused_with_benches() -> None:
 
 
 def test_ephemeral_wizard_skips_implementers_and_audit_and_matches_default_files() -> None:
-    """SYRD-1259: choosing ephemeral concurrency 2 skips the implementer list and audit question, asks one runtime
-    plan for all auditors and one for all implementers, offers no conflicting later choices, and produces the same
+    """SYRD-1259: choosing ephemeral concurrency 2 skips the implementer list and audit question, asks one model
+    for all auditors and one for all implementers, offers no conflicting later choices, and produces the same
     composed workflow and launcher record as today's default roles."""
     from scripts import benches_onboarding, new_project_workflow, role_plan_prompt
     from scripts.ticket_board.project_provision import build_plan
@@ -379,8 +380,8 @@ def test_ephemeral_wizard_skips_implementers_and_audit_and_matches_default_files
     prompts: list[str] = []
     said: list[str] = []
     # designer=y, ephemeral=concurrency 2 ("3"), then Enter for designer/director/auditors/implementers
-    # (4 roles * 3 = 12 Enters), then Detective/Documentation/Research/Plan off (4 Enters).
-    scripted = iter(["", "3", *([""] * 12), "", "", "", ""])
+    # (4 roles * 2 = 8 Enters: model, effort), then Detective/Documentation/Research/Plan off (4 Enters).
+    scripted = iter(["", "3", *([""] * 8), "", "", "", ""])
 
     def answer(prompt: str) -> str:
         prompts.append(prompt)
@@ -393,9 +394,9 @@ def test_ephemeral_wizard_skips_implementers_and_audit_and_matches_default_files
     check(not any("as chosen above" in line for line in said), "benches text no longer says 'as chosen above'")
     check(not any("Include audit role" in p or "Implementer roles" in p for p in prompts),
           f"no audit or implementer list question: {prompts}")
-    check("ephemeral auditors runtime [Claude Code]: " in prompts
-          and "ephemeral implementers runtime [Codex]: " in prompts,
-          f"two worker runtime questions, named for all auditors and all implementers: {prompts}")
+    check("ephemeral auditors model [Claude Opus 5.6]: " in prompts
+          and "ephemeral implementers model [GPT-5.6 Sol]: " in prompts,
+          f"two worker model questions, named for all auditors and all implementers: {prompts}")
     check(not any(p.startswith(("audit ", "main ", "ops ", "Router (optional)")) for p in prompts),
           f"no template role names or Router asked: {prompts}")
     check(not any("Which answer to change" in p for p in prompts), "no conflict loop needed")
@@ -428,16 +429,16 @@ def test_ephemeral_wizard_skips_implementers_and_audit_and_matches_default_files
     # Non-default runtime, model and effort for auditors and implementers: both template implementers (main and ops)
     # receive the full choice (role, cli, model, effort), and a commercial-policy refusal names "ephemeral implementers".
     custom_said: list[str] = []
-    # designer=n, ephemeral=concurrency 2 ("3"), director=default (3 Enters),
-    # auditors=codex / gpt-5.5 ("2") / low ("3"),
-    # implementers=first attempt refused (hermes + custom deepseek-r1), then claude / sonnet 5.6 ("5") / medium ("2"),
+    # designer=n, ephemeral=concurrency 2 ("3"), director=default (2 Enters),
+    # auditors=GPT-5.5 / low ("3"),
+    # implementers=first a typed free offer on Hermes, refused, then the Claude Sonnet 5.6 row / medium ("2"),
     # then Detective/Documentation/Research/Plan off (4 Enters).
     custom_scripted = iter([
         "n", "3",
-        "", "", "",
-        "codex", "2", "3",
-        "hermes", "c", "deepseek/deepseek-r1:free", "",
-        "claude", "5", "2",
+        "", "",
+        "GPT-5.5", "3",
+        "c", "deepseek/deepseek-r1:free", "Hermes", "",  # refused: the name is asked again, Enter returns to the list
+        "Claude Sonnet 5.6", "2",
         "", "", "", "",
     ])
     custom_plan = role_plan_prompt._prompt_switchyard_role_plan(
@@ -461,15 +462,15 @@ def test_ephemeral_flag_skips_benches_question_and_matches_interactive() -> None
     from scripts import benches_onboarding, role_plan_prompt
 
     prompts: list[str] = []
-    # designer=y, then 4 roles * 3 = 12 Enters, then Detective/Documentation/Research/Plan off (4 Enters).
-    scripted = iter(["", *([""] * 12), "", "", "", ""])
+    # designer=y, then 4 roles * 2 = 8 Enters, then Detective/Documentation/Research/Plan off (4 Enters).
+    scripted = iter(["", *([""] * 8), "", "", "", ""])
     plan = role_plan_prompt._prompt_switchyard_role_plan(
         input_func=lambda p: prompts.append(p) or next(scripted), print_func=lambda _line: None, ask_benches=False)
     check(not list(scripted), "every scripted answer was consumed")
     check(not any("Ephemeral benches" in p or "Include audit role" in p or "Implementer roles" in p for p in prompts),
           f"neither ephemeral nor audit nor implementer list asked: {prompts}")
-    check("ephemeral auditors runtime [Claude Code]: " in prompts
-          and "ephemeral implementers runtime [Codex]: " in prompts, f"worker runtimes asked: {prompts}")
+    check("ephemeral auditors model [Claude Opus 5.6]: " in prompts
+          and "ephemeral implementers model [GPT-5.6 Sol]: " in prompts, f"worker models asked: {prompts}")
     roles, bench_record = benches_onboarding.split_role_plan(plan)
     check([e.role for e in roles] == ["designer", "director", "audit", "main", "ops"] and bench_record == (),
           f"same roles, benches record comes from flags: {roles} {bench_record}")
@@ -481,12 +482,12 @@ def test_cancel_at_ephemeral_wizard_questions() -> None:
 
     cases = (
         ("Ephemeral benches (optional)", ["n", "cancel"]),
-        ("ephemeral auditors runtime", ["n", "3", "", "", "", "cancel"]),
-        ("ephemeral implementers runtime", ["n", "3", "", "", "", "", "", "", "cancel"]),
-        ("Detective (optional)", ["n", "3", *([""] * 9), "cancel"]),
-        ("Documentation gate (optional)", ["n", "3", *([""] * 9), "", "cancel"]),
-        ("Research stage (optional)", ["n", "3", *([""] * 9), "", "", "cancel"]),
-        ("Plan gate (optional)", ["n", "3", *([""] * 9), "", "", "", "cancel"]),
+        ("ephemeral auditors model", ["n", "3", "", "", "cancel"]),
+        ("ephemeral implementers model", ["n", "3", "", "", "", "", "cancel"]),
+        ("Detective (optional)", ["n", "3", *([""] * 6), "cancel"]),
+        ("Documentation gate (optional)", ["n", "3", *([""] * 6), "", "cancel"]),
+        ("Research stage (optional)", ["n", "3", *([""] * 6), "", "", "cancel"]),
+        ("Plan gate (optional)", ["n", "3", *([""] * 6), "", "", "", "cancel"]),
     )
     for label, answers in cases:
         it = iter(answers)

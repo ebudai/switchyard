@@ -81,22 +81,36 @@ def prompt_documentation(
     """The gate's selection for the role plan, or None for off. Called inside the owner-catalog guard."""
     from scripts import team_launcher as launcher
 
-    try:
-        answer = launcher.terminal_select.select_one(documentation_field(), input_func=input_func, print_func=print_func)
-    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
-        raise SystemExit(exc.refusal("the documentation gate")) from None
-    if answer == "director":
-        return launcher.RoleSelection(GATE_MARKER, "director")
-    if answer != "librarian":
-        return None
-    if LIBRARIAN_ROLE in implementers:
-        raise SystemExit(f"switchyard: an implementer is named {LIBRARIAN_ROLE!r}, which the Librarian needs; "
-                         "rename it, or choose the Director-owned gate")
-    return launcher._prompt_role_runtime_plan(
-        LIBRARIAN_ROLE, default_cli=LIBRARIAN_DEFAULT_CLI, configured=launcher.RoleSelection(LIBRARIAN_ROLE, ""),
-        runner=runner, owner_args=owner_args,
-        unverified_because=unverified_because, input_func=input_func, print_func=print_func,
-    )
+    from scripts import model_rows
+
+    def gate() -> str:
+        try:
+            return launcher.terminal_select.select_one(documentation_field(), input_func=input_func,
+                                                       print_func=print_func)
+        except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+            raise SystemExit(exc.refusal("the documentation gate")) from None
+
+    def selection(answer: str) -> Any:
+        if answer == "director":
+            return launcher.RoleSelection(GATE_MARKER, "director")
+        if answer != "librarian":
+            return None
+        if LIBRARIAN_ROLE in implementers:
+            raise SystemExit(f"switchyard: an implementer is named {LIBRARIAN_ROLE!r}, which the Librarian needs; "
+                             "rename it, or choose the Director-owned gate")
+        try:
+            return launcher._prompt_role_runtime_plan(
+                LIBRARIAN_ROLE, default_cli=LIBRARIAN_DEFAULT_CLI,
+                configured=launcher.RoleSelection(LIBRARIAN_ROLE, ""), runner=runner, owner_args=owner_args,
+                back_label="Go back", unverified_because=unverified_because, input_func=input_func,
+                print_func=print_func,
+            )
+        except launcher.terminal_select.Back:
+            raise
+        except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+            raise SystemExit(exc.refusal("the Librarian")) from None
+
+    return model_rows.after_gate(gate, selection)
 
 
 def split_role_plan(role_plan: Sequence[Any]) -> tuple[tuple[Any, ...], tuple[tuple[str, str], ...]]:

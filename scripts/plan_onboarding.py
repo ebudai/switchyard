@@ -82,25 +82,35 @@ def prompt_plan(
     """The gate's selection for the role plan, or None for off. Called inside the owner-catalog guard."""
     from scripts import team_launcher as launcher
 
-    try:
-        answer = launcher.terminal_select.select_one(plan_field(owners), input_func=input_func, print_func=print_func)
-    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
-        raise SystemExit(exc.refusal("the plan gate")) from None
-    if isinstance(answer, str) and answer.startswith("owner:"):
-        return launcher.RoleSelection(GATE_MARKER, answer.split(":", 1)[1])
-    if answer != PLANNER_ROLE:
-        return None
-    if PLANNER_ROLE in owners:
-        raise SystemExit(f"switchyard: a role is named {PLANNER_ROLE!r}, which the Planner needs; "
-                         "rename it, or let that role own the plan")
-    try:
-        return launcher._prompt_role_runtime_plan(
-            PLANNER_ROLE, default_cli=PLANNER_DEFAULT_CLI, configured=launcher.RoleSelection(PLANNER_ROLE, ""),
-            runner=runner, owner_args=owner_args,
-            unverified_because=unverified_because, input_func=input_func, print_func=print_func,
-        )
-    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
-        raise SystemExit(exc.refusal("the Planner")) from None
+    from scripts import model_rows
+
+    def gate() -> Any:
+        try:
+            return launcher.terminal_select.select_one(plan_field(owners), input_func=input_func,
+                                                       print_func=print_func)
+        except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+            raise SystemExit(exc.refusal("the plan gate")) from None
+
+    def selection(answer: Any) -> Any:
+        if isinstance(answer, str) and answer.startswith("owner:"):
+            return launcher.RoleSelection(GATE_MARKER, answer.split(":", 1)[1])
+        if answer != PLANNER_ROLE:
+            return None
+        if PLANNER_ROLE in owners:
+            raise SystemExit(f"switchyard: a role is named {PLANNER_ROLE!r}, which the Planner needs; "
+                             "rename it, or let that role own the plan")
+        try:
+            return launcher._prompt_role_runtime_plan(
+                PLANNER_ROLE, default_cli=PLANNER_DEFAULT_CLI, configured=launcher.RoleSelection(PLANNER_ROLE, ""),
+                runner=runner, owner_args=owner_args, back_label="Go back",
+                unverified_because=unverified_because, input_func=input_func, print_func=print_func,
+            )
+        except launcher.terminal_select.Back:
+            raise
+        except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+            raise SystemExit(exc.refusal("the Planner")) from None
+
+    return model_rows.after_gate(gate, selection)
 
 
 def split_role_plan(role_plan: Sequence[Any]) -> tuple[tuple[Any, ...], tuple[tuple[str, str], ...]]:

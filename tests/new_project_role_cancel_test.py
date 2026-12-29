@@ -5,7 +5,7 @@ said only for ops alone.
 - **A cancel says so.** `terminal_select.Cancelled` now tells a typed `cancel` (`deliberate`) from running out of
   attempts, and `Cancelled.refusal` gives the message. Typing `cancel` at any role-plan question ends `switchyard new`
   with "switchyard: cancelled; nothing was created": the implementer roles (the numbered line and the custom entry),
-  each role's runtime and model, Router and its runtime, the documentation gate, the research stage and its
+  each role's model, Router and its model, the documentation gate, the research stage and its
   Researcher, the plan gate and the ephemeral benches. Before, the role questions said "too many invalid answers for
   ...", and the runtime and model questions escaped as a `Cancelled` traceback. Running out of attempts keeps "too many
   invalid answers for <question>".
@@ -16,7 +16,8 @@ said only for ops alone.
   `main ops` no line says "only -- always included".
 
 Main (BEFORE, SYRD-930's commit) runs first, from a git archive, and shows each defect; then this tree. The real role
-plan runs in a child, each question answered by its prompt; no owner is named, so no account, catalog runner, provider
+plan runs in a child, each question answered by its prompt. SYRD-1096 asks one model question where main asked a
+runtime first, so main is given its cancels at those; no owner is named, so no account, catalog runner, provider
 CLI or network is touched.
 """
 
@@ -42,31 +43,45 @@ OFF = {"Include designer role": ["n"], "Include audit role": ["n"]}
 CASES = {
     "picker": {**OFF, "Implementer roles": ["cancel"]},
     "custom entry": {**OFF, "Implementer roles": ["c"], "Your roles": ["cancel"]},
-    "director runtime": {**OFF, "director runtime": ["cancel"]},
+    "director model": {**OFF, "director model": ["cancel"]},
     "main model": {**OFF, "main model": ["cancel"]},
     "Router": {**OFF, "Router (optional)": ["cancel"]},
-    "router runtime": {**OFF, "Router (optional)": ["on"], "router runtime": ["cancel"]},
+    "router model": {**OFF, "Router (optional)": ["on"], "router model": ["cancel"]},
     "documentation gate": {**OFF, "Documentation gate (optional)": ["cancel"]},
     "research stage": {**OFF, "Research stage (optional)": ["cancel"]},
-    "researcher runtime": {**OFF, "Research stage (optional)": ["researcher"], "researcher runtime": ["cancel"]},
+    "researcher model": {**OFF, "Research stage (optional)": ["researcher"], "researcher model": ["cancel"]},
     "plan gate": {**OFF, "Plan gate (optional)": ["cancel"]},
     "ephemeral benches": {**OFF, "Ephemeral benches (optional)": ["cancel"]},
     "picker attempts": {**OFF, "Implementer roles": ["zz"] * 5},
-    "runtime attempts": {**OFF, "director runtime": ["vim"] * 5},
+    "model attempts": {**OFF, "director model": ["vim"] * 5},
     "Router attempts": {**OFF, "Router (optional)": ["maybe"] * 5},
     "gameplay cancel": {**OFF, "Implementer roles": ["c"], "Your roles": ["gameplay cancel"]},
     "Cancel, graphics": {**OFF, "Implementer roles": ["c"], "Your roles": ["Cancel, graphics"]},
     "main ops": {**OFF, "Implementer roles": ["main ops"]},
     "ops": {**OFF, "Implementer roles": ["ops"]},
 }
+#: The same cancels for main, which asked a runtime before each model (SYRD-1096 removed that question).
+NOW_ASKED_AS_A_MODEL = ("director model", "router model", "researcher model", "model attempts")
+BEFORE_CASES = {
+    **{label: answers for label, answers in CASES.items() if label not in NOW_ASKED_AS_A_MODEL},
+    "director runtime": {**OFF, "director runtime": ["cancel"]},
+    "router runtime": {**OFF, "Router (optional)": ["on"], "router runtime": ["cancel"]},
+    "researcher runtime": {**OFF, "Research stage (optional)": ["researcher"], "researcher runtime": ["cancel"]},
+    "runtime attempts": {**OFF, "director runtime": ["vim"] * 5},
+}
 ATTEMPTS = {"picker attempts": "switchyard: too many invalid answers for implementer roles",
-            "runtime attempts": "switchyard: too many invalid answers for director runtime",
+            "model attempts": "switchyard: too many invalid answers for director model",
             "Router attempts": "switchyard: too many invalid answers for Router"}
 
 PROBE = r'''
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from scripts import team_launcher as L
+try:  # no public model list is fetched (SYRD-1096); an older tree has no such read
+    from scripts import model_menu
+    model_menu._public_openrouter_models = lambda: '{"data": []}'
+except ImportError:
+    pass
 
 def plan(answers):
     pending = {key: list(values) for key, values in answers.items()}
@@ -98,10 +113,10 @@ def check(condition: object, detail: object) -> None:
     CHECKS += 1
 
 
-def probe(root: Path) -> dict:
+def probe(root: Path, cases: dict) -> dict:
     env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/nonexistent"), "LANG": "C.UTF-8",
            "PYTHONDONTWRITEBYTECODE": "1"}
-    done = subprocess.run([sys.executable, "-c", PROBE, str(root), json.dumps(CASES)], cwd=root, capture_output=True,
+    done = subprocess.run([sys.executable, "-c", PROBE, str(root), json.dumps(cases)], cwd=root, capture_output=True,
                           text=True, env=env, stdin=subprocess.DEVNULL, check=False)
     assert done.returncode == 0, f"the probe ran in {root}: {done.stderr[-2000:]}"
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -129,10 +144,10 @@ def cancelled_at(case: dict, prefix: str) -> bool:
     return bool(asks(case)) and asks(case)[-1].startswith(prefix)
 
 
-PREFIX = {"picker": "Implementer roles", "custom entry": "Your roles", "director runtime": "director runtime",
-          "main model": "main model", "Router": "Router (optional)", "router runtime": "router runtime",
+PREFIX = {"picker": "Implementer roles", "custom entry": "Your roles", "director model": "director model",
+          "main model": "main model", "Router": "Router (optional)", "router model": "router model",
           "documentation gate": "Documentation gate (optional)", "research stage": "Research stage (optional)",
-          "researcher runtime": "researcher runtime", "plan gate": "Plan gate (optional)",
+          "researcher model": "researcher model", "plan gate": "Plan gate (optional)",
           "ephemeral benches": "Ephemeral benches (optional)"}
 
 
@@ -210,6 +225,14 @@ def _normalize_catalog(case: dict) -> dict:
     return {**case, "transcript": out}
 
 
+def _from_its_question(label: str, case: dict) -> dict:
+    """The transcript from the question the case answers: the role questions before Router's are now one each."""
+    if label != "Router attempts":
+        return case
+    start = next(i for i, (_kind, line) in enumerate(case["transcript"]) if line == "Router (optional):")
+    return {**case, "transcript": case["transcript"][start:]}
+
+
 def candidate(got: dict, base: dict) -> None:
     for label, prefix in PREFIX.items():
         case = got[label]
@@ -218,8 +241,9 @@ def candidate(got: dict, base: dict) -> None:
     for label, message in ATTEMPTS.items():
         check(got[label]["plan"] == {"refused": message},
               f"{label}: running out of attempts keeps its message: {got[label]['plan']}")
-        check(_without_model_screens(_normalize_catalog(got[label])) == _without_model_screens(_normalize_catalog(base[label]))
-              or label == "runtime attempts",
+        check(label == "model attempts"
+              or _without_model_screens(_normalize_catalog(_from_its_question(label, got[label])))
+              == _without_model_screens(_normalize_catalog(_from_its_question(label, base[label]))),
               f"{label}: and is answered as on main")
     gameplay = got["gameplay cancel"]
     check(gameplay["plan"] == ["director", "gameplay", "ops"]
@@ -238,9 +262,9 @@ def candidate(got: dict, base: dict) -> None:
 
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="syrd931-") as tmp:
-        base = probe(tree_at(BEFORE, Path(tmp) / "before"))
+        base = probe(tree_at(BEFORE, Path(tmp) / "before"), BEFORE_CASES)
     before(base)
-    candidate(probe(ROOT), base)
+    candidate(probe(ROOT, CASES), base)
     print(f"new_project_role_cancel_test: {CHECKS} checks ok")
     return 0
 

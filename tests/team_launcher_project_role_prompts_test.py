@@ -6,6 +6,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from team_launcher_test_helpers import *
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
     class PromptedRoleRunner(FakeRunner):
@@ -38,10 +39,10 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
         answers = iter([
             "n", "", "n",                              # no designer, ephemeral off, no audit
             "c", "code-review", "c", "runtime", "",    # two roles of one's own
-            "claude", "", "",                          # director: runtime, model, effort
-            "agy", "",                                 # code-review: agy renders no effort
-            "codex", "", "",                           # runtime: runtime, model, effort
-            "codex", "", "",                           # ops: runtime, model, effort (always included, SYRD-934)
+            "", "",                                    # director: model (Enter), effort
+            "Gemini Neon (Medium)",                    # code-review: an agy row; agy renders no effort (SYRD-1096)
+            "", "",                                    # runtime: model, effort
+            "", "",                                    # ops: model, effort (always included, SYRD-934)
             "",                                        # Router: Enter keeps it off (SYRD-599)
             "",                                        # Detective: Enter keeps it off (SYRD-1231)
             "",                                        # documentation gate: Enter keeps it off (SYRD-624)
@@ -99,15 +100,11 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
         "Implementer roles [code-review]: ",
         "Your roles (one or more names, separated by commas or spaces): ",
         "Implementer roles [code-review, runtime]: ",
-        "director runtime [Claude Code]: ",
-        "director model [Opus 5.6]: ",
+        "director model [Claude Opus 5.6]: ",
         "director effort [high]: ",
-        "code-review runtime [Codex]: ",
-        "code-review model [Gemini Neon (Medium)]: ",
-        "runtime runtime [Codex]: ",
+        "code-review model [GPT-5.6 Sol]: ",
         "runtime model [GPT-5.6 Sol]: ",
         "runtime effort [high]: ",
-        "ops runtime [Codex]: ",
         "ops model [GPT-5.6 Sol]: ",
         "ops effort [high]: ",
         "Router (optional) [off]: ",
@@ -186,8 +183,8 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
         # Every answer is Enter. A whole project configured without typing one
         # constrained identifier is the ticket's first acceptance criterion
         # (SYRD-115): designer, audit, the conventional role pair, and then
-        # each role's runtime, model and effort straight off its list.
-        answers = iter([""] * 26)
+        # each role's model and effort straight off the list.
+        answers = iter([""] * 20)
         runner = PromptedRoleRunner()
         process_launcher = RecordingProcessLauncher()
 
@@ -233,19 +230,14 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
         "Ephemeral benches (optional) [off]: ",
         "Include audit role [Y/n]: ",
         "Implementer roles [main]: ",
-        "designer runtime [Claude Code]: ",
-        "designer model [Opus 5.6]: ",
+        "designer model [Claude Opus 5.6]: ",
         "designer effort [high]: ",
-        "director runtime [Claude Code]: ",
-        "director model [Opus 5.6]: ",
+        "director model [Claude Opus 5.6]: ",
         "director effort [high]: ",
-        "audit runtime [Claude Code]: ",
-        "audit model [Opus 5.6]: ",
+        "audit model [Claude Opus 5.6]: ",
         "audit effort [high]: ",
-        "main runtime [Codex]: ",
         "main model [GPT-5.6 Sol]: ",
         "main effort [high]: ",
-        "ops runtime [Codex]: ",
         "ops model [GPT-5.6 Sol]: ",
         "ops effort [high]: ",
         "Router (optional) [off]: ",

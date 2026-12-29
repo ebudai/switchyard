@@ -46,6 +46,11 @@ PROBE = r'''
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from scripts import team_launcher as L
+try:  # no public model list is fetched (SYRD-1096); an older tree has no such read
+    from scripts import model_menu
+    model_menu._public_openrouter_models = lambda: '{"data": []}'
+except ImportError:
+    pass
 from scripts.ticket_board import terminal_select as ts
 from scripts.ticket_board.prompt_schema import Choice, Field, KIND_MULTI, KIND_SINGLE
 
@@ -196,9 +201,9 @@ def candidate(got: dict, base: dict) -> None:
               "names; numbers from the list are added to it and finish the question" in shown(case),
               f"{label}: the confirmation lists the whole selection and says what Enter and numbers do: {shown(case)}")
         check(all(entry[1] for entry in case["plan"]) and [e for e in case["plan"] if e[0] == "ops"][0][1] == "codex"
-              and "ops runtime [Codex]: " in asks(case) and "ops model [GPT-5.6 Sol]: " in asks(case)
+              and "ops model [GPT-5.6 Sol]: " in asks(case)  # one question: its row decides the runtime (SYRD-1096)
               and "ops effort [high]: " in asks(case),
-              f"{label}: ops is asked its runtime, model and effort like any implementer: {case['plan']}")
+              f"{label}: ops is asked its model and effort like any implementer: {case['plan']}")
     mixed = got["mixed"]
     check(roles(mixed) == ["director", "gameplay", "graphics", "ops"] and f"switchyard: {REASON}" in shown(mixed),
           f"an invalid name among valid ones is refused by name, in words, and the valid ones are kept: {shown(mixed)}")

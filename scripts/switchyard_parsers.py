@@ -483,8 +483,8 @@ def _build_switchyard_add_role_parser() -> argparse.ArgumentParser:
         default="",
         choices=sorted(launcher.SUPPORTED_CONFIG_CLI_NAMES),
         help=(
-            "CLI runtime for the role; omit it at a terminal to choose from the "
-            "runtimes this host supports (default: codex)"
+            "CLI runtime for the role; omit it, and --model, at a terminal to choose from one "
+            "list of every runtime's models, the model chosen deciding the runtime (default: codex)"
         ),
     )
     parser.add_argument("--audit", action="store_true", help="add the role as an auditor instead of an implementer")
@@ -597,8 +597,8 @@ def _build_switchyard_set_role_runtime_parser() -> argparse.ArgumentParser:
         default="",
         choices=sorted(launcher.SUPPORTED_CONFIG_CLI_NAMES),
         help=(
-            "agent runtime the role should run from now on; omit it at a terminal "
-            "to choose from the runtimes this host supports"
+            "agent runtime the role should run from now on; omit it, and --model, at a "
+            "terminal to choose from one list of every runtime's models"
         ),
     )
     parser.add_argument(
@@ -607,8 +607,9 @@ def _build_switchyard_set_role_runtime_parser() -> argparse.ArgumentParser:
         help=(
             "model the role should run, checked against the project owner's own catalog; "
             "pass an empty value to drop it and take the runtime's default. Omit it at a terminal "
-            "to choose from a numbered list of the runtime's models, which offers to keep the "
-            "configured one; without a terminal the configured model is kept. "
+            "to choose from a numbered list of models, which offers to keep the "
+            "configured one: with --cli that runtime's models, without it every runtime's, the "
+            "model chosen deciding the runtime. Without a terminal the configured model is kept. "
             "Written to the role's launcher entry and wherever the project artifact records the "
             "role, so it lasts across restarts and upgrades"
         ),
@@ -620,7 +621,7 @@ def _build_switchyard_set_role_runtime_parser() -> argparse.ArgumentParser:
             "reasoning effort the role should run at, checked against what the runtime accepts for "
             "its model in the project owner's account; it replaces any effort setting left in the "
             "role's arguments. Pass an empty value to take the runtime's default; omit it to keep "
-            "the role's effort"
+            "the role's effort. Without --cli and --model the role keeps its runtime and model"
         ),
     )
     parser.add_argument(

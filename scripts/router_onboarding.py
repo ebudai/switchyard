@@ -6,11 +6,11 @@ one plainly labelled menu choice, default **off**:
 * **Asked** after the implementers are chosen, and only when there are at
   least two of them. With one implementer every ticket already has its owner,
   so the menu is not shown; the operator is told why and Router stays off.
-  When turned on, Router's runtime, model and effort are asked in that order,
-  with the same fields as every other role's, read as the owner account under
-  the same guard. On claude the defaults, which Enter takes, are Haiku 5.5 at
-  high effort (`router_setup.ROUTER_DEFAULT_MODEL`, SYRD-779); on another
-  runtime, that runtime's own default model, at low effort.
+  When turned on, Router's model, which decides its runtime, and then its effort
+  are asked as every other role's are, read as the owner account under the same
+  guard. Enter takes claude's Haiku 5.5 at high effort
+  (`router_setup.ROUTER_DEFAULT_MODEL`, SYRD-779); for a model of another
+  runtime the effort Enter takes is low.
 * **Recorded** in the project design artifact as `project.router`:
   `{"enabled": true, "runtime": ..., "model": ..., "effort": ...}`. A design
   written by hand may say `{"enabled": false}`; an artifact without the field,
@@ -98,14 +98,17 @@ def prompt_router(
             "ticket already has its owner, so Router would add a model session and nothing else. It stays off."
         )
         return None
-    try:
-        answer = launcher.terminal_select.select_one(router_field(), input_func=input_func, print_func=print_func)
-    except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
-        raise SystemExit(exc.refusal("Router")) from None
-    if answer != "on":
-        return None
-    return prompt_router_runtime(runner=runner, owner_args=owner_args, unverified_because=unverified_because,
-                                 input_func=input_func, print_func=print_func)
+    from scripts import model_rows
+
+    def gate() -> str:
+        try:
+            return launcher.terminal_select.select_one(router_field(), input_func=input_func, print_func=print_func)
+        except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
+            raise SystemExit(exc.refusal("Router")) from None
+
+    return model_rows.after_gate(gate, lambda answer: prompt_router_runtime(
+        runner=runner, owner_args=owner_args, unverified_because=unverified_because, input_func=input_func,
+        print_func=print_func) if answer == "on" else None)
 
 
 def prompt_router_runtime(
@@ -120,36 +123,23 @@ def prompt_router_runtime(
     defaults: Callable[[str], tuple[str, str]] | None = None,
     default_cli: str = ROUTER_DEFAULT_CLI,
 ) -> Any:
-    """Router's runtime, then that runtime's model and effort, each default chosen once the runtime is known: on
-    claude, Haiku 5.5 at high effort (SYRD-779); on another runtime, its own first model at low effort, as before.
-    The same fields every role is asked with (`_prompt_role_runtime_plan`), only the defaults are Router's. The Detective is asked the same way (`role`, `label`, its own `defaults`; SYRD-1231)."""
+    """Router's model, which decides its runtime, and effort: on claude, Haiku 5.5 at high effort (SYRD-779); on
+    another runtime, its own first model at low effort, as before. The same questions every role is asked
+    (`_prompt_role_runtime_plan`), only the defaults are Router's. The Detective is asked the same way (`role`,
+    `label`, its own `defaults`; SYRD-1231)."""
     from scripts import team_launcher as launcher
 
-    select = launcher.terminal_select.select_one
-    answers: dict[str, Any] = {}
+    wanted = defaults or router_defaults
     try:
-        while True:
-            answers["runtime"] = select(launcher._runtime_field(role, default=default_cli), answers,
-                                        input_func=input_func, print_func=print_func)
-            try:
-                model_default, effort_default = (defaults or router_defaults)(answers["runtime"])
-                model_field = dataclasses.replace(
-                    launcher._model_field(role, runner=runner, owner_args=owner_args,
-                                          unverified_because=unverified_because, print_func=print_func),
-                    default=model_default or None)
-                answers["model"] = select(model_field, answers, input_func=input_func, print_func=print_func) \
-                    if model_field.choices_for(answers) or model_field.allow_custom else ""
-                break
-            except launcher.terminal_select.Back:
-                continue  # to the runtime question (SYRD-1096)
-        answers["effort"] = select(
-            dataclasses.replace(launcher._effort_field(role), default=effort_default or OTHER_RUNTIME_EFFORT),
-            answers, input_func=input_func, print_func=print_func,
-        ) if launcher.runtime_catalog.runtime_takes_effort(answers["runtime"]) else ""
+        return launcher._prompt_role_runtime_plan(
+            role, default_cli=default_cli, runner=runner, owner_args=owner_args,
+            unverified_because=unverified_because, input_func=input_func, print_func=print_func, back_label="Go back",
+            recommended=lambda runtime: wanted(runtime)[0],
+            effort_default=lambda runtime: wanted(runtime)[1] or OTHER_RUNTIME_EFFORT)
+    except launcher.terminal_select.Back:
+        raise
     except launcher.terminal_select.Cancelled as exc:  # SYRD-931: a cancel says so
         raise SystemExit(exc.refusal(label)) from None
-    return launcher.RoleSelection(role=role, cli=answers["runtime"], model=answers["model"],
-                                  effort=answers["effort"])
 
 
 def router_pairs(selection: Any) -> tuple[tuple[str, str], ...]:

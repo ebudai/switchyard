@@ -6,8 +6,9 @@ entering a name, keeping the current one and going back. There are no prices.
 
 None of these reads decides what may be configured: `runtime_catalog.owner_model_catalog` still does. A typed name is
 checked against it only where the caller passes `Menu.refusal`, which `set-role-runtime` does. `project_policy` names the project's setting for the questions asked inside it, and `allowed`
-leaves out what it refuses (SYRD-1092). `model_validation._model_field` builds each question from these and hands the
-asking to `ask`, so every place that asks for a model shows the same screen.
+leaves out what it refuses (SYRD-1092). `model_validation._model_field` builds a named CLI's question from these, and
+`model_rows` the one list of every CLI's models, whose row decides the runtime; both hand the asking to `ask`, so every
+place that asks for a model shows the same screen.
 """
 
 from __future__ import annotations
@@ -53,6 +54,8 @@ Runner = Callable[..., "subprocess.CompletedProcess[Any]"]
 class Listing:
     choices: tuple[Choice, ...]
     note: str
+    #: The list is the release's catalogue, not one read from the account or a provider.
+    recorded: bool = False
 
 
 def _public_openrouter_models() -> str:
@@ -151,7 +154,7 @@ def _hermes_listing(runner: Runner | None, owner_args: Sequence[str]) -> Listing
         why = f"{problem}; " if problem else ""
         return Listing(cached, f"{why}listed by Hermes's cached list for {provider}, which may leave models out")
     return Listing((), f"{problem or f'no model list could be read for Hermes on {provider}'}; "
-                       "switchyard has none recorded for hermes")
+                       "switchyard has none recorded for hermes", recorded=True)
 
 
 #: Per runtime: what is read, how it is parsed and what the list is called.
@@ -189,27 +192,36 @@ def listing(
     if runtime in runtime_catalog.LIVE_MODEL_COMMANDS and runner is not None and not catalog.enumerable:
         command_line = " ".join(runtime_catalog.LIVE_MODEL_COMMANDS[runtime])
         catalog = runtime_catalog.Catalog(catalog.choices, catalog.provenance, f"`{command_line}` could not be read")
-    return Listing(catalog.choices, catalog.note)
+    return Listing(catalog.choices, catalog.note, recorded=not catalog.enumerable)
 
 
 _POLICY: ContextVar[model_policy.Policy | None] = ContextVar("model_menu_policy", default=None)
+#: What the questions of one run share: the lists already read and the source lines already said.
+_RUN: ContextVar[dict[Any, Any] | None] = ContextVar("model_menu_run", default=None)
 
 
 @contextlib.contextmanager
 def project_policy(policy: model_policy.Policy) -> Iterator[None]:
     """The setting of the project the questions asked inside this belong to."""
-    token = _POLICY.set(policy)
+    token, run = _POLICY.set(policy), _RUN.set({})
     try:
         yield
     finally:
         _POLICY.reset(token)
+        _RUN.reset(run)
 
 
-def allowed(runtime: str, choices: Sequence[Choice]) -> tuple[tuple[Choice, ...], str]:
-    """The choices the project may use, and one line saying how many are left out and why ('' when none are)."""
+def run_memory() -> dict[Any, Any]:
+    """What the questions of this run share; a throwaway outside `project_policy`."""
+    held = _RUN.get()
+    return {} if held is None else held
+
+
+def refused(runtime: str, choices: Sequence[Choice]) -> tuple[tuple[Choice, ...], int, int]:
+    """The choices the project may use, and how many are left out: free offers that allow training, and the rest."""
     policy = _POLICY.get()
     if policy is None:
-        return tuple(choices), ""
+        return tuple(choices), 0, 0
     kept: list[Choice] = []
     free = other = 0
     for choice in choices:
@@ -220,13 +232,31 @@ def allowed(runtime: str, choices: Sequence[Choice]) -> tuple[tuple[Choice, ...]
             free += 1
         else:
             other += 1
-    left_out = len(choices) - len(kept)
-    if not left_out:
-        return tuple(kept), ""
+    return tuple(kept), free, other
+
+
+def left_out_line(free: int, other: int) -> str:
+    """One line saying how many models are left out and why, or ''."""
+    policy = _POLICY.get()
+    left_out = free + other
+    if policy is None or not left_out:
+        return ""
     reasons = [text for count, text in ((free, f"{free} free with terms that allow training"),
                                         (other, f"{other} refused by project policy")) if count]
-    return tuple(kept), (f"{left_out} model{'s' if left_out != 1 else ''} not shown, because "
-                         f"{policy.project or 'this project'} is commercial: {', '.join(reasons)}")
+    return (f"{left_out} model{'s' if left_out != 1 else ''} not shown, because "
+            f"{policy.project or 'this project'} is commercial: {', '.join(reasons)}")
+
+
+def allowed(runtime: str, choices: Sequence[Choice]) -> tuple[tuple[Choice, ...], str]:
+    """The choices the project may use, and one line saying how many are left out and why ('' when none are)."""
+    kept, free, other = refused(runtime, choices)
+    return kept, left_out_line(free, other)
+
+
+def refusal(runtime: str, model: str, where: str = "") -> str:
+    """Why the project may not use this choice, or ''."""
+    policy = _POLICY.get()
+    return "" if policy is None else model_policy.refusal(policy, runtime, model, where=where)
 
 
 def recommended_model(role: str, runtime: str) -> str:
@@ -298,6 +328,38 @@ class Menu:
     back_label: str = "Go back"
     #: Why the account cannot run a name the person types, or '' (and '' whenever its list cannot say).
     refusal: Callable[[str], str] | None = None
+    #: A list over several runtimes (`model_rows`) says the rest itself: each row's heading and model id, what
+    #: keeping takes and is called, and how a typed name is taken.
+    heading: Callable[[Choice], str] | None = None
+    model_of: Callable[[Choice], str] | None = None
+    kept: str | None = None
+    keep_label: str = ""
+    custom: Callable[[Callable[[str], str], Callable[[str], None]], str | None] | None = None
+
+    def heading_of(self, choice: Choice) -> str:
+        return self.heading(choice) if self.heading else maker_name(self.runtime, choice.value)
+
+    def keeping(self) -> str:
+        """What keeping the current one takes."""
+        return self.current if self.kept is None else self.kept
+
+    def matching(self, choices: Sequence[Choice], needle: str) -> tuple[Choice, ...]:
+        if self.model_of is None:
+            return tuple(terminal_select._matching(choices, needle))
+        folded = needle.casefold()
+        return tuple(choice for choice in choices
+                     if folded in self.model_of(choice).casefold() or folded in choice.display.casefold())
+
+    def resolve(self, raw: str, visible: Sequence[Choice]) -> Choice | None:
+        """A number on the screen, the row whose whole name was typed, or the one row of a whole model id."""
+        if self.model_of is None or raw.isdigit():
+            return terminal_select._resolve_token(raw, visible)
+        folded = raw.casefold()
+        for said in (lambda choice: choice.display, self.model_of):
+            named = [choice for choice in visible if said(choice).casefold() == folded]
+            if named:
+                return named[0] if len(named) == 1 else None
+        return None
 
 
 def _typed(field: Field, menu: Menu) -> Field:
@@ -323,7 +385,7 @@ def _page(menu: Menu, visible: Sequence[Choice], start: int) -> int:
     """How many of `visible`, from `start`, fit on one screen with their maker headings."""
     rows, shown, heading = 0, 0, None
     for choice in visible[start:]:
-        maker = maker_name(menu.runtime, choice.value)
+        maker = menu.heading_of(choice)
         rows += 1 if maker == heading else 2
         if rows > SCREEN_ROWS and shown:
             break
@@ -338,7 +400,7 @@ def _show(field: Field, menu: Menu, visible: Sequence[Choice], start: int, defau
     shown = _page(menu, visible, start)
     heading = None
     for number, choice in enumerate(visible[start:start + shown], start=start + 1):
-        maker = maker_name(menu.runtime, choice.value)
+        maker = menu.heading_of(choice)
         if maker != heading:
             print_func(f" {maker}")
             heading = maker
@@ -350,6 +412,8 @@ def _show(field: Field, menu: Menu, visible: Sequence[Choice], start: int, defau
         suffix = f"  [{', '.join(marks)}]" if marks else ""
         description = f" -- {choice.description}" if choice.description else ""
         row = f"  {number}) {choice.display}"
+        if len(row) + len(suffix) > WIDTH:
+            row = row[: max(WIDTH - len(suffix) - 3, 8)] + "..."  # the marks stay
         room = WIDTH - len(row) - len(suffix)
         if description and len(description) > room:
             description = textwrap.shorten(description, max(room, 8), placeholder="...")
@@ -358,12 +422,12 @@ def _show(field: Field, menu: Menu, visible: Sequence[Choice], start: int, defau
     if after or start:
         moves = [word for word, holds in (("'more' for the next page", after), ("'prev' for the last", start)) if holds]
         print_func(f"  ({start + 1}-{start + shown} of {len(visible)}: {', '.join(moves)})")
-    keep = (f"Keep the current one ({menu.current})" if menu.current
-            else f"Name no model: {menu.runtime}'s own default")
+    keep = menu.keep_label or (f"Keep the current one ({menu.current})" if menu.current
+                               else f"Name no model: {menu.runtime}'s own default")
     extras = [("c", "Enter a model name"), ("k", keep), ("b", menu.back_label)]
     numbers: dict[str, str] = {}
     for number, (letter, label) in enumerate(extras, start=len(visible) + 1):
-        if letter == "c" and not field.allow_custom:
+        if (letter == "c" and not field.allow_custom) or not label:
             continue
         numbers[str(number)] = letter
         print_func(_fit(f"  {number}) {label}  ('{letter}')"))
@@ -377,7 +441,7 @@ def _default(field: Field, menu: Menu, choices: Sequence[Choice]) -> str | None:
     for wanted in (str(field.default or ""), menu.recommended):
         if wanted and wanted in values:
             return wanted
-    if menu.current or menu.runtime in OWN_DEFAULT_RUNTIMES or not values:
+    if menu.current or menu.kept is not None or menu.runtime in OWN_DEFAULT_RUNTIMES or not values:
         return None
     return values[0]
 
@@ -394,7 +458,7 @@ def ask(
     """The chosen model; the current one, or '' for none, when it is kept. `Back` when the person goes back."""
     default = _default(field, menu, choices)
     if not interactive:
-        chosen = menu.current if default is None else default
+        chosen = menu.keeping() if default is None else default
         if chosen:
             return chosen
         raise terminal_select.NoAnswer(
@@ -403,14 +467,16 @@ def ask(
     pages: list[int] = []
     while refused < terminal_select.MAX_ATTEMPTS:
         shown, numbers = _show(field, menu, visible, start, default, print_func)
-        if default is None:
+        if default is None and menu.keep_label:
+            named = menu.keep_label
+        elif default is None:
             named = f"keep {menu.current}" if menu.current else f"{menu.runtime}'s own default"
         else:
             named = next((choice.display for choice in choices if choice.value == default), default)
         raw = input_func(f"{field.title} [{named}]: ").strip()
         folded = raw.casefold()
         if not raw:
-            return menu.current if default is None else default
+            return menu.keeping() if default is None else default
         folded = numbers.get(folded, folded)
         if folded == "cancel":
             raise terminal_select.Cancelled(field.name, deliberate=True)
@@ -421,16 +487,24 @@ def ask(
         if folded == "prev" and pages:
             start = pages.pop()
             continue
-        if folded == "b":
+        if folded == "b" and menu.back_label:
             raise terminal_select.Back(field.name, deliberate=True)
         if folded == "k":
-            return menu.current
+            return menu.keeping()
         if folded in {"c", "custom"} and field.allow_custom:
+            if menu.custom is not None:
+                typed = menu.custom(input_func, print_func)
+                if typed is not None:
+                    return typed
+                refused += 1  # nothing taken: the list again
+                visible, start, pages = tuple(choices), 0, []
+                default = _default(field, menu, choices)
+                continue
             return terminal_select._custom_value(_typed(field, menu), input_func=input_func, print_func=print_func)
-        chosen = terminal_select._resolve_token(raw, visible)
+        chosen = menu.resolve(raw, visible)
         if chosen is not None:
             return chosen.value
-        narrowed = () if raw.isdigit() else terminal_select._matching(choices, raw)
+        narrowed = () if raw.isdigit() else menu.matching(choices, raw)
         if narrowed:
             visible, start, pages = tuple(narrowed), 0, []
             if default not in {choice.value for choice in narrowed}:

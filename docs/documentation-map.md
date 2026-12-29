@@ -119,7 +119,7 @@ changes.
 | [Anthropic monthly API credits](anthropic-api-credits.md) | `claude-sdk` runtime install, `~/.config/switchyard/anthropic-api-credits.key` setup, credit-first fallback, refill probe, and parity gaps |
 | [The commercial setting](syrd-1092-commercial-setting.md) | `commercial: yes` or `no`, the host/provider rule (SYRD-1180), what is checked where |
 | [The training check](syrd-1097-training-check.md) | What each provider says about training, when a commercial project is refused an account, how the User confirms one, OpenRouter's exclusion |
-| [The model list](syrd-1096-model-list.md) | The numbered model question of `switchyard new` and `set-role-runtime`: what Enter takes, where each list comes from, what is left out |
+| [The model list](syrd-1096-model-list.md) | The numbered model question of `switchyard new`, `set-role-runtime` and `add-role`, which decides a role's runtime: what Enter takes, where each list comes from, what is left out |
 | [GLM through Claude Code](glm-coding-plan.md) | `claude-glm`: the endpoint and model a role declares, what to buy, where the key goes, turning a role on and off, usage, limits, and how it is kept apart from the Claude login |
 | [Free OpenRouter models through Hermes](openrouter-free-models.md) | A Hermes role on a `:free` model: turning it on, the daily limit and its hold, busy providers, no credit, and how paid models are kept out |
 | [Shared allowances](shared-allowances.md) | The host service that reserves a ticket's share of the API credits or the free OpenRouter requests before it starts: setting it up, what is counted, refusals, a damaged record |

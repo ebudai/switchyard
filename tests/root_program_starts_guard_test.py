@@ -230,7 +230,8 @@ PROGRAMS = {
         model_validation.py | confirm_unknown_models_with_owner | owner_args
         project_role_runtime.py | choose_model | owner_args
         project_role_runtime.py | set_project_role_runtime_command | owner_args
-        project_role_runtime.py | unoffered | owner_args
+        project_role_runtime.py | ask_runtime_and_model | owner_args
+        project_role_runtime.py | unoffered_on | owner_args
         stopped_project_model_repair.py | check_repair | owner_args
         switchyard-project-vm-migrate | run | self.ssh
     """,

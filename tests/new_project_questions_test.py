@@ -35,6 +35,7 @@ import new_project_phases_boundary_test as p0  # noqa: E402 - the phase guard's 
 import upstream_report_default_test as d  # noqa: E402 - SYRD-674's sandboxed host and real boards
 from scripts import new_project_questions, team_launcher  # noqa: E402
 from scripts import upstream_report_sinks as sinks  # noqa: E402
+import offline_model_list  # noqa: E402,F401  (no public model list is fetched, SYRD-1096)
 
 CHECKS = 0
 QUESTION = "Switchyard reports board"
@@ -319,7 +320,7 @@ def test_the_real_prompt_on_a_terminal_and_without_one() -> None:
     got, out = child(on_a_terminal=True, lines="\n\n\n\n")
     check(got.get("choice") == [sinks.CONNECT, "syrd"] and f"{QUESTION} [syrd]: " in out,
           f"on a terminal, the real input asks, and Enter takes syrd: {got} {out[-1500:]}")
-    check(got.get("model") == "claude-opus-5-6" and "director model [Opus 5.6]: " in out,
+    check(got.get("model") == "claude-opus-5-6" and "director model [Claude Opus 5.6]: " in out and "director runtime" not in out,
           f"and a Claude role's model question defaults to Opus 5.6, which Enter takes: {got} {out[-800:]}")
     got, out = child(on_a_terminal=False, lines="")
     check(got.get("choice", ["", ""])[0] == "raised" and "--upstream-report-board <sapi|syrd>" in got["choice"][1]
@@ -339,18 +340,15 @@ def test_a_claude_role_defaults_to_opus_5_6() -> None:
         shown: list[str] = []
         plan = team_launcher._prompt_role_runtime_plan(
             role, default_cli="claude", input_func=lambda prompt: asked.append(prompt) or "", print_func=shown.append)
-        check(plan.cli == "claude" and plan.model == "claude-opus-5-6" and f"{role} model [Opus 5.6]: " in asked,
+        check(plan.cli == "claude" and plan.model == "claude-opus-5-6" and asked[0] == f"{role} model [Claude Opus 5.6]: ",
               f"{role}: Enter at the model question records claude-opus-5-6: {plan} {asked}")
-        check(any("Opus 5.5 -- " in line for line in shown) and any("Opus 5 -- " in line for line in shown),
+        check(any(") Claude Opus 5.5" in line for line in shown) and any(line.endswith(") Claude Opus 5") for line in shown),
               f"{role}: and Opus 5.5 and Opus 5 are listed: {shown}")
-    plan = team_launcher._prompt_role_runtime_plan("director", default_cli="claude",
-                                                   input_func=lambda _prompt, said=iter(["", "2", ""]): next(said),
-                                                   print_func=lambda _l: None)
-    check(plan.model == "claude-opus-5-5", f"Opus 5.5 is still chosen by number: {plan}")
-    plan = team_launcher._prompt_role_runtime_plan("director", default_cli="claude",
-                                                   input_func=lambda _prompt, said=iter(["", "3", ""]): next(said),
-                                                   print_func=lambda _l: None)
-    check(plan.model == "claude-opus-5", f"Opus 5 is still chosen by number: {plan}")
+    for row, model in (("Claude Opus 5.5", "claude-opus-5-5"), ("Claude Opus 5", "claude-opus-5")):
+        plan = team_launcher._prompt_role_runtime_plan("director", default_cli="claude",
+                                                       input_func=lambda _prompt, said=iter([row, ""]): next(said),
+                                                       print_func=lambda _l: None)
+        check((plan.cli, plan.model) == ("claude", model), f"{row} is still chosen: {plan}")
 
 
 def main() -> int:

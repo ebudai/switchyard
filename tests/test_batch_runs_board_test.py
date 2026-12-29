@@ -911,8 +911,8 @@ def upgraded_again(cluster, root: Path) -> None:
         check(rig.fixture.psql(admin, question) == rig.fixture.psql(fresh, question), ("an upgraded board is as a fresh one", question))
     for name in ("test_batch_run_state", "record_test_batch_run", "test_batch_notice_is_current", "test_batch_facts",
                  "test_batch_runs_long", "note_test_batch_long", "test_batch_logs_old"):
-        # SYRD-1265 and then SYRD-1254 replaced one in place (batch_known_faults_board_test, ticket_causes_test).
-        check(owning_migration(name).name.endswith("_syrd1254_undo_commit.sql") if name == "test_batch_facts"
+        # SYRD-1265, SYRD-1254 and then SYRD-1277 replaced one in place (batch_known_faults_board_test, ticket_causes_test).
+        check(owning_migration(name).name.endswith("_syrd1277_batch_corners.sql") if name == "test_batch_facts"
               else owning_migration(name).name == LATER.name, name)
         assert_no_drift(name)
 

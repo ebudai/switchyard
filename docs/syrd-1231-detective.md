@@ -35,7 +35,7 @@ that queue (`first_in_queue`): behind the work under way, before everything that
 reassigns it. Without a known commit or an active implementer it goes to the Director's triage. The finished ticket is not
 touched. `--undo` records a recommendation, and the one line to the Director then begins with it. It is for the judged commit, which
 is stored with it (SYRD-1254): correcting or clearing the cause later changes what caused the repair, not what was
-recommended.
+recommended. It stands while a judgment of the batch still blames that commit (SYRD-1277).
 The repair's complexity is in `syrd-1253-repair-complexity.md`.
 
 **The blamed commit.** `blamed_commit` is the program's and stays; `judged_commit` is the judgment's. `batches` shows both.

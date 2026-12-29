@@ -908,6 +908,19 @@ def rated(cluster, root: Path) -> None:
         for filed, role, level, model in ((given, "main", 3, "claude-opus-5-6"), (inherited, "app", 2, "claude-sonnet-5-6")):
             applied = rating(filed["ticket"]).get("applied") or {}
             check(tuple(applied.get(key) for key in ("role", "complexity", "model", "applied")) == (role, level, model, True), applied)
+
+        # A cause named by hand gives its level to the repair; with no cause known, a level that is given is kept.
+        board.batch(("d_test", board.commit("a commit of no ticket")), ("e_test", None))
+        board.heard()
+        board.ok(board.judge("batch-judge", "d_test", "--fault", "product", "--commit", "same"))
+        board.ok(board.judge("batch-judge", "e_test", "--fault", "product"))
+        named = board.ok(board.judge("batch-ticket", "d_test", "--caused-by", by_main, *text))["ticket"]
+        cx = rating(named["ticket"])
+        check((named["cause"], cx.get("level"), cx.get("reason"))
+              == (by_main, 2, f"No level was given, so it is that of {by_main}, which caused it."), (named, cx))
+        orphan = board.ok(board.judge("batch-ticket", "e_test", "--complexity", "2", "--complexity-reason", "Two modules.", *text))["ticket"]
+        cx = rating(orphan["ticket"])
+        check((orphan["cause"], cx.get("level"), cx.get("reason")) == (None, 2, "Two modules."), (orphan, cx))
     finally:
         shut(board)
 
@@ -950,7 +963,7 @@ def upgraded(cluster, root: Path) -> None:
         later = {"test_batch_status": "_syrd1244_batch_when_no_work.sql",  # replaced since
                  **dict.fromkeys(("record_test_batch_run", "test_batch_notice_is_current"), "_syrd1248_long_batches_and_old_logs.sql"),
                  **dict.fromkeys(("finish_test_batch", "hand_over_test_batch"), "_syrd1265_known_faults.sql"),
-                 "test_batch_facts": "_syrd1254_undo_commit.sql", "file_test_batch_ticket": "_syrd1253_repair_complexity.sql"}
+                 "test_batch_facts": "_syrd1277_batch_corners.sql", "file_test_batch_ticket": "_syrd1253_repair_complexity.sql"}
         check(owning_migration(name).name.endswith(later.get(name, MIGRATION.name)), name)
 
 

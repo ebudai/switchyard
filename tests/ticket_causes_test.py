@@ -37,6 +37,7 @@ MIGRATION = ROOT / "scripts/ticket_board/migrations/pgu1149_syrd1232_ticket_caus
 UNDO = MIGRATION.with_name("pgu1156_syrd1254_undo_commit.sql")
 RESTART = MIGRATION.with_name("pgu1157_syrd1262_restart_attempt.sql")
 RATED = MIGRATION.with_name("pgu1160_syrd1253_repair_complexity.sql")
+CORNERS = MIGRATION.with_name("pgu1164_syrd1277_batch_corners.sql")
 OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
 FUNCTIONS = ("ticket_first_cause", "repair_causes", "ticket_cause_status", "cause_writer", "set_ticket_cause",
              "model_results_facts", "model_try_facts", "file_test_batch_ticket", "tell_test_batch_result")
@@ -1020,6 +1021,7 @@ def upgraded(cluster, root: Path) -> None:
     fixture.psql(old, UNDO.read_text())  # and SYRD-1254 two of them again
     fixture.psql(old, RESTART.read_text())  # and SYRD-1262 one
     fixture.psql(old, RATED.read_text())  # and SYRD-1253 the filing again
+    fixture.psql(old, CORNERS.read_text())  # and SYRD-1277 the telling
     check(carried()[0].startswith("PGU-4:") and "PGU-3" not in carried()[0], carried())
     fresh = build_board(cluster, "fresh")
 
@@ -1057,8 +1059,8 @@ def copies(_cluster, _root: Path) -> None:
         schema_function_drift.assert_no_drift(*names)
     except AssertionError as exc:
         check(False, str(exc))
-    # SYRD-1254 replaced two in place, SYRD-1262 one, and SYRD-1253 the filing again.
-    later = {"tell_test_batch_result": UNDO.name, "file_test_batch_ticket": RATED.name, "model_try_facts": RESTART.name}
+    # SYRD-1254 replaced two in place, SYRD-1262 one, SYRD-1253 the filing again, and SYRD-1277 the telling.
+    later = {"tell_test_batch_result": CORNERS.name, "file_test_batch_ticket": RATED.name, "model_try_facts": RESTART.name}
     check(all(schema_function_drift.owning_migration(name).name.endswith(later.get(name, MIGRATION.name)) for name in names),
           "the newest copy")
     schema = schema_function_drift.SCHEMA.read_text()

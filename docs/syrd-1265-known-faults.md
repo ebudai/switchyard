@@ -41,7 +41,8 @@ version to offer.
 The Director's notice says `TEST BATCH PASSED, WITH KNOWN FAULTS` in the 200 characters a pane shows: first what is
 asked (a recommended undo, the tickets with no implementer), then the version to offer, then as many suites as fit, each
 whole with its ticket, the rest counted with `ticket-board-read batches`. Two undos or more than two tickets to route
-are counted rather than named, so that they always fit. In a later batch a failure the last
+are counted rather than named. Where the asks would still leave no room to say where the whole stands, they are said
+shorter (SYRD-1277). In a later batch a failure the last
 passed one carried (or an earlier one whose ticket is still open) reads "known, not new", in `batches` and in the hand-off
 notice.
 

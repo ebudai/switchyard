@@ -183,6 +183,45 @@ def refused(cluster, root: Path) -> None:
         shut(board)
 
 
+def unruled(cluster, root: Path) -> None:
+    """A blamed commit nobody ruled on is asked about by whichever judgment first puts the product or a test at fault (SYRD-1277)."""
+    board = Judged(cluster, "unruled", root, detective=False)
+    try:
+        open_one = board.waiting("ops")
+        passed_before(board)
+        covered = board.finished("app")
+        tip = board.git("rev-parse", "HEAD")
+        board.ok(board.write("batch-start", "--commit", tip))
+        blamed = board.built[covered]
+        ask = f"{blamed[:12]} was blamed for a_test: say whether that is right (same), another commit, or none"
+
+        def failure() -> dict:
+            return next(f for f in board.record()["open"]["failures"] if f["suite"] == "a_test")
+
+        def judged(*argv: str) -> str:
+            return board.write("batch-judge", "a_test", *argv).get("refused", "")
+
+        board.ok(board.write("batch-failure", "a_test", "--run", f"red@{tip}", "--run", f"green@{tip}", "--blamed", blamed))
+        check(judged("--fault", "surroundings") == "", "the surroundings need no ruling on the commit")
+        check(ask in judged("--fault", "product", "--ticket", open_one), "the second judgment asks, as the first would have")
+        check(failure()["fault"] == "surroundings", failure())
+        # Nor does a second look at the surroundings rule on it.
+        check(judged("--fault", "surroundings") == "" and ask in judged("--fault", "test"), "still asked")
+        check(judged("--fault", "product", "--commit", "same", "--ticket", open_one) == "", "ruled on")
+        check("it is of what the batch covers" in passing(board), "and the blamed commit counts")
+        # Once ruled on it is not asked again, whatever the surroundings were said to be in between.
+        check(judged("--fault", "surroundings") == "" and judged("--fault", "test") == "", "kept")
+        check((failure()["commit"], failure()["commit_verdict"]) == (blamed, "confirmed"), failure())
+        # "none" said with the surroundings is one judgment's; a later one that blames something is asked again.
+        board.ok(board.write("batch-failure", "a_test", "--run", f"red@{tip}"))  # recorded anew: to be judged again
+        check(judged("--fault", "surroundings", "--commit", "none") == "", "said")
+        check(ask in judged("--fault", "product"), "asked when the fault is no longer the surroundings'")
+        check(judged("--fault", "product", "--commit", "none") == "" and judged("--fault", "test") == "",
+              "a product or test judgment that ruled it out stands")
+    finally:
+        shut(board)
+
+
 def without_base(cluster, root: Path) -> None:
     """The first batch has no base to have a blamed commit: only what it covers counts."""
     board = Judged(cluster, "no_base", root, detective=False)
@@ -310,6 +349,35 @@ def notice(cluster, root: Path) -> None:
         board.ok(board.judge("batch-judge", "release_smoke_test", "--fault", "test", "--ticket", later))
         said = passed_with(board)
         check(said == f"{HEAD}Offer {tip[:12]}. Batch {number}: parked_test ({parked}), release_smoke_test ({later})", said)
+
+        # A repair that waits in an implementer's queue has its implementer: it is not to be routed.
+        board.finished("app")
+        queued = numbered(board, "SYRD-1390")
+        number = board.batch(("queued_test", None, "red", "green"))
+        tip = board.git("rev-parse", "HEAD")
+        board.heard()
+        board.ok(board.judge("batch-judge", "queued_test", "--fault", "test", "--ticket", queued))
+        board.sql("BEGIN; SET LOCAL session_replication_role = replica; UPDATE ticket_board.tickets "
+                  f"SET assignee = 'unassigned', queued_for_assignee = 'ops' WHERE id = '{queued}'; COMMIT;")
+        said = passed_with(board)
+        check(said == f"{HEAD}Offer {tip[:12]}. Batch {number}: queued_test ({queued})", said)
+
+        # The limit is 200 characters: a list that makes exactly 200 is whole, one more is counted.
+        for length in (200, 201):
+            board.finished("app")
+            tip = board.git("rev-parse", "HEAD")
+            last = int(board.record()["batches"][0]["id"])
+            fixed = f"{HEAD}Offer {tip[:12]}. Batch {last + 1}: a_test ({named}), "
+            long_one = "b" * (length - len(fixed) - len(f" ({named})"))
+            number = board.batch(("a_test", None, "red", "green"), (long_one, None, "red", "green"))
+            board.heard()
+            for name in ("a_test", long_one):
+                board.ok(board.judge("batch-judge", name, "--fault", "test", "--ticket", named))
+            said = passed_with(board)
+            whole = f"{fixed}{long_one} ({named})"
+            check(number == last + 1 and len(whole) == length, (number, last, len(whole)))
+            check(said == (whole if length == 200 else f"{HEAD}Offer {tip[:12]}. Batch {number}: a_test ({named}) and 1 more{REST}"),
+                  (length, len(said), said))
     finally:
         shut(board)
 
@@ -366,7 +434,134 @@ def undo(cluster, root: Path) -> None:
         shut(board)
 
 
-PARTS = {part.__name__: part for part in (known, refused, without_base, detective, notice, undo)}
+def fullest(cluster, root: Path) -> None:
+    """With a long project's ids and a batch number of two digits, nothing that is asked and no part of where the whole
+    stands is cut (SYRD-1277)."""
+    board = Judged(cluster, "fullest", root)
+    try:
+        one = board.finished("main")
+        passed_before(board)
+        for _ in range(8):
+            board.passed(board.commit("another"))
+        board.finished("app")
+        board.heard()
+        first, second = numbered(board, "PARADOXICAL-12491"), numbered(board, "PARADOXICAL-12492")
+        number = board.batch(("a_test", board.built[one], "red", "green"), *[(f"{n}_board_test", None, "red", "green") for n in "bcde"])
+        check(number >= 10, ("a batch number of two digits", number))
+        tip = board.git("rev-parse", "HEAD")
+        board.heard()
+        board.ok(board.judge("batch-judge", "a_test", "--fault", "product", "--commit", "same"))
+        filed = board.ok(board.judge("batch-ticket", "a_test", *TEXT, "--undo", "it loses data"))["ticket"]["ticket"]
+        for suite, ticket in zip("bcde", (first, second, first, second)):
+            board.ok(board.judge("batch-judge", f"{suite}_board_test", "--fault", "test", "--ticket", ticket))
+        for ticket in (first, second):
+            board.sql("BEGIN; SET LOCAL session_replication_role = replica; "
+                      f"UPDATE ticket_board.tickets SET assignee = 'unassigned' WHERE id = '{ticket}'; COMMIT;")
+        board.ok(board.judge("batch-result", "passed"))
+
+        def told_again() -> str:
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            queued = board.sql(f"SELECT ticket_board.tell_test_batch_result({number});")
+            return board.sql(f"SELECT message FROM ticket_board.ticket_notification_queue WHERE id = {queued};")
+
+        undo = board.built[one][:12]
+        pointer = "see `ticket-board-read batches`"
+        said = told_again()
+        # The tickets to route are counted where their names would cut the pointer; the commit to undo stays named.
+        check(said == f"{HEAD}decide whether to undo {undo} of {one} (recommended). Offer {tip[:12]}. Route 2 repairs. "
+                      f"Batch {number}: 5 suites, {pointer}", (len(said), said))
+        # Where even that does not fit, the commit to undo keeps its name and loses what is said beside it.
+        board.ok(board.write("set-caused-by", filed, "--clear"))
+        said = told_again()
+        check(said == f"{HEAD}decide whether to undo {undo}, cause changed since (recommended). Offer {tip[:12]}. Route 2 repairs. "
+                      f"Batch {number}: 5 suites, {pointer}", (len(said), said))
+        check(len(said) <= 200, len(said))
+        # The tickets keep their names up to 200 characters exactly, and are counted from 201.
+        board.ok(board.write("set-caused-by", filed, "--by", one))
+        for other, length in (("PARADOX-1350", 200), ("PARADOXY-1351", 201)):
+            pair = [numbered(board, "SYRD-1249") if length == 200 else "SYRD-1249", numbered(board, other)]
+            board.sql("BEGIN; SET LOCAL session_replication_role = replica; "
+                      f"UPDATE ticket_board.test_batch_failures SET ticket_id = CASE WHEN suite IN ('b_board_test', 'd_board_test') "
+                      f"THEN '{pair[0]}' ELSE '{pair[1]}' END WHERE batch_id = {number} AND suite <> 'a_test'; "
+                      f"UPDATE ticket_board.test_batch_failures SET ticket_id = '{pair[0]}' WHERE batch_id = {number} AND suite = 'a_test'; "
+                      f"UPDATE ticket_board.tickets SET assignee = 'unassigned' WHERE id IN ('{pair[0]}', '{pair[1]}'); COMMIT;")
+            named = (f"{HEAD}decide whether to undo {undo} of {one} (recommended). Offer {tip[:12]}. Route {pair[0]}, {pair[1]}. "
+                     f"Batch {number}: 5 suites, {pointer}")
+            said = told_again()
+            check(len(named) == length, (len(named), named))
+            check(said == (named if length == 200 else named.replace(f"Route {pair[0]}, {pair[1]}.", "Route 2 repairs.")),
+                  (length, len(said), said))
+    finally:
+        shut(board)
+
+
+def withdrawn(cluster, root: Path) -> None:
+    """A recommendation to undo a commit stands only while a judgment still blames it (SYRD-1277)."""
+    board = Judged(cluster, "withdrawn", root)
+    try:
+        one, two = board.finished("main"), board.finished("app")
+        passed_before(board)
+        board.finished("main")
+        board.heard()
+        number = board.batch(("a_test", board.built[one]), ("b_test", board.built[one]), ("c_test", board.built[two]))
+        board.heard()
+        for suite in ("a_test", "b_test", "c_test"):
+            board.ok(board.judge("batch-judge", suite, "--fault", "product", "--commit", "same"))
+        of_one = board.ok(board.judge("batch-ticket", "a_test", "b_test", *TEXT, "--undo", "it loses data"))["ticket"]["ticket"]
+        of_two = board.ok(board.judge("batch-ticket", "c_test", *TEXT, "--undo", "it loses more"))["ticket"]["ticket"]
+        board.ok(board.judge("batch-result", "failed"))
+
+        def stands() -> list[str]:
+            """The repairs `batches` says an undo is recommended for; the record says the same."""
+            record = [r["ticket"] for r in board.record()["batches"][0]["repairs"] if r["undo"]]
+            shown = board.read("batches")
+            check(shown.count("is recommended, for the Director to decide") == len(record), (record, shown))
+            return record
+
+        def told() -> str:
+            board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+            queued = board.sql(f"SELECT ticket_board.tell_test_batch_result({number});")
+            return board.sql(f"SELECT message FROM ticket_board.ticket_notification_queue WHERE id = {queued};")
+
+        first, second = board.built[one][:12], board.built[two][:12]
+        check(stands() == [of_one, of_two], stands())
+        # One of the two suites of a repair still blames the commit: it stands.
+        board.ok(board.write("batch-judge", "a_test", "--fault", "product", "--commit", "none"))
+        check(stands() == [of_one, of_two] and first in told(), (stands(), told()))
+        # None does any more: it goes, and the other stays.
+        board.ok(board.write("batch-judge", "b_test", "--fault", "product", "--commit", "none"))
+        said = told()
+        check(stands() == [of_two] and f"decide whether to undo {second} of {two}, as recommended" in said and first not in said,
+              (stands(), said))
+        # A suite of another repair that blames it supports it just the same.
+        board.ok(board.write("batch-judge", "c_test", "--fault", "product", "--commit", board.built[one][:12]))
+        said = told()
+        check(stands() == [of_one] and f"decide whether to undo {first} of {one}, as recommended" in said and second not in said,
+              (stands(), said))
+        # The surroundings blame nothing, whatever commit their judgment keeps.
+        board.ok(board.write("batch-judge", "c_test", "--fault", "surroundings"))
+        said = told()
+        check(stands() == [] and "undo" not in said and said.startswith("TEST BATCH FAILED"), (stands(), said))
+        # Judged again as before, it is recommended again: nothing was thrown away.
+        board.ok(board.write("batch-judge", "c_test", "--fault", "product", "--commit", "same"))
+        check(stands() == [of_two] and second in told(), (stands(), told()))
+
+        # A commit the board's copy does not know stays as short as it was typed, on either side: the same commit still.
+        def judged_short(commit: str) -> None:
+            said = board.as_role_sql("director", "SELECT ticket_board.judge_test_batch_failure("
+                                                 f"{number}, 'c_test', 'product', '{commit}', NULL, NULL, NULL)")
+            check("refused" not in said, said)
+
+        judged_short(second)
+        check(stands() == [of_two] and f"undo {second} of {two}" in told(), ("a short judgment", stands(), told()))
+        board.sql(f"UPDATE ticket_board.test_batch_repairs SET undo_commit = '{second}' WHERE ticket_id = '{of_two}';")
+        judged_short(board.built[two])
+        check(stands() == [of_two] and f"undo {second} of {two}" in told(), ("a short recommendation", stands(), told()))
+    finally:
+        shut(board)
+
+
+PARTS = {part.__name__: part for part in (known, refused, unruled, without_base, detective, notice, undo, fullest, withdrawn)}
 
 
 def main() -> int:

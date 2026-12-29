@@ -497,6 +497,10 @@ DECLARED: dict[str, OlderCode] = {
         "only a new listener calls and a five-argument set_research_brief beside the old one, and replaces "
         "record_ticket_context, ticket_context_entries, ticket_context_superseded and ticket_research_handoff with the same "
         "signatures: an older listener clears before every new research ticket, as before"),
+    "pgu1164_syrd1277_batch_corners.sql": OlderCode(
+        True, "replaces judging a batch's failure, reading a test batch and telling of its result with the same signatures: "
+        "an older board service is asked about a blamed commit after a judgment of the surroundings, shows no recommendation "
+        "to undo that no judgment supports, and reads the shortened notice as any other"),
 }
 
 

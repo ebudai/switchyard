@@ -41303,7 +41303,10 @@ BEGIN
     END IF;
     IF v_commit = 'same' AND f.blamed_commit IS NULL THEN
         RAISE EXCEPTION 'no commit was blamed for %: name one, or none', f.suite;
-    ELSIF v_commit IS NULL AND f.commit_verdict IS NULL AND f.fault <> 'surroundings' AND f.blamed_commit IS NOT NULL THEN
+    -- A judgment of the surroundings rules on no commit, so the next one that blames the product or a test is asked as
+    -- the first would have been (SYRD-1277): the "no commit" it left on the record is nobody's ruling.
+    ELSIF v_commit IS NULL AND f.fault <> 'surroundings' AND f.blamed_commit IS NOT NULL
+          AND (f.commit_verdict IS NULL OR (was.fault = 'surroundings' AND was.commit_verdict = 'none')) THEN
         RAISE EXCEPTION '% was blamed for %: say whether that is right (same), another commit, or none',
             left(f.blamed_commit, 12), f.suite;
     END IF;
@@ -41379,6 +41382,10 @@ DECLARE
     head text;
     shown integer;
     changed boolean;
+    one_commit text;
+    everything text;
+    counted text;
+    brief integer := 0;
 BEGIN
     SELECT * INTO b FROM ticket_board.test_batches WHERE id = p_batch;
     IF anchor IS NULL OR b.state NOT IN ('passed', 'failed') THEN
@@ -41389,12 +41396,15 @@ BEGIN
     SELECT string_agg(CASE WHEN w.same THEN format('%s of %s', left(w.undo_commit, 12), coalesce(w.cause_ticket_id, 'no ticket'))
                            ELSE format('%s (the earlier commit; cause now %s)', left(w.undo_commit, 12),
                                        coalesce(left(w.cause_commit, 12), 'names none')) END, ', ' ORDER BY w.ticket_id),
-           count(*), bool_or(w.same IS NOT TRUE)
-      INTO undo, shown, changed
+           count(*), bool_or(w.same IS NOT TRUE), min(left(w.undo_commit, 12))
+      INTO undo, shown, changed, one_commit
       FROM (SELECT r.ticket_id, r.undo_commit, r.cause_commit, r.cause_ticket_id,
                    starts_with(r.cause_commit, r.undo_commit) OR starts_with(r.undo_commit, r.cause_commit) AS same
               FROM ticket_board.test_batch_repairs r
-             WHERE r.batch_id = b.id AND r.undo <> '' AND r.undo_commit IS NOT NULL) w;
+             WHERE r.batch_id = b.id AND r.undo <> '' AND r.undo_commit IS NOT NULL
+               AND EXISTS (SELECT FROM ticket_board.test_batch_failures u  -- some judgment blames it still (SYRD-1277)
+                            WHERE u.batch_id = r.batch_id AND u.fault IN ('product', 'test')
+                              AND (starts_with(u.judged_commit, r.undo_commit) OR starts_with(r.undo_commit, u.judged_commit)))) w;
     SELECT array_agg(format('%s (%s)', f.suite, coalesce(f.ticket_id, 'no ticket')) ORDER BY f.suite) INTO known
       FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id AND f.fault IN ('product', 'test');
     IF b.state = 'passed' AND known IS NOT NULL THEN
@@ -41403,26 +41413,36 @@ BEGIN
          WHERE t.id IN (SELECT f.ticket_id FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id)
            AND t.assignee = 'unassigned' AND coalesce(t.queued_for_assignee, '') = ''
            AND t.state NOT IN ('done', 'cancelled', 'backlog');  -- finished or parked: nothing to route
-        head := 'TEST BATCH PASSED, WITH KNOWN FAULTS: '
-             || CASE WHEN undo IS NULL THEN ''
-                     ELSE format('decide whether to undo %s (recommended). ',
-                                 CASE WHEN shown = 1 THEN undo
-                                      WHEN changed THEN shown || ' commits, a cause changed since'
-                                      ELSE shown || ' commits' END) END
-             || format('Offer %s. ', left(b.commit_hash, 12))
-             || CASE WHEN waiting IS NULL THEN ''
-                     ELSE format('Route %s. ', CASE WHEN cardinality(waiting) > 2 THEN cardinality(waiting) || ' repairs'
-                                                    ELSE array_to_string(waiting, ', ') END) END
-             || format('Batch %s: ', b.id);
-        -- A pane shows 200 characters: as many suites as fit, each whole, and how many more there are.
+        -- A pane shows 200 characters. Where what is asked leaves no room to say where the whole stands, it is said
+        -- shorter (SYRD-1277): first the tickets to route are counted, then one commit to undo loses what is beside it.
+        everything := array_to_string(known, ', ');
+        counted := format('%s suite%s, see `ticket-board-read batches`', cardinality(known),
+                          CASE WHEN cardinality(known) = 1 THEN '' ELSE 's' END);
+        LOOP
+            head := 'TEST BATCH PASSED, WITH KNOWN FAULTS: '
+                 || CASE WHEN undo IS NULL THEN ''
+                         ELSE format('decide whether to undo %s (recommended). ',
+                                     CASE WHEN shown > 1 THEN shown || ' commits' || CASE WHEN changed THEN ', a cause changed since' ELSE '' END
+                                          WHEN brief > 1 THEN one_commit || CASE WHEN changed THEN ', cause changed since' ELSE '' END
+                                          ELSE undo END) END
+                 || format('Offer %s. ', left(b.commit_hash, 12))
+                 || CASE WHEN waiting IS NULL THEN ''
+                         WHEN cardinality(waiting) > 2 OR brief > 0
+                         THEN format('Route %s repair%s. ', cardinality(waiting), CASE WHEN cardinality(waiting) = 1 THEN '' ELSE 's' END)
+                         ELSE format('Route %s. ', array_to_string(waiting, ', ')) END
+                 || format('Batch %s: ', b.id);
+            EXIT WHEN brief = 2 OR length(head) + least(length(everything), length(counted)) <= 200;
+            brief := brief + 1;
+        END LOOP;
+        -- As many suites as fit, each whole, and how many more there are.
         shown := cardinality(known);
-        said := head || array_to_string(known, ', ');
+        said := head || everything;
         WHILE length(said) > 200 AND shown > 0 LOOP
             shown := shown - 1;
             said := head || CASE WHEN shown > 0
                                  THEN format('%s and %s more', array_to_string(known[1:shown], ', '), cardinality(known) - shown)
-                                 ELSE format('%s suite%s', cardinality(known), CASE WHEN cardinality(known) = 1 THEN '' ELSE 's' END) END
-                         || ', see `ticket-board-read batches`';
+                                        || ', see `ticket-board-read batches`'
+                                 ELSE counted END;
         END LOOP;
     ELSIF b.state = 'passed' THEN
         SELECT count(*) INTO covered FROM ticket_board.test_batch_tickets WHERE batch_id = b.id;
@@ -42160,7 +42180,14 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ticket_boar
                                FROM ticket_board.test_batch_tickets c WHERE c.batch_id = b.id), '[]'::jsonb),
         'repairs', coalesce((SELECT jsonb_agg(jsonb_build_object(
                                  'ticket', r.ticket_id, 'title', t.title, 'state', t.state, 'assignee', t.assignee,
-                                 'cause', r.cause_ticket_id, 'commit', r.cause_commit, 'undo', r.undo, 'undo_commit', r.undo_commit,
+                                 'cause', r.cause_ticket_id, 'commit', r.cause_commit, 'undo_commit', r.undo_commit,
+                                 -- The advice stands while a judgment of the batch still blames its commit (SYRD-1277).
+                                 'undo', CASE WHEN r.undo_commit IS NULL OR EXISTS (
+                                                   SELECT FROM ticket_board.test_batch_failures u
+                                                    WHERE u.batch_id = r.batch_id AND u.fault IN ('product', 'test')
+                                                      AND (starts_with(u.judged_commit, r.undo_commit)
+                                                           OR starts_with(r.undo_commit, u.judged_commit)))
+                                              THEN r.undo ELSE '' END,
                                  'filed_by', r.filed_by)
                                  ORDER BY t.ticket_number)
                                FROM ticket_board.test_batch_repairs r JOIN ticket_board.tickets t ON t.id = r.ticket_id

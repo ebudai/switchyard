@@ -35,8 +35,8 @@ from scripts.ticket_board import batch_testing, batch_testing_ops as ops, read_c
 
 MIGRATION = ROOT / "scripts/ticket_board/migrations/pgu1138_syrd1221_test_batches.sql"
 LATER = ROOT / "scripts/ticket_board/migrations/pgu1141_syrd1230_test_batch_runs.sql"
-JUDGED = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1231_detective.sql"))
 KNOWN = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1265_known_faults.sql"))
+CORNERS = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1277_batch_corners.sql"))
 NO_WORK = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1244_batch_when_no_work.sql"))
 DIRECTOR = "pgu-director:0.0"
 CHECKS = 0
@@ -510,9 +510,10 @@ def upgraded(cluster, root: Path) -> None:
         # SYRD-1230 (pgu1141) replaced two of these in place and SYRD-1223 (pgu1145) another; test_batch_runs_board_test
         # and batch_testing_switch_test hold what they added; SYRD-1231 three more (batch_detective_board_test).
         # SYRD-1244 three, two of those again (batch_when_no_work_test). SYRD-1265 one of them again (batch_known_faults_board_test).
+        # SYRD-1277 judging again.
         owner = {"provisioned_workflow": ROOT / "scripts/ticket_board/migrations/pgu1161_syrd1274_notice_limits_and_queue_wait.sql",
                  "test_batch_status": NO_WORK, "note_test_batch_due": NO_WORK, "start_test_batch": NO_WORK,
-                 "finish_test_batch": KNOWN, "judge_test_batch_failure": JUDGED}.get(name, MIGRATION)
+                 "finish_test_batch": KNOWN, "judge_test_batch_failure": CORNERS}.get(name, MIGRATION)
         check(owning_migration(name).name == owner.name, name)
 
 
@@ -557,7 +558,8 @@ def judged_again(cluster, root: Path) -> None:
         for _ in range(31):
             board.ok(board.write("batch-start", "--commit", second))
         check(got["id"] not in [b["id"] for b in board.record()["batches"]], "the batch is not among the latest any more")
-        answer = board.write("batch-judge", "x_test", "--batch", str(got["id"]), "--fault", "test", "--ticket", other)
+        # Its last judgment was of the surroundings: the blamed commit is asked about again (SYRD-1277).
+        answer = board.write("batch-judge", "x_test", "--batch", str(got["id"]), "--fault", "test", "--commit", "none", "--ticket", other)
         judged = answer.get("ok", {}).get("test_batch") or {"failures": [{}]}
         check(judged.get("id") == got["id"] and judged["failures"][0].get("ticket") == other, ("an old batch's judgment is answered", answer))
     finally:

@@ -275,10 +275,16 @@ SCRIPT_UAT = r"""
           await sent('Ask Director', UAT_ASK, presets('question'));
         }
       }));
+      const loading = document.createElement('div');
+      loading.className = 'uat-loading';
+      loading.setAttribute('data-uat-loading', '');
+      loading.textContent = 'Asking the board what you can do...';
+      actions.appendChild(loading);
       panel.appendChild(actions);
       // A draft restored after a redraw is measured too, once it is in the box.
       queueMicrotask(measure);
       uatDecisions(ticket).then(({ accept, send }) => {
+        loading.remove();
         if (accept) {
           const button = uatButton('Accept', 'primary uat-accept', () => accepting(accept));
           button.setAttribute('data-uat-decision', 'accept');
@@ -290,6 +296,7 @@ SCRIPT_UAT = r"""
           actions.appendChild(button);
         }
       }).catch((failure) => {
+        loading.remove();
         const note = document.createElement('div');
         note.className = 'soft-note';
         note.textContent = `Accept and Send to Director are unavailable: ${failure.message}`;
@@ -326,5 +333,6 @@ STYLE_UAT = """
     .uat-limit { color: var(--warn); font-size: 0.85rem; margin: 4px 0; }
     .uat-refusal { color: var(--warn); font-weight: 600; margin: 4px 0; overflow-wrap: anywhere; }
     .uat-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+    .uat-loading { font-size: 0.85rem; opacity: 0.8; align-self: center; }
     .board-ui-next { margin: 6px 0; font-weight: 600; }
 """

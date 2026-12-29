@@ -41,6 +41,7 @@ PHONE = f"login:{LOGIN}@100.101.102.103"
 STRANGER = "login:someone-else@example.com@100.101.102.104"
 TAILNET_NAME = "board.tail0718.ts.net"
 A = "a" * 40
+PANEL_HANG_GUARD = float(os.environ.get("TAILNET_UAT_PANEL_HANG_GUARD", "45"))
 CHECKS = 0
 
 
@@ -129,9 +130,46 @@ def scenario(root: Path, prefix: str) -> dict:
                          "ignore_https_errors": True}  # the stand-in's certificate is its own, not Let's Encrypt's
                 page = browser.new_context(**phone).new_page()
                 errors: list[str] = []
-                page.on("pageerror", lambda error: errors.append(str(error)))
                 seen: list = []
-                page.on("response", lambda r: seen.append([r.request.method, r.url.split("/", 3)[-1], r.status]))
+                requests: list[dict] = []
+
+                def track_page(target_page, record_seen: bool = False) -> None:
+                    by_request: dict[int, dict] = {}
+                    target_page.on("pageerror", lambda error: errors.append(str(error)))
+
+                    def on_request(req) -> None:
+                        entry = {"method": req.method, "path": req.url.split("/", 3)[-1],
+                                 "started": time.monotonic(), "status": "pending", "elapsed": None}
+                        by_request[id(req)] = entry
+                        requests.append(entry)
+
+                    def on_response(resp) -> None:
+                        entry = by_request.get(id(resp.request))
+                        if entry is not None:
+                            entry["status"] = resp.status
+                            entry["elapsed"] = time.monotonic() - entry["started"]
+                        if record_seen:
+                            seen.append([resp.request.method, resp.url.split("/", 3)[-1], resp.status])
+
+                    def on_failed(req) -> None:
+                        entry = by_request.get(id(req))
+                        if entry is not None:
+                            entry["status"] = f"failed({req.failure})"
+                            entry["elapsed"] = time.monotonic() - entry["started"]
+
+                    target_page.on("request", on_request)
+                    target_page.on("response", on_response)
+                    target_page.on("requestfailed", on_failed)
+
+                track_page(page, record_seen=True)
+
+                def format_requests() -> str:
+                    now = time.monotonic()
+                    parts = []
+                    for entry in requests:
+                        elapsed = entry["elapsed"] if entry["elapsed"] is not None else now - entry["started"]
+                        parts.append(f"{entry['method']} /{entry['path']} status={entry['status']} ({elapsed:.2f}s)")
+                    return "; ".join(parts) if parts else "(none)"
 
                 def wait_for(predicate, seconds: float = 10.0) -> bool:
                     end = time.monotonic() + seconds
@@ -141,16 +179,44 @@ def scenario(root: Path, prefix: str) -> dict:
                         page.wait_for_timeout(100)
                     return predicate()
 
+                def read_panel(ticket: str) -> dict | None:
+                    return page.evaluate(
+                        """(ticket) => {
+                          const el = document.querySelector(`[data-uat-panel='${ticket}']`);
+                          if (!el) return null;
+                          const decisions = [...el.querySelectorAll('[data-uat-decision]')].map(
+                            e => e.getAttribute('data-uat-decision'));
+                          const notes = [...el.querySelectorAll('.soft-note')].map(e => e.textContent || '');
+                          if (!decisions.length && !notes.length) return null;
+                          const modal = document.querySelector('.detail-modal [data-uat-panel]');
+                          return {
+                            open: modal ? modal.getAttribute('data-uat-panel') : null,
+                            ask: el.querySelectorAll('.uat-ask').length,
+                            decisions,
+                            note: notes.join(' ').slice(0, 300),
+                            loading: el.querySelectorAll('[data-uat-loading]').length,
+                          };
+                        }""",
+                        ticket,
+                    )
+
                 def panel(ticket: str) -> dict:
                     """The UAT panel of the ticket the link opened, once the board has said what the User may do."""
                     selector = f"[data-uat-panel='{ticket}']"
                     page.locator(selector).wait_for(timeout=15000)
-                    wait_for(lambda: page.locator(f"{selector} [data-uat-decision], {selector} .soft-note").count() > 0)
-                    return {"open": page.locator(".detail-modal [data-uat-panel]").get_attribute("data-uat-panel"),
-                            "ask": page.locator(f"{selector} .uat-ask").count(),
-                            "decisions": page.locator(f"{selector} [data-uat-decision]").evaluate_all(
-                                "els => els.map(e => e.getAttribute('data-uat-decision'))"),
-                            "note": " ".join(page.locator(f"{selector} .soft-note").all_text_contents())[:300]}
+                    end = time.monotonic() + PANEL_HANG_GUARD
+                    while time.monotonic() < end:
+                        snapshot = read_panel(ticket)
+                        if snapshot is not None:
+                            return snapshot
+                        page.wait_for_timeout(100)
+                    snapshot = read_panel(ticket)
+                    if snapshot is not None:
+                        return snapshot
+                    raise AssertionError(
+                        f"UAT panel for {ticket} did not receive decisions or a note within "
+                        f"{PANEL_HANG_GUARD:.1f}s; requests: {format_requests()}"
+                    )
 
                 def confirm() -> None:
                     dialog = page.locator(".board-ui-dialog")
@@ -165,7 +231,31 @@ def scenario(root: Path, prefix: str) -> dict:
                     confirm()
                     wait_for(lambda: row("PGU-1")[1] == "true")
                 out["PGU-1"] = row("PGU-1")
-                page.evaluate("window.location.hash = '#ticket=PGU-2'")
+                # Hold describe for PGU-2 briefly so we can observe the loading line while waiting.
+                orig_describe = ui_delegation.describe
+                describe_started = threading.Event()
+                release_describe = threading.Event()
+
+                def held_describe(handler, ticket_id):
+                    if ticket_id == "PGU-2":
+                        describe_started.set()
+                        release_describe.wait(10.0)
+                    return orig_describe(handler, ticket_id)
+
+                ui_delegation.describe = held_describe
+                try:
+                    page.evaluate("window.location.hash = '#ticket=PGU-2'")
+                    page.locator("[data-uat-panel='PGU-2']").wait_for(timeout=15000)
+                    describe_started.wait(10.0)
+                    out["PGU-2 loading"] = page.evaluate(
+                        """() => {
+                          const el = document.querySelector("[data-uat-panel='PGU-2'] [data-uat-loading]");
+                          return el ? el.textContent : '';
+                        }"""
+                    )
+                finally:
+                    release_describe.set()
+                    ui_delegation.describe = orig_describe
                 out["PGU-2 panel"] = panel("PGU-2")
                 if out["PGU-2 panel"]["decisions"]:
                     page.locator("[data-uat-panel='PGU-2'] [data-uat-message]").fill("Stopped after a restart, on the phone.")
@@ -197,6 +287,7 @@ def scenario(root: Path, prefix: str) -> dict:
                 # The same link, as someone else on the tailnet.
                 standin.peer = STRANGER
                 other = browser.new_context(**phone).new_page()
+                track_page(other)
                 page = other
                 other.goto(link + "PGU-4", wait_until="domcontentloaded")
                 out["stranger panel"] = panel("PGU-4")
@@ -236,11 +327,14 @@ def before(got: dict) -> None:
 
 
 def candidate(got: dict) -> None:
-    check(got["PGU-1 panel"] == {"open": "PGU-1", "ask": 1, "decisions": ["accept", "send"], "note": ""},
+    check(got["PGU-1 panel"] == {"open": "PGU-1", "ask": 1, "decisions": ["accept", "send"], "note": "", "loading": 0},
           f"the link opens the exact ticket, with Ask Director, Accept and Send to Director: {got['PGU-1 panel']}")
     check(got["page token"], "the phone's page carries the write token")
     check(got["PGU-1"] == ["director_review", "true", "0"], f"Accept records the sign-off and moves on, once: {got['PGU-1']}")
-    check(got["PGU-2 panel"]["decisions"] == ["accept", "send"], f"a second link, by hash: {got['PGU-2 panel']}")
+    check(got["PGU-2 loading"] == "Asking the board what you can do...",
+          f"while waiting for decisions, the panel says so: {got['PGU-2 loading']!r}")
+    check(got["PGU-2 panel"]["decisions"] == ["accept", "send"] and got["PGU-2 panel"]["loading"] == 0,
+          f"a second link, by hash, with loading line gone once ready: {got['PGU-2 panel']}")
     check(got["PGU-2"][0] == "user_feedback" and got["PGU-2 message"] == "1",
           f"Send to Director records the message and moves to User Feedback, once: {got['PGU-2']}")
     check(got["restart: new token"] and got["restart: stale token refused, then asked"],
@@ -249,8 +343,8 @@ def candidate(got: dict) -> None:
           f"and Accept is done, once, without a reload: {got['PGU-3']}")
     check(got["errors"] == [], f"no page errors: {got['errors']}")
     check(got["stranger panel"]["decisions"] == [] and "not one root recorded" in got["stranger panel"]["note"]
-          and got["stranger token"] == "",
-          f"another tailnet login, on the same link: no token, no Accept or Send: {got['stranger panel']}")
+          and got["stranger panel"]["loading"] == 0 and got["stranger token"] == "",
+          f"another tailnet login, on the same link: no token, no Accept or Send, loading gone: {got['stranger panel']}")
     check(got["PGU-4"] == ["user_review", "false", "0"], f"and the ticket is untouched: {got['PGU-4']}")
 
 

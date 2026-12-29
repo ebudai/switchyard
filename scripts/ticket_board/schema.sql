@@ -11142,6 +11142,28 @@ AS $$
                                                       ELSE false END);
 $$;
 REVOKE ALL ON FUNCTION ticket_board.wait_follows_approval(ticket_board.tickets) FROM PUBLIC;
+-- SYRD-1282: the one rule for who a comment by the awaited role tells. answer_awaiting_role tells it and the wait's
+-- reminder names it, so the two cannot differ. NULL: nobody is told, which is the Director awaited on its own or
+-- nobody's ticket (no target role, or the target is the Director itself).
+CREATE OR REPLACE FUNCTION ticket_board.awaited_answer_recipient(p_state text, p_assignee text, p_awaiting text)
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+AS $$
+DECLARE
+    target text := NULLIF(ticket_board.transition_target_role(p_state, p_assignee), '');
+BEGIN
+    IF target IS NULL OR target = p_awaiting THEN
+        target := 'director';
+    END IF;
+    IF target = p_awaiting THEN
+        RETURN NULL;
+    END IF;
+    RETURN target;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.awaited_answer_recipient(text, text, text) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION ticket_board.enqueue_awaiting_role_handoff(p_ticket_id text)
 RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = ticket_board, pg_temp AS $$
@@ -11183,12 +11205,11 @@ BEGIN
                 -- SYRD-1276: what a comment does, to a role that may be able to do nothing else here.
                 CASE WHEN step = 4 OR ticket_board.wait_follows_approval(t) THEN ''
                      WHEN ns.awaiting_role = 'librarian' THEN ' Your comment answers it and ends the wait.'
-                     -- The Director awaited on its own or nobody's ticket: there is no one else to tell.
-                     WHEN ns.awaiting_role = 'director' AND t.assignee IN ('', 'unassigned', 'director')
+                     -- SYRD-1282: the same rule answer_awaiting_role tells by, so the reminder names its reader.
+                     WHEN ticket_board.awaited_answer_recipient(t.state, t.assignee, ns.awaiting_role) IS NULL
                          THEN ' If a comment is all you can give, comment: these reminders stop.'
                      ELSE format(' If a comment is all you can give, comment: these reminders stop and %s is told.',
-                                 CASE WHEN t.assignee IN ('', 'unassigned', ns.awaiting_role) THEN 'director'
-                                      ELSE t.assignee END) END),
+                                 ticket_board.awaited_answer_recipient(t.state, t.assignee, ns.awaiting_role)) END),
             jsonb_build_object('kind', 'awaiting_role', 'id', t.id, 'state', t.state,
                 'assignee', t.assignee, 'awaiting_role', ns.awaiting_role,
                 'awaiting_since_at', ns.awaiting_since_at, 'step', step,
@@ -27933,11 +27954,9 @@ BEGIN
     IF NOT first_answer THEN
         RETURN false;
     END IF;
-    asker := ticket_board.transition_target_role(t.state, t.assignee);
-    IF asker IS NULL OR asker = p_role THEN
-        asker := 'director';
-    END IF;
-    IF asker = p_role THEN
+    -- SYRD-1282: the same rule the wait's reminder names its reader by.
+    asker := ticket_board.awaited_answer_recipient(t.state, t.assignee, p_role);
+    IF asker IS NULL THEN
         RETURN false;
     END IF;
     -- SYRD-1283: the answer is named by the time the ticket shows for it, as SYRD-797's ordinary notice names a comment:

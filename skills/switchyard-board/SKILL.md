@@ -222,7 +222,7 @@ release, or the blocker recorded again. `await-role` is the bare
 wait without a reason - prefer `request-dependency`, which is that plus the
 sentence the awaited role needs. Either way the wait clears when the awaited
 role *acts*, not when they reply - except a Librarian, whose comment ends it
-(below).
+(above).
 
 **Keep the explanation current yourself.** The ticket's `blocked_reason` says why
 the work cannot proceed. While you own the ticket in an implementation stage,

@@ -501,6 +501,10 @@ DECLARED: dict[str, OlderCode] = {
         True, "replaces judging a batch's failure, reading a test batch and telling of its result with the same signatures: "
         "an older board service is asked about a blamed commit after a judgment of the surroundings, shows no recommendation "
         "to undo that no judgment supports, and reads the shortened notice as any other"),
+    "pgu1165_syrd1282_awaited_answer_recipient.sql": OlderCode(
+        True, "adds one function, called only by the two it replaces, and replaces the reminder of a wait and answer_awaiting_role "
+        "with the same signatures: an older listener names the reader a wait's answer goes to as the assignee did, and "
+        "the answer goes to the same reader as before where it was already right"),
 }
 
 

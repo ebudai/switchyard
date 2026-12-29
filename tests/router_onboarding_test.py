@@ -533,6 +533,28 @@ def exercise_boards(cluster, state: dict) -> None:
         board.close()
 
 
+def test_settled_names_the_role_when_the_runtime_changes() -> None:
+    from scripts import detective_onboarding, router_onboarding as ro
+
+    lines: list[str] = []
+    roles, updated = ro.settled((("main", "claude"), ("router", "codex")),
+                                (("runtime", "claude"), ("model", "claude-opus-5"), ("effort", "high")),
+                                print_func=lines.append)
+    check(roles == (("main", "claude"),) and updated == (("runtime", "codex"), ("effort", "high")), (roles, updated))
+    check(len(lines) == 1 and "{role}" not in lines[0]
+          and "default until `switchyard set-role-runtime <project> router` chooses one" in lines[0],
+          f"Router message must name router, not literal {{role}}: {lines}")
+
+    lines.clear()
+    roles, updated = detective_onboarding.settled((("main", "claude"), ("detective", "codex")),
+                                                  (("runtime", "claude"), ("model", "claude-sonnet-5-6"), ("effort", "high")),
+                                                  print_func=lines.append)
+    check(roles == (("main", "claude"),) and updated == (("runtime", "codex"), ("effort", "high")), (roles, updated))
+    check(len(lines) == 1 and "{role}" not in lines[0]
+          and "default until `switchyard set-role-runtime <project> detective` chooses one" in lines[0],
+          f"Detective message must name detective, not literal {{role}}: {lines}")
+
+
 def main() -> int:
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn) and fn.__code__.co_argcount == 0:

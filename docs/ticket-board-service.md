@@ -215,8 +215,8 @@ ticket's worktree when the file is made and again at each rebase. It prints
 number another ticket has reserved. Reservations are kept in
 `switchyard-migration-numbers.json` in the repository's common git directory, so
 every worktree sees them. A ticket that asks again keeps its number unless main has
-passed it; then it gets a new one and the command says so, and the file is renamed
-to match. `--no-fetch` skips the fetch. Without a fetch the command says that it
+passed it; then it gets a new one and says so: rename your migration file to
+match. `--no-fetch` skips the fetch. Without a fetch the command says that it
 used origin's main as it is here.
 
 ## Controlled deploy / restart

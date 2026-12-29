@@ -182,7 +182,7 @@ def settled(role_clis: Sequence[tuple[str, str]], router: Sequence[tuple[str, st
         return roles, tuple(router)
     effort = chosen.get("effort", "") if launcher.runtime_catalog.runtime_takes_effort(runtime) else ""
     print_func(f"switchyard: {label} now runs on {runtime} instead of {chosen['runtime']}; its model is {runtime}'s "
-               "default until `switchyard set-role-runtime <project> {role}` chooses one")
+               f"default until `switchyard set-role-runtime <project> {role}` chooses one")
     return roles, tuple((key, value) for key, value in (("runtime", runtime), ("effort", effort)) if value)
 
 

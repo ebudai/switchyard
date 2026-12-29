@@ -2083,7 +2083,7 @@ Router is not offered, Research offers only `off` and `researcher`, and Plan
 gate offers only `off`, `designer` (when included) and `planner`, so no
 incompatible combination can be chosen in the wizard.
 
-The Director, Librarian, Researcher and Planner are unchanged. The benches replace
+The Director, Detective, Librarian, Researcher and Planner are unchanged. The benches replace
 the implementers that own only the implementation stage and the reviewers that
 own only the audit stage. In a new project that is `main`, `ops` and so on, and
 both `audit` and `inspector`, which also reviews at the audit stage. A role that

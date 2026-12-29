@@ -451,10 +451,11 @@ applies. Use the project's own picker where it has one (the hand-off names it; i
 name what changed and the guards, and leaves those that only open it to the next
 batch); only without one, choose by
 hand: the suites you changed, those that name or import a changed file, the direct
-callers' suites and the guards that scan the whole tree. No ticket runs the whole
-suite, unless the Director asked for `full` on it
-(below): the Director runs it on main once per batch of tickets (`switchyard-director-guide.md`, "Testing
-in batches"). Record:
+callers' suites and the guards that scan the whole tree. Where the project tests in
+batches (the hand-off says so), no ticket runs the whole suite, unless the Director
+asked for `full` on it (below): main is tested whole once per batch of tickets, by the
+project's own program where it declares one, else by the Director
+(`switchyard-director-guide.md`, "Testing in batches"). Record:
 - the candidate commit and its tree (`git rev-parse <commit>^{tree}`), and the base it
   was built on and tested against;
 - the commands that ran, or the suite manifest, precise enough to repeat;

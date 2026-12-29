@@ -311,7 +311,9 @@ PostgreSQL board backend:
 - A migration that is one transaction (`BEGIN;` first, `COMMIT;` last) and loses a deadlock to the running board is applied again, up to five times, and the log says so; so is `rbac.sql`. Any other error stops at once. Write new migrations in that shape.
 - `scripts/ticket-board-migrate` records migration filenames by `name` in
   `ticket_board.schema_migrations`; new migrations must use the collision-free
-  `pgu<num>_slug.sql` naming scheme. The legacy `270-287` numbered filenames
+  `pgu<num>_slug.sql` naming scheme. Take the number from
+  `python3 tests/next_migration.py SYRD-N` (docs/ticket-board-service.md,
+  "Choosing a migration number"). The legacy `270-287` numbered filenames
   are preserved as historical names and backfilled as already-applied when a DB
   was provisioned directly from `schema.sql`.
 - Migration apply order is the number in the name, then nothing else

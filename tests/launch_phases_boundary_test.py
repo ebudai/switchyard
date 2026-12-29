@@ -1147,9 +1147,9 @@ def test_the_worker_phase_reads_its_lookups_through_the_launcher() -> None:
     imports = [n for n in function.body if isinstance(n, ast.ImportFrom)]
     check([(n.module, [(a.name, a.asname) for a in n.names]) for n in imports]
           == [("scripts", [("team_launcher", "launcher")]),
-              ("scripts", [("presentation_controller", None), ("worker_admission", None)])],
-          "the launcher, then the presentation controller and (SYRD-688) worker admission, are the phase's own "
-          "imports, in that order")
+              ("scripts", [("launch_environment", None), ("presentation_controller", None), ("worker_admission", None)])],
+          "the launcher, then launch environment (SYRD-1280), the presentation controller and (SYRD-688) worker "
+          "admission, are the phase's own imports, in that order")
     controller = [n for n in ast.walk(function) if isinstance(n, ast.Attribute) and n.attr == "presentation_controller"]
     calls = sorted(n.func.attr for n in ast.walk(function) if isinstance(n, ast.Call)
                    and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)

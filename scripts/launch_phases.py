@@ -444,7 +444,7 @@ def _start_workers_and_present(
     `failed_roles`."""
     from scripts import team_launcher as launcher
 
-    from scripts import presentation_controller, worker_admission
+    from scripts import launch_environment, presentation_controller, worker_admission
 
     use_runtime_presentation = presentation_controller.presentation_enabled(config, config_path=config_path)
     worker_start_exit_code = 0
@@ -481,31 +481,32 @@ def _start_workers_and_present(
         if role.role in failed_roles:
             print(f"skipping detached role {role.role}: {failed_roles[role.role]}", file=sys.stderr)
             continue
-        if delegate_role_sessions_to_owner:
-            result = runner(
-                launcher.pane_command_args(
-                    config.project,
+        with launch_environment.applied():
+            if delegate_role_sessions_to_owner:
+                result = runner(
+                    launcher.pane_command_args(
+                        config.project,
+                        role,
+                        config_path=config_path,
+                        mode=mode,
+                        script_path=pane_script_path,
+                        pane_state_dir=launcher.role_pane_state_dir(config, role, effective_pane_state_dir),
+                        force_reload=force_reload,
+                        skip_launcher_check=True,
+                        allow_stale_launcher=allow_stale_launcher,
+                        run_as_user=launcher.role_run_as_user(config, role),
+                    )
+                ).returncode
+            else:
+                result = launcher.run_detached_role(
                     role,
-                    config_path=config_path,
                     mode=mode,
-                    script_path=pane_script_path,
+                    session_dir=launcher.role_session_dir(config, role),
                     pane_state_dir=launcher.role_pane_state_dir(config, role, effective_pane_state_dir),
                     force_reload=force_reload,
-                    skip_launcher_check=True,
-                    allow_stale_launcher=allow_stale_launcher,
-                    run_as_user=launcher.role_run_as_user(config, role),
+                    bin_user=launcher.role_run_as_user(config, role),
+                    runner=launcher.role_process_runner_for(config, role, runner=runner),
                 )
-            ).returncode
-        else:
-            result = launcher.run_detached_role(
-                role,
-                mode=mode,
-                session_dir=launcher.role_session_dir(config, role),
-                pane_state_dir=launcher.role_pane_state_dir(config, role, effective_pane_state_dir),
-                force_reload=force_reload,
-                bin_user=launcher.role_run_as_user(config, role),
-                runner=launcher.role_process_runner_for(config, role, runner=runner),
-            )
         if result != 0:
             if not use_runtime_presentation:
                 return result
@@ -519,32 +520,33 @@ def _start_workers_and_present(
                 continue
             if own_restart is not None and role.role == own_restart.role:
                 continue
-            if delegate_role_sessions_to_owner:
-                result = runner(
-                    launcher.pane_command_args(
-                        config.project,
+            with launch_environment.applied():
+                if delegate_role_sessions_to_owner:
+                    result = runner(
+                        launcher.pane_command_args(
+                            config.project,
+                            role,
+                            config_path=config_path,
+                            mode=mode,
+                            script_path=pane_script_path,
+                            pane_state_dir=launcher.role_pane_state_dir(config, role, effective_pane_state_dir),
+                            force_reload=force_reload,
+                            skip_launcher_check=True,
+                            allow_stale_launcher=allow_stale_launcher,
+                            no_attach=True,
+                            run_as_user=launcher.role_run_as_user(config, role),
+                        )
+                    ).returncode
+                else:
+                    result = launcher.ensure_visible_role_session_for_viewer(
                         role,
-                        config_path=config_path,
                         mode=mode,
-                        script_path=pane_script_path,
+                        session_dir=launcher.role_session_dir(config, role),
                         pane_state_dir=launcher.role_pane_state_dir(config, role, effective_pane_state_dir),
                         force_reload=force_reload,
-                        skip_launcher_check=True,
-                        allow_stale_launcher=allow_stale_launcher,
-                        no_attach=True,
-                        run_as_user=launcher.role_run_as_user(config, role),
+                        bin_user=launcher.role_run_as_user(config, role),
+                        runner=launcher.role_process_runner_for(config, role, runner=runner),
                     )
-                ).returncode
-            else:
-                result = launcher.ensure_visible_role_session_for_viewer(
-                    role,
-                    mode=mode,
-                    session_dir=launcher.role_session_dir(config, role),
-                    pane_state_dir=launcher.role_pane_state_dir(config, role, effective_pane_state_dir),
-                    force_reload=force_reload,
-                    bin_user=launcher.role_run_as_user(config, role),
-                    runner=launcher.role_process_runner_for(config, role, runner=runner),
-                )
             if result != 0:
                 if not use_runtime_presentation:
                     return result
@@ -611,32 +613,33 @@ def _start_workers_and_present(
             for role in launcher.visible_roles_for_viewer(config):
                 if role.role in failed_roles:
                     continue
-                if delegate_role_sessions_to_owner:
-                    result = runner(
-                        launcher.pane_command_args(
-                            config.project,
+                with launch_environment.applied():
+                    if delegate_role_sessions_to_owner:
+                        result = runner(
+                            launcher.pane_command_args(
+                                config.project,
+                                role,
+                                config_path=config_path,
+                                mode=mode,
+                                script_path=pane_script_path,
+                                pane_state_dir=launcher.role_pane_state_dir(config, role, effective_pane_state_dir),
+                                force_reload=force_reload,
+                                skip_launcher_check=True,
+                                allow_stale_launcher=allow_stale_launcher,
+                                no_attach=True,
+                                run_as_user=launcher.role_run_as_user(config, role),
+                            )
+                        ).returncode
+                    else:
+                        result = launcher.ensure_visible_role_session_for_viewer(
                             role,
-                            config_path=config_path,
                             mode=mode,
-                            script_path=pane_script_path,
+                            session_dir=launcher.role_session_dir(config, role),
                             pane_state_dir=launcher.role_pane_state_dir(config, role, effective_pane_state_dir),
                             force_reload=force_reload,
-                            skip_launcher_check=True,
-                            allow_stale_launcher=allow_stale_launcher,
-                            no_attach=True,
-                            run_as_user=launcher.role_run_as_user(config, role),
+                            bin_user=launcher.role_run_as_user(config, role),
+                            runner=launcher.role_process_runner_for(config, role, runner=runner),
                         )
-                    ).returncode
-                else:
-                    result = launcher.ensure_visible_role_session_for_viewer(
-                        role,
-                        mode=mode,
-                        session_dir=launcher.role_session_dir(config, role),
-                        pane_state_dir=launcher.role_pane_state_dir(config, role, effective_pane_state_dir),
-                        force_reload=force_reload,
-                        bin_user=launcher.role_run_as_user(config, role),
-                        runner=launcher.role_process_runner_for(config, role, runner=runner),
-                    )
                 if result != 0:
                     record_worker_start_failure(role, result)
             launch_result = presentation_controller.launch_presentation(

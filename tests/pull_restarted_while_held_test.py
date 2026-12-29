@@ -12,7 +12,7 @@ On SYRD-1246's rig (a real pull workflow, the real HTTP server and listener, rea
   release comes while the note of the first still stands;
 * the listener waits neither for a release being written nor for a conversation row somebody holds, and nor does the
   release, so none of them can deadlock;
-* restarted and not held: nothing is typed;
+* restarted and not held: nothing is typed until a notice about the ticket comes, which restores it (SYRD-1300);
 * restarted after the release, before its notice was delivered: restored and handed over too;
 * where the conversation cannot be restored: parked, and the Director is told once;
 * a ticket that moved on before the listener looked, an implementer, and a role that keeps one conversation get
@@ -181,12 +181,12 @@ def held_again_before_the_listener_looked(rig: Rig) -> None:
     check_restored_handoff(rig, mark, "audit", "PGU-340", sid, RELEASED)
 
 
-def told_then_a_comment_waits(rig: Rig) -> None:
+def told_then_a_comment_restores(rig: Rig) -> None:
     """Once the release's own notice has gone, a later notice still queued does not keep the note: a restart after that is
-    no release."""
+    no release, so no hand-off; the notice restores the conversation itself (SYRD-1300)."""
     attach_sessions(rig)
     blockers(rig)
-    review(rig, "PGU-360")
+    sid = review(rig, "PGU-360")
     held(rig, "PGU-360", RELEASED)
     release(rig, "PGU-360", RELEASED)
     rig.listener.listen_once(max_notifications=rig.listener.delivered_count + 20)
@@ -198,8 +198,10 @@ def told_then_a_comment_waits(rig: Rig) -> None:
     mark = len(rig.typed)
     restart(rig)
     settle(rig)
-    check(restores(rig, "PGU-360") == "" and about(rig, mark, "audit", "PGU-360") == [],
-          f"no release to hand over: {rig.typed[mark:]} {restores(rig, 'PGU-360')}")
+    got = about(rig, mark, "audit", "PGU-360")
+    check(restores(rig, "PGU-360") == "restart:confirmed" and len(got) == 3 and got[0] == f"/resume {sid}"
+          and got[1].startswith("Board: your saved conversation") and "new comment" in got[2],
+          f"the comment, in its own conversation, and no hand-off: {rig.typed[mark:]} {restores(rig, 'PGU-360')}")
 
 
 def the_hand_off_waits_for_the_comment(rig: Rig) -> None:
@@ -438,7 +440,7 @@ CASES = {case.__name__: (case, workflow) for case, workflow in (
     (restarted_not_held, pull_workflow),
     (restarted_before_its_notice_was_delivered, pull_workflow),
     (held_again_before_the_listener_looked, pull_workflow),
-    (told_then_a_comment_waits, pull_workflow),
+    (told_then_a_comment_restores, pull_workflow),
     (the_hand_off_waits_for_the_comment, pull_workflow),
     (released_again_while_the_note_stands, pull_workflow),
     (the_listener_does_not_wait_for_a_release, pull_workflow),

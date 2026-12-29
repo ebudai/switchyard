@@ -514,6 +514,10 @@ DECLARED: dict[str, OlderCode] = {
         "mark_notification_sending and settle_aborted_sending_focus (called only by the new listener), "
         "ticket_active_handed_at and the review-return focus trigger, and replaces ticket_current_reserved_ticket "
         "with the same signature: older board and listener code reads the same serial slot and keeps a begun ticket active"),
+    "pgu1170_syrd1300_restarted_notices.sql": OlderCode(
+        True, "adds one function only a new listener calls and two only the board calls, and replaces note_hold_ended and "
+        "ticket_context_status with the same signatures: an older listener never asks for a restart's note, so nothing "
+        "is owed at a hold's end, and a restarted reviewer's comment stays queued, as before"),
 }
 
 

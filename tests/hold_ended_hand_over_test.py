@@ -623,11 +623,13 @@ def same_on_both() -> None:
     migration = (ROOT / "scripts/ticket_board/migrations/pgu1120_syrd1150_hand_over_after_hold.sql").read_text()
     statements = [*re.findall(r"^CREATE OR REPLACE FUNCTION .*?^\$\$;", migration, re.S | re.M),
                   *re.findall(r"^CREATE CONSTRAINT TRIGGER .*?;$", migration, re.S | re.M)]
-    # Replaced since (SYRD-1210, SYRD-1257): the latest migration's is the one both run.
-    replaced = "CREATE OR REPLACE FUNCTION ticket_board.hand_over_after_hold("
-    later = (ROOT / "scripts/ticket_board/migrations/pgu1162_syrd1257_restarted_while_held.sql").read_text()
-    statements = [re.search(re.escape(replaced) + r".*?^\$\$;", later, re.S | re.M).group(0) if one.startswith(replaced) else one
-                  for one in statements]
+    # Replaced since (SYRD-1210, SYRD-1257, SYRD-1300): the latest migration's is the one both run.
+    for name, migrated in (("hand_over_after_hold", "pgu1162_syrd1257_restarted_while_held"),
+                           ("note_hold_ended", "pgu1170_syrd1300_restarted_notices")):
+        replaced = f"CREATE OR REPLACE FUNCTION ticket_board.{name}("
+        later = (ROOT / f"scripts/ticket_board/migrations/{migrated}.sql").read_text()
+        statements = [re.search(re.escape(replaced) + r".*?^\$\$;", later, re.S | re.M).group(0)
+                      if one.startswith(replaced) else one for one in statements]
     assert len(statements) == 10 and all(schema.count(one) == 1 for one in statements), len(statements)
 
 

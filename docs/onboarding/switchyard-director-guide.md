@@ -674,7 +674,7 @@ that had already been handed to it, and `scheduling` is your board's pull policy
 | A new ticket | `/clear`, then the hand-off | The same; an implementer keeps the conversation within a package |
 | A ticket it had, with nothing else handed to it since | Kept, no `/clear` | Kept, no `/clear` |
 | A ticket it had, with another handed to it in between | One `/clear`, then the hand-off | That ticket's saved conversation is restored, no `/clear` |
-| A ticket it had, released from a hold, nothing else handed since | One update, no `/clear`; nothing when manual control ends | The same; a reviewer whose provider restarted has its saved conversation restored, then one hand-off |
+| A ticket it had, released from a hold, nothing else handed since | One update, no `/clear`; nothing when manual control ends | The same; a reviewer whose provider restarted has its saved conversation restored, then one hand-off; an implementer's is restored once the hold has ended, and it is not told to go on before |
 | A ticket it had, released from a hold, another handed in between | One `/clear`, then one hand-off | That ticket's saved conversation is restored, then one hand-off, no `/clear` |
 | **A new ticket in Research**, as the stage's owner | Kept, no `/clear`; one `/clear` when its brief says `--new-topic` | The same |
 
@@ -692,7 +692,7 @@ update), or a restart of the listener or of the pane, or a provider switch, on i
 relaunched for the returning ticket's model or effort is already fresh, and is not cleared as well. A
 finished ticket's notice is delivered as before. Under a pull policy the restore is `/resume` (Claude
 only); where it cannot be done the hand-off is parked and you are told, except that a rework returned
-to its reviewer starts a fresh review.
+to its reviewer starts a fresh review. A notice sent to a restarted pane restores it too (not a held review).
 
 **An ephemeral reviewer finishes one review before it is handed the next** (SYRD-1132), as the next
 hand-off would clear it. The waiting ticket's delivery says why: `open_ticket: PGU-12 is still open

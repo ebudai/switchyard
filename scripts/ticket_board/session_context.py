@@ -19,6 +19,13 @@ only ever for a genuinely new ticket.
   id and the ticket's worktree. SessionStart can be deferred to the next prompt
   (docs/pgu-816-clear-sessionstart-evidence.md), so after RESUME_WAIT_SECONDS
   one non-actionable CONFIRM_PROMPT -- no ticket, no work -- may draw it out.
+* A restarted pane (SYRD-1300). A notice about a ticket that is its owner's
+  now restores the conversation itself, with no hand-off to wait for. While
+  the ticket holds its owner back that is so only in implementation, and the
+  restored note does not say to go on: the listener puts a held implementer
+  back on its own once the hold ends, and the board tells an owner it told to
+  wait when the last hold ends. An answered wait does not hold its owner
+  back: the note says to act on the answer or clear the wait.
 * Parked. A restore that is disproved, never confirmed within CONFIRM_SECONDS,
   or cannot be attempted (no proof, another runtime, a runtime with no verified
   in-session resume: Codex, agy, Hermes) is never replaced by a fresh start.
@@ -58,6 +65,10 @@ CONFIRM_PROMPT = ("Board check, no action needed: reply with just \"ok\". Do not
                   "work and do not run tools; the board sends your next instructions itself.")
 #: How long a restored author may take to return its worktree to the ticket's checkout before the hand-off parks.
 PREPARE_SECONDS = 900.0
+#: What a restart's restored note ends with: to go on, to act on the answer to its wait, or to wait (SYRD-1300).
+CONTINUE_NOTE = " Continue {ticket}."
+ANSWERED_NOTE = " {role} has answered {ticket}'s wait: read its comments, then act or clear-awaiting-role."
+HELD_NOTE = " {ticket} is on hold: do not go on with its work while the hold stands. The board tells you when it ends."
 RESTORED_NOTE = ("Board: your saved conversation {session_id} for {ticket} is restored{why}, and worktree {cwd} is at "
                  "{ticket}'s checkout {head} ({source}).")
 #: Sent once, into the proven conversation, when its worktree is known to be elsewhere: a preparation, not the work.
@@ -308,9 +319,12 @@ def _restart_ready(listener: Any, conn: Any, gate: Any, attempt: dict, start: di
         (start.get("checkout") or {})
     if before.get("head") and before.get("cwd") == now_at.get("cwd") and before.get("head") == now_at.get("head"):
         if _set_checkout(conn, attempt["id"], "ready", {"expected": before, "current": now_at, "source": "unchanged by a restart"}):
+            said = _scalar(conn, "SELECT ticket_board.restart_note(%s)", (attempt["id"],)) or {}
+            then = HELD_NOTE if said.get("held") else ANSWERED_NOTE if said.get("answered_by") else CONTINUE_NOTE
             _tell(listener, conn, gate, attempt["role"], RESTORED_NOTE.format(
                 session_id=attempt["session_id"], ticket=attempt["ticket_id"], why=" after its provider restarted",
-                cwd=now_at["cwd"], head=now_at["head"], source="where its last turn ended") + f" Continue {attempt['ticket_id']}.")
+                cwd=now_at["cwd"], head=now_at["head"], source="where its last turn ended")
+                + then.format(ticket=attempt["ticket_id"], role=said.get("answered_by")))
     else:
         _set_checkout(conn, attempt["id"], "failed", {"reason": f"after the restart it reports {now_at.get('head') or 'no HEAD'}, "
                                                                 f"its last turn ended at {before.get('head') or 'an unrecorded checkout'}"})
@@ -360,6 +374,8 @@ def repair_pass(listener: Any, conn: Any, gate: Any, now: float) -> None:
                        (ticket, role))
         if last is not None and float(start.get("at", 0)) <= _epoch(last) + CLEAR_SKEW_SECONDS:
             continue  # this SessionStart answers our own attempt, not a new restart: never retried
+        if _status(conn, ticket, role).get("held"):
+            continue  # SYRD-1300: it is told to go on when the hold ends; a notice before then restores it (before_delivery)
         reason = why_not_restorable(listener, role, context)
         if reason:
             _park(conn, ticket, role, session, "restart", reason)
@@ -410,7 +426,8 @@ def before_delivery(listener: Any, conn: Any, gate: Any, *, ticket_id: str, role
     """For a notice of a ticket to its pulled author: "deliver", "wait", "hold" or "park".
 
     "hold" is a notice that is not the hand-off, about a ticket whose
-    conversation the pane does not hold: it waits for the hand-off's restore.
+    conversation the pane does not hold and which the notice does not restore
+    (`_notice_restores`): it waits for the hand-off's restore.
     "park" is a ticket whose restore failed: the notice is not sent at all.
     "deliver" after a restore comes with the board's restored note.
     """
@@ -424,7 +441,7 @@ def before_delivery(listener: Any, conn: Any, gate: Any, *, ticket_id: str, role
     retry = last.get("outcome") == "confirmed" and last.get("checkout_state") == "failed"
     if not needs_action(status, gate, role):
         return "deliver"
-    if not handoff:
+    if not handoff and not _notice_restores(conn, status, gate, role):
         return "hold"
     if attempt is None and (status.get("superseded") or retry or _displaced(gate, role, context)):
         kind = "rework" if status.get("superseded") or retry else "restart"
@@ -452,6 +469,28 @@ def before_delivery(listener: Any, conn: Any, gate: Any, *, ticket_id: str, role
         conn.execute("SELECT ticket_board.mark_ticket_context_delivered(%s)", (last["id"],))
         return "deliver"
     return "park" if readiness == "failed" else "wait"
+
+
+def _notice_restores(conn: Any, status: dict, gate: Any, role: str) -> bool:
+    """Whether a notice that is no hand-off brings its ticket's conversation back itself (SYRD-1300): a restarted pane,
+    or the restart's restore it has begun, and a ticket that is the role's now. A held ticket only in implementation:
+    elsewhere the end of its hold hands it over (SYRD-1257). A ticket left for another waits for its hand-off."""
+    if status.get("superseded"):
+        return False
+    attempt = status.get("open")
+    if attempt is not None:
+        return attempt.get("reason") == "restart"
+    stage = status.get("own_stage")
+    if stage is None or (stage != "implementation" and status.get("held")):
+        return False
+    if (status.get("context") or {}).get("hold_ended"):
+        return False  # a release the listener has still to look at: its hand-off restores it (hold_ended_pass)
+    if not _displaced(gate, role, status.get("context")):
+        return False
+    start = last_session_start(gate, role)
+    # A restart's session is no ticket's; a pane in another ticket's conversation is working that one. And not before
+    # the new process is the registered one: its resume would be judged against the old registration.
+    return not _other_process(gate, role, start) and not _bound_elsewhere(conn, role, start["session_id"])
 
 
 def needs_action(status: dict, gate: Any, role: str) -> bool:

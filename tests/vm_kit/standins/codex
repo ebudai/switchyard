@@ -89,10 +89,12 @@ def fire(event: str, session: str, **extra: str) -> None:
 
 
 def typed_lines():
-    """Each line typed after the "> " prompt; Ctrl-U clears it. While a line is worked on, the terminal is as it was found."""
+    """Each line typed after the "> " prompt, shown only after ECHO and ICANON are off; Ctrl-U clears it. While a line is worked on, the terminal is as it was found."""
     if not sys.stdin.isatty():
+        print("> ", end="", flush=True)
         for raw in sys.stdin:
             yield raw.rstrip("\n")
+            print("> ", end="", flush=True)
         return
     found = termios.tcgetattr(0)
     drawing = termios.tcgetattr(0)
@@ -101,6 +103,7 @@ def typed_lines():
     try:
         while True:
             termios.tcsetattr(0, termios.TCSADRAIN, drawing)
+            print("> ", end="", flush=True)
             line, rows, column = "", 0, 2
             while "\n" not in pending[:1]:
                 if not pending:
@@ -148,7 +151,7 @@ def main(argv: list[str]) -> int:
         trust(top)
     session = str(uuid.uuid4())
     fire("SessionStart", session, source="startup")
-    print("codex stand-in ready (switchyard-test-vm)\n> ", end="", flush=True)
+    print("codex stand-in ready (switchyard-test-vm)", flush=True)
     for line in typed_lines():
         if line == "/exit":
             return 0
@@ -158,7 +161,6 @@ def main(argv: list[str]) -> int:
         else:
             print(f"(stand-in) received {len(line)} characters at {time.strftime('%H:%M:%S')}", flush=True)
         fire("Stop", session)
-        print("> ", end="", flush=True)
     return 0
 
 

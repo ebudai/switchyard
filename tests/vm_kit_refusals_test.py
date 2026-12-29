@@ -158,7 +158,13 @@ def test_standin_draws_what_is_typed_as_codex_does() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         ours, theirs = pty.openpty()
         fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 38, 80, 0, 0))
-        code = (f"import sys; sys.path[:0] = [{str(ROOT / 'tests')!r}]; import os; from pathlib import Path; import vm_kit_refusals_test as t\n"
+        code = (f"import sys; sys.path[:0] = [{str(ROOT / 'tests')!r}]; import os, termios, time; from pathlib import Path; import vm_kit_refusals_test as t\n"
+                "real_tcsetattr = termios.tcsetattr\n"
+                "def slow_tcsetattr(fd, when, attrs):\n"
+                "    if not (attrs[3] & (termios.ICANON | termios.ECHO)):\n"
+                "        time.sleep(0.3)\n"  # SYRD-1286: widen the window before ECHO/ICANON are off
+                "    return real_tcsetattr(fd, when, attrs)\n"
+                "termios.tcsetattr = slow_tcsetattr\n"
                 f"m = t.load_standin(); m.HOME = Path({tmp!r}); m.MARKER = m.HOME / 'marker'; m.MARKER.write_text(m.MARKER_TEXT)\n"
                 "m.MARKER_OWNER = os.getuid(); raise SystemExit(m.main([]))")
         pane = subprocess.Popen([sys.executable, "-c", code], stdin=theirs, stdout=theirs, stderr=theirs, cwd=tmp)

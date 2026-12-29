@@ -477,6 +477,10 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1158_syrd1283_answered_notice_names_comment.sql": OlderCode(
         True, "replaces the answered notice of a wait and its rewording with the same signatures: an older listener "
         "delivers the words as any change notice and ignores the new key in the payload"),
+    "pgu1160_syrd1253_repair_complexity.sql": OlderCode(
+        True, "adds a second form of filing a batch's repair with a level and its reason, and keeps the old form with the same "
+        "signature: an older board service calls that one and the repair takes the level of the ticket that caused it, which "
+        "an older listener applies as any level"),
 }
 
 

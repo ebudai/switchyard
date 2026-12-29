@@ -32,7 +32,7 @@ import test_batches_board_test as batches  # noqa: E402  (isolates the tmux bus)
 from test_batches_board_test import Batches, Board, check, fixture, fixture_post, rig  # noqa: E402
 from schema_function_drift import assert_no_drift, owning_migration  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
-from scripts.ticket_board import batch_detective, schema_compatibility, workflow_config  # noqa: E402
+from scripts.ticket_board import batch_detective, read_client, schema_compatibility, workflow_config  # noqa: E402
 from scripts.ticket_board.detective_setup import with_detective, without_detective  # noqa: E402
 
 MIGRATION = next((ROOT / "scripts/ticket_board/migrations").glob("pgu*_syrd1231_detective.sql"))
@@ -397,12 +397,14 @@ def skill(cluster, root: Path) -> None:
 
         def said(line: str, **words: str) -> list[str]:
             line = line.replace(" [<suite> ...]", " b_test" if "batch-ticket" in line else "")
-            return shlex.split(line.replace("<suite>", words.get("suite", "a_test")).replace("PATH", str(note)).replace("--batch N", f"--batch {number}"))[1:]
+            return shlex.split(line.replace("<suite>", words.get("suite", "a_test")).replace("PATH", str(note)).replace("LEVEL", "2").replace("--batch N", f"--batch {number}"))[1:]
 
         for suite in ("a_test", "b_test"):
             board.ok(board.write(*said(by_verb["batch-judge"], suite=suite)))
         filed = board.ok(board.write(*said(by_verb["batch-ticket"]), "--undo-file", str(note)))["ticket"]
         check(filed["cause"] == mine, filed)
+        rating = read_client.TicketBoardReadClient(board.base).get_ticket(filed["ticket"])["complexity"] or {}
+        check((rating.get("level"), rating.get("reason")) == (2, "the log says so"), ("the line as written rates it", rating))
         check("refused" in board.write(*said(lines[3]), role="detective"), "passed is refused")
         board.ok(board.write(*said(lines[4]), role="detective"))
         check(board.record()["batches"][0]["state"] == "failed", board.record()["batches"][0])
@@ -830,6 +832,86 @@ def release_before(root: Path) -> Path:
         return batches.release_before(root)
 
 
+def rated(cluster, root: Path) -> None:
+    """A repair has a complexity: the one filed with it, else its cause's; its implementer starts on that model (SYRD-1253)."""
+    board = Judged(cluster, "rated", root)
+    try:
+        def ephemeral(document: dict) -> dict:
+            return {**document, "roles": [{**role, "ephemeral": True, "runtime": "claude"} if role["name"] in ("main", "app", "ops")
+                                          else role for role in document["roles"]]}
+
+        board.change(ephemeral)
+        for role in ("main", "app", "ops"):
+            board.start(role, "claude")  # a pane for each, which a switch starts again
+        switched: list[dict] = []
+        clear = board.listener.session_clear
+        clear.complexity_switcher = lambda **asked: switched.append(asked) or {"status": "applied", **asked}
+        clear.complexity_available_models = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"]
+        clear.complexity_configured_lookup = lambda _role: ("claude-opus-5-6", "high")
+        clear.complexity_running_lookup = lambda _gate, _role: ("claude-haiku-5-5", "low")
+        by_main, by_app, by_ops = board.finished("main"), board.finished("app"), board.finished("ops")
+        for cause, level in ((by_main, "2"), (by_app, "1")):  # by_ops is left unrated
+            board.ok(board.write("set-complexity", cause, "--complexity", level, "--reason", "as built"))
+        number = board.batch(("a_test", board.built[by_main]), ("b_test", board.built[by_app]), ("c_test", board.built[by_ops]))
+        board.heard()
+        for suite in ("a_test", "b_test", "c_test"):
+            board.ok(board.judge("batch-judge", suite, "--fault", "product", "--commit", "same"))
+        text = ("--title", "It is broken", "--body", "How it shows.")
+        for options, words in ((("--complexity", "3"), "non-empty one-line complexity reason"),
+                               (("--complexity-reason", "a lock"), "complexity_reason requires complexity"),
+                               (("--complexity", "4", "--complexity-reason", "x"), "invalid choice")):
+            refused = board.judge("batch-ticket", "a_test", *options, *text)
+            check(words in refused.get("refused", ""), (options, refused))
+        for level, reason, words in (("4", "'x'", "complexity must be 1, 2, or 3"), ("3", "''", "one-line reason"),
+                                     ("NULL", "'x'", "needs a complexity")):  # the database says the same, whoever asks
+            said = board.as_role_sql("detective", "SELECT ticket_board.file_test_batch_ticket("
+                                                  f"{number}, '{{a_test}}', 't', 'b', '', '', {level}, {reason})")
+            check(words in said.get("refused", ""), (level, reason, said))
+        check(board.repairs() == [], "nothing was filed by any of them")
+
+        given = board.ok(board.judge("batch-ticket", "a_test", "--complexity", "3", "--complexity-reason", "A lock order race.", *text))["ticket"]
+        inherited = board.ok(board.judge("batch-ticket", "b_test", *text))["ticket"]
+        unrated = board.ok(board.judge("batch-ticket", "c_test", *text))["ticket"]
+        reader = read_client.TicketBoardReadClient(board.base)
+
+        def rating(ticket: str) -> dict:
+            return reader.get_ticket(ticket)["complexity"] or {}
+
+        got, cx = reader.get_ticket(given["ticket"]), rating(given["ticket"])
+        check((cx.get("level"), cx.get("reason"), cx.get("set_by")) == (3, "A lock order race.", "detective"), cx)
+        check([(h["complexity"], h["source"], h["actor"]) for h in cx.get("history", [])] == [(3, "create", "detective")], cx)
+        check([c["text"] for c in got["comments"] if "complexity" in c["text"]] == ["Set complexity to 3: A lock order race."], got["comments"])
+        audited = board.sql(f"SELECT new_value->>'level' FROM ticket_board.ticket_field_audit WHERE ticket_id = '{given['ticket']}' AND field = 'complexity';")
+        check(audited.strip() == "3", audited)
+        cx = rating(inherited["ticket"])
+        check((cx.get("level"), cx.get("reason")) == (1, f"No level was given, so it is that of {by_app}, which caused it."), cx)
+        got = reader.get_ticket(unrated["ticket"])
+        check(got["complexity"] is None and not [c for c in got["comments"] if "complexity" in c["text"]], (got["complexity"], got["comments"]))
+        check(board.sql(f"SELECT count(*) FROM ticket_board.ticket_complexity_history WHERE ticket_id = '{unrated['ticket']}';").strip() == "0",
+              "where the cause has no level, nothing is recorded")
+        check([rating(cause).get("level") for cause in (by_main, by_app, by_ops)] == [2, 1, None], "filing rated no cause")
+
+        # The Detective rates the repair as it files it, and nothing else, and not that one again.
+        for ticket in (by_ops, given["ticket"], unrated["ticket"]):
+            refused = board.write("set-complexity", ticket, "--complexity", "1", "--reason", "x", role="detective")
+            check("refused" in refused, (ticket, refused))
+            said = board.as_role_sql("detective", f"SELECT ticket_board.set_ticket_complexity('{ticket}', 1, 'x', NULL, false)")
+            check("only the Director or the User may set complexity" in said.get("refused", ""), (ticket, said))
+        check((rating(given["ticket"]).get("level"), rating(by_ops)) == (3, {}), "unchanged")
+        board.ok(board.write("set-complexity", inherited["ticket"], "--complexity", "2", "--reason", "more than its cause"))
+        check(rating(inherited["ticket"]).get("level") == 2, "the Director changes it as any ticket's")
+
+        # Each implementer's next session is started on the model of its repair's level; the unrated one is left alone.
+        board.heard()
+        started = {asked["role"]: (asked["model"], asked["effort"]) for asked in switched}
+        check((started.get("main"), started.get("app")) == (("claude-opus-5-6", "high"), ("claude-sonnet-5-6", "high")), switched)
+        for filed, role, level, model in ((given, "main", 3, "claude-opus-5-6"), (inherited, "app", 2, "claude-sonnet-5-6")):
+            applied = rating(filed["ticket"]).get("applied") or {}
+            check(tuple(applied.get(key) for key in ("role", "complexity", "model", "applied")) == (role, level, model, True), applied)
+    finally:
+        shut(board)
+
+
 def upgraded(cluster, root: Path) -> None:
     """A board of the release before with a batch waiting to be judged, upgraded: the same as a fresh one, and it goes on."""
     admin = rig.build_board(cluster, "older", before=release_before(root))
@@ -868,7 +950,7 @@ def upgraded(cluster, root: Path) -> None:
         later = {"test_batch_status": "_syrd1244_batch_when_no_work.sql",  # replaced since
                  **dict.fromkeys(("record_test_batch_run", "test_batch_notice_is_current"), "_syrd1248_long_batches_and_old_logs.sql"),
                  **dict.fromkeys(("finish_test_batch", "hand_over_test_batch"), "_syrd1265_known_faults.sql"),
-                 **dict.fromkeys(("file_test_batch_ticket", "test_batch_facts"), "_syrd1254_undo_commit.sql")}
+                 "test_batch_facts": "_syrd1254_undo_commit.sql", "file_test_batch_ticket": "_syrd1253_repair_complexity.sql"}
         check(owning_migration(name).name.endswith(later.get(name, MIGRATION.name)), name)
 
 
@@ -903,7 +985,8 @@ def upgraded_in_use(cluster, root: Path) -> None:
 
 
 PARTS = {part.__name__: part for part in (
-    causes, passes, refused_writes, skill, late, filed, no_ticket, paused, without, again, fallback, other_boards, declared, upgraded, upgraded_in_use)}
+    causes, passes, refused_writes, skill, late, filed, no_ticket, paused, without, again, fallback, other_boards, declared, rated, upgraded,
+    upgraded_in_use)}
 
 
 def main() -> int:

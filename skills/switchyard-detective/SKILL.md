@@ -79,8 +79,17 @@ For product and test faults, one ticket per **cause**, not one per red suite.
 Name every suite that cause broke:
 
 ```bash
-ticket-board-write batch-ticket <suite> [<suite> ...] --batch N --title-file PATH --body-file PATH
+ticket-board-write batch-ticket <suite> [<suite> ...] --batch N --title-file PATH --body-file PATH --complexity LEVEL --complexity-reason-file PATH
 ```
+
+Rate the repair as the Router rates a ticket. `LEVEL` is 1, 2 or 3: how much
+reasoning the repair needs, not how large the change is. The implementer starts
+on the model of that level. `1` is straightforward or mechanical; `2` moderate
+design, or several modules together; `3` hard or subtle: a locking or ordering
+race, a security or access boundary, a state or protocol invariant, a high-risk
+change. The reason file is one line about why. When you cannot tell what the
+repair takes, leave both options out: the board then gives it the level of the
+ticket that caused it, where that one has one.
 
 The text says what is wrong, how it shows, and what repaired means. The board
 adds the batch, the commit, the runs and the logs. It also finds the ticket

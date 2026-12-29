@@ -376,6 +376,8 @@ ticket-board-write batch-result passed        # or to-judge, or failed; --note a
 - `batch-judge` says what is at fault (`product`, `test` or `surroundings`) and whether the blamed
   commit is right (`same`, the right one, or `none`). `batch-ticket <suite>...` then files the ticket for one
   cause: the board finds the ticket behind the commit, and puts the repair first in the queue of its implementer.
+  `--complexity 1|2|3` with `--complexity-reason-file PATH` rates it, as the Router rates a ticket; without them it
+  takes the level of the ticket that caused it, where that one has one, and says so in the reason.
 - `batch-result passed` is refused while a failure is not judged, and when the product or a test is at
   fault, [known faults](#known-faults) aside. A failed batch never becomes a passed one: after the fix, start another,
   and record the rerun there.
@@ -423,6 +425,8 @@ that wrote or changed that test.
 
 A repair that a test batch files (`batch-ticket`) says it already: the board records the ticket and commit the batch
 traced it to, with no commit where none is known. You correct or clear it the same way, and the batches' views follow.
+Its complexity is the one whoever filed it gave, else that of the ticket that caused it; change it as any ticket's
+(`set-complexity`). The Detective can rate only a repair, and only as it files it.
 
 **Test time.** When the runs of one ticket, the implementer's and Audit's over all its rounds,
 have taken more than 30 minutes of clock time, the board tells you once: the ticket, the total

@@ -41296,7 +41296,7 @@ REVOKE ALL ON FUNCTION ticket_board.check_test_batch_hand_off(timestamptz) FROM 
 -- waits for them. The finished ticket stays as it is. A cause with no ticket, or whose implementer is gone, goes where a new
 -- ticket goes. p_undo: why the Director should undo the commit rather than wait for the repair.
 CREATE OR REPLACE FUNCTION ticket_board.file_test_batch_ticket(p_batch bigint, p_suites text[], p_title text, p_body text,
-    p_cause text, p_undo text)
+    p_cause text, p_undo text, p_complexity integer, p_complexity_reason text)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE
     actor text := ticket_board.test_batch_writer('judgment');
@@ -41315,6 +41315,8 @@ DECLARE
     new_id text;
     text_body text;
     now_at timestamptz;
+    level integer := p_complexity;
+    level_reason text := btrim(coalesce(p_complexity_reason, ''));
 BEGIN
     PERFORM FROM ticket_board.test_batch_state FOR UPDATE;
     SELECT * INTO b FROM ticket_board.test_batches WHERE CASE WHEN p_batch IS NULL THEN state <> 'replaced' ELSE id = p_batch END
@@ -41330,6 +41332,10 @@ BEGIN
     IF cardinality(suites) = 0 THEN
         RAISE EXCEPTION 'name the suites this cause broke';
     END IF;
+    IF level IS NULL AND level_reason <> '' THEN
+        RAISE EXCEPTION 'a complexity reason needs a complexity (1, 2 or 3)';
+    END IF;
+    level_reason := ticket_board.validate_complexity_input(level, level_reason);
     PERFORM FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id ORDER BY f.suite FOR UPDATE;
     SELECT string_agg(s, ', ') INTO wrong FROM unnest(suites) s
      WHERE NOT EXISTS (SELECT FROM ticket_board.test_batch_failures f WHERE f.batch_id = b.id AND f.suite = s);
@@ -41367,6 +41373,14 @@ BEGIN
         RAISE EXCEPTION '% is the commit of %, not of %', left(broke, 12), found_cause, cause;
     END IF;
     cause := coalesce(cause, found_cause);
+    -- SYRD-1253: a repair filed without a level takes that of the ticket that caused it, so the role that repairs it
+    -- starts on the model of that level. A project that rates no ticket has none to take.
+    IF level IS NULL AND cause IS NOT NULL THEN
+        SELECT c.complexity INTO level FROM ticket_board.ticket_complexity c WHERE c.ticket_id = cause;
+        IF level IS NOT NULL THEN
+            level_reason := format('No level was given, so it is that of %s, which caused it.', cause);
+        END IF;
+    END IF;
     -- The cause's commit: the judged one, else the one that ticket records. Where neither is known the cause stands
     -- without a commit, and the repair's cost counts with that ticket all the same.
     at_commit := coalesce(broke, (SELECT lower(btrim(t.commit_hash)) FROM ticket_board.tickets t
@@ -41406,6 +41420,16 @@ BEGIN
                                                'comments', '[]'::jsonb, 'created', ticket_board.utc_text(now_at),
                                                'updated', ticket_board.utc_text(now_at)), new_id || '.json');  -- written anew below
     INSERT INTO ticket_board.first_in_queue (ticket_id, placed_by) VALUES (new_id, actor);
+    IF level IS NOT NULL THEN  -- for this new ticket and no other: the Detective may rate nothing else
+        INSERT INTO ticket_board.ticket_complexity (ticket_id, complexity, reason, set_by)
+        VALUES (new_id, level, level_reason, actor);
+        INSERT INTO ticket_board.ticket_complexity_history (ticket_id, complexity, reason, actor, source)
+        VALUES (new_id, level, level_reason, actor, 'create');
+        INSERT INTO ticket_board.ticket_field_audit (ticket_id, actor, reason, field, old_value, new_value)
+        VALUES (new_id, actor, level_reason, 'complexity', NULL,
+                jsonb_build_object('level', level, 'reason', level_reason, 'allow_fable', false));
+        PERFORM ticket_board.append_ticket_comment(new_id, actor, format('Set complexity to %s: %s', level, level_reason));
+    END IF;
     INSERT INTO ticket_board.test_batch_repairs (ticket_id, batch_id, cause_ticket_id, cause_commit, undo, undo_commit, filed_by)
     VALUES (new_id, b.id, cause, at_commit, undo_reason, CASE WHEN undo_reason <> '' THEN broke END, actor);
     IF cause IS NOT NULL THEN  -- so that its cost counts with that ticket; the Director corrects it (set-caused-by)
@@ -41424,6 +41448,14 @@ BEGIN
     PERFORM ticket_board.refresh_ticket_source_json(new_id);
     RETURN jsonb_build_object('ticket', new_id, 'batch', b.id);
 END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text, integer, text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ticket_board.file_test_batch_ticket(p_batch bigint, p_suites text[], p_title text, p_body text,
+    p_cause text, p_undo text)
+RETURNS jsonb LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+    -- The call of an older release, and of a filing with no level of its own.
+    SELECT ticket_board.file_test_batch_ticket(p_batch, p_suites, p_title, p_body, p_cause, p_undo, NULL, '');
 $$;
 REVOKE ALL ON FUNCTION ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text) FROM PUBLIC;
 
@@ -42127,7 +42159,8 @@ END $$;
 DO $$ BEGIN
     IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_service') THEN
         GRANT SELECT ON ticket_board.first_in_queue TO ticket_board_service;
-        GRANT EXECUTE ON FUNCTION ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text) TO ticket_board_service;
+        GRANT EXECUTE ON FUNCTION ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text),
+            ticket_board.file_test_batch_ticket(bigint, text[], text, text, text, text, integer, text) TO ticket_board_service;
     END IF;
     IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_listener') THEN
         GRANT SELECT ON ticket_board.first_in_queue TO ticket_board_listener;

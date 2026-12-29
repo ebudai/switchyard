@@ -29,10 +29,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 try:
-    from . import review_trials
+    from . import review_trials, ticket_complexity
     from .batch_detective import ROLE as DETECTIVE
 except ImportError:  # pragma: no cover - `python write_cli.py` runs outside the package
     import review_trials  # type: ignore[no-redef]
+    import ticket_complexity  # type: ignore[no-redef]
     from batch_detective import ROLE as DETECTIVE  # type: ignore[no-redef]
 
 OPERATION = "test_batch"
@@ -43,7 +44,8 @@ COMMANDS = {"batch_run": "run", "batch_start": "start", "batch_failure": "failur
             "batch_ticket": "ticket", "batch_result": "result"}
 FIELDS = {"run": ("commit", "reason"), "start": ("commit", "reason"), "failure": ("batch", "suite", "runs", "by_chance", "blamed", "log"),
           "judge": ("batch", "suite", "fault", "commit", "by_chance", "ticket", "note"),
-          "ticket": ("batch", "suites", "title", "body", "caused_by", "undo"), "result": ("batch", "state", "note", "log")}
+          "ticket": ("batch", "suites", "title", "body", "caused_by", "undo", "complexity", "complexity_reason"),
+          "result": ("batch", "state", "note", "log")}
 REASONS = ("due", "no-work", "release", "by-hand")
 #: How a batch's reason reads, where its name does not say it (SYRD-1244).
 REASON_WORDS = {"no_work": "nothing left to work on"}
@@ -130,8 +132,16 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
             raise ValueError("a repair ticket names the suites its cause broke")
         if cause and not TICKET.fullmatch(cause):
             raise ValueError(f"{cause} is no ticket id")
-        call = ("file_test_batch_ticket(%s, %s::text[], %s, %s, %s, %s)", (
-            batch, suites, _text(payload, "title"), _text(payload, "body"), cause, _text(payload, "undo")))
+        level, level_reason = payload.get("complexity"), _text(payload, "complexity_reason")
+        if level is not None:
+            ticket_complexity.validate_level(level)
+            ticket_complexity.validate_reason(level_reason, required=True)
+        elif level_reason:
+            raise ValueError("complexity_reason requires complexity (1, 2, or 3)")
+        filing = (batch, suites, _text(payload, "title"), _text(payload, "body"), cause, _text(payload, "undo"))
+        call = ("file_test_batch_ticket(%s, %s::text[], %s, %s, %s, %s)", filing)  # takes the cause's level (SYRD-1253)
+        if level is not None:
+            call = ("file_test_batch_ticket(%s, %s::text[], %s, %s, %s, %s, %s, %s)", (*filing, level, level_reason))
     else:
         call = ("finish_test_batch(%s, %s, %s, %s)", (
             batch, _choice(payload.get("state"), "a batch's result", RESULTS), _text(payload, "note"), _text(payload, "log")))
@@ -447,6 +457,10 @@ def _add_judgment_parsers(subparsers: Any, free_text: Callable[..., Any]) -> Non
     ticket.add_argument("--caused-by", default="", metavar="TICKET", help="the ticket that broke it, where no ticket records the commit")
     free_text(ticket, "--undo", default="", help="recommend to the Director to undo the commit, and say why: the break is serious and "
                                                  "its repair will take long")
+    ticket.add_argument("--complexity", type=int, choices=ticket_complexity.LEVELS, default=None,
+                        help="how much reasoning the repair needs, rated as the Router rates a ticket; without it, the level of the "
+                             "ticket that caused it, where that one has one")
+    free_text(ticket, "--complexity-reason", default="", help="one line about the repair's reasoning demand (required with --complexity)")
     result = subparsers.add_parser("batch-result", help="record the open batch's result; passed is refused while a failure is not "
                                                         "judged, or is the fault of the product or a test and not a known one: "
                                                         "red and green on the tested commit, nothing of what the batch covers "

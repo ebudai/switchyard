@@ -39,6 +39,8 @@ import signal
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +81,21 @@ if mode == "hang":
     if child == 0:
         time.sleep(600)
         os._exit(0)
+    open(sys.argv[2], "w").write(f"{os.getpid()} {child}")
+    print("waiting forever", flush=True)
+    time.sleep(600)
+if mode in ("hang-slow-child", "hang-ignore-term"):
+    import signal
+    if mode == "hang-ignore-term":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    child = os.fork()
+    if child == 0:
+        if mode == "hang-slow-child":
+            signal.signal(signal.SIGTERM, lambda s, f: (time.sleep(0.5), os._exit(0)))
+        time.sleep(600)
+        os._exit(0)
+    # Parent exits immediately on SIGTERM, leaving the child in the same process group.
+    signal.signal(signal.SIGTERM, lambda s, f: os._exit(0))
     open(sys.argv[2], "w").write(f"{os.getpid()} {child}")
     print("waiting forever", flush=True)
     time.sleep(600)
@@ -143,21 +160,46 @@ def scenario(root: Path, prefix: str) -> dict:
         child = tmp / "child.py"
         child.write_text(CHILD)
 
-        def run(mode: str, *, values: dict, timeout: float = 60.0, extra: list[str] = ()) -> dict:
+        def run(mode: str, *, values: dict, timeout: float = 60.0, extra: list[str] = (), grace: float = 2.0) -> dict:
             terminal = {"stdout": io.BytesIO(), "stderr": io.BytesIO()}
             printed: list[str] = []
             runner = ph._run_command
             if getattr(runner, "streams_output", False):
-                def runner(command, *, timeout, sink=None, real=ph._run_command):
-                    return real(command, timeout=timeout, sink=sink, terminal=terminal, grace=2.0)
+                def runner(command, *, timeout, sink=None, real=ph._run_command, grace=grace):
+                    return real(command, timeout=timeout, sink=sink, terminal=terminal, grace=grace)
                 runner.streams_output = True
+            started = time.monotonic()
             done = outcome(lambda: ph.run_privileged_action(
                 action, values, project="mefp", attempt_factory=ph._attempt_factory, runner=runner,
                 command_for=lambda name, vals: [sys.executable, str(child), mode, *extra],
                 timeout=timeout, print_func=printed.append,
                 **({"requester_role": "director"} if "requester_role" in ph.run_privileged_action.__code__.co_varnames else {})))
+            elapsed = time.monotonic() - started
             return {"done": done, "attempt": attempt_of(journal, "mefp"), "printed": printed,
+                    "elapsed": elapsed,
                     "terminal": {k: v.getvalue().decode("utf-8", "replace") for k, v in terminal.items()}}
+
+        def settle(pids_file: Path, *, limit: float = 1.0) -> None:
+            """Bounded wait for an asynchronous SIGKILL (from finally/interrupt) to finish."""
+            until = time.monotonic() + limit
+            while time.monotonic() < until and pids_file.exists():
+                pids_list = pids_file.read_text().split()
+                if pids_list and all(not Path(f"/proc/{p}/stat").exists() for p in pids_list):
+                    break
+                time.sleep(0.01)
+
+        def check_alive(pids_file: Path) -> list[bool]:
+            alive = []
+            for pid in pids_file.read_text().split() if pids_file.exists() else []:
+                try:
+                    state = Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0]
+                    alive.append(state != "Z")
+                except (FileNotFoundError, ProcessLookupError):
+                    alive.append(False)
+            for pid in pids_file.read_text().split() if pids_file.exists() else []:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(pid), 9)  # main leaves the operation's own child running; this suite does not
+            return alive
 
         job_values = {"project": "mefp", "commit": COMMIT, **({"ticket": "MEFP-113"} if seen["valid_ticket"]["ok"] else {})}
         seen["ok"] = run("ok", values=job_values)
@@ -167,17 +209,99 @@ def scenario(root: Path, prefix: str) -> dict:
         seen["straddle"] = run("straddle", values=job_values)
         pids = tmp / "pids"
         hang = run("hang", values=job_values, timeout=3.0, extra=[str(pids)])
-        alive = []
-        for pid in pids.read_text().split() if pids.exists() else []:
-            try:
-                state = Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0]
-                alive.append(state != "Z")
-            except FileNotFoundError:
-                alive.append(False)
-        for pid in pids.read_text().split() if pids.exists() else []:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(int(pid), 9)  # main leaves the operation's own child running; this suite does not
-        seen["hang"] = {**hang, "alive": alive}
+        seen["hang"] = {**hang, "alive": check_alive(pids)}
+        if getattr(ph._run_command, "streams_output", False):
+            for key, mode, to, gr in (
+                ("hang_slow_child", "hang-slow-child", 0.5, 1.0),
+                ("hang_ignore_term", "hang-ignore-term", 0.5, 1.0),
+            ):
+                pfile = tmp / f"pids-{key}"
+                res = run(mode, values=job_values, timeout=to, extra=[str(pfile)], grace=gr)
+                seen[key] = {**res, "alive": check_alive(pfile), "timeout": to, "grace": gr}
+            if hasattr(ph, "OperationTimeoutError"):
+                # Finding 1: deterministic single-scan miss -- first _group_members call waits for the
+                # parent to exit and returns [], later calls use real _group_members.
+                pfile_race = tmp / "pids-race"
+                race_proc = subprocess.Popen(
+                    [sys.executable, str(child), "hang-ignore-term", str(pfile_race)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                try:
+                    race_proc.stdout.readline()  # wait until child is forked and pids written
+                    calls = [0]
+                    def miss_first(pgid: int) -> list[int]:
+                        calls[0] += 1
+                        if calls[0] == 1:
+                            race_proc.wait(timeout=2.0)
+                            return []
+                        return ph._group_members(pgid)
+                    ph._stop_process_group(race_proc, grace=0.5, group_members=miss_first)
+                    seen["hang_fork_on_term"] = {"alive": check_alive(pfile_race), "calls": calls[0]}
+                finally:
+                    race_proc.stdout.close()
+                    race_proc.stderr.close()
+                    if race_proc.poll() is None:
+                        race_proc.kill()
+                        race_proc.wait()
+
+                # Finding 2: Ctrl-C (SIGINT) during the grace period AND before the deadline must
+                # both SIGKILL the whole process group. Wait until the pid file is written before
+                # sending SIGINT so a busy host never interrupts before the child is ready.
+                def send_sigint_when_ready(pfile: Path, *, after_monotonic: float = 0.0) -> tuple[threading.Event, threading.Thread]:
+                    stop_ev = threading.Event()
+                    def _worker() -> None:
+                        while not stop_ev.is_set():
+                            ready = pfile.exists() and len(pfile.read_text().split()) == 2
+                            if ready and time.monotonic() >= after_monotonic:
+                                os.kill(os.getpid(), signal.SIGINT)
+                                return
+                            stop_ev.wait(0.01)
+                    t = threading.Thread(target=_worker, daemon=True)
+                    t.start()
+                    return stop_ev, t
+
+                prev_sigint = signal.signal(signal.SIGINT, signal.default_int_handler)
+                try:
+                    pfile_intr = tmp / "pids-intr"
+                    ev_intr, th_intr = send_sigint_when_ready(pfile_intr, after_monotonic=time.monotonic() + 1.0)
+                    try:
+                        res_intr = run("hang-ignore-term", values=job_values, timeout=0.8, extra=[str(pfile_intr)], grace=5.0)
+                    finally:
+                        ev_intr.set()
+                        th_intr.join(timeout=1.0)
+                    settle(pfile_intr)
+                    seen["hang_intr"] = {**res_intr, "alive": check_alive(pfile_intr)}
+
+                    pfile_mid = tmp / "pids-intr-midrun"
+                    ev_mid, th_mid = send_sigint_when_ready(pfile_mid)
+                    try:
+                        res_mid = run("hang-ignore-term", values=job_values, timeout=60.0, extra=[str(pfile_mid)], grace=5.0)
+                    finally:
+                        ev_mid.set()
+                        th_mid.join(timeout=1.0)
+                    settle(pfile_mid)
+                    seen["hang_intr_midrun"] = {**res_mid, "alive": check_alive(pfile_mid)}
+                finally:
+                    signal.signal(signal.SIGINT, prev_sigint)
+
+                # Finding 3: leftover-pid path driven through real _run_command and _stop_process_group.
+                pfile_left = tmp / "pids-leftover"
+                real_killpg = os.killpg
+                os.killpg = lambda pgid, sig: None  # simulate unkillable group so real _group_members reports it
+                try:
+                    res_left = run("hang", values=job_values, timeout=0.8, extra=[str(pfile_left)], grace=0.2)
+                finally:
+                    os.killpg = real_killpg
+                left_pids = pfile_left.read_text().split() if pfile_left.exists() else []
+                left_alive = check_alive(pfile_left)
+                seen["leftover"] = {**res_left, "pids": left_pids, "alive": left_alive}
+            if hasattr(ph, "_group_members"):
+                fake_proc = tmp / "fake_proc"
+                for pid, state, pgid in ((101, "Z", 100), (102, "S", 100), (103, "X", 100), (104, "S", 200)):
+                    (fake_proc / str(pid)).mkdir(parents=True)
+                    (fake_proc / str(pid) / "stat").write_text(f"{pid} (proc) {state} 1 {pgid} 100 0 0\n")
+                seen["group_members_zombie"] = ph._group_members(100, proc_root=fake_proc)
         seen["log_text"] = rj.format_attempts("mefp", rj.attempts("mefp", root=journal), [])
         for key in ("ok", "fail", "flood", "longline", "straddle", "hang"):
             seen[key]["attempt"]["logs"] = {name: text[-4000:] if key in ("flood", "longline", "straddle") else text
@@ -340,6 +464,44 @@ def main() -> int:
           and any("recorded as timed out" in line for line in hang["printed"]),
           f"at its deadline the helper stops the operation's whole process group and records it as timed out, "
           f"with what it said first: {hang['alive']} {hang['attempt']['result']['status']}")
+    slow = after["hang_slow_child"]
+    check(slow["done"] == {"ok": True, "value": 124} and slow["attempt"]["result"]["status"] == "timed_out"
+          and slow["alive"] == [False, False],
+          f"SYRD-1292: a child that ends 0.5s after SIGTERM while its parent ends at once is gone at return: "
+          f"{slow['alive']}")
+    ign = after["hang_ignore_term"]
+    check(ign["done"] == {"ok": True, "value": 124} and ign["attempt"]["result"]["status"] == "timed_out"
+          and ign["alive"] == [False, False]
+          and ign["timeout"] + ign["grace"] - 0.1 <= ign["elapsed"] < ign["timeout"] + ign["grace"] + 0.8,
+          f"SYRD-1292: a child that ignores SIGTERM while its parent ends at once is killed after the grace and "
+          f"no longer: alive={ign['alive']} elapsed={ign['elapsed']:.3f}s")
+    race = after["hang_fork_on_term"]
+    check(race["alive"] == [False, False] and race["calls"] >= 2,
+          f"SYRD-1292: a single empty /proc scan is confirmed before returning, so a surviving child is killed: "
+          f"{race}")
+    intr = after["hang_intr"]
+    check(not intr["done"]["ok"] and "KeyboardInterrupt" in intr["done"]["error"]
+          and intr["attempt"]["result"]["status"] == "failed"
+          and intr["alive"] == [False, False] and intr["elapsed"] < 3.5,
+          f"SYRD-1292: SIGINT during grace still SIGKILLs the group without waiting out grace: "
+          f"done={intr['done']} alive={intr['alive']} elapsed={intr['elapsed']:.3f}s")
+    mid = after["hang_intr_midrun"]
+    check(not mid["done"]["ok"] and "KeyboardInterrupt" in mid["done"]["error"]
+          and mid["attempt"]["result"]["status"] == "failed"
+          and mid["alive"] == [False, False] and mid["elapsed"] < 3.5,
+          f"SYRD-1292: SIGINT before deadline SIGKILLs the whole process group: "
+          f"done={mid['done']} alive={mid['alive']} elapsed={mid['elapsed']:.3f}s")
+    leftover = after["leftover"]
+    check(leftover["done"] == {"ok": True, "value": 124} and leftover["attempt"]["result"]["status"] == "timed_out"
+          and leftover["pids"] and all(pid in leftover["attempt"]["result"]["detail"] for pid in leftover["pids"])
+          and all(any(pid in line for line in leftover["printed"]) for pid in leftover["pids"])
+          and not any("nothing further will happen" in line for line in leftover["printed"])
+          and all(leftover["alive"]) and leftover["elapsed"] < 3.5,
+          f"SYRD-1292: if a process is still left after SIGKILL, real _run_command returns without blocking and "
+          f"reports its pid in both the record and the pane: pids={leftover['pids']} alive={leftover['alive']} "
+          f"detail={leftover['attempt']['result']['detail']} printed={leftover['printed']}")
+    check(after["group_members_zombie"] == [102],
+          f"SYRD-1292: zombie/dead processes in the group count as gone: {after['group_members_zombie']}")
     deadlines = after["deadlines"]
     check(deadlines["helper"] + 2 * deadlines["grace"] < deadlines["front_door"] == 900.0,
           f"the helper's deadline, with its stop, ends inside the front door's: {deadlines}")

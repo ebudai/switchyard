@@ -69,6 +69,14 @@ class Refused(Exception):
     """The boundary said no. Carries what an operator needs, and nothing else."""
 
 
+class OperationTimeoutError(TimeoutError):
+    """The operation exceeded its deadline; carries any pids still left in its group after SIGKILL."""
+
+    def __init__(self, message: str, *, remaining_pids: Sequence[int] = ()) -> None:
+        super().__init__(message)
+        self.remaining_pids = tuple(remaining_pids)
+
+
 @dataclass(frozen=True)
 class CallerIdentity:
     pid: int
@@ -367,18 +375,35 @@ def run_privileged_action(
     streaming = {"sink": attempt.write} if getattr(runner, "streams_output", False) else {}
     try:
         result = runner(command, timeout=timeout, **streaming)
-    except TimeoutError:
-        attempt.close(
-            status="timed_out",
-            exit_status=None,
-            detail=(
-                f"{action.action_id} did not complete within {timeout:g}s and was stopped"
-            ),
-        )
-        print_func(
-            f"switchyard: {action.action_id} did not complete within {timeout:g}s. The attempt "
-            f"is recorded as timed out in {directory}; nothing further will happen"
-        )
+    except TimeoutError as exc:
+        remaining = tuple(getattr(exc, "remaining_pids", ()) or ())
+        if remaining:
+            pids_text = ", ".join(str(pid) for pid in remaining)
+            attempt.close(
+                status="timed_out",
+                exit_status=None,
+                detail=(
+                    f"{action.action_id} did not complete within {timeout:g}s; "
+                    f"process(es) still running after SIGKILL: {pids_text}"
+                ),
+            )
+            print_func(
+                f"switchyard: {action.action_id} did not complete within {timeout:g}s. The attempt "
+                f"is recorded as timed out in {directory}, but process(es) are still running after "
+                f"SIGKILL: {pids_text}"
+            )
+        else:
+            attempt.close(
+                status="timed_out",
+                exit_status=None,
+                detail=(
+                    f"{action.action_id} did not complete within {timeout:g}s and was stopped"
+                ),
+            )
+            print_func(
+                f"switchyard: {action.action_id} did not complete within {timeout:g}s. The attempt "
+                f"is recorded as timed out in {directory}; nothing further will happen"
+            )
         return 124
     except BaseException as exc:  # noqa: BLE001 - the record must close either way
         attempt.close(status="failed", exit_status=None, detail=f"{type(exc).__name__}: {exc}")
@@ -503,6 +528,95 @@ def _attempt_factory(project: str, command: Sequence[str], **kwargs: Any) -> Any
     return rollout_journal.Attempt(project, list(command), **kwargs)
 
 
+def _group_members(pgid: int, *, proc_root: Path = PROC_ROOT) -> list[int]:
+    """Live (non-zombie) processes currently in process group `pgid`."""
+    members: list[int] = []
+    target = str(pgid)
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return members
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        end = stat.rfind(")")
+        if end < 0:
+            continue
+        fields = stat[end + 2:].split()
+        if len(fields) > 2 and fields[2] == target and fields[0] not in ("Z", "X"):
+            members.append(int(entry.name))
+    return sorted(members)
+
+
+def _group_empty(
+    pgid: int,
+    process: Any,
+    *,
+    killpg: Callable[[int, int], None],
+    group_members: Callable[[int], Sequence[int]],
+) -> bool:
+    """True only when no live member of `pgid` remains.
+
+    A single `/proc` scan can miss a process forked after `iterdir()` whose
+    parent exited before its own `stat` was read. Confirming an empty scan with
+    `killpg(pgid, 0)` (and a second scan if the group still exists) closes that
+    window without counting zombies as live.
+    """
+    process.poll()
+    if group_members(pgid):
+        return False
+    try:
+        killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    process.poll()
+    return not group_members(pgid)
+
+
+def _stop_process_group(
+    process: Any,
+    *,
+    grace: float,
+    killpg: Callable[[int, int], None] | None = None,
+    group_members: Callable[[int], Sequence[int]] | None = None,
+) -> list[int]:
+    """Stop `process`'s whole process group: SIGTERM, wait, SIGKILL, wait. Return any pids still left."""
+    import signal
+    import time
+
+    killpg = os.killpg if killpg is None else killpg
+    group_members = _group_members if group_members is None else group_members
+    pgid = process.pid
+    try:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                killpg(pgid, sig)
+            except ProcessLookupError:
+                if _group_empty(pgid, process, killpg=killpg, group_members=group_members):
+                    return []
+            until = time.monotonic() + grace
+            while True:
+                if _group_empty(pgid, process, killpg=killpg, group_members=group_members):
+                    return []
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.02, remaining))
+        process.poll()
+        return sorted(group_members(pgid))
+    except BaseException:
+        try:
+            killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.poll()
+        raise
+
+
 def _run_command(
     command: Sequence[str],
     *,
@@ -523,7 +637,6 @@ def _run_command(
     import codecs
     import io
     import selectors
-    import signal
     import subprocess
     import time
 
@@ -563,17 +676,11 @@ def _run_command(
             except subprocess.TimeoutExpired:
                 timed_out = True
         if timed_out:
-            for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, grace)):
-                try:
-                    os.killpg(process.pid, sig)
-                except ProcessLookupError:
-                    break
-                try:
-                    process.wait(timeout=wait)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-            raise TimeoutError(f"{command[0]} exceeded {timeout:g}s")
+            left = _stop_process_group(process, grace=grace)
+            raise OperationTimeoutError(
+                f"{command[0]} exceeded {timeout:g}s",
+                remaining_pids=left,
+            )
         if sink is not None:
             for name, decoder in decoders.items():
                 tail = decoder.decode(b"", final=True)
@@ -584,9 +691,14 @@ def _run_command(
         selector.close()
         for stream in (process.stdout, process.stderr):
             stream.close()
-        if process.poll() is None:
-            process.kill()
-            process.wait()
+        if not timed_out and process.poll() is None:
+            import signal
+
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.poll()
 
 
 #: `run_privileged_action` hands the record's writer only to a runner that says it streams.

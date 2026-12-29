@@ -194,63 +194,12 @@ def _boot_time_epoch_seconds(proc_root: Path = Path("/proc")) -> float:
 def read_process_table(
     proc_root: Path = Path("/proc"),
 ) -> tuple[tuple[int, int, int, int, float], ...]:
-    """(pid, ppid, cpu ticks, session, start time) for every visible process.
-
-    Read from /proc rather than by running ps: the gate runs on every delivery
-    decision, and a fork per decision is a cost the listener does not need.
-    The comm field can contain spaces and parentheses, so the split is on its
-    closing parenthesis rather than on whitespace.
-
-    The start time is epoch seconds, or 0.0 when it could not be worked out.
-    Consumers accept rows without it, and treat a missing one as unknown rather
-    than as old -- guessing the other way would let an unreadable process be
-    dismissed as somebody else's leftovers (SYRD-101).
-    """
+    """(pid, ppid, cpu ticks, session, start time) for every visible process (SYRD-101, SYRD-1263)."""
     from . import notify_listener as listener
 
-    rows: list[tuple[int, int, int, int, float]] = []
-    try:
-        entries = list(proc_root.iterdir())
-    except OSError:
-        return ()
-    boot = listener._boot_time_epoch_seconds(proc_root)
-    try:
-        ticks_per_second = float(os.sysconf("SC_CLK_TCK"))
-    except (ValueError, OSError, AttributeError):
-        ticks_per_second = 0.0
-    for entry in entries:
-        if not entry.name.isdigit():
-            continue
-        try:
-            stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            # A process that exited between the listing and the read.
-            continue
-        close = stat.rfind(")")
-        if close < 0:
-            continue
-        fields = stat[close + 2 :].split()
-        if len(fields) < 13:
-            continue
-        started_at = 0.0
-        if boot > 0 and ticks_per_second > 0 and len(fields) >= 20:
-            try:
-                started_at = boot + int(fields[19]) / ticks_per_second
-            except ValueError:
-                started_at = 0.0
-        try:
-            rows.append(
-                (
-                    int(entry.name),
-                    int(fields[1]),
-                    int(fields[11]) + int(fields[12]),
-                    int(fields[3]),
-                    started_at,
-                )
-            )
-        except ValueError:
-            continue
-    return tuple(rows)
+    return __import__("importlib").import_module(".proc_table", __package__).read_process_table(
+        proc_root, boot=listener._boot_time_epoch_seconds(proc_root)
+    )
 
 
 def descendant_work_sample(
@@ -375,6 +324,8 @@ class PaneActivityGate:
         # is unknown, and the probe simply declines to answer (SYRD-58).
         self.pane_pid_runner = pane_pid_runner or cursor_position_runner
         self.process_table_reader = process_table_reader
+        self._pass_active: bool = False
+        self._pass_process_table: tuple[Sequence[Any], ...] | None = None
         self.child_work_sample_delay_seconds = max(0.0, child_work_sample_delay_seconds)
         self.child_work_cpu_ticks = max(0, child_work_cpu_ticks)
 
@@ -754,11 +705,38 @@ class PaneActivityGate:
             return None
         return pane_pid if pane_pid > 0 else None
 
+    def begin_pass(self) -> None:
+        """Start a listener pass: opt-in pass callers share one process-table reading (SYRD-1263)."""
+        self._pass_active = True
+        self._pass_process_table = None
+
+    def end_pass(self) -> None:
+        """End a listener pass and drop its cached process-table reading (SYRD-1263)."""
+        self._pass_active = False
+        self._pass_process_table = None
+
+    def pass_process_table(self) -> Sequence[Sequence[Any]]:
+        """Process table shared across opt-in callers of the current pass; fresh outside a pass (SYRD-1263)."""
+        reader = (lambda: read_process_table(Path(self.proc_root))) if self.process_table_reader is read_process_table else self.process_table_reader
+        if not self._pass_active:
+            return reader()
+        cached = self._pass_process_table
+        if cached is None:
+            cached = tuple(reader())
+            self._pass_process_table = cached
+        return cached
+
+    def _sample_process_table(self) -> Sequence[Sequence[Any]]:
+        from . import proc_table
+
+        reader = (lambda: read_process_table(Path(self.proc_root))) if self.process_table_reader is read_process_table else self.process_table_reader
+        return proc_table.sample_for_current_thread(reader)
+
     def _child_work_sample(self, pane_pid: int) -> ChildWorkSample:
         from . import notify_listener as listener
 
         try:
-            table = self.process_table_reader()
+            table = self._sample_process_table()
         except OSError:
             return listener.ChildWorkSample(False)
         if not table:
@@ -971,10 +949,16 @@ class PaneActivityGate:
         return self._child_holders_by_target.get(target, ())
 
     def provider_started_at(self, target: str) -> float | None:
-        """When the process the pane runs now started, from the process table; None when that is unknown (SYRD-589)."""
+        """When the process the pane runs now started, from `/proc/<pid>/stat`; None when unknown (SYRD-589, SYRD-1263)."""
         pane_pid = self._pane_pid(target)
         if pane_pid is None:
             return None
+        if self.process_table_reader is read_process_table:
+            from . import proc_table
+
+            row = proc_table.read_process_row(pane_pid, Path(self.proc_root))
+            started = float(row[4]) if row is not None and len(row) > 4 else 0.0
+            return started if started > 0 else None
         try:
             table = self.process_table_reader()
         except OSError:

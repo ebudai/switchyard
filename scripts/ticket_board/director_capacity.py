@@ -37,10 +37,13 @@ def pane_process(gate: Any, target: str) -> dict | None:
     pid = gate._pane_pid(target)
     if pid is None:
         return None
-    try:
-        started = next((row[4] for row in gate.process_table_reader() if row[0] == pid and len(row) > 4), 0.0)
-    except OSError:
-        return None
+    if hasattr(gate, "provider_started_at"):
+        started = gate.provider_started_at(target) or 0.0
+    else:
+        try:
+            started = next((row[4] for row in gate.process_table_reader() if row[0] == pid and len(row) > 4), 0.0)
+        except OSError:
+            return None
     return {"pid": pid, "start_time": round(float(started), 1)} if started else None
 
 

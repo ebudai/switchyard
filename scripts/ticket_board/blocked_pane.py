@@ -101,12 +101,23 @@ def _classify(gate: Any, role: str, state: Any, started: float | None) -> tuple[
 def holders(gate: Any, target: str, turn_started_at: float | None = None) -> tuple[background_child.Holder, ...]:
     """The pane's detached children, from one sample: what SYRD-583 would name if the hook said idle.
 
-    One started before the turn the pane is blocked in is a finished turn's.
+    One started before the turn the pane is blocked in is a finished turn's. Uses the pass's shared
+    process table when in a pass (SYRD-1263): blocked-pane reporting runs once per pass, types into
+    no pane and stops no process, and any change mid-pass is seen on the next pass.
     """
+    from . import notify_listener as listener
+
     pane_pid = gate._pane_pid(target)
     if pane_pid is None:
         return ()
-    sample = gate._child_work_sample(pane_pid)
+    if hasattr(gate, "pass_process_table"):
+        try:
+            table = gate.pass_process_table()
+        except OSError:
+            return ()
+        sample = listener.descendant_work_sample(pane_pid, table) if table else listener.ChildWorkSample(False)
+    else:
+        sample = gate._child_work_sample(pane_pid)
     if not sample.observed or not sample.detached:
         return ()
     finished = frozenset(pid for pid, started in sample.starts if turn_started_at and 0 < started < turn_started_at)

@@ -212,12 +212,19 @@ stops the run with nothing applied.
 ticket's worktree when the file is made and again at each rebase. It prints
 `pguNNNN`, the next number above the highest of every migration on origin's main
 (fetched first), every migration file in any worktree of the repository, and every
-number another ticket has reserved. Reservations are kept in
-`switchyard-migration-numbers.json` in the repository's common git directory, so
-every worktree sees them. A ticket that asks again keeps its number unless main has
-passed it; then it gets a new one and says so: rename your migration file to
-match. `--no-fetch` skips the fetch. Without a fetch the command says that it
-used origin's main as it is here.
+number another ticket has reserved. Reservations are one list per project,
+`switchyard-migration-numbers.json` in the project's `control.git`
+(`~/.local/state/switchyard/projects/<project>/control.git`), found through
+`TICKET_BOARD_PROJECT`, so every clone and worktree of the project draws from the
+same list and the same lock (SYRD-1288). Where that place cannot be found, the list
+stays in the clone's common git directory, and the command says so. A list a clone
+kept in its own git directory is folded into the project's list the first time a
+command runs there (`--take-over` does only that). Where two tickets hold one
+number, the one that reserved it first keeps it and the other has no reservation:
+it gets a new number when it asks again. A ticket that asks again keeps its number
+unless main has passed it; then it gets a new one and says so: rename your migration
+file to match. `--no-fetch` skips the fetch. Without a fetch the command says that
+it used origin's main as it is here.
 
 ## Controlled deploy / restart
 

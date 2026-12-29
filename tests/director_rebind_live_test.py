@@ -33,6 +33,7 @@ from scripts import director_rebind as dr, runtime_handover, team_launcher  # no
 from scripts.ticket_board import recovery_packet as rp  # noqa: E402
 from scripts.ticket_board.peer_identity import read_process  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 REASON = "the Director's claude account refused on safety grounds; moving coordination to codex"
@@ -390,4 +391,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

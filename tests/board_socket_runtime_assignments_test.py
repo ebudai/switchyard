@@ -134,7 +134,7 @@ def scenario(tree: Path, credentials: str) -> dict:
         }) + "\n")
         config = launcher.load_project_config("pie", config_path)
         # The unit's command line, and what its environment and EnvironmentFile give the board.
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(root), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+        env = {**fixture_processes.mark(), "PATH": "/usr/bin:/bin", "HOME": str(root), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                "TICKET_BOARD_DATABASE_URL": t.conninfo(cluster.socket_dir, cluster.port, "pie", t.SERVICE_ROLE),
                "TICKET_BOARD_PROJECT": "pie", "TICKET_BOARD_TICKET_PREFIX": "PIE",
                "TICKET_BOARD_PROCESS_AUTHORITY": "1", "TICKET_BOARD_TENANT_USER": config.run_as_user,
@@ -334,4 +334,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A sub-mode is inside its parent's run; only the suite itself starts one (SYRD-1270).
+    raise SystemExit(main() if sys.argv[1:2] == ["--scenario"] else fixture_processes.owned_main(main))

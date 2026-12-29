@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 from scripts.ticket_board import handoff_children as hc  # noqa: E402
 from scripts.ticket_board.pane_activity_gate import descendant_work_sample, read_process_table  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 BOARD = {"OWN-1": ("OWN-1", "in_progress", "app"), "OLD-2": ("OLD-2", "done", "unassigned")}
@@ -221,4 +222,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

@@ -281,6 +281,7 @@ def test_the_old_pattern_leaks_the_daemon_and_containment_is_what_stops_it(bench
 
 
 def main() -> int:
+    ENV.update(fixture_processes.mark())  # SYRD-1270: its stand-in daemons are the run's
     for name, case in list(globals().items()):
         if name.startswith("test_") and callable(case):
             case()
@@ -289,4 +290,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

@@ -49,6 +49,7 @@ from assigned_implementation_queue_test import build_board, workflow  # noqa: E4
 from scripts.ticket_board import notify_listener as nl  # noqa: E402
 from scripts.ticket_board import role_kinds, workflow_config  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
+import fixture_processes  # noqa: E402
 
 FLAG = "visual_review"
 CHECKS = 0
@@ -555,4 +556,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

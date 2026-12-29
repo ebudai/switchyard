@@ -1130,5 +1130,5 @@ def test_a_cutover_that_succeeds_but_loses_the_window_is_not_a_success() -> None
 
 
 if __name__ == "__main__":
-    run_module_tests(globals())
+    run_module_tests(globals(), own=True)  # SYRD-1270: nothing it starts outlives it
     print("presentation_window_recovery_test: ok")

@@ -359,6 +359,7 @@ def run_deployed_listener_scenario(release_root: Path) -> None:
 
                 # Start the REAL scripts/ticket-board-notify-listener with -E -s -B (isolated, no repo root on path!).
                 listener_env = {
+                    **fixture_processes.mark(),
                     "PATH": f"{shim_dir}:/usr/bin:/bin",
                     "HOME": str(tmp),
                     "LANG": "C.UTF-8",
@@ -521,4 +522,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

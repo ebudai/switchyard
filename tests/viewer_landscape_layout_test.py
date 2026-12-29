@@ -33,6 +33,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+import fixture_processes  # noqa: E402
 
 # An isolated socket is not isolation on its own: without this the panes
 # opened on it still ask the live tenant's user manager for transient
@@ -889,4 +890,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

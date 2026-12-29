@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.ticket_board import model_choice as mc, model_cost as cost, model_outcomes  # noqa: E402
 from scripts.ticket_board.model_choice import Level, Offer, Setting  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 NOW = 1_800_000_000.0
@@ -734,4 +735,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

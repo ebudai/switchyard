@@ -259,7 +259,7 @@ def scenario(root: Path, work: Path) -> dict:
     socket = sock_dir / "s"
     provider_script = work / "provider.py"
     provider_script.write_text(PROVIDER, encoding="utf-8")
-    tmux_env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "SHELL": "/bin/sh", "TERM": "xterm-256color"}
+    tmux_env = {**fixture_processes.mark(), "PATH": "/usr/bin:/bin", "HOME": str(home), "SHELL": "/bin/sh", "TERM": "xterm-256color"}
     # The server outlives every pane: a pane whose command ends at once must not take it down under the client.
     subprocess.run(["tmux", "-S", str(socket), "new-session", "-d", "-s", "keep", "sleep 900"], env=tmux_env,
                    check=True, capture_output=True, timeout=30)
@@ -526,4 +526,5 @@ def candidate(after: dict) -> None:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A sub-mode is inside its parent's run; only the suite itself starts one (SYRD-1270).
+    raise SystemExit(main() if sys.argv[1:2] == ["--scenario"] else fixture_processes.owned_main(main))

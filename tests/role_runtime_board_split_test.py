@@ -33,6 +33,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
 
 import role_runtime_consistency_test as c  # noqa: E402
 import role_runtime_test as base  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 #: What the release MEFP runs left behind: its own journal of the failed switch.
@@ -211,4 +212,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

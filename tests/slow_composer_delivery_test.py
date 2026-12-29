@@ -37,6 +37,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
 from draft_splice_test import DIRECTORCTL, DRAFT, NOTICE, Pane  # noqa: E402
 from scripts.ticket_board import delivery_proof, pane_composer  # noqa: E402
 from tmux_socket_cleanup import run_isolated_tmux  # noqa: E402
+import fixture_processes  # noqa: E402
 
 TMUX = shutil.which("tmux") or "tmux"
 
@@ -386,4 +387,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

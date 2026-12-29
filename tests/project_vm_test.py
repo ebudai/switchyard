@@ -28,6 +28,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import fixture_processes
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 sys.dont_write_bytecode = True
@@ -264,10 +266,13 @@ class Rig:
         return process
 
     def _supervise(self, env: dict) -> subprocess.Popen:
+        # In a session of its own, as systemd starts it, so nothing sent to the test's group reaches it: it is killed
+        # when the test ends, however that happens, and its qemu, passt and forwards with it (SYRD-1270).
         return subprocess.Popen([sys.executable, "-s", "-B", str(self.wrapper), "--state-dir", str(self.state),
                                  "--status-dir", str(self.status_dir), "_supervise", self.slug],
                                 env={**self.env, **env}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, start_new_session=True)
+                                stderr=subprocess.STDOUT, start_new_session=True,
+                                preexec_fn=fixture_processes.child_dies_with_this_process())
 
     def record(self) -> dict:
         return status.read(self.status_dir, self.slug)

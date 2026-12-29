@@ -44,6 +44,12 @@ def module_test_functions(
     return ordered
 
 
-def run_module_tests(module_globals: Mapping[str, Any], *, first: tuple[str, ...] = ()) -> None:
+def run_module_tests(module_globals: Mapping[str, Any], *, first: tuple[str, ...] = (), own: bool = False) -> None:
+    """`own`: as an owned run (SYRD-1270), for a suite that starts what outlives a stopped or killed test."""
+    if own:
+        import fixture_processes
+
+        fixture_processes.owned_main(lambda: run_module_tests(module_globals, first=first) or 0)
+        return
     for _name, test in module_test_functions(module_globals, first=first):
         test()

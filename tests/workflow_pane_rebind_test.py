@@ -70,6 +70,7 @@ from ticket_board.peer_identity import read_process  # noqa: E402
 from ticket_board.server import ProcessRoleAuthority, TicketBoardUnixServer  # noqa: E402
 from ticket_board.workflow_config import validate  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
+import fixture_processes  # noqa: E402
 
 PROJECT = "mefp"
 CHECKS = 0
@@ -298,7 +299,7 @@ def main_board_cases() -> None:
 
             # Real panes, registered as the launcher registers them.
             env = {k: v for k, v in os.environ.items() if k in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")}
-            env.update({"PATH": "/usr/bin:/bin", "HOME": str(scratch), "LANG": "C.UTF-8"})
+            env.update({**fixture_processes.mark(), "PATH": "/usr/bin:/bin", "HOME": str(scratch), "LANG": "C.UTF-8"})
             tmux = Tmux(scratch / "tmux.sock", env)
             driver = scratch / "director_write.py"
             driver.write_text(DIRECTOR_WRITE)
@@ -762,4 +763,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # The privileged child is inside the parent's run; only the parent starts one (SYRD-1270).
+    raise SystemExit(main() if "--privileged-child" in sys.argv else fixture_processes.owned_main(main))

@@ -51,6 +51,7 @@ from scripts.ticket_board import notify_listener as nl  # noqa: E402
 from scripts.ticket_board import provider_quota, quota_hold  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
 from tmux_target_fakes import plain_tmux_target  # noqa: E402
+import fixture_processes  # noqa: E402
 
 RULE = "─" * 106
 GEMINI_FOOTER = "? for shortcuts                                                                auto · Gemini 4 Neon · high"
@@ -571,4 +572,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

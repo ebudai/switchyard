@@ -45,6 +45,7 @@ import codex_capacity_retry_test as c594  # noqa: E402
 import provider_quota_hold_test as s644  # noqa: E402
 from scripts.ticket_board import provider_refusal  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
+import fixture_processes  # noqa: E402
 
 HOOK = ROOT / "scripts/ticket-board-pane-idle-hook"
 TARGETS = s644.TARGETS
@@ -691,4 +692,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

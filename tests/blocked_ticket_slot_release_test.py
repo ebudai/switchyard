@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import user_review_serial_release_test as urs  # noqa: E402 - its production-built board, listener and helpers
+import fixture_processes  # noqa: E402
 
 BEFORE = "af71ca4da6da03deae11736ea12372501f38545c"  # main before SYRD-772
 CHECKS = 0
@@ -352,4 +353,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A sub-mode is inside its parent's run; only the suite itself starts one (SYRD-1270).
+    raise SystemExit(main() if sys.argv[1:2] in (["--scenario"], ["--upgrade"]) else fixture_processes.owned_main(main))

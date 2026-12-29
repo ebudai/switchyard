@@ -46,6 +46,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 sys.dont_write_bytecode = True
 
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+import fixture_processes  # noqa: E402
 
 isolate_tmux_bus()
 
@@ -308,7 +309,11 @@ def main() -> int:
         """`ask` for every case, each in a process of its own, forked with no other thread running: a launch swaps the
         whole environment of its process for a moment, and another thread's `tmux` would then find neither the wrapper
         nor the private server, but the host's own."""
+        # Forked, never exec'd, so the run's mark does not show on it: it ends with this process (SYRD-1270).
+        dies_with_test = fixture_processes.child_dies_with_this_process()
+
         def child(case: Case) -> None:
+            dies_with_test()
             try:
                 answer = ask(case)
             except BaseException:  # noqa: BLE001 - said by the parent, with the case's name
@@ -356,4 +361,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

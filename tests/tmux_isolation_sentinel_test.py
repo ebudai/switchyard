@@ -38,6 +38,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
         sys.path.insert(0, extra)
 
 from tmux_bus_isolation import isolate_tmux_bus
+import fixture_processes  # noqa: E402
 
 isolate_tmux_bus()
 from tmux_socket_cleanup import (  # noqa: E402
@@ -259,4 +260,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

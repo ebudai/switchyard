@@ -52,6 +52,7 @@ if str(ROOT / "tests") not in sys.path:
 
 from scripts import presentation_controller, team_launcher  # noqa: E402
 from standalone_test_runner import run_module_tests  # noqa: E402
+import fixture_processes  # noqa: E402
 
 PROJECT = "sixpane"
 SLOTS = 6
@@ -458,4 +459,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

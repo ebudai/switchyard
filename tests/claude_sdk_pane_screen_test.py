@@ -34,6 +34,7 @@ for extra in (str(ROOT / "scripts"), str(ROOT), str(ROOT / "tests")):
         sys.path.insert(0, extra)
 
 from claude_sdk_real_package_test import Api, PYTHON, TARGET  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 ROWS = 45
@@ -276,4 +277,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

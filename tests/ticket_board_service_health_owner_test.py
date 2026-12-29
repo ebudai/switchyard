@@ -36,6 +36,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Iterator
+import fixture_processes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / "scripts" / "ticket-board-service.sh"
@@ -181,6 +182,7 @@ class Fixture:
 
     def env(self, **extra: str) -> dict[str, str]:
         env = {
+            **fixture_processes.mark(),
             "PATH": f"{self.stubs}:/usr/bin:/bin",
             "HOME": str(self.owner),
             "LANG": "C.UTF-8",
@@ -409,4 +411,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

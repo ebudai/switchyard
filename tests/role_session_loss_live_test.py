@@ -48,10 +48,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 import provider_fallback_live_start_test as rig  # noqa: E402  (isolates the tmux bus)
+import fixture_processes  # noqa: E402
 
 check, text = rig.check, rig.text
 for name in [key for key in os.environ if key.startswith(("TICKET_BOARD_", "SWITCHYARD_"))]:
-    del os.environ[name]
+    if not name.startswith("SWITCHYARD_TEST_FIXTURE_"):  # the run's own mark: how what it starts is stopped (SYRD-1270)
+        del os.environ[name]
 
 LOW, MEDIUM = "gemini-4-neon-low", "gemini-4-neon-medium"
 #: The helper as the listener starts it, but for this account's real home and lock directory.
@@ -819,6 +821,11 @@ def main(script: str = __file__, at_once: int = 6) -> int:
     if sys.argv[1:2] == ["--in"]:  # one case, in the cluster `main` built
         run_case(sys.argv[4], SimpleNamespace(socket_dir=Path(sys.argv[2]), port=int(sys.argv[3])))
         return 0
+    # Every case, and what it starts, ends with this run, however it ends (SYRD-1270).
+    return fixture_processes.owned_main(lambda: all_cases(script, at_once))
+
+
+def all_cases(script: str, at_once: int) -> int:
     import ticket_board_write_api_test as fixture
     from assigned_implementation_queue_test import build_board
     from temporary_cluster import temporary_cluster

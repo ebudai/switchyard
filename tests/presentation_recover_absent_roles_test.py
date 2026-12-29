@@ -61,6 +61,7 @@ from scripts import presentation_controller as pc  # noqa: E402
 from scripts import presentation_runtime_assignments as owner  # noqa: E402
 from scripts import team_launcher as tl  # noqa: E402
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+import fixture_processes  # noqa: E402
 isolate_tmux_bus()  # SYRD-814: the tmux servers it starts get a user bus of their own, never the invoker's
 
 CHECKS = 0
@@ -696,7 +697,8 @@ def install_tmux_wrapper(bindir: Path, real: str) -> None:
 
 def isolate() -> Path:
     for key in list(os.environ):
-        if key.startswith(("TICKET_BOARD_", "PGU_", "SWITCHYARD_", "TMUX")):
+        if key.startswith(("TICKET_BOARD_", "PGU_", "SWITCHYARD_", "TMUX")) and not key.startswith("SWITCHYARD_TEST_FIXTURE_"):
+            # (the run's own mark stays: it is how what this suite starts is found and stopped, SYRD-1270)
             os.environ.pop(key)
     tmpdir = Path(tempfile.mkdtemp(prefix="sy580-tmux-", dir="/tmp"))
     os.environ["TMUX_TMPDIR"] = str(tmpdir)
@@ -761,4 +763,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

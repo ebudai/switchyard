@@ -36,6 +36,10 @@ from scripts.ticket_board import notification_dispatch as nd  # noqa: E402
 from scripts.ticket_board import pane_composer  # noqa: E402
 from tmux_socket_cleanup import (end_isolated_tmux_server, isolated_tmux_socket_path,  # noqa: E402
                                  own_isolated_tmux_server, run_isolated_tmux)
+import fixture_processes  # noqa: E402
+from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+
+isolate_tmux_bus()  # here: the run's owner starts processes before main() does (SYRD-1270)
 
 CHECKS = 0
 NOTICE = "SYRD-1 -- a board notice entered Implementation"
@@ -432,4 +436,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

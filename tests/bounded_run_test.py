@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
 import bounded_run as br  # noqa: E402
+import fixture_processes  # noqa: E402
 
 GRACE = 0.5
 SLACK = 2.0  # scheduler and interpreter start-up allowance on top of the configured bound
@@ -444,4 +445,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

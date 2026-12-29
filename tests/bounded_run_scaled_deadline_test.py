@@ -46,6 +46,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
 import bounded_run as br  # noqa: E402
+import fixture_processes  # noqa: E402
 
 #: Main before SYRD-845 and before SYRD-846, inserted from `git rev-parse`.
 BEFORE = "7b85764e9c845e5b6b3d80be6458b2a5fe68ba7e"
@@ -365,7 +366,7 @@ def test_a_looping_mutant_is_stopped_at_its_scaled_deadline() -> None:
 
         mutants = [br.Mutant("loops forever", "walk.py", (("    return 42\n", "    while True:\n        pass\n"),)),
                    br.Mutant("returns 41", "walk.py", (("    return 42\n", "    return 41\n"),))]
-        env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
+        env = {**fixture_processes.mark(), "PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
         started = time.monotonic()
         results = br.run_mutation_plan(mutants, [[sys.executable, "suite.py"]], root=root, env=env, grace=GRACE,
                                        killed_when=killed_when, floor_seconds=1.5)
@@ -408,7 +409,7 @@ def test_run_takes_its_deadline_from_clean_seconds_or_the_override() -> None:
 
 def test_the_command_line_scales_and_takes_a_plan_without_a_budget() -> None:
     tool = str(ROOT / "tests" / "bounded_run.py")
-    env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
+    env = {**fixture_processes.mark(), "PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
     nap = [sys.executable, "-c", "import time; time.sleep(1.2)"]
     scaled = subprocess.run([sys.executable, tool, "run", "--clean-seconds", "0.05", "--", *nap],
                             capture_output=True, text=True, timeout=120, env=env)
@@ -474,4 +475,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

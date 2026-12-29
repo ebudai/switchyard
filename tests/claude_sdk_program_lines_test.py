@@ -27,6 +27,7 @@ for extra in (str(ROOT / "scripts"), str(ROOT), str(ROOT / "tests")):
 
 import claude_sdk_real_package_test as real  # noqa: E402
 from claude_sdk_real_package_test import check, until  # noqa: E402
+import fixture_processes  # noqa: E402
 
 COLUMNS = 80
 STAND_IN = "stand-in-claude"
@@ -120,4 +121,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(pane_process(Path(sys.argv[2]), Path(sys.argv[3])) if sys.argv[1:2] == ["--pane"] else main())
+    raise SystemExit(pane_process(Path(sys.argv[2]), Path(sys.argv[3])) if sys.argv[1:2] == ["--pane"] else fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

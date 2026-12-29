@@ -58,6 +58,7 @@ from scripts.ticket_board.project_provision import (  # noqa: E402
 )
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 isolate_tmux_bus()  # SYRD-814: the tmux servers it starts get a user bus of their own, never the invoker's
+import fixture_processes  # noqa: E402
 
 DIRECTORCTL = ROOT / "scripts" / "directorctl"
 LISTENER_SERVICE = ROOT / "scripts" / "ticket-board-notify-listener-service.sh"
@@ -221,7 +222,7 @@ def test_a_restart_onto_the_fixed_unit_delivers_the_queued_notice_exactly_once()
     check(real, "tmux is required")
     install_tmux_wrapper(tmp / "bin", str(Path(real).resolve()))
     host = {"PATH": f"{tmp / 'bin'}:{system_path}", "HOME": str(tmp), "TERM": "xterm-256color",
-            "TMUX_TMPDIR": str(tmp)}
+            "TMUX_TMPDIR": str(tmp), **fixture_processes.mark()}
     try:
         # Like an agent CLI: the typed line is drawn, a submitted line visibly lands on screen, which is
         # what directorctl waits to see, and is recorded once per submission.
@@ -277,4 +278,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

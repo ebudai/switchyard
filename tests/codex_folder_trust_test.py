@@ -42,6 +42,7 @@ import worker_pool_lifecycle_test as lifecycle  # noqa: E402
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 from tmux_target_fakes import plain_tmux_target  # noqa: E402 - SYRD-832: the stand-in keys sessions by plain name
 isolate_tmux_bus()  # SYRD-814: the tmux servers it starts get a user bus of their own, never the invoker's
+import fixture_processes  # noqa: E402
 
 PROJECT = lifecycle.PROJECT
 #: The implementer pool, on Codex: its template carries an onboarding prompt, so
@@ -327,7 +328,7 @@ OBSERVE_SECONDS = 150
 
 def _codex_env(home: Path, codex_home: Path, tmux_dir: Path) -> dict[str, str]:
     return {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "CODEX_HOME": str(codex_home),
-            "TERM": "xterm-256color", "TMUX_TMPDIR": str(tmux_dir), "LANG": "C.UTF-8"}
+            "TERM": "xterm-256color", "TMUX_TMPDIR": str(tmux_dir), "LANG": "C.UTF-8", **fixture_processes.mark()}
 
 
 def _observe(spec: dict) -> dict:
@@ -517,4 +518,4 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--observe"]:
         print(json.dumps(_observe(json.loads(sys.argv[2]))), flush=True)
         raise SystemExit(0)
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

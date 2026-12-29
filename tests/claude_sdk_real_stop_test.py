@@ -52,6 +52,7 @@ from scripts.ticket_board import notify_listener as nl  # noqa: E402
 from scripts.ticket_board import work_pause  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
 from tmux_socket_cleanup import run_isolated_tmux  # noqa: E402
+import fixture_processes  # noqa: E402
 
 BANNER = "Interrupted · ready for next prompt"
 NEWS = "<task-notification>"
@@ -289,4 +290,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

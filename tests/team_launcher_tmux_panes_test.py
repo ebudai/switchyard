@@ -7,6 +7,7 @@ import live_boundary; live_boundary.isolate()  # noqa: E402,E702 - its shells ge
 from team_launcher_test_helpers import *
 from tmux_socket_cleanup import end_isolated_tmux_server, own_isolated_tmux_server  # noqa: E402 - SYRD-823
 from provider_store_fixture import owned_record, transcript_for  # SYRD-638: a session as its provider files it
+import fixture_processes  # noqa: E402
 
 def test_konsole_log_is_readable_by_sudo_invoking_user() -> None:
     original_chown = team_launcher.os.chown
@@ -815,4 +816,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

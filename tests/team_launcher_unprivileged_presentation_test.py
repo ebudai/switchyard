@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 from team_launcher_test_helpers import *
+import fixture_processes  # noqa: E402
 
 
 PANE_WINDOW = ROOT / "scripts" / "switchyard-pane-window"
@@ -442,4 +443,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

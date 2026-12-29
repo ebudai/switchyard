@@ -42,6 +42,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 sys.dont_write_bytecode = True
 
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+import fixture_processes  # noqa: E402
 
 isolate_tmux_bus()
 for _name in [key for key in os.environ if key.startswith(("TICKET_BOARD_", "PGU_TICKET_BOARD_", "SWITCHYARD_", "DIRECTORCTL"))]:
@@ -349,4 +350,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

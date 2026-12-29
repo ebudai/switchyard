@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 import live_boundary; live_boundary.isolate(); import host_state_guard; host_state_guard.install()  # noqa: E402,E702 - SYRD-627 (live-home pane stores), SYRD-818 (no host state), within the line budget
-from team_launcher_test_helpers import *; from provider_store_fixture import owned_record, session_line, transcript_for; from tmux_target_fakes import plain_tmux_target  # noqa: E702 - SYRD-638 (a session as its provider files it), SYRD-832 (stand-ins key sessions by plain name), within the line budget
+from team_launcher_test_helpers import *; from provider_store_fixture import owned_record, session_line, transcript_for; from tmux_target_fakes import plain_tmux_target; import fixture_processes  # noqa: E702 - SYRD-638 (a session as its provider files it), SYRD-832 (stand-ins key sessions by plain name), within the line budget
 
 def test_viewer_session_argument_is_required_and_has_no_global_default() -> None:
     signature = inspect.signature(team_launcher.launch_tmux_viewer_session)
@@ -1389,4 +1389,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

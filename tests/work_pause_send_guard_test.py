@@ -31,6 +31,10 @@ for extra in (str(ROOT), str(ROOT / "tests")):
         sys.path.insert(0, extra)
 
 from draft_splice_test import COMPOSER, DIRECTORCTL, Pane  # noqa: E402
+import fixture_processes  # noqa: E402
+from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+
+isolate_tmux_bus()  # here: the run's owner starts processes before main() does (SYRD-1270)
 
 CHECKS = 0
 DIRECTOR, MAIN = "pgu-director:0.0", "pgu-main:0.0"
@@ -371,4 +375,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

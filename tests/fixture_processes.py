@@ -10,8 +10,10 @@ them, the default TERM ended the test without its `finally`, and the daemon was 
 `owned()` gives a test run four boundaries, every one by process identity -- pid AND start time, signalled through a
 pidfd -- never by command name:
 
-* **Signals.** While a run is owned, SIGTERM, SIGINT and SIGHUP raise SystemExit in the main thread, so a timeout, an
-  interrupt or a closed session runs every `finally` -- this module's cleanup among them. The cleanup itself is not
+* **Signals.** While a run is owned, SIGTERM, SIGINT and SIGHUP end what runs under the test (TERM, then KILL) and raise
+  SystemExit in the main thread, so a timeout, an interrupt or a closed session runs every `finally` -- this module's
+  cleanup among them -- without a pool or a join first waiting out its cases. From the signal on, no other thread
+  starts a process: a pool's queued cases are refused, not run. The cleanup itself is not
   re-entrant: once it begins, a further signal is recorded and honoured after it, never raised into it, and the
   guardian is retired only once the run's sentinel is empty.
 * **The parent's death.** Each fixture process is started with PR_SET_PDEATHSIG (SIGKILL) against the process that
@@ -29,19 +31,26 @@ At the end, `sentinel()` answers which recorded identities -- and which marked p
 from __future__ import annotations
 
 import contextlib
+import _io
+import functools
 import os
+import posix
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 RUN_ENV = "SWITCHYARD_TEST_FIXTURE_RUN"
 LEDGER_ENV = "SWITCHYARD_TEST_FIXTURE_LEDGER"
 STOP_GRACE_SECONDS = 2.0
+#: The last word of a guardian's command line, by which another run's sweep knows it and leaves it.
+GUARDIAN_NAME = "syrd-fixture-guardian"
 #: The run `owned()` is in, for a suite's own Popen calls; None outside one.
 current: "Run | None" = None
 
@@ -123,10 +132,59 @@ fp.stop_marked(run, ledger, spare={os.getpid()})
 """
 
 
+#: SYRD-1270: set by a stop signal to an owned run. A pool's threads are waited for on the way out and take no
+#: signal, so a wait in one that nothing else would end looks here.
+stopping = threading.Event()
+#: Held by a thread while it starts a process, and taken by the stop handler before it reads what there is to end.
+_starting = threading.RLock()
+
+
+def _hold_thread_starts() -> None:
+    """After a stop signal no thread but the main one starts a process. A pool's threads go on while the handler
+    reads /proc: a case they started then was in nothing it read, and the pool was waited for until that case ended
+    by itself. The main thread's starts are its cleanup's, and are left alone."""
+    made = subprocess.Popen.__init__
+    if getattr(made, "holds_thread_starts", False):
+        return
+
+    @functools.wraps(made)
+    def start(self: subprocess.Popen, *args: Any, **kwargs: Any) -> None:
+        if threading.current_thread() is threading.main_thread():
+            made(self, *args, **kwargs)
+            return
+        with _starting:
+            if stopping.is_set():
+                raise SystemExit("stopped by a signal: a thread starts no further process")
+            made(self, *args, **kwargs)
+
+    start.holds_thread_starts = True
+    subprocess.Popen.__init__ = start
+
+
+def _proc(pid: int | str, name: str) -> bytes:
+    """`/proc/<pid>/<name>`, by a call no guard or mock replaces (SYRD-1270). `host_state_guard` refuses the entry of
+    anything not under the reader and python children inherit it, so the guardian took its test for ended and left, and
+    no sweep saw a daemon. A run reads these only to tell its own: what it signals carries its mark, is under it or is
+    in its ledger."""
+    with _io.open(f"/proc/{pid}/{name}", "rb") as handle:
+        return handle.read()
+
+
+def _pids() -> list[int]:
+    return [int(name) for name in posix.listdir("/proc") if name.isdigit()]
+
+
+def _guards(pid: int) -> bool:
+    try:
+        return GUARDIAN_NAME.encode() in _proc(pid, "cmdline").split(b"\0")
+    except OSError:
+        return False
+
+
 def start_time(pid: int) -> int | None:
     """The process's start time in clock ticks since boot, or None when it is gone (or a zombie)."""
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
+        stat = _proc(pid, "stat").decode(errors="replace")
     except OSError:
         return None
     fields = stat[stat.rfind(")") + 2:].split()
@@ -137,18 +195,62 @@ def marked(run: str) -> dict[int, int]:
     """Every live process carrying this run's mark: {pid: start time}. Another account's are not readable, and skipped."""
     needle = f"{RUN_ENV}={run}".encode()
     found: dict[int, int] = {}
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
+    for pid in _pids():
         try:
-            environ = (entry / "environ").read_bytes()
+            environ = _proc(pid, "environ")
         except OSError:
             continue
         if needle in environ.split(b"\0"):
-            start = start_time(int(entry.name))
+            start = start_time(pid)
             if start is not None:
-                found[int(entry.name)] = start
+                found[pid] = start
     return found
+
+
+def below(spare: int | None = None, also: Iterable[int] = ()) -> dict[int, int]:
+    """Every process under this one or under one of `also`, {pid: start time}, less `spare` and what is under it."""
+    return under([os.getpid(), *also], spare)
+
+
+def under(roots: Iterable[int], spare: int | None = None) -> dict[int, int]:
+    """Every process under one of `roots`, {pid: start time}, less `spare` and this process, and what is under them.
+
+    A guardian of a run inside this one is left out too: it ends itself once its test has, and stopping or killing it
+    with its test would leave that run's daemons to nobody (SYRD-1270)."""
+    children: dict[int, list[int]] = {}
+    for pid in _pids():
+        try:
+            stat = _proc(pid, "stat").decode(errors="replace")
+        except OSError:
+            continue
+        children.setdefault(int(stat[stat.rfind(")") + 2:].split()[1]), []).append(pid)
+    found: dict[int, int] = {}
+    todo = list(roots)
+    while todo:
+        for pid in children.get(todo.pop(), []):
+            start = start_time(pid)
+            if pid not in (spare, os.getpid()) and start is not None and not _guards(pid):
+                found[pid] = start
+                todo.append(pid)
+    return found
+
+
+def end_below(spare: int | None = None, run: str | None = None) -> None:
+    """SIGTERM what runs under this process now, and what carries `run`'s mark with what runs under that (a daemon --
+    a tmux server, PostgreSQL -- is under no one here), and SIGKILL what of it is still there after the grace: `unshare
+    --fork`, and the init of a pid namespace, take no notice of a SIGTERM. Returns at once, for a signal handler whose
+    caller has a pool to cancel -- while this waited, its threads would start the next cases."""
+    daemons = {pid: start for pid, start in (marked(run) if run else {}).items() if pid not in (os.getpid(), spare)}
+    running = {**daemons, **below(spare, daemons)}
+
+    def kill(*_: object) -> None:  # what was running at the signal, never what the cleanup starts after it
+        for pid, start in running.items():
+            signal_identity(pid, start, signal.SIGKILL)
+
+    for pid, start in running.items():
+        signal_identity(pid, start, signal.SIGTERM)
+    signal.signal(signal.SIGALRM, kill)
+    signal.setitimer(signal.ITIMER_REAL, STOP_GRACE_SECONDS)
 
 
 def record(ledger: str | os.PathLike, identities: dict[int, int]) -> None:
@@ -192,17 +294,26 @@ def stop_marked(run: str, ledger: str | os.PathLike, *, spare: set[int] = frozen
                 grace: float = STOP_GRACE_SECONDS) -> dict[int, int]:
     """TERM, then KILL after `grace`, every process carrying the mark or in the ledger; returns what is still alive."""
     def living() -> dict[int, int]:
-        found = {pid: start for pid, start in {**recorded(ledger), **marked(run)}.items()
-                 if pid not in spare and start_time(pid) == start}
+        ours = {pid: start for pid, start in {**recorded(ledger), **marked(run)}.items()
+                if pid not in spare and start_time(pid) == start}
+        # and what is under them: a daemon's child that dropped the mark is found while the daemon still lives
+        found = {pid: start for pid, start in {**under(ours), **ours}.items() if pid not in spare}
         record(ledger, {pid: start for pid, start in found.items() if recorded(ledger).get(pid) != start})
         return found
+
+    def none_left() -> bool:
+        """Two looks: a process in the middle of its `execve` shows no environment, so no mark, for a moment."""
+        if living():
+            return False
+        time.sleep(0.05)
+        return not living()
 
     for sig in (signal.SIGTERM, signal.SIGKILL):
         targets = living()
         for pid, start in targets.items():
             signal_identity(pid, start, sig)
         deadline = time.monotonic() + grace
-        while living() and time.monotonic() < deadline:
+        while not none_left() and time.monotonic() < deadline:
             time.sleep(0.05)
     return living()
 
@@ -225,6 +336,12 @@ def child_dies_with_this_process(sig: int = signal.SIGKILL) -> Callable[[], None
         if os.getppid() != parent:
             os._exit(1)
     return die_with_test
+
+
+def mark() -> dict[str, str]:
+    """SYRD-1270: the owned run's mark, for an environment a test builds from nothing. Without it what that
+    environment starts -- a tmux server, a daemon -- is not found when the run ends, and stays."""
+    return {RUN_ENV: os.environ[RUN_ENV]} if RUN_ENV in os.environ else {}
 
 
 def standin(argv: list[str], **kwargs: Any) -> subprocess.Popen:
@@ -285,6 +402,7 @@ class Run:
         self.id = uuid.uuid4().hex
         self.ledger = directory / "fixture-processes.ledger"
         self.guardian: subprocess.Popen | None = None
+        self.before: dict[int, int] = {}  # what was under this process already: not this run's
 
     def preexec(self):
         """For the test's own Popen calls: the child dies with this process."""
@@ -300,8 +418,12 @@ class Run:
         record(self.ledger, {pid: start for pid in pids if (start := start_time(pid)) is not None})
 
     def sweep(self) -> None:
-        """Record every marked process alive now, so the sentinel knows each one by identity."""
-        found = marked(self.id)
+        """Record every process of the run alive now, so the sentinel knows each one by identity: what carries its
+        mark, and what has come under this process since it began. The mark alone misses a child that was just started
+        -- its environment reads empty for a moment -- and one started with an environment of its own (SYRD-1270)."""
+        spare = self.guardian.pid if self.guardian else None
+        found = {**{pid: start for pid, start in below(spare).items() if self.before.get(pid) != start},
+                 **marked(self.id)}
         found.pop(os.getpid(), None)
         if self.guardian is not None:
             found.pop(self.guardian.pid, None)
@@ -310,12 +432,19 @@ class Run:
     def sentinel(self) -> list[str]:
         """Each recorded identity, or marked process, still alive: "pid start command". Empty when all are gone."""
         spare = {os.getpid()} | ({self.guardian.pid} if self.guardian else set())
-        alive = {pid: start for pid, start in {**recorded(self.ledger), **marked(self.id)}.items()
-                 if pid not in spare and start_time(pid) == start}
+
+        def living() -> dict[int, int]:
+            return {pid: start for pid, start in {**recorded(self.ledger), **marked(self.id)}.items()
+                    if pid not in spare and start_time(pid) == start}
+
+        alive = living()
+        if not alive:  # and again: a process just started shows no mark until its environment is in place
+            time.sleep(0.05)
+            alive = living()
         named = []
         for pid, start in sorted(alive.items()):
             try:
-                command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")[:120]
+                command = _proc(pid, "cmdline").replace(b"\0", b" ").decode(errors="replace")[:120]
             except OSError:
                 command = "?"
             named.append(f"{pid} {start} {command}")
@@ -331,14 +460,22 @@ def owned(directory: str | os.PathLike) -> Iterator[Run]:
     """
     global current
     run, outer = Run(Path(directory)), current
+    run.before = below()
     current = run
     previous_env = {key: os.environ.get(key) for key in (RUN_ENV, LEDGER_ENV, "SWITCHYARD_TEST_FIXTURE_PARENT",
                                                          "SWITCHYARD_TEST_FIXTURE_MODULE_DIR")}
     os.environ.update({RUN_ENV: run.id, LEDGER_ENV: str(run.ledger), "SWITCHYARD_TEST_FIXTURE_PARENT": str(os.getpid()),
                        "SWITCHYARD_TEST_FIXTURE_MODULE_DIR": str(Path(__file__).resolve().parent)})
     handlers = {}
+    _hold_thread_starts()
 
     def leave(signum, _frame):
+        # SYRD-1270: a pool or a join on the way to the cleanup below waits for its running cases, so end what runs
+        # under this process first; a signal to the test alone reaches none of them.
+        stopping.set()
+        if _starting.acquire(timeout=30):  # a start under way is finished, and no other begins: all of them are read
+            _starting.release()
+        end_below(run.guardian.pid if run.guardian else None, run.id)
         raise SystemExit(128 + signum)
 
     try:
@@ -346,9 +483,16 @@ def owned(directory: str | os.PathLike) -> Iterator[Run]:
             handlers[sig] = signal.signal(sig, leave)
     except ValueError:  # not the main thread: the parent-death signal and the guardian still hold
         pass
-    run.guardian = subprocess.Popen([sys.executable, "-c", GUARDIAN, str(os.getpid()), str(start_time(os.getpid())),
-                                     run.id, str(run.ledger)], start_new_session=True, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # The guardian takes no stop signal -- a closed session or a stopped scope sends one to everything in it, and it
+    # has this run to finish. Blocked here, the signals are blocked in it from its first instruction (SYRD-1270).
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGINT, signal.SIGHUP))
+    try:
+        run.guardian = subprocess.Popen([sys.executable, "-c", GUARDIAN, str(os.getpid()), str(start_time(os.getpid())),
+                                         run.id, str(run.ledger), GUARDIAN_NAME], start_new_session=True,
+                                        stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     try:
         yield run
     finally:
@@ -382,3 +526,19 @@ def owned(directory: str | os.PathLike) -> Iterator[Run]:
                 signal.signal(sig, handler)
         if deferred and not leaving:
             raise SystemExit(128 + deferred[0])  # a signal that came during cleanup, honoured once it is done
+
+
+def owned_main(main: Callable[[], int]) -> int:
+    """SYRD-1270: a suite's `main` as an owned run. A real tmux server is a daemon of its own: stopping the test, or
+    its group, leaves it with its panes and clients. Here the run's mark reaches them however the suite ends."""
+    with tempfile.TemporaryDirectory(prefix="syrd1270-own.") as own:
+        with owned(own) as run:
+            code = main()
+        left = run.sentinel()
+    assert not left, f"FAILED CHECK: every process this suite started is gone, by pid and start time: {left}"
+    return code
+
+
+if __name__ == "__main__":  # `fixture_processes.py CMD...`: CMD as an owned run, for a suite that is a shell script
+    # Popen().wait(), not call(): that kills its child at once on a signal, before a script's own exit trap has run.
+    raise SystemExit(owned_main(lambda: subprocess.Popen(sys.argv[1:]).wait()))

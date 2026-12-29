@@ -37,6 +37,7 @@ import live_boundary  # noqa: E402
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
 
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+import fixture_processes  # noqa: E402
 
 isolate_tmux_bus()  # SYRD-55: this suite's tmux panes must not reach the user's systemd bus
 
@@ -558,4 +559,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # The namespace modes are inside the parent's run; only the parent starts one (SYRD-1270).
+    inside_run = sys.argv[1:2] in ([INSIDE], [INSIDE_HOOKS])
+    raise SystemExit(main() if inside_run else fixture_processes.owned_main(main))

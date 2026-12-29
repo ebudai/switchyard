@@ -55,6 +55,7 @@ ROOT = Path(__file__).resolve().parents[1]
 #: Main's commit this ticket is cut from: the before-run's tree.
 BEFORE = "24525a9337206e495eca91eb7f34e6692f076bbd"
 PROJECT = "demo"
+PANE_STANDIN = "sleep 900"  # what a pane runs; with an end of its own (SYRD-1270)
 WINDOW = "Demo Team"
 LABELS = {"inspector": "Inspector", "main": "Main Developer", "director": "Director", "librarian": "Librarian"}
 OSC = re.compile(rb"\x1b\](\d+);([^\x07\x1b]*)(?:\x07|\x1b\\)")
@@ -213,7 +214,7 @@ def scenario(root: Path, tmux_bin: str) -> dict:
 
     try:
         for name in LABELS:
-            tmux("new-session", "-d", "-x", "120", "-y", "40", "-s", f"{PROJECT}-{name}", "sleep 100000")
+            tmux("new-session", "-d", "-x", "120", "-y", "40", "-s", f"{PROJECT}-{name}", PANE_STANDIN)
         # The slots as a launch builds them, from the presentation's mapping; then the window.
         pc.reconnect_display_slots(config, config_path=config_path, state_path=state_path, runner=subprocess.run)
         configured = tl.presentation_slot_titles(config, 2)
@@ -236,7 +237,7 @@ def scenario(root: Path, tmux_bin: str) -> dict:
         # The worker's session ends: the slot's own hook parks it, and says so in the header.
         tmux("kill-session", "-t", f"={PROJECT}-librarian")
         read("librarian's session ended", {0: f"{LABELS['librarian']} (disconnected)"})
-        tmux("new-session", "-d", "-x", "120", "-y", "40", "-s", f"{PROJECT}-librarian", "sleep 100000")
+        tmux("new-session", "-d", "-x", "120", "-y", "40", "-s", f"{PROJECT}-librarian", PANE_STANDIN)
         pc.reconnect_role_slots(config, config_path=config_path, role_name="librarian", state_path=state_path,
                                 runner=subprocess.run)
         read("librarian back, its slot reconnected", {0: LABELS["librarian"]})
@@ -247,7 +248,7 @@ def scenario(root: Path, tmux_bin: str) -> dict:
         read("librarian's session ended again", {0: f"{LABELS['librarian']} (disconnected)"})
         pc.reconnect_display_slots(config, config_path=config_path, state_path=state_path, runner=subprocess.run)
         read("slots respawned with librarian down", {0: f"{LABELS['librarian']} (not running)"})
-        tmux("new-session", "-d", "-x", "120", "-y", "40", "-s", f"{PROJECT}-librarian", "sleep 100000")
+        tmux("new-session", "-d", "-x", "120", "-y", "40", "-s", f"{PROJECT}-librarian", PANE_STANDIN)
         pc.reconnect_role_slots(config, config_path=config_path, role_name="librarian", state_path=state_path,
                                 runner=subprocess.run)
         read("librarian back again", {0: LABELS["librarian"]})
@@ -409,4 +410,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A scenario child is inside its parent's run; only the parent starts one of its own (SYRD-1270).
+    raise SystemExit(main() if sys.argv[1:2] == ["--scenario"] else fixture_processes.owned_main(main))

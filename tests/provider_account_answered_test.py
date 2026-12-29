@@ -37,6 +37,7 @@ os.environ["TICKET_BOARD_QUOTA_HOLD_GRACE_SECONDS"] = "1"
 import claude_usage_limit_hold_test as c735  # noqa: E402
 import provider_quota_hold_test as rigs  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 ACCOUNT, OTHER = c735.ACCOUNT, c735.OTHER
@@ -317,4 +318,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

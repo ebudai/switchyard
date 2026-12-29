@@ -41,6 +41,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
+import fixture_processes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 for extra in (str(ROOT / "scripts"), str(ROOT), str(ROOT / "tests")):
@@ -229,6 +230,7 @@ def cache_times(node: Any) -> Iterator[str]:
 def until(condition: Callable[[], object], what: Callable[[], str], wait: float = 60.0) -> None:
     deadline = time.monotonic() + wait
     while not (met := condition()) and time.monotonic() < deadline:
+        assert not fixture_processes.stopping.is_set(), "stopped by a signal"  # SYRD-1270: a scenario's thread
         time.sleep(0.05)
     check(met, what())
 
@@ -260,7 +262,8 @@ def real_pane(script: str = __file__) -> Iterator[SimpleNamespace]:
                "TERM": "screen-256color", "SHELL": "/bin/bash", "ANTHROPIC_API_KEY": "sk-ant-api03-FAKE",
                "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server_address[1]}", "TICKET_BOARD_PANE_TARGET": TARGET,
                "TICKET_BOARD_PANE_STATE_DIR": str(scratch / "state"),
-               "TICKET_BOARD_PANE_SESSION_DIR": str(scratch / "sessions")}
+               "TICKET_BOARD_PANE_SESSION_DIR": str(scratch / "sessions"),
+               **fixture_processes.mark()}  # SYRD-1270: what the pane starts is found when the run ends
         # exec: the pane's process is the pane itself, which SIGUSR1 is for, whatever shell tmux starts it with.
         command = "exec " + shlex.join(["env", "-i", "-C", str(scratch / "work"), *(f"{k}={v}" for k, v in env.items()),
                                         PYTHON, "-B", str(Path(script).resolve()), "--pane", str(tasks), str(heard)])
@@ -457,4 +460,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(pane_process(Path(sys.argv[2]), Path(sys.argv[3])) if sys.argv[1:2] == ["--pane"] else main())
+    raise SystemExit(pane_process(Path(sys.argv[2]), Path(sys.argv[3])) if sys.argv[1:2] == ["--pane"] else fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

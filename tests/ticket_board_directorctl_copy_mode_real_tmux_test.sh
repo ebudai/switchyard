@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# SYRD-1270: its tmux server daemonises; only an owned run reaches it however this suite ends.
+if [[ -z "${SWITCHYARD_TEST_FIXTURE_RUN:-}" ]]; then
+    exec python3 -B "$(dirname "${BASH_SOURCE[0]}")/fixture_processes.py" bash "${BASH_SOURCE[0]}" "$@"
+fi
+
 if ! command -v tmux >/dev/null 2>&1; then
     echo "ticket_board_directorctl_copy_mode_real_tmux_test: skipped (tmux not installed)"
     exit 0

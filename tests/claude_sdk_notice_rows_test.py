@@ -39,6 +39,7 @@ for extra in (str(ROOT / "scripts"), str(ROOT), str(ROOT / "tests")):
 
 from claude_sdk_real_package_test import Api, PYTHON, TARGET, pane_process  # noqa: E402
 from scripts.ticket_board import claude_sdk_input, pane_composer  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 WIDTHS = (60, 76, 80, 106)
@@ -262,4 +263,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(slow_clearing_pane(Path(sys.argv[2]), Path(sys.argv[3])) if sys.argv[1:2] == ["--pane"] else main())
+    raise SystemExit(slow_clearing_pane(Path(sys.argv[2]), Path(sys.argv[3])) if sys.argv[1:2] == ["--pane"] else fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

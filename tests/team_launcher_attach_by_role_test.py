@@ -31,6 +31,7 @@ from tmux_socket_cleanup import (
     private_tmux_socket,
 )
 from scripts import presentation_controller
+import fixture_processes  # noqa: E402
 
 PROJECT = "porter"
 ROLES = ("director", "app")
@@ -653,4 +654,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

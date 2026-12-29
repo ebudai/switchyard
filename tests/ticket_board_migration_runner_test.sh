@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# SYRD-1270: its PostgreSQL server daemonises; only an owned run reaches it however this suite ends.
+if [[ -z "${SWITCHYARD_TEST_FIXTURE_RUN:-}" ]]; then
+    exec python3 -B "$(dirname "${BASH_SOURCE[0]}")/fixture_processes.py" bash "${BASH_SOURCE[0]}" "$@"
+fi
+
 unset TICKET_BOARD_PROJECT TICKET_BOARD_DATABASE_URL TICKET_BOARD_NOTIFY_DATABASE_URL TICKET_BOARD_PANE_STATE_DIR
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

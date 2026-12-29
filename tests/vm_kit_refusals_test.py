@@ -338,7 +338,9 @@ def test_a_guest_showing_another_host_key_is_refused() -> None:
             config.write_text(f"Port {port}\nListenAddress 127.0.0.1\nHostKey {host_key}\nPidFile {root}/sshd.pid\n"
                               "UsePAM no\nStrictModes no\nAuthorizedKeysFile none\nPasswordAuthentication no\n")
             server = subprocess.Popen([str(sshd), "-f", str(config), "-D", "-e"], stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                      # sshd writes its title over its environment, the run's mark with it (SYRD-1270)
+                                      preexec_fn=fixture_processes.child_dies_with_this_process())
             try:
                 for _ in range(100):
                     with socket.socket() as probe:
@@ -1072,4 +1074,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

@@ -120,6 +120,29 @@ def main() -> int:
               and 15 < declared["deadline"] - time.time() < 20,
               f"--deadline is declared as a hard deadline the wrapper enforces: {declared}")
 
+        # 6b. SYRD-1270: a wrapper killed outright can stop nothing, so the kernel kills the command's group: the shell
+        # that ignores TERM and INT, the child it put in the background and that child's own.
+        proc = fixture_processes.standin([sys.executable, str(WRAPPER), "--deadline", "1h", "--", "bash", "-c",
+                                          "trap '' TERM INT; sh -c 'sleep 1000.6171; :' & sleep 1000.6172; :"],
+                                         env={**os.environ, "TICKET_BOARD_PANE_STATE_DIR": str(state)},
+                                         start_new_session=True)
+        sleeps = lambda: [pid for pid in running("sleep 1000.617") if pid != proc.pid]
+        try:
+            until = time.monotonic() + 15
+            while len(sleeps()) < 4 and time.monotonic() < until:
+                time.sleep(0.05)
+            before = sleeps()
+            proc.kill()
+            proc.wait(timeout=10)
+            until = time.monotonic() + 5
+            while sleeps() and time.monotonic() < until:
+                time.sleep(0.05)
+            check(len(before) == 4 and not sleeps(),
+                  f"a wrapper killed with SIGKILL takes its command's whole group with it: {before} {sleeps()}")
+        finally:
+            for pid in sleeps():
+                os.kill(pid, signal.SIGKILL)
+
         # 7. A whole-run budget is shared, and once spent nothing more starts.
         made = Path(tmp) / "third-ran"
         first = bounded(["--run", "suite", "--total", "3s", "--", "sleep", "1"], state)

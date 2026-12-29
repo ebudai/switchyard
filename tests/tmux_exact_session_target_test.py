@@ -30,6 +30,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
         sys.path.insert(0, extra)
 
 from tmux_socket_cleanup import end_isolated_tmux_server, own_isolated_tmux_server, run_isolated_tmux  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 PAIRS = (("x-audit", "x-audit-2"), ("luna-1", "luna-10"))
@@ -129,4 +130,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

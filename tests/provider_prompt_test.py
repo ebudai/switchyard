@@ -38,6 +38,7 @@ live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directo
 
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 from tmux_target_fakes import plain_tmux_target  # SYRD-832: fake panes keyed by plain target
+import fixture_processes  # noqa: E402
 
 isolate_tmux_bus()  # SYRD-1087: before any child mode here starts tmux
 
@@ -515,7 +516,7 @@ def real_codex() -> dict:
                                     ("new", "gpt-6-sol", ("type:/new", "Enter")),
                                     ("clear", "gpt-6-sol", ("type:/clear", "Enter"))):
             base = home.root / label
-            env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(base / "home"), "CODEX_HOME": str(base / "home" / ".codex"),
+            env = {**fixture_processes.mark(), "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(base / "home"), "CODEX_HOME": str(base / "home" / ".codex"),
                    "TERM": "xterm-256color", "TMUX_TMPDIR": str(base / "tmux"), "LANG": "C.UTF-8"}
             (base / "tmux").mkdir(parents=True)
             spec = {"env": env, "cwd": str(base / "repo"), "model": model, "steps": list(steps)}
@@ -715,4 +716,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A sub-mode is inside its parent's run; only the suite itself starts one (SYRD-1270).
+    raise SystemExit(main() if sys.argv[1:2] in (["--gate"], ["--listener"], ["--observe"]) else fixture_processes.owned_main(main))

@@ -16,15 +16,18 @@ if str(ROOT) not in sys.path:
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 
+import fixture_processes
 import open_ticket_hold_test as rigs
 from open_ticket_hold_test import alive, document, fixture, nl, rig_board
 from returned_ticket_clear_test import CONFIGURED, POOL, settle
 from scripts.ticket_board import claude_background_session as cbs
 
 A, B, C = "PGU-700", "PGU-710", "PGU-900"
+BUSY_SECONDS = 300  # an end of its own, for a run that is killed with nothing left to stop it (SYRD-1270)
 BUSY = (
     f"exec {sys.executable} -c 'import time\n"
-    "while True:\n"
+    "end=time.time()+" f"{BUSY_SECONDS}\n"
+    "while time.time()<end:\n"
     "  t=time.time()\n"
     "  while time.time()-t<.2: pass\n"
     "  time.sleep(.02)'"
@@ -121,11 +124,35 @@ def _wait_for_b(rig, mark: int, *, passes: int = 5) -> list[str]:
     return _got(rig, mark)
 
 
+def _job_processes(pid: int) -> dict[int, int]:
+    """`pid` and everything under it, by identity. A bounded command is in a group of its own, out of reach of the
+    group of the shell that started it (SYRD-1270)."""
+    parents = {}
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                stat = (entry / "stat").read_text()
+            except OSError:
+                continue
+            parents[int(entry.name)] = int(stat[stat.rfind(")") + 2:].split()[1])
+    found, new = {}, [pid]
+    while new:
+        each = new.pop()
+        start = fixture_processes.start_time(each)
+        if start is not None:
+            found[each] = start
+        new += [child for child, parent in parents.items() if parent == each]
+    return found
+
+
 def _kill_job(pid: int) -> None:
-    try:
-        os.killpg(pid, signal.SIGKILL)
-    except OSError:
-        pass
+    job = _job_processes(pid)
+    for each, start in job.items():
+        fixture_processes.signal_identity(each, start, signal.SIGKILL)
+    deadline = time.monotonic() + 10
+    while (left := [p for p, s in job.items() if fixture_processes.start_time(p) == s]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not left, f"FAILED CHECK: the job {pid} leaves nothing running: {left}"
 
 
 def first_order_leased(rig) -> None:

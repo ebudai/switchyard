@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+import fixture_processes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = 0
@@ -419,4 +420,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

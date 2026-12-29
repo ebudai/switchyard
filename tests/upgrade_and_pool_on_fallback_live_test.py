@@ -28,6 +28,7 @@ from unittest import mock
 import provider_fallback_live_start_test as rig
 from provider_fallback_live_start_test import ROOT, check
 from restart_role_on_fallback_live_test import after, pane, recorded, remember, settled, to_fallback
+import fixture_processes  # noqa: E402
 from start_on_fallback_live_test import (Started, a_ticket_branch_and_a_newer_main, look, record_left_behind,
                                         refuse_connections)
 
@@ -367,4 +368,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A case named on the command line is inside the parent's run; only the whole suite starts one (SYRD-1270).
+    raise SystemExit(main() if sys.argv[1:] else fixture_processes.owned_main(main))

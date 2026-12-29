@@ -68,6 +68,7 @@ from scripts.ticket_board import (  # noqa: E402
 )
 from temporary_cluster import temporary_cluster  # noqa: E402
 from tmux_target_fakes import plain_tmux_target  # noqa: E402
+import fixture_processes  # noqa: E402
 
 FIXTURES = ROOT / "tests/fixtures/syrd1061_agy_quota"
 HOOK = ROOT / "scripts/ticket-board-pane-idle-hook"
@@ -940,4 +941,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

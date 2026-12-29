@@ -35,6 +35,8 @@ import threading
 from dataclasses import replace
 from pathlib import Path
 
+import fixture_processes
+
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = 0
 SUDO = '#!/bin/bash\n# The packet\'s `sudo` and `sudo -u postgres`, as this user.\nif [ "$1" = "-u" ]; then shift 2; fi\nexec "$@"\n'
@@ -365,4 +367,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

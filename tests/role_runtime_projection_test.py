@@ -36,6 +36,7 @@ import role_runtime_consistency_test as harness  # noqa: E402
 from scripts import role_runtime, workflow_manage  # noqa: E402
 from scripts.ticket_board.workflow_config import validate  # noqa: E402
 from scripts.workflow_launcher import project_roles, projection_files  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 EXAMPLE = ROOT / "examples" / "workflows" / "inspection.json"
@@ -334,4 +335,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

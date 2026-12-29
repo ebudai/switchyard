@@ -31,6 +31,7 @@ isolate_tmux_bus()
 from provider_store_fixture import agy_conversation  # noqa: E402
 from scripts import agy_menu_recover, launch_environment, provider_resume, role_restart, role_self_restart, team_launcher as launcher  # noqa: E402
 from scripts.ticket_board import notify_listener as nl, peer_identity  # noqa: E402
+import fixture_processes  # noqa: E402
 
 TMUX_SOCKET = f"s1061live-{os.getpid()}"
 CHECKS = 0
@@ -271,4 +272,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

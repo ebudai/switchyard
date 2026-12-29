@@ -46,6 +46,7 @@ from tmux_socket_cleanup import end_isolated_tmux_server, own_isolated_tmux_serv
 # on it still ask the live tenant's user manager for transient scopes, however
 # private the socket is (SYRD-55, SYRD-219).
 isolate_tmux_bus()
+import fixture_processes  # noqa: E402
 
 HELPER = ROOT / "scripts" / "switchyard-display-attach"
 
@@ -311,4 +312,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

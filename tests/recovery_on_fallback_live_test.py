@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 import provider_fallback_live_start_test as rig  # noqa: E402  (isolates the tmux bus)
+import fixture_processes  # noqa: E402
 
 check = rig.check
 AGY_MODEL, CLAUDE_MODEL = rig.MODELS["agy"], rig.MODELS["claude"]
@@ -389,4 +390,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

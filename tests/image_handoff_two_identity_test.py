@@ -43,6 +43,7 @@ import live_boundary  # noqa: E402
 
 live_boundary.isolate()  # SYRD-627: no live home, pane store or runtime directory, here or in a child
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+import fixture_processes  # noqa: E402
 isolate_tmux_bus()  # SYRD-814: the tmux servers it starts get a user bus of their own, never the invoker's
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -349,10 +350,14 @@ def main() -> int:
             shutil.copytree(ROOT / part, base / "after" / part, ignore=shutil.ignore_patterns("__pycache__"))
         subprocess.run(["chmod", "-R", "a+rX", str(base / "before"), str(base / "after")], check=True)
         child = subprocess.run(
+            # Its accounts' processes are not ours to read or find: a pid namespace of their own, which ends with
+            # `unshare`. The run's mark reaches that; `unshare --fork` takes no notice of a SIGTERM (SYRD-1270).
             ["unshare", "--map-auto", "--map-root-user", "--mount", "--propagation", "private",
+             "--pid", "--fork", "--kill-child", "--mount-proc",
              sys.executable, str(Path(__file__).resolve()), "--namespace", str(base)],
             capture_output=True, text=True, timeout=900,
-            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"},
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+                 **fixture_processes.mark()},
         )
         assert child.returncode == 0, child.stderr[-4000:]
         result = json.loads(child.stdout.strip().splitlines()[-1])
@@ -435,4 +440,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A sub-mode is inside its parent's run; only the suite itself starts one (SYRD-1270).
+    raise SystemExit(main() if sys.argv[1:2] == ["--namespace"] else fixture_processes.owned_main(main))

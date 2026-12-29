@@ -560,5 +560,12 @@ def main() -> int:
     return 0
 
 
+def outside() -> int:
+    """SYRD-1270: the suite as a child of an owned run. It reads every command under its own process, so the run's
+    guardian, one more session, must not be there."""
+    return subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scenario"],
+                          preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM)).returncode
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main() if sys.argv[1:] == ["--scenario"] else fixture_processes.owned_main(outside))

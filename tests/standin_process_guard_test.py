@@ -77,6 +77,8 @@ STANDIN_OPEN = re.compile(r"standin\(\s*\[\s*$")
 #: Named exceptions: (file, the stripped source line) -> why that start stays as it is. Each names where the data is
 #: started through standin() instead.
 EXCEPTIONS: dict[tuple[str, str], str] = {
+    ('tests/fixture_processes_test.py', 'bare = subprocess.Popen(["sleep", "30"], env={}, start_new_session=True, **quiet)'):
+        "a child the run is told nothing of (no mark, not in its ledger), which the run's end must still stop (SYRD-1270)",
     ('tests/api_credits_probe_test.py', 'return subprocess.Popen(cmd + ["--api-url", stub_url], env=child_env, **kwargs)'):
         "the listener's spawn passes it stdout=PIPE, which the probe's text is read from",
     ('tests/api_credits_probe_test.py', 'lambda _cmd, **kw: subprocess.Popen([sys.executable, "-c", crash_code], env=child_env, **kw),'):

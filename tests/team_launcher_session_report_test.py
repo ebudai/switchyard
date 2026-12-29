@@ -6,6 +6,7 @@ from __future__ import annotations
 from team_launcher_test_helpers import *
 from tmux_socket_cleanup import end_isolated_tmux_server, own_isolated_tmux_server  # noqa: E402 - SYRD-823
 from launcher_isolation import record_running_provider_state  # noqa: E402 - SYRD-812
+import fixture_processes  # noqa: E402
 
 def test_launch_session_record_report_waits_and_warns_for_missing_records() -> None:
     with tempfile.TemporaryDirectory(prefix="pgu-launch-session-records.") as tmp:
@@ -780,4 +781,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

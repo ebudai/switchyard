@@ -38,6 +38,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
         sys.path.insert(0, extra)
 
 # Imported first: it takes the pane's own board and tmux variables out of the environment.
+import fixture_processes  # noqa: E402
 import pull_released_after_another_ticket_test as pull  # noqa: E402
 import open_ticket_hold_test as rigs  # noqa: E402
 from hold_ended_hand_over_test import HOLDS, PERSON, queue, tree_at  # noqa: E402
@@ -492,4 +493,4 @@ if __name__ == "__main__":
         UPGRADE = lambda rig: rig_board.migrate(rig.admin)  # noqa: E731
         rigs.CASES = {sys.argv[5]: CASES[sys.argv[5]]}
         raise SystemExit(rigs.run_case(sys.argv[5], *sys.argv[2:5]))
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(fixture_processes.owned_main(lambda: main(sys.argv[1:])))  # SYRD-1270: nothing it starts outlives it

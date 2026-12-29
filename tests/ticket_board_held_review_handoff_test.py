@@ -24,6 +24,7 @@ from scripts.ticket_board.notify_listener import (
 )
 
 from temporary_cluster import temporary_cluster  # noqa: E402
+import fixture_processes  # noqa: E402
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 from tmux_socket_cleanup import end_isolated_tmux_server, own_isolated_tmux_server  # noqa: E402 - SYRD-823
 isolate_tmux_bus()  # SYRD-814: the tmux servers it starts get a user bus of their own, never the invoker's
@@ -541,4 +542,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

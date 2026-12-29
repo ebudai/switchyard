@@ -40,6 +40,7 @@ if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 
 from standalone_test_runner import run_module_tests  # noqa: E402
+import fixture_processes  # noqa: E402
 
 SERVICE_SCRIPT = ROOT / "scripts" / "ticket-board-service.sh"
 PROJECT = "syrdenvt"
@@ -156,7 +157,7 @@ class Tenant:
         (cwd,) = self.directives("WorkingDirectory")
         self.log_handle = self.log.open("w", encoding="utf-8")
         self.process = subprocess.Popen(
-            shlex.split(exec_start[0]), cwd=cwd, env=environment,
+            shlex.split(exec_start[0]), cwd=cwd, env={**environment, **fixture_processes.mark()},  # SYRD-1270
             stdout=self.log_handle, stderr=subprocess.STDOUT,
         )
         self.started = True
@@ -380,4 +381,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

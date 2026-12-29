@@ -33,6 +33,7 @@ isolate_tmux_bus()
 from scripts import team_launcher  # noqa: E402
 from scripts import startup_capture  # noqa: E402
 from scripts.provider_resume import _detached_launch_verified  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 
@@ -226,4 +227,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

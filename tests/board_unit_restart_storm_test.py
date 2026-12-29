@@ -53,6 +53,7 @@ from scripts import team_launcher as launcher  # noqa: E402
 from scripts.ticket_board import board_notifications as notifications  # noqa: E402
 from scripts.ticket_board.project_provision import build_plan, write_artifacts  # noqa: E402
 from scripts.ticket_board.provision_board_service import render_board_unit  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 FAILURES: list[str] = []
@@ -284,7 +285,7 @@ def test_the_real_board_stays_up_and_quiet() -> None:
         root = Path(tmp)
         nopg = root / "no-postgres"
         nopg.mkdir()
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(root), "LANG": "C.UTF-8", "PYTHONUNBUFFERED": "1",
+        env = {**fixture_processes.mark(), "PATH": "/usr/bin:/bin", "HOME": str(root), "LANG": "C.UTF-8", "PYTHONUNBUFFERED": "1",
                "TICKET_BOARD_PROJECT": "porter", "TICKET_BOARD_SOCKET": str(root / "board.sock")}
         log = root / "board.log"
         with log.open("w") as out:
@@ -377,4 +378,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

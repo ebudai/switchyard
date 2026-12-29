@@ -54,6 +54,7 @@ from scripts.ticket_board import runtime_catalog, session_context, workflow_conf
 from scripts.ticket_board import pane_activity_gate, pane_state  # noqa: E402
 from scripts import provider_screen  # noqa: E402
 from provider_store_fixture import transcript_for  # SYRD-638: a session as its provider files it
+import fixture_processes  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "copilot-1.0.101"
 HOOK = ROOT / "scripts" / "ticket-board-pane-idle-hook"
@@ -1179,4 +1180,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

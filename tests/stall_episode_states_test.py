@@ -30,6 +30,7 @@ live_boundary.isolate()
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 import runtime_switch_stall_test as stall  # noqa: E402
+import fixture_processes  # noqa: E402
 
 GRACE = 600  # the states' grace, in seconds of the given clock
 BUSY = 1800
@@ -673,4 +674,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A sub-mode is inside its parent's run; only the suite itself starts one (SYRD-1270).
+    raise SystemExit(main() if sys.argv[1:2] == ["--live"] else fixture_processes.owned_main(main))

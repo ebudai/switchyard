@@ -47,6 +47,7 @@ from scripts.ticket_board import recovery_packet as rp  # noqa: E402
 from scripts.ticket_board.server import TicketBoardEventHub, TicketBoardUnixServer  # noqa: E402
 from scripts.ticket_board.write_client import UnixHTTPConnection  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
+import fixture_processes  # noqa: E402
 
 SECRET = s672.SECRET
 CHECKS = 0
@@ -357,4 +358,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

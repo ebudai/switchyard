@@ -52,6 +52,7 @@ import time
 
 from team_launcher_test_helpers import *
 import gui_integration  # noqa: E402
+import fixture_processes  # noqa: E402
 
 ROLE_SLOTS = ("inspector", "director", "audit", "main", "app", "ops")
 #: The six headers the User asked for, written out rather than derived, because
@@ -1002,4 +1003,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

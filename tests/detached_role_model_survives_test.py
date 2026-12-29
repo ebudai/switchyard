@@ -40,6 +40,7 @@ from scripts import (  # noqa: E402
     documentation_onboarding, plan_onboarding, research_onboarding, role_runtime, router_onboarding, runtime_projection,
     team_launcher as launcher,
 )
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 PROJECT = "porter"
@@ -473,4 +474,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

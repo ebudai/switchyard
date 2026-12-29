@@ -44,6 +44,12 @@ both). When the command elevates (pkexec, sudo), redirect to a file, not a
 pipe: a descendant running as another user may be beyond the wrapper's signals
 and outlive it, and it holds a pipe's reader open, while a file never waits.
 The command's stdin is /dev/null.
+A wrapper killed outright can stop nothing, so the kernel does: the command
+inherits the read end of a pipe only the wrapper writes to, and that end is
+set to send SIGKILL to the command's group when the writer goes (SYRD-1270).
+Before, the command ran on with no deadline. A descendant that left the group
+is not reached this way, nor is any once the command and its children have all
+closed that descriptor.
 The command runs in a process group of its own inside the caller's session,
 so the board sees one session for one tool command, and nothing outside that
 group -- the provider, the caller's shell, another role -- is ever signalled.
@@ -58,6 +64,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import os
 import signal
 import subprocess
@@ -80,6 +87,7 @@ EXIT_LEFTOVER = 125
 EXIT_INTERRUPTED = 130
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
 PR_SET_CHILD_SUBREAPER = 36
+LIFELINE_FD_FLOOR = 100  # out of the way of the descriptors a shell script opens by number
 
 
 @dataclass
@@ -189,6 +197,24 @@ def _captured(limit: int | None):
     return tempfile.TemporaryFile() if limit is not None else contextlib.nullcontext(None)
 
 
+def _lifeline() -> tuple[int, int]:
+    """(the read end the command inherits, the write end this process keeps and never writes to)."""
+    read_end, write_end = os.pipe()
+    try:
+        return fcntl.fcntl(read_end, fcntl.F_DUPFD_CLOEXEC, LIFELINE_FD_FLOOR), write_end
+    except OSError:  # a descriptor limit under the floor: the low number does as well
+        return os.dup(read_end), write_end
+    finally:
+        os.close(read_end)
+
+
+def _arm(read_end: int, pgid: int) -> None:
+    """Have the kernel send SIGKILL to the group `pgid` when the pipe's last writer is gone."""
+    fcntl.fcntl(read_end, fcntl.F_SETOWN, -pgid)
+    fcntl.fcntl(read_end, fcntl.F_SETSIG, signal.SIGKILL)
+    fcntl.fcntl(read_end, fcntl.F_SETFL, fcntl.fcntl(read_end, fcntl.F_GETFL) | os.O_ASYNC)
+
+
 def stop(pgid: int, gained, *, grace: float) -> tuple[list[str], list[int]]:
     """SIGINT, SIGTERM, SIGKILL to the group and to each gained descendant, `grace` apart; what was sent, what is left.
 
@@ -257,7 +283,19 @@ def run(argv: Sequence[str], *, deadline: float | None = None, expect: float | N
 
     previous = {sig: signal.signal(sig, ask_to_stop) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     with _captured(stdout_limit) as out, _captured(stderr_limit) as err:
-        proc = subprocess.Popen(list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, process_group=0)
+        lifeline, held = _lifeline()
+        try:
+            proc = subprocess.Popen(list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, process_group=0,
+                                    pass_fds=(lifeline,))
+            try:
+                _arm(lifeline, proc.pid)
+            except OSError as exc:
+                print(f"switchyard-bounded: the command would outlive a killed wrapper ({exc})", file=sys.stderr)
+        except BaseException:
+            os.close(held)
+            raise
+        finally:
+            os.close(lifeline)
         budget = limit if hard else (expect if expect is not None else (WAIT_LEASE_SECONDS if wait else None))
         cmd_summary = lease.sanitize_command(argv, cwd=cwd or os.getcwd())
         renew_at = started + WAIT_LEASE_SECONDS / 3 if (wait and not hard and expect is None) else None
@@ -291,6 +329,7 @@ def run(argv: Sequence[str], *, deadline: float | None = None, expect: float | N
             sent, left = (stop(proc.pid, gained, grace=grace) if status != "completed" or _group_members(proc.pid)
                           or gained() else ([], []))
             proc.poll()
+            os.close(held)  # only now: the command's group has been stopped, or never outlived the command
             own.withdraw()
             for sig, handler in previous.items():
                 signal.signal(sig, handler)

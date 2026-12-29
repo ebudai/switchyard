@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import fixture_processes
 import provider_fallback_live_start_test as rig
 from provider_fallback_live_start_test import ACCOUNT, Project, check, text
 
@@ -405,4 +406,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main() if sys.argv[1:] else fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

@@ -45,6 +45,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
 from scripts import role_runtime, switchyard_parsers, team_launcher  # noqa: E402
 
 import role_runtime_test as base  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 
@@ -712,4 +713,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

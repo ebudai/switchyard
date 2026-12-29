@@ -17,10 +17,16 @@ stopped by its name.
 The suite owns what it starts itself -- the decoy, each harness, the identity test's sleeper -- in a run of its own,
 so a SIGKILLed suite leaves none of them either: `--suite-probe` is the suite as an external timeout finds it, and
 `test_a_killed_suite_leaves_nothing` kills it and checks every outer and inner identity (Audit on 8f59b613).
+
+A stop signal also ends what runs under a test before the pools it is waiting for are done, and no case still queued
+in them starts anything (SYRD-1270).
+
+All of it holds in a suite behind `host_state_guard`, which refuses its children the `/proc` of anyone else.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -100,6 +106,81 @@ finally:
     # parent-death signal or the guardian could do it instead.
     left = run.sentinel() if "run" in dir() else ["no run"]
     (work / "finally").write_text(json.dumps(left))
+"""
+
+
+#: An owned run stopped while its main thread waits for a pool, as `claude_sdk_real_stop_test`'s does. Each thread
+#: waits for one thing that nothing but the signal ends, and says whether it did; the 30 s are a hang guard. One
+#: start is still under way when the signal comes, and one case is still queued behind the five threads.
+POOLED = """
+import os, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import fixture_processes as fp
+work = Path(sys.argv[2])
+QUIET = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+def sleeper_under(parent):
+    for _ in range(400):
+        for entry in Path("/proc").iterdir():
+            try:
+                stat, cmd = (entry / "stat").read_text(), (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if int(stat.rsplit(")", 1)[1].split()[1]) == parent and cmd.startswith(b"sleep"):
+                return int(entry.name)
+        time.sleep(0.025)
+    raise AssertionError(f"no sleeper under {parent}")
+
+class SlowToStart(dict):  # read by Popen before it forks: the start is under way for as long as this takes
+    def items(self):
+        (work / "starting").write_text("now")
+        time.sleep(5)
+        return super().items()
+
+def under_way():
+    waited_for("under_way", subprocess.Popen(["sleep", "600"], env=SlowToStart(os.environ), **QUIET).pid)
+
+def queued():
+    try:
+        child = subprocess.Popen(["sleep", "600"], **QUIET)
+    except SystemExit:
+        (work / "queued").write_text("refused")
+        return
+    waited_for("queued", child.pid)
+
+def waited_for(name, pid):
+    start, deadline = fp.start_time(pid), time.monotonic() + 30
+    if start is not None:  # one whose start was under way at the signal may be ended before this line is reached
+        (work / f"{name}.id").write_text(f"{pid} {start}")
+        while fp.start_time(pid) == start and time.monotonic() < deadline:
+            time.sleep(0.05)
+    (work / name).write_text("ended" if start is None or fp.start_time(pid) != start else "outlived the wait")
+
+def main():
+    # A daemon as tmux is one: what started it has exited, so it is under no one here. Its child drops the mark.
+    start = ("import subprocess as s; print(s.Popen(['bash', '-c', 'env -i sleep 600 & wait'], stdin=s.DEVNULL,"
+             " stdout=s.DEVNULL, stderr=s.DEVNULL, start_new_session=True).pid)")
+    daemon = int(subprocess.run([sys.executable, "-c", start], capture_output=True, text=True, check=True,
+                                env={"PATH": os.environ["PATH"], **fp.mark()}).stdout)  # built from nothing
+    pane = sleeper_under(daemon)
+    stubborn = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 600; :"], **QUIET)
+    sleeper_under(stubborn.pid)  # the trap is set
+    with ThreadPoolExecutor(5) as pool:
+        done = [pool.submit(waited_for, name, pid)
+                for name, pid in (("daemon", daemon), ("pane", pane), ("stubborn", stubborn.pid))]
+        done.append(pool.submit(lambda: (work / "told").write_text(str(fp.stopping.wait(30)))))
+        done.append(pool.submit(under_way))
+        done.append(pool.submit(queued))
+        while not all((work / name).exists() for name in ("daemon.id", "pane.id", "stubborn.id", "starting")):
+            time.sleep(0.02)
+        (work / "ready").write_text("ready")
+        for one in done:  # where the signal arrives; leaving the block then waits for the pool
+            one.result()
+    return 0
+
+raise SystemExit(fp.owned_main(main))
 """
 
 
@@ -211,6 +292,259 @@ def test_every_way_out_leaves_nothing() -> None:
     finally:
         fp.signal_identity(decoy.pid, fp.start_time(decoy.pid) or -1, signal.SIGKILL)
         decoy.wait(timeout=10)
+
+
+def test_a_stop_ends_what_runs_before_a_pool_is_waited_for() -> None:
+    """SYRD-1270: a pool is waited for on the way to the cleanup, so the signal itself ends what its threads wait on."""
+    for label, send in (("to the test alone", os.kill), ("to its group", os.killpg)):
+        stop_a_pooled_run(label, send)
+
+
+def stop_a_pooled_run(label: str, send) -> None:
+    with tempfile.TemporaryDirectory(prefix="syrd1270-pool.", ignore_cleanup_errors=True) as raw:
+        work = Path(raw)
+        said = lambda name: (work / name).read_text() if (work / name).exists() else None
+        with open(work / "harness.log", "w+") as log:
+            harness = fp.current.popen([sys.executable, "-c", POOLED, str(HERE), str(work)], start_new_session=True,
+                                       stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            deadline = time.monotonic() + 30
+            while said("ready") is None and harness.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            ready = said("ready")
+            send(harness.pid, signal.SIGTERM)
+            harness.wait(timeout=90)
+            log.seek(0)
+            err = log.read()[-600:]
+        ids = {name: [int(n) for n in said(f"{name}.id").split()]
+               for name in ("daemon", "pane", "stubborn", "under_way", "queued") if said(f"{name}.id")}
+        try:
+            check(ready == "ready" and {"daemon", "pane", "stubborn"} <= set(ids),
+                  f"{label}: the harness started all three and its pool: {ids} {err}")
+            for name, what in (("daemon", "a daemon under no one, known by the run's mark"),
+                               ("pane", "the daemon's child, which dropped the mark"),
+                               ("stubborn", "a child that takes no notice of TERM"),
+                               ("under_way", "a child whose start was under way at the signal")):
+                check(said(name) == "ended",
+                      f"{label}: the signal ends {what}, while the pool is waited for: {said(name)} {err}")
+            check(said("queued") == "refused",
+                  f"{label}: a case still queued at the signal starts nothing: {said('queued')} {err}")
+            check(said("told") == "True",
+                  f"{label}: and a thread that waits for nothing of its own is told: {said('told')}")
+            check(harness.returncode == 128 + signal.SIGTERM,
+                  f"{label}: it exits as the signal says: {harness.returncode} {err}")
+        finally:
+            for pid, start in ids.values():
+                fp.signal_identity(pid, start, signal.SIGKILL)
+
+
+#: An owned suite whose own cleanup does nothing, so what it started is still there at its end.
+UNCLEANED = """
+import os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import fixture_processes as fp
+fp.stop_marked = lambda *args, **kwargs: {}
+
+def main():
+    child = subprocess.Popen(["sleep", "600"], start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    (Path(sys.argv[2]) / "left.id").write_text(f"{child.pid} {fp.start_time(child.pid)}")
+    return 0
+
+raise SystemExit(fp.owned_main(main))
+"""
+
+
+def test_a_suite_that_leaves_something_fails() -> None:
+    """SYRD-1270: `owned_main` looks at what is left after the cleanup, and the suite fails on it."""
+    with tempfile.TemporaryDirectory(prefix="syrd1270-left.", ignore_cleanup_errors=True) as raw:
+        done = subprocess.run([sys.executable, "-c", UNCLEANED, str(HERE), raw], capture_output=True, text=True,
+                              timeout=60)
+        pid, start = map(int, (Path(raw) / "left.id").read_text().split())
+        try:
+            check(done.returncode != 0 and "every process this suite started is gone" in done.stderr
+                  and f"{pid} {start} " in done.stderr,
+                  f"a passing main with a process left is a failure that names it: {done.returncode} {done.stderr[-500:]}")
+            check(gone({"left": [pid, start]}) == [], "and the guardian, kept for it, ends it after the suite")
+        finally:
+            fp.signal_identity(pid, start, signal.SIGKILL)
+
+
+GUARDED = """
+import subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import host_state_guard; host_state_guard.install()
+import fixture_processes as fp
+work, how = Path(sys.argv[2]), sys.argv[3]
+# A daemon, as a tmux server is one: forked away from the test, under no one in it. It names itself.
+DAEMON = '''
+import os, sys, time
+if os.fork(): os._exit(0)
+os.setsid()
+if os.fork(): os._exit(0)
+stat = open("/proc/self/stat").read()
+open(sys.argv[1], "w").write(f"{os.getpid()} {stat[stat.rfind(')') + 2:].split()[19]} .")
+time.sleep(30)
+'''
+
+def main():
+    subprocess.Popen([sys.executable, "-c", DAEMON, str(work / "daemon")], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait()
+    named = work / "daemon"
+    while not (named.exists() and named.read_text().endswith(".")):
+        time.sleep(0.02)
+    (work / "ready").touch()
+    if how == "is killed":
+        time.sleep(30)
+    return 0
+
+raise SystemExit(fp.owned_main(main))
+"""
+
+
+def test_a_suite_behind_the_host_state_guard_is_still_owned() -> None:
+    """SYRD-1270: the guard refuses the `/proc` entry of anything not under the reader, and python children inherit it.
+    The guardian could not see the test, took it for ended and left at once; neither sweep could see a daemon."""
+    for how in ("returns", "is killed"):
+        with tempfile.TemporaryDirectory(prefix="syrd1270-guarded.", ignore_cleanup_errors=True) as raw:
+            work = Path(raw)
+            proc = subprocess.Popen([sys.executable, "-c", GUARDED, str(HERE), raw, how], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=(work / "err").open("w"))
+            identity = None
+            try:
+                deadline = time.monotonic() + 60
+                while not (work / "ready").exists() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                check((work / "ready").exists(), f"the guarded harness started its daemon: {(work / 'err').read_text()[-800:]}")
+                identity = [int(part) for part in (work / "daemon").read_text().split()[:2]]
+                if how == "is killed":
+                    check(fp.start_time(identity[0]) == identity[1], "and it is running when the harness is killed")
+                    proc.kill()
+                code = proc.wait(timeout=30)
+                check(gone({"daemon": identity}) == [], f"behind the guard, a daemon is gone after a test that {how}")
+                said = (work / "err").read_text()
+                check(code == (-signal.SIGKILL if how == "is killed" else 0) and "REFUSED" not in said,
+                      f"and the guard refused the run's own cleanup nothing: {code} {said[-800:]}")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=10)
+                if identity:
+                    fp.signal_identity(identity[0], identity[1], signal.SIGKILL)
+
+
+def test_a_child_that_shows_no_mark_is_stopped_with_the_run() -> None:
+    """SYRD-1270: started with an environment of its own, as `env -i` does, and as any child just started reads for a
+    moment. It is under this process, so the run's end stops it; what was under this process before the run is not."""
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    earlier = fp.standin(["sleep", "30"], env={"PATH": os.environ.get("PATH", os.defpath)})
+    try:
+        with tempfile.TemporaryDirectory(prefix="syrd1270-bare.") as raw:
+            with fp.owned(raw):
+                bare = subprocess.Popen(["sleep", "30"], env={}, start_new_session=True, **quiet)
+                start = fp.start_time(bare.pid)
+        try:
+            bare.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass  # still running: the check below says so
+        check(fp.start_time(bare.pid) != start, "a child that shows no mark is stopped when the run ends")
+        check(earlier.poll() is None, "and one that was there before the run is left alone")
+    finally:
+        fp.signal_identity(earlier.pid, fp.start_time(earlier.pid) or -1, signal.SIGKILL)
+        earlier.wait(timeout=10)
+        if "bare" in dir() and bare.poll() is None:
+            bare.kill()
+            bare.wait(timeout=10)
+
+
+ORPHANED = """
+import os, signal, subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import fixture_processes as fp
+work = Path(sys.argv[2])
+
+def main():
+    if sys.argv[3] == "deaf":  # an outer run's TERM does not end it: only the KILL that follows does
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    # A daemon under no one, and its child, which dropped the mark.
+    start = ("import subprocess as s, sys; print(s.Popen(['bash', '-c', 'env -i sleep 600 & echo $! > \\"$0\\"; wait',"
+             " sys.argv[1]], stdin=s.DEVNULL, stdout=s.DEVNULL, stderr=s.DEVNULL, start_new_session=True).pid)")
+    daemon = int(subprocess.run([sys.executable, "-c", start, str(work / "child")], capture_output=True, text=True,
+                                check=True).stdout)
+    while not ((work / "child").exists() and (work / "child").read_text().endswith(chr(10))):
+        time.sleep(0.02)
+    named = {"daemon": daemon, "its child": int((work / "child").read_text()), "guardian": fp.current.guardian.pid}
+    (work / "ids.new").write_text(chr(10).join(f"{name}={pid} {fp.start_time(pid)}" for name, pid in named.items()))
+    (work / "ids.new").rename(work / "ids")
+    time.sleep(60)
+    return 0
+
+raise SystemExit(fp.owned_main(main))
+"""
+
+
+def test_a_killed_run_reaches_a_daemons_child_that_dropped_the_mark() -> None:
+    """SYRD-1270: a killed run has only its guardian, which stopped what carries the mark: a daemon's child without it
+    was left. So was everything, when an outer run's cleanup had stopped or killed the guardian along with its test."""
+    for how in ("killed", "killed after its guardian was sent SIGTERM", "killed by an outer run it takes no TERM from"):
+        outer = how.startswith("killed by an outer run")
+        with tempfile.TemporaryDirectory(prefix="syrd1270-orphan.", ignore_cleanup_errors=True) as raw:
+            work, ids, harness = Path(raw), {}, None
+            try:
+                with fp.owned(raw) if outer else contextlib.nullcontext(fp.current) as run:
+                    harness = run.popen([sys.executable, "-c", ORPHANED, str(HERE), raw, "deaf" if outer else ""],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=(work / "err").open("w"))
+                    deadline = time.monotonic() + 30
+                    while not (work / "ids").exists() and harness.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    check((work / "ids").exists(), f"{how}: the harness started: {(work / 'err').read_text()[-600:]}")
+                    for line in (work / "ids").read_text().splitlines():
+                        name, _, identity = line.partition("=")
+                        ids[name] = [int(part) for part in identity.split()]
+                    if "SIGTERM" in how:
+                        fp.signal_identity(*ids["guardian"], signal.SIGTERM)
+                        time.sleep(0.5)
+                    if not outer:
+                        harness.kill()
+                harness.wait(timeout=10)
+                still = gone(ids)
+                check(still == [], f"{how}: the daemon, its child and the guardian are gone: {still}")
+            finally:
+                if harness and harness.poll() is None:
+                    harness.kill()
+                    harness.wait(timeout=10)
+                for pid, start in ids.values():
+                    fp.signal_identity(pid, start, signal.SIGKILL)
+
+
+def test_a_process_caught_mid_start_is_looked_for_again() -> None:
+    """SYRD-1270: a process in the middle of its `execve` shows no environment, so no mark, for that moment. Looks
+    made back to back all fall inside it, and it is left."""
+    run_id = "syrd1270-midexec-" + os.urandom(4).hex()
+    late = fp.standin(["sleep", "30"], start_new_session=True, env={**os.environ, fp.RUN_ENV: run_id})
+    real, first = fp.marked, []
+
+    def hidden_at_first(run: str) -> dict:
+        first.append(time.monotonic())
+        return {} if first[-1] - first[0] < 0.02 else real(run)
+
+    fp.marked = hidden_at_first
+    try:
+        with tempfile.TemporaryDirectory(prefix="syrd1270-midexec.") as raw:
+            looked = fp.Run(Path(raw))
+            looked.id = run_id
+            named = looked.sentinel()
+            check(any(line.startswith(f"{late.pid} ") for line in named), f"and the sentinel names it: {named}")
+            first.clear()
+            left = fp.stop_marked(run_id, Path(raw) / "ledger", grace=0.2)
+        check(left == {} and fp.start_time(late.pid) is None, f"a process hidden for a moment is still stopped: {left}")
+    finally:
+        fp.marked = real
+        late.kill()
+        late.wait(timeout=10)
 
 
 def test_the_sentinel_names_a_marked_process_the_ledger_missed() -> None:

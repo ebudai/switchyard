@@ -40,6 +40,7 @@ from scripts import presentation_controller, role_runtime, team_launcher  # noqa
 from scripts.ticket_board.peer_identity import read_process  # noqa: E402
 
 from role_runtime_test import DIRECTOR_ENV, FakeBoard, _ready  # noqa: E402
+import fixture_processes  # noqa: E402
 
 PROJECT = "porter"
 ROLE = "research"
@@ -651,4 +652,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

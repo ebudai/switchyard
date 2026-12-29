@@ -56,6 +56,7 @@ os.environ.pop("TMUX_PANE", None)
 
 from scripts import presentation_display_session as owner  # noqa: E402
 from scripts import team_launcher  # noqa: E402
+import fixture_processes  # noqa: E402
 
 HELPER = ROOT / "scripts" / "switchyard-display-attach"
 CHECKS = 0
@@ -333,4 +334,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

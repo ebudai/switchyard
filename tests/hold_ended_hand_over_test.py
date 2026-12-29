@@ -34,6 +34,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
+import fixture_processes  # noqa: E402
 import open_ticket_hold_test as rigs  # noqa: E402
 from open_ticket_hold_test import Rig, check, document, fixture, persistent, rig_board, temporary_cluster  # noqa: E402
 
@@ -666,4 +667,4 @@ if __name__ == "__main__":
         real = rigs.Rig
         rigs.Rig = lambda cluster, name, cfg, tmp: real(cluster, name.replace(":", "_"), cfg, tmp)
         raise SystemExit(rigs.run_case(case, *sys.argv[2:5]))
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(fixture_processes.owned_main(lambda: main(sys.argv[1:])))  # SYRD-1270: nothing it starts outlives it

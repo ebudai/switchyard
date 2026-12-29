@@ -32,6 +32,7 @@ from role_runtime_test import RuntimeRunner, _write_config  # noqa: E402
 from scripts import break_glass_role as bgr, team_launcher  # noqa: E402
 from scripts.ticket_board import break_glass as bg  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 REASON = "isolate the refused task while the Director's claude account is held"
@@ -320,4 +321,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

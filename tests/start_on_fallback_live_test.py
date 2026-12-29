@@ -46,6 +46,7 @@ from unittest import mock
 import provider_fallback_live_start_test as rig
 from provider_fallback_live_start_test import ROOT, Project, check
 from restart_role_on_fallback_live_test import pane, restart, to_fallback
+import fixture_processes  # noqa: E402
 
 BRANCH = "roles/main/work"
 
@@ -534,4 +535,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A case named on the command line is inside the parent's run; only the whole suite starts one (SYRD-1270).
+    raise SystemExit(main() if sys.argv[1:] else fixture_processes.owned_main(main))

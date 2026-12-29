@@ -45,6 +45,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+import fixture_processes  # noqa: E402
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 
 isolate_tmux_bus()
@@ -496,4 +497,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main() if sys.argv[1:] else fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

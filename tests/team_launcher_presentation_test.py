@@ -1334,5 +1334,5 @@ def test_isolated_tmux_swap_hide_show_preserves_worker_pid_and_typed_composer() 
 
 
 if __name__ == "__main__":
-    run_module_tests(globals())
+    run_module_tests(globals(), own=True)  # SYRD-1270: nothing it starts outlives it
     print("team_launcher_presentation_test: ok")

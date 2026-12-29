@@ -50,6 +50,7 @@ from scripts.ticket_board import board_identity, report_ancestry as ra, ui_deleg
 from scripts.ticket_board.report_follow_up import bound_token, credential_project  # noqa: E402
 # The runner's own imports, from the scripts directory: the same files, other module objects (SYRD-908's lesson).
 from ticket_board import board_identity as runner_identity, report_ancestry as runner_ancestry  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 ME = pwd.getpwuid(os.getuid()).pw_name
@@ -1141,4 +1142,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

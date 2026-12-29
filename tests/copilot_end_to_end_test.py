@@ -53,6 +53,7 @@ from scripts import copilot_runtime, role_command  # noqa: E402
 from scripts import team_launcher as launcher  # noqa: E402
 from scripts.ticket_board.pane_activity_gate import PaneActivityGate  # noqa: E402
 from scripts.ticket_board.pane_state import PaneHookStateStore  # noqa: E402
+import fixture_processes  # noqa: E402
 
 TARGET = "pgu-main:0.0"
 CHECKS = 0
@@ -186,7 +187,7 @@ class Pane:
         self.model = serve(Model)
         self.board = serve(BoardStub)
         self.tmux_env = {"PATH": f"{self.tmux_bin}:{self.bin}:/usr/bin:/bin", "HOME": str(self.home), "LANG": "C.UTF-8", "SHELL": "/bin/sh",
-                         "TERM": "xterm-256color", "TMUX_TMPDIR": str(root)}
+                         "TERM": "xterm-256color", "TMUX_TMPDIR": str(root), **fixture_processes.mark()}
         os.environ["TMUX_TMPDIR"] = str(root)  # the gate's own `tmux` calls reach this server
         os.environ["PATH"] = f"{self.tmux_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"  # ...through its -L
 
@@ -600,4 +601,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

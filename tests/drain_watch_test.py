@@ -27,6 +27,10 @@ import time
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
+import fixture_processes  # noqa: E402
+from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
+
+isolate_tmux_bus()  # the run's owner starts processes before main() does (SYRD-1270)
 
 ROOT = Path(__file__).resolve().parents[1]
 for extra in (str(ROOT), str(ROOT / "tests")):
@@ -523,4 +527,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

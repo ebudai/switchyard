@@ -52,6 +52,7 @@ from scripts.ticket_board import notify_listener as nl  # noqa: E402
 from scripts.ticket_board import work_pause  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
 from tmux_socket_cleanup import run_isolated_tmux  # noqa: E402
+import fixture_processes  # noqa: E402
 
 #: The next fire of an every-minute prompt, and the few seconds Claude Code may put it off. A `ScheduleWakeup` of 60 s
 #: is rounded up to a minute's start, so it can be nearly two.
@@ -400,4 +401,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

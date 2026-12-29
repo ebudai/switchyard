@@ -31,6 +31,7 @@ TREE = Path(sys.argv[2] if sys.argv[1:2] == ["--driver"] else os.environ.get("SY
 sys.path[:0] = [str(TREE), str(HERE.parent)]
 
 import role_restart_registration_live_test as rig  # noqa: E402
+import fixture_processes  # noqa: E402
 
 ROLE, PROJECT, CONVERSATION = "director", "p1086", "11111111-2222-4333-8444-555555555555"
 OLD, NEW, BAD = "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"
@@ -345,4 +346,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A case or its driver is inside the parent's run; only the parent starts one of its own (SYRD-1270).
+    inside = sys.argv[1:2] in (["--case"], ["--driver"])
+    raise SystemExit(main() if inside else fixture_processes.owned_main(main))

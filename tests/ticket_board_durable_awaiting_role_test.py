@@ -19,6 +19,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ticket_board_awaiting_role_survives_comment_test as fixture
+import fixture_processes  # noqa: E402
 from scripts.ticket_board.notify_listener import TicketBoardNotifyListener, ROLE_TO_TARGET, DirectorctlSender
 import psycopg
 from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
@@ -381,4 +382,4 @@ if __name__ == '__main__':
     if fixture.missing_prerequisite():
         raise SystemExit(fixture.missing_prerequisite())
     fixture.run_checks = run
-    raise SystemExit(fixture.main())
+    raise SystemExit(fixture_processes.owned_main(fixture.main))  # SYRD-1270: nothing it starts outlives it

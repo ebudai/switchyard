@@ -42,6 +42,7 @@ import vm_placement as runner_placement  # noqa: E402  - the runner's own module
 from scripts import paste_image, project_vm_panes as panes, switchyard_pane_relay as relay  # noqa: E402
 from scripts import team_launcher, tenant_placement, vm_placement  # noqa: E402
 from scripts.ticket_board import image_handoff  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 ME = pwd.getpwuid(os.getuid()).pw_name
@@ -582,4 +583,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

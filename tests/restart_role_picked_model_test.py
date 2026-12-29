@@ -33,6 +33,7 @@ from scripts import switchyard_dispatch, vm_placement  # noqa: E402
 from scripts import role_model_selection as selection  # noqa: E402
 from scripts import team_launcher as launcher  # noqa: E402
 from scripts.ticket_board import runtime_catalog  # noqa: E402
+import fixture_processes  # noqa: E402
 
 CHECKS = 0
 CONFIGURED, PICKED, LATER = "claude-sonnet-5", "claude-opus-5-5", "claude-opus-5-6"
@@ -437,4 +438,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

@@ -72,6 +72,7 @@ from scripts.ticket_board.project_provision import (  # noqa: E402
 )
 from scripts.ticket_board.server import ProcessRoleAuthority, TicketBoardUnixServer  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
+import fixture_processes  # noqa: E402
 
 PROJECT = "porter"
 CHECKS = 0
@@ -271,7 +272,7 @@ def main() -> int:
                 if k in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")
             }
             env.update({
-                "PATH": "/usr/bin:/bin", "HOME": str(scratch), "LANG": "C.UTF-8",
+                **fixture_processes.mark(), "PATH": "/usr/bin:/bin", "HOME": str(scratch), "LANG": "C.UTF-8",
                 "SWITCHYARD_PRIVILEGED_PROVISION_ROOT": str(provision_root),
             })
 
@@ -392,4 +393,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(fixture_processes.owned_main(main))  # SYRD-1270: nothing it starts outlives it

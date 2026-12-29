@@ -16,8 +16,9 @@ Claude Code 2.1.358, offline: a loopback Messages API, a private tmux server, th
   news waits, and its turn starts about 0.1 s after that turn ends, also when Esc ended it.
 * `prompt_id` alone does not tell the two apart. News inside a turn carries that turn's id, but the turn of a prompt
   that waited behind an interrupted one has an id that no hook ever reported.
-* The transcript does. A running turn has records under its `promptId`; a new turn's is written only after
-  `UserPromptSubmit` has run. Measured for typed, self-started and queued turns.
+* The transcript does. A running turn has its opening prompt (`turnOrigin`) under its `promptId`; a new turn's is
+  written only after `UserPromptSubmit` has run. Measured for typed, self-started and queued turns. Other records do
+  not count (SYRD-1249): what an Esc leaves of a turn can be written under the next turn's id.
 * A prompt typed while a Bash command runs moves the command to the background and joins the running turn, under that
   turn's `prompt_id`. One typed while the turn waits for the model waits for the turn to end.
 * The turn starts with text half typed in the composer too, and the text stays.
@@ -29,12 +30,13 @@ a person, and left it running.
 ## Change
 
 * The pane hook reads a `claude` prompt before it writes the turn's start. A prompt that begins with
-  `<task-notification>` and whose `prompt_id` the transcript does not have yet is recorded with the source
-  `claude.background.UserPromptSubmit` (`claude-glm.` in a GLM pane). It is still a `claude.` source and still a
-  `UserPromptSubmit`, so the gate and `turn_started_at` treat it as before.
-* News whose `prompt_id` the transcript has joined a running turn: the record stays as it is, so a typed turn stays
-  typed and keeps the time it began, and a self-started one is not dated again. If the record says idle -- a queued
-  prompt's turn, after the one before it stopped -- it is written as busy, as any prompt is.
+  `<task-notification>` and whose `prompt_id` does not yet have an opening prompt (`turnOrigin`) in the transcript is
+  recorded with the source `claude.background.UserPromptSubmit` (`claude-glm.` in a GLM pane). It is still a
+  `claude.` source and still a `UserPromptSubmit`, so the gate and `turn_started_at` treat it as before.
+* News whose `prompt_id` already has an opening prompt (`turnOrigin`) in the transcript joined a running turn: the
+  record stays as it is, so a typed turn stays typed and keeps the time it began, and a self-started one is not dated
+  again. If the record says idle -- a queued prompt's turn, after the one before it stopped -- it is written as busy,
+  as any prompt is.
 * `work_pause` interrupts those sources whenever the turn began, as it does `claude-sdk.background.UserPromptSubmit`.
   A turn a person typed is left alone.
 

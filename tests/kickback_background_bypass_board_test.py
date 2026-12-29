@@ -40,8 +40,9 @@ def _adopt(rig) -> None:
     rig.sql(up % (row[0], row[1], "app"))
     rig.sql(up % (old[0], old[1], "audit"))
     rig.pids[rig.targets["app"]], rig.pids[rig.targets["audit"]] = int(row[0]), int(old[0])
-    # A test provider spawns its first job within ~1-2s (especially on sweep's tmpfs /tmp); do not
-    # filter it out as launcher startup furniture under the 10s production settle window.
+    # A test provider spawns its first job within a few seconds (faster in sweep's own pid namespace,
+    # --unshare-pid, which hides the host's process list); do not filter it out as launcher startup
+    # furniture under the 10s production settle window.
     rig.gate.LAUNCHER_SEED_SETTLE_SECONDS = 0.0
 
 

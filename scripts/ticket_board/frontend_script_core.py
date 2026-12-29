@@ -35,6 +35,8 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
       showCancelled: false,
       detailDraft: null,
       blockerNoticeFor: '',
+      mergeNoticeFor: '',
+      complexityAnswer: null,
       eventSource: null,
       eventReconnectTimer: null,
       eventFailures: 0,
@@ -332,6 +334,12 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
       }
       if (!ticketId || state.blockerNoticeFor === ticketId) {
         state.blockerNoticeFor = '';
+      }
+      if (!ticketId || state.mergeNoticeFor === ticketId) {
+        state.mergeNoticeFor = '';
+      }
+      if (!ticketId || state.complexityAnswer?.ticketId === ticketId) {
+        state.complexityAnswer = null;
       }
     }
 
@@ -640,7 +648,8 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
         }
         setDetailDraftFieldValue(element, entry.value);
         if (draft.activeKey === key) {
-          element.focus();
+          // SYRD-1294: putting the field back must not scroll the page to it; the reader may be above it.
+          element.focus({ preventScroll: true });
           if (typeof entry.selectionStart === 'number' && typeof entry.selectionEnd === 'number') {
             element.setSelectionRange(entry.selectionStart, entry.selectionEnd);
           }

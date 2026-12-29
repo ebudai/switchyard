@@ -186,6 +186,25 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket, draftFields =
       saveBtn.textContent = 'Save Complexity';
       const statusEl = document.createElement('div');
       statusEl.className = 'meta';
+      // SYRD-1294: the answer stays through a redraw, until a field is changed or the ticket is left. A save under
+      // way can be answered after the page was drawn again, so the answer goes on the line the page shows now.
+      const liveLine = () => (state.selectedId === ticket.id
+        ? detailContentEl.querySelector('[data-complexity-panel] > .meta') : null);
+      const answerTo = (text) => {
+        state.complexityAnswer = { ticketId: ticket.id, text };
+        const line = liveLine();
+        if (line) line.textContent = text;
+      };
+      if (state.complexityAnswer?.ticketId === ticket.id) {
+        statusEl.textContent = state.complexityAnswer.text;
+      }
+      [levelSelect, reasonInput, fableBox].forEach((field) => {
+        ['input', 'change'].forEach((type) => field.addEventListener(type, () => {
+          state.complexityAnswer = null;
+          const line = liveLine();
+          if (line) line.textContent = '';
+        }));
+      });
 
       saveBtn.addEventListener('click', async () => {
         const val = levelSelect.value;
@@ -194,10 +213,10 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket, draftFields =
           ? { clear: true, reason, allow_fable: fableBox.checked }
           : { complexity: Number(val), reason, allow_fable: fableBox.checked };
         if (val !== '' && !reason) {
-          statusEl.textContent = 'A one-line reason is required when setting complexity.';
+          answerTo('A one-line reason is required when setting complexity.');
           return;
         }
-        statusEl.textContent = 'Saving...';
+        answerTo('Saving...');
         try {
           if (typeof sendBoardWrite === 'function') {
             await sendBoardWrite(`/api/tickets/${encodeURIComponent(ticket.id)}/actions/set_complexity`, payload);
@@ -209,14 +228,14 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket, draftFields =
             });
             if (!response.ok) throw new Error(await response.text());
           }
-          statusEl.textContent = 'Saved.';
+          answerTo('Saved.');
           markDetailDraftFieldsSaved(ticket.id, {
             complexityLevel: val, complexityReason: reason, complexityFable: String(fableBox.checked),
           });
           if (typeof requestBoardReload === 'function') await requestBoardReload();
           if (typeof refreshComplexityReport === 'function') await refreshComplexityReport();
         } catch (error) {
-          statusEl.textContent = String(error && error.message ? error.message : error);
+          answerTo(String(error && error.message ? error.message : error));
         }
       });
 

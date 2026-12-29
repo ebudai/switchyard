@@ -6,6 +6,9 @@ from __future__ import annotations
 import sys
 import tempfile
 import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +20,7 @@ from scripts.ticket_board.app import ASSIGNEES, STATES, iso_now
 from scripts.ticket_board.frontend import HTML
 from scripts.ticket_board.server import DirectorNotifier, TicketBoardServer
 from tests.browser_launch import launch  # noqa: E402 - Playwright's build, or the installed headless shell
-from tests.board_ui_stub import blockers_op, stub_board_ui
+from tests.board_ui_stub import HeldAnswers, blockers_op, stub_board_ui
 
 
 # A load already in flight may have been fetched before the change just made to the fake: let it finish, then load.
@@ -25,6 +28,15 @@ FRESH_LOAD = """async () => {
   while (state.loadInFlight) await state.loadInFlight;
   await requestBoardReload();
 }"""
+
+
+# The board's answer to a confirmed action comes this long after the confirmation (SYRD-1294): wait for it.
+ANSWER_HOLD_SECONDS = 0.7
+
+
+def held(ticket: dict[str, Any]) -> dict[str, Any]:
+    time.sleep(ANSWER_HOLD_SECONDS)
+    return ticket
 
 
 def load_playwright() -> object:
@@ -131,6 +143,86 @@ class BlockerBoardApp:
         return ticket
 
 
+class RecordingBoardApp(BlockerBoardApp):
+    """The fake board for the held answers (SYRD-1294): it takes any blocker change, and keeps every one it takes."""
+
+    def update_ticket(self, ticket_id: str, patch: dict[str, Any], *, caller_role: str | None = None) -> dict[str, Any]:
+        self.update_calls.append((ticket_id, patch, caller_role))
+        ticket = next(item for item in self.tickets if item["id"] == ticket_id)
+        ticket["blocked_by"] = list(patch["blocked_by"])
+        ticket["blockers"] = [{"id": blocker, "resolved": False} for blocker in patch["blocked_by"]]
+        ticket["blocked_reason"] = patch["blocked_reason"]
+        ticket["updated"] = iso_now()
+        return ticket
+
+
+def run_held_answers(playwright: object, server_port: int, app: RecordingBoardApp) -> None:
+    """SYRD-1294: what a person types while the board answers stays in the field, and the reason is not written over."""
+    browser = launch(playwright)
+    try:
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page_errors: list[str] = []
+        page.on("pageerror", lambda error: page_errors.append(str(error)))
+        gate = HeldAnswers()
+        stub_board_ui(page, lambda: app.tickets, lambda ticket: [blockers_op(ticket)],
+                      perform=lambda ticket_id, _op, payload: app.update_ticket(ticket_id, payload, caller_role="user"),
+                      gate=gate)
+        page.goto(f"http://127.0.0.1:{server_port}/", wait_until="domcontentloaded")
+        page.locator(".column-title", has_text="Triage").wait_for(timeout=5000)
+        page.locator(".card", has=page.locator(".card-id", has_text="PGU-503")).click()
+        page.locator(".detail-modal").wait_for(timeout=5000)
+        picker = page.locator(
+            ".detail-modal select", has=page.locator("option", has_text="Choose a non-terminal ticket"))
+        add_blocker = page.locator(".detail-modal").get_by_role("button", name="Add Blocker")
+        reason = page.get_by_role("textbox", name="Why this ticket is blocked")
+
+        def add_held(choice: str, expected: str) -> None:
+            gate.holding = True
+            picker.select_option(choice)
+            add_blocker.click()
+            dialog = page.locator("[data-board-ui-dialog='set_blockers']")
+            dialog.locator("[data-board-ui-summary]").wait_for(timeout=5000)
+            assert expected in dialog.locator("[data-board-ui-summary]").inner_text(), expected
+            dialog.locator("[data-board-ui-confirm]").click()
+            for _ in range(100):  # the board has the action when its answer is held
+                if gate.pending:
+                    break
+                page.wait_for_timeout(50)
+            assert len(gate.pending) == 1, "the action never reached the board"
+
+        def answer_arrives(blocker: str) -> None:
+            gate.holding = False
+            gate.release()
+            page.wait_for_function(
+                "(blocker) => document.querySelector('.detail-modal')?.textContent"
+                ".includes('Remove Blocker ' + blocker)",
+                arg=blocker, timeout=5000,
+            )
+            page.wait_for_function("() => !state.loadInFlight", timeout=5000)
+
+        # The field was empty: what is typed while the board answers is kept, and the reason sent is not put there.
+        add_held("PGU-502", "Blocked reason: Waiting on PGU-502.")
+        reason.fill("Needs the new driver first")
+        old = picker.element_handle()
+        page.evaluate(FRESH_LOAD)  # the page is drawn again while the answer is still on its way
+        page.wait_for_function("(node) => !node.isConnected", arg=old, timeout=5000)
+        answer_arrives("PGU-502")
+        typed = reason.input_value()
+        assert typed == "Needs the new driver first", f"the answer wrote over it: {typed!r}"
+        assert app.tickets[0]["blocked_reason"] == "Waiting on PGU-502.", app.tickets[0]["blocked_reason"]
+
+        # The field had a reason: what is typed after the press is kept; the board has the reason that was pressed with.
+        reason.fill("Typed before")
+        add_held("PGU-501", "Blocked reason: Typed before")
+        reason.fill("Typed before, and more")
+        answer_arrives("PGU-501")
+        assert reason.input_value() == "Typed before, and more", f"the answer wrote over it: {reason.input_value()!r}"
+        assert app.tickets[0]["blocked_reason"] == "Typed before", app.tickets[0]["blocked_reason"]
+        assert page_errors == [], page_errors
+    finally:
+        browser.close()
+
+
 def run_browser_check(playwright: object, server_port: int, app: BlockerBoardApp) -> None:
     browser = launch(playwright)
     try:
@@ -138,8 +230,10 @@ def run_browser_check(playwright: object, server_port: int, app: BlockerBoardApp
         page_errors: list[str] = []
         page.on("pageerror", lambda error: page_errors.append(str(error)))
 
-        seen = stub_board_ui(page, lambda: app.tickets, lambda ticket: [blockers_op(ticket)],
-                             perform=lambda ticket_id, _op, payload: app.update_ticket(ticket_id, payload, caller_role="user"))
+        seen = stub_board_ui(
+            page, lambda: app.tickets, lambda ticket: [blockers_op(ticket)],
+            perform=lambda ticket_id, _op, payload: held(app.update_ticket(ticket_id, payload, caller_role="user")),
+        )
 
         def confirm(expected: str) -> None:
             dialog = page.locator("[data-board-ui-dialog='set_blockers']")
@@ -164,12 +258,23 @@ def run_browser_check(playwright: object, server_port: int, app: BlockerBoardApp
             page.evaluate(FRESH_LOAD)
             page.wait_for_function("(node) => !node.isConnected", arg=old, timeout=5000)
 
+        # SYRD-1294: a cancelled add writes no reason, so the add that follows names the ticket it is for.
+        blocker_picker.select_option("PGU-501")
+        add_blocker.click()
+        dialog = page.locator("[data-board-ui-dialog='set_blockers']")
+        dialog.locator("[data-board-ui-summary]").wait_for(timeout=5000)
+        dialog.locator("[data-board-ui-cancel]").click()
+        reason = page.get_by_role("textbox", name="Why this ticket is blocked")
+        assert reason.input_value() == "", f"a cancelled add wrote a reason: {reason.input_value()!r}"
+        assert app.update_calls == [], app.update_calls
+        blocker_picker.select_option("PGU-502")
+
         # SYRD-1293: choose, redraw, press: the confirmation names the chosen ticket.
         blocker_picker.select_option("PGU-502")
         redraw()
         assert blocker_picker.input_value() == "PGU-502", f"the redraw lost the choice: {blocker_picker.input_value()!r}"
         add_blocker.click()
-        confirm("Blocked by: PGU-502")
+        confirm("Blocked reason: Waiting on PGU-502.")
 
         page.wait_for_function(
             "() => document.querySelector('.detail-modal')?.textContent.includes('Waiting on PGU-502.')",
@@ -184,7 +289,11 @@ def run_browser_check(playwright: object, server_port: int, app: BlockerBoardApp
             timeout=5000,
         )
 
-        # The choice was used, so the picker is empty again.
+        # The choice is used once the board's answer is back: wait for the empty picker, do not read it before.
+        page.wait_for_function(
+            "() => document.querySelector('.detail-modal select[data-draft-key=blockerChoice]')?.value === ''",
+            timeout=5000,
+        )
         page.wait_for_function("() => !state.loadInFlight", timeout=5000)
         assert blocker_picker.input_value() == "", blocker_picker.input_value()
         redraw()
@@ -268,6 +377,19 @@ def run_browser_check(playwright: object, server_port: int, app: BlockerBoardApp
         browser.close()
 
 
+@contextmanager
+def serving(app: BlockerBoardApp) -> Iterator[int]:
+    server = TicketBoardServer(("127.0.0.1", 0), app, director_notifier=QuietNotifier())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def main() -> int:
     assert "persistDetailDraftField(" not in HTML
     # Removing a blocker keeps the reason while anything is still awaited, and clears it with the last one:
@@ -283,16 +405,11 @@ def main() -> int:
         assets.mkdir()
 
         app = BlockerBoardApp(frames, assets)
-        server = TicketBoardServer(("127.0.0.1", 0), app, director_notifier=QuietNotifier())
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            with sync_playwright() as playwright:
-                run_browser_check(playwright, server.server_port, app)
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=2)
+        with serving(app) as port, sync_playwright() as playwright:
+            run_browser_check(playwright, port, app)
+        held = RecordingBoardApp(frames, assets)
+        with serving(held) as port, sync_playwright() as playwright:
+            run_held_answers(playwright, port, held)
 
     print("blocked_by_frontend_browser_test: ok")
     return 0

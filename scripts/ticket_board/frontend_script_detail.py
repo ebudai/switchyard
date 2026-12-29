@@ -273,19 +273,32 @@ SCRIPT_DETAIL = """    function selectedTicket() {
       bindDetailDraftField(draftFields, mergeTargetInput, 'mergeTarget', '');
       const mergeButton = document.createElement('button');
       mergeButton.textContent = 'Merge Into…';
+      // SYRD-1294: a press with no target says what is missing, under the field, as Add Blocker does.
+      const mergeNotice = document.createElement('div');
+      mergeNotice.className = 'field-warning';
+      mergeNotice.setAttribute('data-merge-notice', '');
+      mergeNotice.setAttribute('role', 'alert');
+      mergeNotice.textContent = 'Type the ticket to merge into first.';
+      mergeNotice.hidden = state.mergeNoticeFor !== ticket.id;
+      mergeTargetInput.addEventListener('input', () => {
+        state.mergeNoticeFor = '';
+        mergeNotice.hidden = true;
+      });
       mergeButton.addEventListener('click', async () => {
+        const targetId = mergeTargetInput.value.trim().toUpperCase();
+        if (!targetId) {
+          state.mergeNoticeFor = ticket.id;
+          mergeNotice.hidden = false;
+          return;
+        }
         try {
-          const targetId = mergeTargetInput.value.trim().toUpperCase();
-          if (!targetId) {
-            throw new Error('merge requires a target ticket ID');
-          }
           await runBoardUiOperation(ticket, 'merge', { target_id: targetId });
         } catch (error) {
           // reported by the confirmation flow
         }
       });
       titleActions.append(mergeTargetInput, mergeButton);
-      titleField.append(titleEditInput, titleActions);
+      titleField.append(titleEditInput, titleActions, mergeNotice);
       const metaLine1 = document.createElement('div');
       metaLine1.className = 'detail-ticket-headline';
       const strong = document.createElement('strong');
@@ -442,11 +455,17 @@ SCRIPT_DETAIL = """    function selectedTicket() {
           return;
         }
         const nextBlockedBy = Array.from(new Set([...(ticket.blocked_by || []), blockerId]));
+        // SYRD-1294: the reason goes into the field only once the board has taken it; a cancel leaves it alone.
         const blockedReasonValue = blockedReasonInput.value.trim() || `Waiting on ${blockerId}.`;
-        blockedReasonInput.value = blockedReasonValue;
+        const reasonWhenPressed = blockedReasonInput.value;
         try {
           await runBoardUiOperation(ticket, 'set_blockers', { blocked_by: nextBlockedBy, blocked_reason: blockedReasonValue });
-          markDetailDraftFieldsSaved(ticket.id, { blockerChoice: '' });
+          // A person may have typed while the board answered: the field takes the reason only if it still holds
+          // what it held when pressed, and it is looked up again, since the page may have been drawn again.
+          const reasonField = detailContentEl.querySelector('[data-draft-key="blockedReason"]');
+          const saved = { blockerChoice: '' };
+          if (reasonField && reasonField.value === reasonWhenPressed) saved.blockedReason = blockedReasonValue;
+          markDetailDraftFieldsSaved(ticket.id, saved);
         } catch (error) {
           // reported by the confirmation flow
         }

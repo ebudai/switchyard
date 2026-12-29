@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -50,10 +52,41 @@ FILL = """() => Array.from(document.querySelectorAll(
     else el.value = `typed ${index}`;
   })"""
 
+# The line the page shows at the moment the answer to the save is taken: a load after it would draw the same answer
+# again from the state, so a check read later would prove nothing about the line that the answer was written to.
+ANSWER_ON_LINE = """async () => {
+  for (let i = 0; i < 500; i++) {
+    if (state.complexityAnswer && state.complexityAnswer.text.includes('refused by the test')) {
+      return document.querySelector('#detailContent [data-complexity-panel] > .meta')?.textContent ?? null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return 'no answer';
+}"""
+
 # A load already in flight may have been fetched before the change just made to the fake: let it finish, then load.
 FRESH_LOAD = """async () => {
   while (state.loadInFlight) await state.loadInFlight;
   await requestBoardReload();
+}"""
+
+# Every scroll position on the page, the window's and each element's, back at the top.
+SCROLL_TOP = """() => {
+  window.scrollTo(0, 0);
+  document.querySelectorAll('*').forEach((el) => { if (el.scrollTop) el.scrollTop = 0; });
+}"""
+SCROLLED = """() => window.scrollY > 0 || Array.from(document.querySelectorAll('*')).some((el) => el.scrollTop > 0)"""
+# Whether a reader can see any of the element: not scrolled out of its scroll container, nor out of the window.
+IN_VIEW = """(el) => {
+  const r = el.getBoundingClientRect();
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const overflow = getComputedStyle(p).overflowY;
+    if ((overflow === 'auto' || overflow === 'scroll') && p.scrollHeight > p.clientHeight) {
+      const c = p.getBoundingClientRect();
+      if (r.bottom <= c.top || r.top >= c.bottom) return false;
+    }
+  }
+  return r.bottom > 0 && r.top < window.innerHeight;
 }"""
 
 EXPECTED = {
@@ -62,6 +95,8 @@ EXPECTED = {
     "commentText", "commentUrgent",
 }
 ATTACH = ("attachSet", "attachAttempt", "attachLabel")
+# The board's answer to a save comes this long after it, unless the check holds it (SYRD-1294).
+ANSWER_HOLD_SECONDS = 0.7
 CHOSEN = {"attachSet": "attempt", "attachAttempt": "3", "attachLabel": "zoom"}
 BLANK = {"attachSet": "", "attachAttempt": "", "attachLabel": ""}
 
@@ -82,18 +117,33 @@ def run_browser_check(playwright: object) -> None:
             page_errors: list[str] = []
             page.on("pageerror", lambda error: page_errors.append(str(error)))
             refuse = {"complexity": False, "upload": False}
+            hold_saves = {"on": False}
+            held_saves: list[Callable[[], None]] = []
 
             def set_complexity(route: Any) -> None:
-                if refuse["complexity"]:
-                    route.fulfill(status=400, content_type="text/plain", body="refused by the test")
+                refused = refuse["complexity"]
+
+                def answer() -> None:
+                    if refused:
+                        route.fulfill(status=400, content_type="text/plain", body="refused by the test")
+                        return
+                    sent = route.request.post_data_json
+                    ticket = harness.app.tickets["PGU-601"]
+                    # The board stores the reason trimmed, so what it says is what the page has to show.
+                    ticket["complexity"] = {"level": sent["complexity"], "reason": sent["reason"].strip(),
+                                            "allow_fable": sent["allow_fable"]}
+                    harness.app._touch(ticket)
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"ticket": ticket}))
+
+                if hold_saves["on"]:
+                    held_saves.append(answer)  # given when the check releases it
                     return
-                sent = route.request.post_data_json
-                ticket = harness.app.tickets["PGU-601"]
-                # The board stores the reason trimmed, so what it says is what the page has to show.
-                ticket["complexity"] = {"level": sent["complexity"], "reason": sent["reason"].strip(),
-                                        "allow_fable": sent["allow_fable"]}
-                harness.app._touch(ticket)
-                route.fulfill(status=200, content_type="application/json", body=json.dumps({"ticket": ticket}))
+                time.sleep(ANSWER_HOLD_SECONDS)
+                answer()
+
+            def release_saves() -> None:
+                while held_saves:
+                    held_saves.pop(0)()
 
             def upload(route: Any) -> None:
                 if refuse["upload"]:
@@ -144,6 +194,16 @@ def run_browser_check(playwright: object) -> None:
             assert open_ticket("PGU-602") == other, values()
             assert open_ticket("PGU-601") == untouched, values()
 
+            # SYRD-1294: a redraw puts the field that was last used back without scrolling the page to it: the reader
+            # may have scrolled up to read the ticket.
+            comment = page.locator("#detailContent [data-draft-key='commentText']")
+            comment.focus()
+            page.evaluate(SCROLL_TOP)
+            assert not comment.evaluate(IN_VIEW), "the comment box was in view, so the check would prove nothing"
+            redraw()
+            assert not page.evaluate(SCROLLED), "a redraw scrolled the page to the field it put back"
+            assert not comment.evaluate(IN_VIEW), "a redraw scrolled the page to the field it put back"
+
             # Complexity: a refused save keeps what was set; a saved one shows what the board now says, and follows it.
             def choose_complexity() -> None:
                 page.locator("#detailContent [data-draft-key='complexityLevel']").select_option("2")
@@ -155,21 +215,82 @@ def run_browser_check(playwright: object) -> None:
                 return now["complexityLevel"], now["complexityReason"], now["complexityFable"]
 
             save = page.locator("#detailContent").get_by_role("button", name="Save Complexity")
+            answer = page.locator("#detailContent [data-complexity-panel] > .meta")
+            line_text = "() => document.querySelector('#detailContent [data-complexity-panel] > .meta')?.textContent"
+            reason_field = page.locator("#detailContent [data-draft-key='complexityReason']")
+            level_field = page.locator("#detailContent [data-draft-key='complexityLevel']")
+            fable_field = page.locator("#detailContent [data-draft-key='complexityFable']")
+            saved = (f"{line_text} === 'Saved.' && document.querySelector('[data-complexity-summary]')"
+                     "?.textContent.includes('two modules') && !state.loadInFlight")
+
             choose_complexity()
+            # SYRD-1294: a refusal answered after the page was drawn again lands on the line the page shows now.
             refuse["complexity"] = True
+            hold_saves["on"] = True
             save.click()
-            page.locator("#detailContent .detail-complexity-form + .meta", has_text="refused by the test").wait_for(timeout=5000)
+            settles(f"{line_text} === 'Saving...'", "the save never said it was saving")
+            redraw()
+            assert answer.inner_text() == "Saving...", f"a redraw took the saving line: {answer.inner_text()!r}"
+            release_saves()
+            hold_saves["on"] = False
+            shown = page.evaluate(ANSWER_ON_LINE)
+            assert shown == "refused by the test", f"the refusal did not reach the line: {shown!r}"
             redraw()
             assert complexity() == ("2", "  two modules  ", True), f"a refused save lost what was set: {complexity()}"
             refuse["complexity"] = False
-            save.click()
-            settles("() => document.querySelector('[data-complexity-summary]')?.textContent.includes('two modules')"
-                    " && !state.loadInFlight", "the saved complexity never showed")
+
+            def saved_once_more() -> None:
+                save.click()
+                settles(saved, "the save never answered 'Saved.'")
+                page.evaluate("() => document.activeElement?.blur()")
+
+            saved_once_more()
             assert complexity() == ("2", "two modules", True), f"what was typed stayed over what was saved: {complexity()}"
+            # SYRD-1294: the answer stays on its line through a redraw, and a change to any of the three clears it.
+            assert answer.inner_text() == "Saved.", f"the answer did not stay: {answer.inner_text()!r}"
+            redraw()
+            assert answer.inner_text() == "Saved.", f"a redraw emptied the answer: {answer.inner_text()!r}"
+            reason_field.fill("two modules!")
+            assert answer.inner_text() == "", "a change to the reason left the answer on its line"
+            reason_field.fill("two modules")
+            page.evaluate("() => document.activeElement?.blur()")
+            saved_once_more()
+            level_field.select_option("3")
+            assert answer.inner_text() == "", "a change to the level left the answer on its line"
+            saved_once_more()
+            fable_field.uncheck()
+            assert answer.inner_text() == "", "a change to Allow Fable left the answer on its line"
+            saved_once_more()
+            # Leaving the ticket takes the answer away: another visit starts with none.
+            open_ticket("PGU-602")
+            open_ticket("PGU-601")
+            assert answer.inner_text() == "", f"leaving the ticket kept the answer: {answer.inner_text()!r}"
+
             harness.app.tickets["PGU-601"]["complexity"] = {"level": 3, "reason": "raised", "allow_fable": False}
             harness.app._touch(harness.app.tickets["PGU-601"])
             redraw()
             assert complexity() == ("3", "raised", False), f"a saved value was restored as a draft: {complexity()}"
+
+            # SYRD-1294: Merge Into with no target says what is missing, under the field; a redraw keeps that, and a
+            # typed target takes it away. Nothing is offered until there is a target.
+            target = page.locator("#detailContent input[aria-label='Merge target ticket']")
+            merge_notice = page.locator("#detailContent [data-merge-notice]")
+            target.fill("")
+            page.get_by_role("button", name="Merge Into…").click()
+            assert merge_notice.is_visible(), "Merge Into with no target said nothing"
+            assert merge_notice.inner_text() == "Type the ticket to merge into first.", merge_notice.inner_text()
+            redraw()
+            assert merge_notice.is_visible(), "the redraw took the merge notice away"
+            assert page.locator("[data-board-ui-dialog]").count() == 0, "a merge with no target was offered"
+            target.fill("PGU-602")
+            assert not merge_notice.is_visible(), "a typed target left the notice up"
+            target.fill("")
+            # Leaving the ticket takes the notice away too.
+            page.get_by_role("button", name="Merge Into…").click()
+            assert merge_notice.is_visible(), "Merge Into with no target said nothing"
+            open_ticket("PGU-602")
+            open_ticket("PGU-601")
+            assert not merge_notice.is_visible(), "leaving the ticket kept the merge notice"
 
             # Attaching: the set options go with the picture, stay when it fails, and are empty once it is attached.
             def choose_attach() -> None:

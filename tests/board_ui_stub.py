@@ -40,11 +40,29 @@ def cancel_op(ticket: dict[str, Any]) -> dict[str, Any]:
             "fields": [field("reason", "text", "Why", required=True)]}
 
 
+class HeldAnswers:
+    """The board's answers to confirmed actions, held back while `holding` is set and given when released (SYRD-1294).
+
+    A test holds an answer, redraws the page or types into it, and only then releases it, which is when the board's
+    answer would reach a page that is waiting for it.
+    """
+
+    def __init__(self) -> None:
+        self.holding = False
+        self.pending: list[Callable[[], None]] = []
+
+    def release(self) -> None:
+        while self.pending:
+            self.pending.pop(0)()
+
+
 def stub_board_ui(page: Any, tickets: Callable[[], list[dict[str, Any]]],
                   operations: Callable[[dict[str, Any]], list[dict[str, Any]]],
-                  perform: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+                  perform: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None = None,
+                  gate: HeldAnswers | None = None) -> list[dict[str, Any]]:
     """Answer the page's describe and prepare from `tickets()`; refuse every mint unless `perform` is given.
-    Returns what the page sent: each delegation request, and each confirmed action as {"action": ...}."""
+    Returns what the page sent: each delegation request, and each confirmed action as {"action": ...}.
+    With `gate`, an action's answer is held while the gate is holding, and given by its release."""
     seen: list[dict[str, Any]] = []
     granted: dict[str, tuple[str, str]] = {}
 
@@ -59,12 +77,19 @@ def stub_board_ui(page: Any, tickets: Callable[[], list[dict[str, Any]]],
         seen.append({"action": operation, "ticket_id": ticket_id, "payload": payload,
                      "caller": route.request.headers.get("x-ticket-board-caller-role", "")})
         assert granted.pop(token, None) == (ticket_id, operation), (token, ticket_id, operation)
-        try:
-            ticket = perform(ticket_id, operation, payload)
-        except ValueError as exc:  # the board refused the action, as its server says so
-            route.fulfill(status=400, content_type="text/plain", body=str(exc))
-            return
-        route.fulfill(status=200, content_type="application/json", body=json.dumps({"ticket": ticket}))
+
+        def answer() -> None:
+            try:
+                ticket = perform(ticket_id, operation, payload)
+            except ValueError as exc:  # the board refused the action, as its server says so
+                route.fulfill(status=400, content_type="text/plain", body=str(exc))
+                return
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"ticket": ticket}))
+
+        if gate is not None and gate.holding:
+            gate.pending.append(answer)
+        else:
+            answer()
 
     def handle(route: Any) -> None:
         body = route.request.post_data_json or {}

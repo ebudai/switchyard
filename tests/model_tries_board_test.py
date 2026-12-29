@@ -21,7 +21,7 @@ import router_role_board_test as rrt  # noqa: E402
 import schema_function_drift  # noqa: E402
 from model_tries_board import AGY, HAIKU, OPUS, SONNET, Repo, Tries, check, fixture, home  # noqa: E402
 from review_trial_board import read_cli, run, write_cli_run  # noqa: E402
-from scripts.ticket_board import model_policy, read_client  # noqa: E402
+from scripts.ticket_board import model_choice, model_policy, model_tries, read_client  # noqa: E402
 
 MIGRATION = ROOT / "scripts/ticket_board/migrations/pgu1110_syrd1102_model_tries.sql"
 NORMAL = {1: ("claude", HAIKU, "high"), 2: ("claude", SONNET, "high"), 3: ("claude", OPUS, "high")}
@@ -119,6 +119,71 @@ def what_may_be_tried(cluster, root: Path) -> None:
     finally:
         board.close()
     del place
+
+
+def complexity_3_is_earned(cluster, root: Path) -> None:
+    """SYRD-1262: a model that took complexity 2 may be tried on 3, and never on a guarded ticket."""
+    board = Tries(cluster, "three", Repo(root / "three"))
+    try:
+        board.draws(True)
+        low, normal, high = (f"claude|{model}|{effort}" for model, effort in ((HAIKU, "high"), (SONNET, "high"), (OPUS, "low")))
+        offers = {"plan:claude": {"normal": normal, "settings": [low, normal, high]}}
+
+        def won(best: str | None) -> tuple[str, str, str]:
+            state = json.dumps({"best": {"plan:claude": best} if best else {}, "before": {}, "cheaper": [], "offers": offers})
+            board.sql(f"INSERT INTO ticket_board.model_try_levels (level, state) VALUES (2, '{state}') "
+                      "ON CONFLICT (level) DO UPDATE SET state = EXCLUDED.state;")
+            return board.start(board.new(3))
+
+        # Of the model that won, as much effort as it won with, or more.
+        at_two = {"2": {"best": {"plan:claude": low}, "offers": offers}}
+        fit = [effort for effort in model_choice.EFFORTS if model_tries.earned_on_three(model_choice.Setting("claude", HAIKU, effort), at_two)]
+        check(fit == ["high", "xhigh"], ("Haiku took complexity 2 with high", fit))
+        check(won(None) == won(normal) == NORMAL[3], ("nothing has won", board.now_on("main")))
+        check(won(low) == ("claude", HAIKU, "xhigh"), ("Haiku took complexity 2, and its strongest setting goes first", board.now_on("main")))
+        for title in ("Rotate the credentials", "Release the tool", "Migrate a table"):
+            careful = board.new(3, title=title)
+            check(board.start(careful) == NORMAL[3] and board.decision(careful)["guarded"], (title, board.now_on("main")))
+        board.listener.session_clear.model_try_draw = lambda: 0.21
+        check(won(low) == NORMAL[3], ("all tries together, one in five", board.now_on("main")))
+        board.set(enabled=False)
+        board.draws(True)
+        check(won(low) == NORMAL[3], "off")
+    finally:
+        board.close()
+    free_on_three(cluster, root)
+
+
+def free_on_three(cluster, root: Path) -> None:
+    """A free model too: it has no rank, so it counts as below the normal setting until complexity 2 starts with it."""
+    free, other = "hermes|nvidia/nemotron-4:free|", "hermes|openai/gpt-oss-2:free|"
+    entries = [dict(zip(("runtime", "model"), key.split("|"))) for key in (free, other)]
+    with mock.patch.object(model_policy, "refuse_introduced", lambda *_a, **_k: None):  # the User may allow a project free models
+        board = Tries(cluster, "threefree", Repo(root / "threefree"), fallbacks=entries)
+    try:
+        board.draws(True)
+        with mock.patch.object(model_policy, "refusal", lambda *_a, **_k: ""), mock.patch.object(model_tries, "ready", lambda *_a, **_k: True), \
+                mock.patch("scripts.ticket_board.shared_allowance.granted", lambda *_a, **_k: True):
+            for cheaper, title, starts in (
+                ([], "", NORMAL[3]), ([["free", "plan:agy-gemini", free]], "", NORMAL[3]), ([["free", "plan:claude", other]], "", other),
+                ([["free", "plan:claude", free]], "Rotate the credentials", NORMAL[3]), ([["free", "plan:claude", free]], "", free),
+                ([["free", "plan:agy-gemini", free], ["plan:agy-gemini", "plan:claude", "agy|gemini-4-neon-low|"]], "", free),
+            ):
+                board.sql("DELETE FROM ticket_board.model_try_levels; INSERT INTO ticket_board.model_try_levels (level, state) VALUES "
+                          f"(2, '{json.dumps({'best': {}, 'before': {}, 'cheaper': cheaper})}');")
+                ticket = board.new(3, title=title)
+                got = board.start(ticket)
+                want = starts if isinstance(starts, tuple) else tuple(starts.split("|"))
+                check(got[:2] == want[:2], (cheaper, title, got))
+                board.do(ticket, "cancel", "director", reason="x")
+                board.runs("main", "claude", OPUS, "high")
+    finally:
+        board.close()
+    # A role whose own model is free: another free one after it took complexity 2 from that.
+    ones = [model_choice.setting_of(key) for key in (free, other)]
+    state = lambda best: {"2": {"best": {"free": best}, "offers": {"free": {"normal": free, "settings": [free, other]}}}}  # noqa: E731
+    check([model_tries.free_earned_on_three(one, state(best), "free") for best in (free, other) for one in ones] == [False, False, False, True], "its own")
+    check(not model_tries.free_earned_on_three(ones[1], state(other), "plan:claude"), "which says nothing about Claude")
 
 
 def whose_work_is_reviewed_by_whom(cluster, root: Path) -> None:
@@ -417,7 +482,7 @@ def it_decides(cluster, root: Path) -> None:
         mine = rows["claude-haiku-5-5 medium on claude"]
         check(mine["now"] and mine["enough"] and mine["ids"] == tried and not mine["normal"], mine)
         check(rows["claude-haiku-5-5 high on claude"]["normal"], "what it replaced is still there")
-        check(all(rows[r]["tokens"]["input"] == 2000 for r in list(rows)[:2]), "with Audit's part in it")
+        check(all(rows[r]["tokens"]["input"] == 2000 for r in rows if rows[r]["tickets"]), "with Audit's part in it")
 
         # An unknown part leaves the ticket's cost unknown, and counted as left out.
         for usd, audit in ((None, 0.5), (1.0, None)):
@@ -566,7 +631,7 @@ def upgraded(cluster, root: Path) -> None:
         check(one and one == other, (what[:90], one[-900:], other[-900:]))
 
 
-PARTS = {"off": off_is_as_before, "limits": what_may_be_tried, "family": whose_work_is_reviewed_by_whom, "ticket": one_ticket,
+PARTS = {"three": complexity_3_is_earned, "off": off_is_as_before, "limits": what_may_be_tried, "family": whose_work_is_reviewed_by_whom, "ticket": one_ticket,
          "cross": another_cli, "usedup": used_up_on_the_way, "heldcli": held_on_another_cli, "fallback": on_a_fallback, "decides": it_decides, "replaced": a_new_version_takes_the_winners_place, "who": only_the_director, "upgraded": upgraded}
 
 if __name__ == "__main__":

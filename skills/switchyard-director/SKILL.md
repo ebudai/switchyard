@@ -1060,6 +1060,20 @@ layer and has no recorded origin; you are told once, and you record the origin
 of the work under the commit. Nothing records the documentation layer by hand:
 where the board has none, Audit uses the ordinary kick-back.
 
+## Having an attempt done again
+
+`ticket-board-write restart-attempt <id> --reason-file PATH` gives up an attempt that
+misses the point or is broken throughout, while the ticket is in Implementation or in a
+review. It is not for findings that can be repaired. The ticket goes back to its implementer
+in a new session on a stronger model, from main, with your reason. A turn that is still going
+on ends first; interrupt the pane if it would be long. Audit has the same command, and the
+board tells you each time: there is nothing to do.
+
+Decide yourself when the board brings you the ticket in triage: its work was given up a second
+time, or no stronger model is left or could be started. Look at the ticket before you give it
+out again: split it, say more, or rate it higher. Given out unchanged, it runs on the strongest
+model its implementer has, in a new session.
+
 ## Last-resort overrides
 
 **Reach for the bounded move first.** `force-move` and `override-move` are not

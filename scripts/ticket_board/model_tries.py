@@ -26,7 +26,7 @@ from . import (agy_usage, api_credits, model_choice, model_cost, model_outcomes,
 from .model_choice import Level, Offer, Setting
 
 PASS_SECONDS = 60.0
-#: Work where a cheaper model's mistake costs most: nothing below the normal setting is tried on it, nor on complexity 3.
+#: Work where a cheaper model's mistake costs most: nothing below the normal setting is tried on it.
 GUARDED = re.compile(r"\b(secur|auth(?!or)|credential|permission|secret|privileg|sandbox|migrat|release|upgrade|deploy|install"
                      r"|rollback|roll back|pgu\d)", re.IGNORECASE)
 _KINDS = {model_cost.CLAUDE_PLAN: "claude", model_cost.CREDITS: "claude", model_cost.AGY_GEMINI: "agy:gemini",
@@ -114,13 +114,18 @@ class Offers:
                 held=setting.runtime == own_runtime, endpoint=endpoint))
         return not self._refused[key]
 
-    def of(self, way: str, level: int, *, from_normal: bool, own: Setting | None = None) -> Offer | None:
-        """`own` is what the role itself normally starts this level with, where this is its own way of paying."""
+    def of(self, way: str, level: int, *, from_normal: bool, own: Setting | None = None,
+           levels: Mapping[str, Any] | None = None, over: str = "") -> Offer | None:
+        """`own` is what the role itself normally starts this level with, where this is its own way of paying. `levels` is
+        what was settled for every level: complexity 3 has below its normal setting only what is earned there (SYRD-1262).
+        `over` is the role's own way where this is another one; without it, that of any role."""
         own_runtime = own.runtime if own else str(self.role_def.get("runtime") or "")
         if way == model_cost.FREE:  # no level table has a free model, so nothing says that one is as good as the normal one
             entries = [Setting(str(e["runtime"]), str(e["model"]), str(e.get("effort") or "")) for e in self._entries
                        if model_cost.way_of(str(e.get("runtime") or ""), str(e.get("model") or "")) == way]
             found = [one for one in dict.fromkeys([*([own] if own else []), *entries]) if self.allowed(one, own_runtime)]
+            if level == 3:
+                found = [one for one in found if one == own or free_earned_on_three(one, levels or {}, way if own else over)]
             if own and from_normal:
                 found = [own]
             return Offer(found[0], tuple(found)) if found and (own or not from_normal) else None
@@ -130,6 +135,8 @@ class Offers:
         if normal is None or ceiling is None or self.mapped(way, normal.model, level) or not self.allowed(normal, own_runtime):
             return None
         settings = [one for one in self._all(way) if self.allowed(one, own_runtime)]
+        if level == 3:
+            settings = [one for one in settings if earned_on_three(one, levels or {})]
         # On complexity 3 the level's own normal setting is the ceiling too.
         return model_choice.within(_KINDS[way], settings, normal=normal, ceiling=normal if level == 3 else ceiling, from_normal=from_normal)
 
@@ -140,6 +147,37 @@ class Offers:
         entries = [e for e in self._entries if model_cost.way_of(str(e.get("runtime") or ""), str(e.get("model") or "")) == way]
         said = [e.get("max_size") for e in entries] if entries else [limits.get(_PROVIDERS.get(way, ""))]
         return any(limit and ticket_size.exceeds(size, limit) for limit in said)
+
+
+def earned_on_three(setting: Setting, levels: Mapping[str, Any]) -> bool:
+    """Whether a setting below complexity 3's normal one may be tried there: its model took complexity 2 from that level's
+    normal setting, in this way of paying and with no more effort than this, or it has complexity 3 already."""
+    state = lambda level: levels.get(str(level)) or {}  # noqa: E731
+    way = setting.way
+    if (state(3).get("best") or {}).get(way) == setting.key:
+        return True
+    won = model_choice.setting_of((state(2).get("best") or {}).get(way, ""))
+    offer = (state(2).get("offers") or {}).get(way) or {}
+    if won is None or won.key == offer.get("normal") or won.key not in (offer.get("settings") or []):
+        return False
+    here, there = (model_choice.rank(_KINDS[way], one.model, one.effort) for one in (setting, won)) if way in _KINDS else (None, None)
+    return here is not None and there is not None and setting.named == won.named and here >= there
+
+
+def free_earned_on_three(setting: Setting, levels: Mapping[str, Any], over: str) -> bool:
+    """The same for a free model, which has no rank among the others: it is what complexity 2, or 3 already, starts with
+    in place of the role's own way of paying (`over`), or of the free model that the role has itself."""
+    for level in ("2", "3"):
+        state = levels.get(level) or {}
+        normal = ((state.get("offers") or {}).get(model_cost.FREE) or {}).get("normal")
+        if (state.get("best") or {}).get(over) == setting.key != normal:
+            return True
+        reached, won = [over], state.get("cheaper") or []
+        for way in reached:
+            reached += [one for one, two, _key in won if two == way and one not in reached]
+        if any(one == model_cost.FREE and key == setting.key and (not over or two in reached) for one, two, key in won):
+            return True
+    return False
 
 
 def ready(listener: Any, gate: Any, conn: Any, way: str, model: str, *, home: Path | None = None) -> bool:
@@ -211,14 +249,14 @@ def choose(
     policy = model_policy.read_policy(str(getattr(listener, "project", "") or getattr(session_clear, "project", "") or ""))
     offers = Offers(role_def, claude_models=available_models if own.runtime in ("claude", "claude-sdk") else None,
                     agy_models=_agy_models(listener, session_clear), mappings=mappings, policy=policy)
-    guarded = level == 3 or bool(GUARDED.search(str(info.get("words") or "")))
+    guarded, levels = bool(GUARDED.search(str(info.get("words") or ""))), info.get("levels") or {}
     # A pulled ticket keeps its conversation. Where the CLI cannot take one along to another model, a ticket that is sent
     # back would stay below the normal setting.
     lowest = guarded or pulled and own.runtime not in session_context.RESUME_COMMANDS
-    mine = offers.of(way, level, from_normal=lowest, own=own) if way else None
+    mine = offers.of(way, level, from_normal=lowest, own=own, levels=levels) if way else None
     if mine is None:
         return res
-    state = (info.get("levels") or {}).get(str(level))
+    state = levels.get(str(level))
     pinned = level in (info.get("pinned") or [])
 
     def as_(setting: Setting) -> tc.ComplexityResolution:
@@ -246,20 +284,20 @@ def choose(
             return res
         if not info.get("sent_back"):
             return as_(setting)
-        there = mine if setting.way == way else offers.of(setting.way, level, from_normal=lowest)
+        there = mine if setting.way == way else offers.of(setting.way, level, from_normal=lowest, levels=levels)
         if there is None or setting.way == model_cost.FREE:
             return res
         return as_(model_choice.rework(setting, there.normal, _KINDS[setting.way]))
     if pinned or decision and decision["ended_why"]:
         return res
 
-    full, among = {way: offers.of(way, level, from_normal=False, own=own) or mine}, {way: mine}
+    full, among = {way: offers.of(way, level, from_normal=False, own=own, levels=levels) or mine}, {way: mine}
     others = [other for other in offers.declared() if other != way] if not pulled else []
     if others:
         own_family = provider_fallback.model_family(own.runtime, own.model)
         reviewers = _reviewer_families(listener, conn, role_def, role, ticket_id)
         for other in others:
-            offer, here = offers.of(other, level, from_normal=False), offers.of(other, level, from_normal=lowest)
+            offer, here = (offers.of(other, level, from_normal=floor, levels=levels, over=way) for floor in (False, lowest))
             if offer is None or here is None or offers.too_small(other, info.get("size")) or not usable(other, here.normal.model):
                 continue
             family = provider_fallback.model_family(here.normal.runtime, here.normal.model)
@@ -277,9 +315,12 @@ def choose(
     one_in = int(info.get("one_in") or model_choice.ONE_IN)
     now = time.time()
     done: Iterable[dict[str, Any]] = ()
-    if draw * one_in < 1:
-        done = model_outcomes.evidence(model_outcomes.outcomes(_ask(conn, "model_try_facts()"), plan=model_cost.claude_plan(home)), level)
-    found = model_choice.start(Level(done, full, state, now), ways, among=among, draw=draw, one_in=one_in)
+    failures: list[tuple[Setting, float]] = []
+    if draw < model_choice.most(one_in):
+        facts = _ask(conn, "model_try_facts()")
+        done = model_outcomes.evidence(model_outcomes.outcomes(facts, plan=model_cost.claude_plan(home)), level)
+        failures = model_outcomes.failures(facts, level)
+    found = model_choice.start(Level(done, full, state, now, failures), ways, among=among, draw=draw, one_in=one_in)
     setting, tried = found if found else (own, False)
     recorded = _ask(conn, "record_model_try(%s, %s, %s, %s, %s, %s, %s, %s, %s::text[])",
                     (ticket_id, role, level, guarded, tried, *setting, sorted(ways)))
@@ -295,7 +336,7 @@ def end(conn: Any, ticket_id: str, why: str) -> bool:
 
 # The listener's pass.
 
-def _of_board(listener: Any, conn: Any, level: int, mappings: Mapping[str, Any]) -> dict[str, Offer]:
+def _of_board(listener: Any, conn: Any, level: int, mappings: Mapping[str, Any], levels: Mapping[str, Any]) -> dict[str, Offer]:
     """What the project's ephemeral implementers together have for a level, held or not: a hold ends, and what was learned
     of a provider stays."""
     policy = model_policy.read_policy(str(getattr(listener, "project", "") or ""))
@@ -307,8 +348,9 @@ def _of_board(listener: Any, conn: Any, level: int, mappings: Mapping[str, Any])
         offers = Offers(role_def, claude_models=None, agy_models=_agy_models(listener), mappings=mappings, policy=policy)
         runtime = str(role_def.get("runtime") or "")
         own = [way for way, its in _RUNTIMES.items() if its == runtime and way in (model_cost.CLAUDE_PLAN, model_cost.CREDITS)]
+        over = own[0] if own else model_cost.FREE if runtime == "hermes" else ""
         for way in dict.fromkeys([*own, *offers.declared(), *([model_cost.AGY_GEMINI, model_cost.AGY_CLAUDE] if runtime == "agy" else [])]):
-            offer = offers.of(way, level, from_normal=False)
+            offer = offers.of(way, level, from_normal=False, levels=levels, over=over)
             if offer is not None:
                 before = found.get(way)
                 found[way] = offer if before is None else Offer(before.normal, tuple(dict.fromkeys([*before.settings, *offer.settings])))
@@ -367,8 +409,9 @@ def run_pass(listener: Any, conn: Any, *, now: float | None = None, home: Path |
 def _settle(listener: Any, conn: Any, facts: Mapping[str, Any], found: list[dict[str, Any]], number: int,
             tickets: list[str], plan: str) -> None:
     good = model_outcomes.evidence(found, number)
-    old = (facts["levels"].get(str(number)) or {}).get("state") or {}
-    level = Level(good, _of_board(listener, conn, number, facts["mappings"]), old, time.time())
+    levels = {key: one.get("state") or {} for key, one in facts["levels"].items()}
+    level = Level(good, _of_board(listener, conn, number, facts["mappings"], levels), levels.get(str(number)) or {}, time.time(),
+                  model_outcomes.failures(facts, number))
     changes = [] if number in (facts["settings"].get("pinned") or []) else level.settle()
     not_free = level.best_not_free()
     state = {**level.state(), "plan": plan, "not_free": not_free.key if not_free else "", "offers": {

@@ -11,6 +11,7 @@ The Director's guide says how to use it ("Finding the cheapest setting by trying
 | `model_outcomes.py` | finished tickets as evidence, the Director's notice and report |
 | `model_tries.py` | the listener's side: what is ready now, the start of a ticket, the pass over finished ones |
 | `model_tries_ops.py` | the Director's operation and commands |
+| `attempt_restart.py` | an attempt that is done again on a stronger model (SYRD-1262) |
 | `hermes_usage.py` | tokens from Hermes's own store |
 
 `pgu1110` adds four tables that no role can read, and the columns `rated_usd`, `allowance_points` and `waited_seconds` on
@@ -51,6 +52,28 @@ compared. A decision is made once, at the first hand-over, and kept for the tick
   with two ways of equal work and equal cost, a role left its own provider for its work in 25, and a free model that had won was
   given up in 19. With `OUT_CHANCE` at 0.5% these were 58 and 27; it is 0.2%.
 
+## Who is tried, how often (SYRD-1262)
+
+- **Shares.** 1 in 10, then 1 in 4 after 3 good tickets, then 1 in 2 after 6 (`SHARES`, `STEPS`). "Good" is compared with
+  alike tickets of what is in use: no more rounds or returns, and no more use. A smaller first share finds a good
+  model later, a larger one spoils more tickets with a bad one. Steps that wait for certainty would come no sooner than
+  the change of the level itself, which needs 10 tickets.
+- **What it does.** 150 tickets of complexity 2 in each of 8 invented projects, with a model of the level below on trial.
+  One that does well gets half the tickets after 39 (at most 45) and the level after 44 (at most 50). One that does
+  badly is given 8 (at most 9) of the 150, of which 6 (at most 7) go badly, and never gets a larger share. Where Audit has
+  half of its failures done again, it is given 6.
+- **Against the rule before**, on 200 tickets in 10 projects: the good model took the level after 45 tickets and not 157, and
+  in all 10 projects and not 7. The bad one was given 8 tickets and not 4.
+- **What it costs.** A setting that had 1 in 5 for itself now starts with 1 in 10, so one with bad luck in its first
+  tickets takes longer to make up for it. "Less effort is enough" was found in 20 of 24 projects, before in 23. A free model
+  that is as good won in 7 of 8, before in 8.
+- **Complexity 3** takes a model from below only once that model is complexity 2's setting, with at least the effort it won
+  with. That includes the same model at less effort than complexity 2's normal one. What is evidence there is gathered anew,
+  because the older decisions of complexity 3 are recorded as guarded.
+  A free model has no rank among the others. It counts as below the normal setting too, until complexity 2 starts with it.
+- **A restart is a failure of the setting the ticket started with**, whoever worked on it when it was given up. Two within
+  90 days drop the setting, which no ordinary bad ticket does: somebody has read the work and said that it is worth nothing.
+
 ## Out of sight
 
 - A start with another setting goes through the same switch as a complexity level's, and leaves the same record.
@@ -62,22 +85,22 @@ compared. A decision is made once, at the first hand-over, and kept for the tick
 
 ## How long it takes
 
-`model_choice_test` runs invented models whose real cost and quality are known, 300 tickets of a level, six times each:
+`model_choice_test` runs invented models whose real cost and quality are known, 300 tickets of a level, twelve times each:
 
 | Case | Right | The last change came after |
 | --- | --- | --- |
-| less effort is enough | 5 of 6 | 35 to 288 tickets, middle 61 |
-| a larger model needs less in all | 6 of 6 | 65 to 234, middle 213 |
-| the normal setting is right | 6 of 6 | never changed |
-| the best one turns bad after 150 | 6 of 6: 5 changed back, 1 had never changed | 156 to 176, middle 164 |
+| less effort is enough | 10 of 12 | 51 to 272 tickets, middle 96 |
+| a larger model needs less in all | 12 of 12 | 84 to 224, middle 144 |
+| the normal setting is right | 12 of 12 | never changed |
+| the best one turns bad after 150 | 12 of 12: 10 changed back, 2 had never changed | 159 to 264, middle 171 |
 
 With two ways of paying, eight times each:
 
 | Case | Result |
 | --- | --- |
-| a free model wins, and its work turns bad after ticket 150 | 8 of 8: it won after 34 to 102 tickets and was given up after 155 to 164 |
+| a free model wins, and its work turns bad after ticket 150 | 7 of 8: it won after 35 to 104 tickets and was given up after 152 to 162; in one it never won |
 | agy takes only small tickets and needs as much for the same ticket | no change in 8 of 8 |
-| agy takes only small tickets and needs a fifth | it won in 8 of 8, after 62 to 222 tickets |
+| agy takes only small tickets and needs a fifth | it won in 8 of 8, after 56 to 218 tickets |
 
 It is slow because one ticket's cost can be several times another's of the same level, and because every finished ticket
 is another look, for which `CHANCE` is 1% and not 5%.

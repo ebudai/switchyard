@@ -1755,7 +1755,7 @@ It is **off** until you switch it on, and then it is on for this project only:
 
 ```bash
 ticket-board-write model-tries --on            # or --off: every start is as before
-ticket-board-write model-tries --one-in 5      # the share of tickets that try something, 1 in 2 to 1 in 100
+ticket-board-write model-tries --one-in 5      # at most this share tries something, until a setting has earned more
 ticket-board-write model-tries --pin 2         # level 2 keeps its setting; --unpin 2 lets it go
 ticket-board-read model-tries                  # what is used now, what was tried, and the figures (--json)
 ```
@@ -1764,6 +1764,13 @@ ticket-board-read model-tries                  # what is used now, what was trie
 Nothing on a ticket, the board page, a notice or a handover says that a ticket was a try, or that the
 project makes any. Do not mention it to an implementer or to Audit: whoever knows works or judges differently.
 
+**Cheaper models first, and more often as they do well (SYRD-1262).** Where a level may use the model of the
+level below, that model's strongest settings (`xhigh`, then `high`) are tried before other efforts of the present
+model. Each setting on trial has its own share of the tickets: 1 in 10 at first, 1 in 4 after 3 finished tickets that
+held up and used no more, 1 in 2 after 6. Two bad tickets of three, or one that had to be done again, take it back to
+1 in 10 at once. `--one-in` limits all tries together, until a setting has earned a larger share. The report says
+each setting's share now, and why.
+
 **What is never tried**
 
 - Any role but an ephemeral implementer; an unrated ticket; one the User allowed Fable; a level you
@@ -1771,8 +1778,11 @@ project makes any. Do not mention it to an implementer or to Audit: whoever know
 - Anything that costs money for each use, Fable, the effort `max`, a model the project may not use, a
   provider on hold or out of its allowance, and a CLI this account is not signed in to.
 - A setting above the normal one of the next level up, or on level 3 above its own.
-- On complexity 3, and on tickets whose title or rating reason speaks of security, a migration or a
-  release: anything below the level's normal setting.
+- On tickets whose title or rating reason speaks of security, a migration or a release: anything below the
+  level's normal setting.
+- On complexity 3: anything below its normal setting, except a model that has become the setting of complexity 2,
+  with at least the effort it won with there. It starts again with the smallest share. A free model has to win
+  complexity 2 first as well.
 - Another model family where Audit would then review its own family's work.
 - Codex, Copilot, `claude-glm` and paid Hermes models, because the board cannot measure what they use.
 - In a project where implementers take tickets from a queue themselves: another CLI than the role's own.
@@ -1809,6 +1819,33 @@ Expect 100 to 300 finished tickets of a level before it settles; in between, a f
 they would have. A ticket built by several models, on a fallback, or finished without a commit counts for nothing.
 
 How it is built, and why: [SYRD-1102](../syrd-1102-model-tries.md).
+
+### An attempt that was not up to it
+
+Some work is not worth repairing: it misses the point, or is broken throughout. Audit can then have it done again
+instead of kicking it back, and so can you, while the ticket is in Implementation or in a review (SYRD-1262):
+
+```bash
+ticket-board-write restart-attempt <id> --reason-file PATH
+```
+
+It is not for a list of findings. The ticket goes back to its implementer in a **new session on a stronger model**: the
+level's normal one, or the next level's if the ticket had that already. Another effort or version of the same model, or the
+same one in another CLI, is not a stronger model. The session starts from main, gets the ticket and the reason, and is told
+where the old attempt is. That commit is kept as `refs/switchyard/attempts/<ticket>/<number>` in the implementer's
+repository. A turn that is still going on ends first, and what it then submits is refused. The ticket waits
+while the stronger model's provider is on hold, another ticket's command runs in the pane, or the role's saved model cannot
+be read. No round of it goes to a model that failed, or to a weaker one.
+
+You are told each time Audit does it, with nothing to do. The ticket comes to **you** in triage instead when it is the second
+time, when no stronger model is left (the ticket had complexity 3's model, for example) or could be started, and when its
+implementer keeps one session for all its tickets. Change it, split it or rate it higher; given out again as it is, it runs
+on the strongest model there is.
+
+With the tries on, a restart counts at once as a failure of the setting the ticket started with: its share falls to the
+smallest, and after a second one within 90 days it is not used at that level any more, even if it was the level's
+own. All that the ticket used counts for that setting, never for the one that did the work again. With them off, it counts for nothing
+but the ticket. `ticket-board-read model-tries` lists the restarts.
 
 ## Reports to other boards
 

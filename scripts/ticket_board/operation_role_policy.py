@@ -131,6 +131,7 @@ DEFAULT_OPERATION_ALLOWED_ROLES = {
     "set_complexity_config": {"director", "user"},
     "set_size": {"director", "user"},  # SYRD-1090
     "set_caused_by": {"director"},  # SYRD-1232
+    "restart_attempt": {"audit", "director"},  # SYRD-1262
     # SYRD-1038: autonomous mode switch: the User from the board page, or the Director from the CLI.
     "set_autonomous_mode": {"director", "user"},
     "review_trial": {"director"},  # SYRD-1082
@@ -244,7 +245,12 @@ COMPOSED_OPERATION_CAPABILITIES = {
     "model_tries": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1102
     "test_batch": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1221
     "set_caused_by": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1232: the database checks it again
+    "restart_attempt": frozenset({"set_manually_controlled", "merge"}),  # SYRD-1262: the Director's part of it
 }
+
+#: An operation in place of a declared transition: whoever may take that one on the ticket now may ask for this instead.
+#: SYRD-1262: Audit restarts an attempt instead of kicking it back. The database checks the same.
+OPERATION_IN_PLACE_OF = {"restart_attempt": "audit_kick_back"}
 
 #: SYRD-93: publication is admitted by declared capability, never by role name.
 #: This map is the legacy, pre-declarative admission table, so these two

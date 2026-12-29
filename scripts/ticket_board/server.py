@@ -54,7 +54,7 @@ from .local_peer_authority import (
 )
 from .operation_role_policy import (
     CALLER_ROLES,
-    COMPOSED_OPERATION_CAPABILITIES,
+    COMPOSED_OPERATION_CAPABILITIES, OPERATION_IN_PLACE_OF,
     CONTROL_OVERRIDE_OPERATIONS, OPERATOR_OR_CONTROL_OPERATIONS,
     DEFAULT_IMPLEMENTER_ROLES,
     DEFAULT_OPERATION_ALLOWED_ROLES,
@@ -362,7 +362,7 @@ class TicketBoardHandler(BaseHTTPRequestHandler):
             if ticket_id:
                 ticket = self.app.get_ticket(ticket_id)
                 from .workflow_config import available_transitions
-                if any(t["action"] == operation for t in available_transitions(cfg, ticket, caller_role)):
+                if any(t["action"] in (operation, OPERATION_IN_PLACE_OF.get(operation)) for t in available_transitions(cfg, ticket, caller_role)):
                     return
             if operation not in role["capabilities"]:
                 if operation in CONTROL_OVERRIDE_OPERATIONS and (

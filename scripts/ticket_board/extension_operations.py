@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import (audit_return, autonomous_mode_ops, batch_testing_ops, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, complexity_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, model_results, model_tries_ops, pull_queue, reminder_snooze, shared_allowance_ops,
+from . import (attempt_restart, audit_return, autonomous_mode_ops, batch_testing_ops, board_diagnostics, break_glass, blocker_explanation, blocker_review, cohort_ops, complexity_ops, provider_fallback, provider_hold_ops, context_continuation, director_notice, documentation_candidate, execution_lease_ops, model_results, model_tries_ops, pull_queue, reminder_snooze, shared_allowance_ops,
                plan_candidate, plan_view, project_completion, recovery_packet, reopen_restore, report_intake, research_finding, review_answers, review_trials, router_role, size_review, ticket_size, uat_instructions, ui_delegation,
                ticket_causes, user_events, user_wait, work_pause_ops)
 
@@ -20,7 +20,8 @@ OPERATIONS = (reminder_snooze.OPERATIONS | size_review.OPERATIONS | report_intak
               | work_pause_ops.OPERATIONS | autonomous_mode_ops.OPERATIONS | research_finding.OPERATIONS
               | plan_candidate.OPERATIONS | project_completion.OPERATIONS | complexity_ops.OPERATIONS | ticket_size.OPERATIONS
               | review_trials.OPERATIONS | model_results.OPERATIONS | model_tries_ops.OPERATIONS
-              | batch_testing_ops.OPERATIONS | ticket_causes.OPERATIONS)
+              | batch_testing_ops.OPERATIONS | ticket_causes.OPERATIONS
+              | attempt_restart.OPERATIONS)
 
 #: What a verdict carries besides the move: Audit's complexity calibration, and the review measurements (SYRD-1082).
 Verdict = tuple[dict[str, Any] | None, dict[str, Any] | None]
@@ -81,6 +82,8 @@ def perform(app: Any, operation: str, payload: dict[str, Any], *, caller_role: s
         return ticket_size.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     if operation in ticket_causes.OPERATIONS:  # SYRD-1232
         return ticket_causes.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
+    if operation in attempt_restart.OPERATIONS:  # SYRD-1262: Audit's or the Director's
+        return attempt_restart.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     if operation in model_results.OPERATIONS:  # SYRD-1101: the Director's alone
         return model_results.perform(app, operation, payload, caller_role=caller_role, ticket_id=ticket_id)
     if operation in model_tries_ops.OPERATIONS:  # SYRD-1102: the Director's alone

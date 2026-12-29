@@ -59,7 +59,8 @@ def add_write_parser(subparsers: Any) -> None:
     switch = parser.add_mutually_exclusive_group()
     switch.add_argument("--on", dest="enabled", action="store_const", const=True, default=None, help="try, and use what is found")
     switch.add_argument("--off", dest="enabled", action="store_const", const=False, help="start every ticket with the level table again")
-    parser.add_argument("--one-in", type=int, metavar="N", help=f"one rated ticket in N is a try (default {model_choice.ONE_IN})")
+    parser.add_argument("--one-in", type=int, metavar="N", help=f"at most one rated ticket in N is a try, until a setting has earned "
+                             f"more by doing well (default {model_choice.ONE_IN})")
     parser.add_argument("--pin", type=int, choices=(1, 2, 3), metavar="LEVEL", help="keep this level's setting, and try nothing there")
     parser.add_argument("--unpin", type=int, choices=(1, 2, 3), metavar="LEVEL", help="let this level be tried again")
 

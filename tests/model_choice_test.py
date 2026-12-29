@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SYRD-1102: the rules that find the cheapest setting, on invented tickets.
+"""SYRD-1102, SYRD-1262: the rules that find the cheapest setting, on invented tickets.
 
 Every figure here is made up, so the right answer is known. The last part plays whole projects through the rules and says
 how many tickets they took to settle.
@@ -80,8 +80,8 @@ def around(middle: float, number: int = 12) -> list[float]:
     return [middle * (0.8 + 0.4 * (n * 7 % number) / number) for n in range(number)]
 
 
-def settled(outcomes: list[dict], offers=None, state=None) -> tuple[Level, list[dict]]:
-    level = Level(outcomes, offers or LEVEL_1, state, NOW)
+def settled(outcomes: list[dict], offers=None, state=None, failures=()) -> tuple[Level, list[dict]]:
+    level = Level(outcomes, offers or LEVEL_1, state, NOW, failures)
     changes = level.settle()
     for change in changes:
         check(change["from"] and change["to"] and change["why"], change)
@@ -114,7 +114,109 @@ def the_share() -> None:
     check(700 < tries < 900, ("one in five", tries))
     check(all((setting == HIGH) != tried for setting, tried in drawn), "the others start with the normal setting")
     check(mc.start(level, [PLAN], draw=0.09, one_in=10)[1] and not mc.start(level, [PLAN], draw=0.11, one_in=10)[1], "another share")
+    part = lambda **more: [(one["setting"], round(one["share"], 9)) for one in level.shares([PLAN], **more) if one["share"]]  # noqa: E731
+    check(part() == [(MEDIUM, .1), (on("haiku", "xhigh"), .1)], ("the smallest share each, within one in five", part()))
+    check(part(one_in=10) == [(MEDIUM, .1)] and part(one_in=20) == [(MEDIUM, .05)] and len(part(one_in=2)) == 5, "--one-in bounds them all")
+    check([mc.start(level, [PLAN], draw=draw)[0] for draw in (0.0, 0.099, 0.101, 0.199, 0.2, 0.999)]
+          == [MEDIUM, MEDIUM, on("haiku", "xhigh"), on("haiku", "xhigh"), HIGH, HIGH], "one draw says which")
     check(mc.start(level, [CREDITS], draw=0.0) is None, "a role that can pay in none of the ways has nothing here")
+
+
+SONNET = on("sonnet", "high")
+LEVEL_2 = {PLAN: offer(SONNET, on("opus", "high"))}
+
+
+def cheaper_models_first() -> None:
+    order = lambda outcomes=(), offers=LEVEL_2, state=None, ways=(PLAN,), **more: [  # noqa: E731
+        one[0] for one in Level(outcomes, offers, state, NOW, **more).order(list(ways))]
+    first = [on("haiku", "xhigh"), HIGH]
+    check(order()[:3] == [*first, on("sonnet", "medium")], ("its strongest first, then the present model's own steps", order()))
+    check(order()[-1] == LOW and set(order()) == set(LEVEL_2[PLAN].settings) - {SONNET}, "each of the rest in the order of its distance")
+    begun = tickets(on("sonnet", "medium"), around(8.0, 5)) + tickets(SONNET, around(9.0))
+    check(order(begun)[:3] == [*first, on("sonnet", "medium")], "also before an effort step that has begun")
+    check(order(offers=LEVEL_1)[0] == MEDIUM, "no model is below this level's: the steps, as before")
+    opus = on("opus", "high")
+    third = {PLAN: offer(opus, opus)}
+    check(order(offers=third)[:4] == [on("sonnet", "xhigh"), SONNET, *first], "the nearest model first")
+    # One that nothing speaks for so far lets the others go first.
+    dear = tickets(on("haiku", "xhigh"), around(9.5, 5)) + tickets(SONNET, around(9.0))
+    check(order(dear)[0] == HIGH and order(dear).index(on("haiku", "xhigh")) > order(dear).index(on("opus", "high")), order(dear))
+    # And one whose work does not hold up takes its lower efforts with it.
+    bad = tickets(on("haiku", "xhigh"), around(4.0, 5), rounds=[4, 5]) + tickets(SONNET, around(9.0))
+    check(not any("haiku" in one.model for one in order(bad)), order(bad))
+    # What was replaced is still the first to be tried again.
+    was = {"best": {PLAN: HIGH.key}, "before": {PLAN: {"key": SONNET.key, "at": NOW - 3600}}}
+    check(order(state=was)[0] == SONNET, "the old one")
+    # agy has the effort in the model's name.
+    agy = {GEMINI: mc.within("agy:gemini", [Setting("agy", f"gemini-4-{one}") for one in ("helium-low", "helium-high", "neon-low", "neon-medium")],
+                             normal=Setting("agy", "gemini-4-neon-low"), ceiling=Setting("agy", "gemini-4-neon-medium"), from_normal=False)}
+    check(order(offers=agy, ways=(GEMINI,)) == [Setting("agy", f"gemini-4-{one}") for one in ("helium-high", "neon-medium", "helium-low")], order(offers=agy, ways=(GEMINI,)))
+    check([mc.tier(one) for one in (MODELS["sonnet"], "claude-sonnet-5-5-high", "gemini-4-neon-low", "gpt-6.1-sol", "z-ai/glm-5.4")]
+          == ["sonnet", "sonnet", "neon", "sol", "z-ai/glm-5.4"], "a model by its name, whatever its version, CLI and effort")
+
+
+def a_share_grows() -> None:
+    small, base = on("haiku", "xhigh"), tickets(SONNET, around(9.0), ago=20, sent_back=[0, 0, 0, 0, 0, 1], rounds=[1, 1, 1, 3])
+    share = lambda outcomes, failures=(), one_in=5, setting=small: next((  # noqa: E731
+        (round(one["share"], 9), one["step"], one["why"]) for one in Level([*base, *outcomes], LEVEL_2, None, NOW, failures).shares([PLAN], one_in=one_in)
+        if one["setting"] == setting), None)
+    good = lambda number, **more: tickets(small, around(4.0, 12)[:number], **more)  # noqa: E731
+    for number, expected in ((0, .1), (2, .1), (3, .25), (5, .25), (6, .5), (9, .5)):
+        check(share(good(number))[0] == expected, (number, share(good(number))))
+    check("held up and used no more than claude-sonnet-5-6 high on claude" in share(good(6))[2] and "3 good ones are needed" in share([])[2], "and why")
+    check(share(good(3), one_in=50)[0] == .25 and share(good(2), one_in=50)[0] == .02, "beyond --one-in once it is earned, not before")
+    # What it has earned is the room for all: the others wait.
+    level = Level([*base, *good(3)], LEVEL_2, None, NOW)
+    parts = {one["setting"]: one["share"] for one in level.shares([PLAN])}
+    check(math.isclose(sum(parts.values()), .25) and parts[HIGH] == 0, parts)
+    check("waits its turn" in next(one["why"] for one in level.shares([PLAN]) if one["setting"] == HIGH), "and it is said")
+    two = Level([*base, *good(6), *tickets(HIGH, around(3.0, 6))], LEVEL_2, None, NOW).shares([PLAN])
+    check(math.isclose(sum(one["share"] for one in two), .5), "never more than half the tickets")
+    check(mc.start(level, [PLAN], draw=.24) == (small, True) and mc.start(level, [PLAN], draw=.26) == (SONNET, False), "the draw follows")
+    # It holds up and costs no more, or it stays where it is.
+    for name, outcomes in (("dearer", tickets(small, [7.0, 13.0, 8.0, 12.0, 9.0, 10.0])), ("more rounds", good(8, rounds=[1, 3, 2, 2])),
+                           ("what it used is not known", tickets(small, [None] * 8)), ("another auditor", good(8, auditors=("sonnet",)))):
+        check(share(outcomes)[1] == 0 and share(outcomes)[0] <= .1, (name, share(outcomes)))
+    check(share(tickets(small, [4.0, 4.0, 4.0, None, None, None, None]))[0] == .25, "only known ones count towards more")
+    # After bad ones it begins anew, at once, and grows by its later tickets.
+    at = lambda days, number, **more: good(number, ago=days, **more)  # noqa: E731
+    check(share(at(9, 8) + at(5, 1, rounds=3))[0] == .5, "one bad ticket among good ones")
+    for bad in ({"rounds": 3}, {"sent_back": 1}):
+        check(share(at(9, 8) + at(5, 2, **bad))[:2] == (.1, 0), (bad, share(at(9, 8) + at(5, 2, **bad))))
+        check("bad" in share(at(9, 8) + at(5, 2, **bad))[2], "and it says so")
+        check(share(at(9, 8) + at(5, 2, **bad) + at(1, 3))[0] == .25, "and grows again, from the start")
+    # A ticket done again from the start is one such failure by itself; two end it.
+    once = [(small, NOW - 5 * mc.DAY)]
+    check(share(at(9, 8), once)[:2] == (.1, 0) and "done again from the start" in share(at(9, 8), once)[2], share(at(9, 8), once))
+    check(share(at(9, 8) + at(1, 6), once)[0] == .5, "its tickets since then count")
+    check(share(at(9, 8), once * 2) is None, "the second time it is dropped")
+    level = Level([*base, *at(9, 8)], LEVEL_2, None, NOW, once * 2)
+    check(level.turn(small, SONNET, "points").startswith("dropped: its work had to be done again"), level.turn(small, SONNET, "points"))
+    check(HIGH not in [one[0] for one in level.order([PLAN])], "and less effort of the same model with it")
+    check(share(at(9, 8), [(small, NOW - 91 * mc.DAY)] * 2)[0] == .5, "not for ever")
+    check(share(at(9, 8), [(on("haiku", "xhigh", "claude-sdk"), NOW - 5 * mc.DAY)] * 2) is None, "the same model, whoever paid")
+    check(share(at(9, 8), [(HIGH, NOW - 5 * mc.DAY)] * 2)[0] == .5, "but not another setting")
+
+
+def done_again_twice() -> None:
+    """A setting that won its level loses it for two such tickets, without waiting for ten."""
+    small = on("haiku", "xhigh")
+    won = {"best": {PLAN: small.key}, "before": {PLAN: {"key": SONNET.key, "at": NOW - 10 * mc.DAY}}}
+    rows = tickets(small, around(4.0, 9)) + tickets(SONNET, around(9.0))
+    check(not settled(rows, LEVEL_2, won, [(small, NOW - 3600)])[1], "once is not enough")
+    level, changes = settled(rows, LEVEL_2, won, [(small, NOW - 3600), (small, NOW - 7200)])
+    check([(c["from"], c["to"]) for c in changes] == [(small.key, SONNET.key)] and "done again" in changes[0]["why"], changes)
+    again = Level(rows + tickets(small, around(1.0, 12)), LEVEL_2, level.state(), NOW, [(small, NOW - 3600), (small, NOW - 7200)])
+    check(not again.settle() and again.chosen([PLAN]) == SONNET, "it does not win it back while that is known")
+    check(not settled(rows, LEVEL_2, None, [(SONNET, NOW - 3600)] * 3)[1], "the level table's own setting has nothing to give way to")
+    # The one before it is no better: the level table's.
+    state = {"best": {PLAN: small.key}, "before": {PLAN: {"key": HIGH.key, "at": NOW - 10 * mc.DAY}}}
+    _level, changes = settled(rows, LEVEL_2, state, [(one, NOW - 3600) for one in (small, small, HIGH, HIGH)])
+    check([c["to"] for c in changes] == [SONNET.key], changes)
+    # One that is only on trial is still tried after one such ticket, and no more after two.
+    for times in (1, 2):
+        level = Level(tickets(SONNET, around(9.0)), LEVEL_2, {}, NOW, [(small, NOW - 3600)] * times)
+        check((small in [one["setting"] for one in level.shares([PLAN])]) is (times == 1), ("on trial", times))
 
 
 def what_wins() -> None:
@@ -469,7 +571,7 @@ PROJECTS = {
     "the normal setting is right": ({**WORK, MEDIUM: (2.4, .5), LOW: (2.3, .3)}, None, HIGH),
     "the winner turns bad after 150": (WORK, (150, WORSE), HIGH),
 }
-SEEDS, LENGTH = 6, 300
+SEEDS, LENGTH = 12, 300
 
 
 def project(job: tuple[str, int]) -> tuple[str, bool, list[int], int, int]:
@@ -499,6 +601,72 @@ def project(job: tuple[str, int]) -> tuple[str, bool, list[int], int, int]:
     return name, mc.setting_of(state["best"].get(PLAN, HIGH.key)) == right, changed, tries, too_high
 
 
+# Complexity 2, with the model of the level below it: what it does well, what it does badly, and the latter where Audit has
+# every second hopeless first attempt done again from the start on the level's own setting.
+OWN = {on("sonnet", "low"): (5, .6), on("sonnet", "medium"): (8.7, .8), on("sonnet", "high"): (9, .9), on("sonnet", "xhigh"): (13, .91),
+       on("opus", "low"): (12, .9), on("opus", "medium"): (16, .93), on("opus", "high"): (22, .95)}
+GOOD_BELOW = {**OWN, **{on("haiku", effort): one for effort, one in zip(mc.EFFORTS, ((1, .35), (1.2, .6), (2.5, .85), (4, .87)))}}
+BAD_BELOW = {**OWN, **{on("haiku", effort): one for effort, one in zip(mc.EFFORTS, ((1, .05), (1.2, .1), (2.5, .2), (4, .25)))}}
+BELOW = {"a cheaper model that does well": (GOOD_BELOW, 0.0), "a cheaper model that does badly": (BAD_BELOW, 0.0),
+         "the same, and Audit has half of its failures done again": (BAD_BELOW, 0.5)}
+BELOW_LENGTH = 150
+
+
+def below(job: tuple[str, int]) -> tuple[str, int | None, int | None, int, int]:
+    """When it had half the tickets, when it had the level, how many it was given, and how many of those went badly."""
+    name, seed = job
+    truth, again = BELOW[name]
+    dice, state, done, failures, now = random.Random(seed), {}, [], [], NOW
+    half = won = None
+    given = spoiled = 0
+    for number in range(BELOW_LENGTH):
+        now += mc.DAY / 5
+        level = Level(done, LEVEL_2, state, now, failures)
+        if half is None and number % 3 == 0 and any(one["share"] == .5 and "haiku" in one["setting"].model for one in level.shares([PLAN])):
+            half = number
+        setting, _tried = mc.start(level, [PLAN], draw=dice.random())
+        cheap = "haiku" in setting.model
+        uses, passes = truth[setting]
+        rounds, amount, restarted = 0, 0.0, False
+        while rounds < 6:
+            rounds += 1
+            amount += uses * dice.lognormvariate(0, .5) + dice.lognormvariate(0, .3)
+            if dice.random() < passes:
+                break
+            if cheap and rounds == 1 and dice.random() < again:
+                failures.append((setting, now))
+                restarted, (uses, passes) = True, truth[SONNET]
+        given += cheap
+        spoiled += cheap and (restarted or rounds >= 3)
+        done.append({"id": str(number), "setting": setting, "auditors": ["opus"], "guarded": False, "ways": (PLAN,), "decided_at": now - 60,
+                     "done_at": now + 3600, "rounds": rounds, "sent_back": int(dice.random() < .05), "seconds": 3600.0 * rounds, "used": used(setting, amount)})
+        level = Level(done, LEVEL_2, state, now + 3600, failures)
+        level.settle()
+        state = level.state()
+        if won is None and "haiku" in state["best"].get(PLAN, ""):
+            won = number + 1
+    return name, half, won, given, spoiled
+
+
+def a_model_from_below() -> None:
+    found = defaultdict(list)
+    with ProcessPoolExecutor(max(2, min(24, (os.cpu_count() or 4) // 2))) as pool:
+        for name, *rest in pool.map(below, [(name, seed) for name in BELOW for seed in range(8)]):
+            found[name].append(rest)
+    middle = lambda values: sorted(values)[len(values) // 2]  # noqa: E731
+    for name, runs in found.items():
+        halves, wins, given, spoiled = zip(*runs)
+        when = lambda values: f"{middle(values)} (last {max(values)})" if None not in values else f"in {sum(v is not None for v in values)} of {len(values)}"  # noqa: E731
+        print(f"{name}: half the tickets after {when(halves)}, the level after {when(wins)}; of {BELOW_LENGTH} tickets it was given "
+              f"{middle(given)} (most {max(given)}), and {middle(spoiled)} of them went badly (most {max(spoiled)})")
+    good, bad, stopped = found.values()
+    check(all(half is not None and won is not None for half, won, _given, _spoiled in good), ("half, then the level", good))
+    check(middle([half for half, *_rest in good]) <= 60 and middle([run[1] for run in good]) <= 80, ("soon", good))
+    check(not any(won for runs in (bad, stopped) for _half, won, _given, _spoiled in runs), ("never the level", bad, stopped))
+    check(max(run[2] for run in bad) <= 25 and max(run[3] for run in bad) <= 15, ("few are spoiled", bad))
+    check(middle([run[2] for run in stopped]) <= middle([run[2] for run in bad]) and max(run[3] for run in stopped) <= 8, ("fewer with a restart", stopped))
+
+
 FREE_ONLY = {PLAN: Offer(HIGH, (HIGH,)), FREE: Offer(FREE_A, (FREE_A,))}
 SMALL_ONLY = {PLAN: Offer(HIGH, (HIGH,)), GEMINI: Offer(Setting("agy", "gemini-4-helium-high"), (Setting("agy", "gemini-4-helium-high"),))}
 
@@ -524,7 +692,7 @@ def two_ways(job: tuple[str, int]) -> tuple[str, list[tuple[int, str]]]:
     return name, changed
 
 
-def whole_projects() -> None:
+def projects_with_two_ways() -> None:
     ways = defaultdict(list)
     names = ("free, and its work turns bad after 150", "agy takes only small tickets, and needs as much", "agy takes only small tickets, and needs less")
     with ProcessPoolExecutor(max(2, min(24, (os.cpu_count() or 4) // 2))) as pool:
@@ -533,9 +701,15 @@ def whole_projects() -> None:
     for name, runs in ways.items():
         print(f"{name}: {runs}")
     free, same, less = (ways[name] for name in names)
-    check(all([way for _n, way in run] == [FREE, PLAN] and run[0][0] < 150 < run[1][0] for run in free), ("won, then given up", free))
+    # Three of the first five tickets of a good one can need another round by chance. At the smallest share it may then take
+    # longer than the 150 tickets there are to make up for that: in one project of eight it never wins (SYRD-1262).
+    won = [run for run in free if run]
+    check(len(won) >= 7 and all([way for _n, way in run] == [FREE, PLAN] and run[0][0] < 150 < run[1][0] for run in won), ("won, then given up", free))
     check(not any(same), ("as much for the same ticket: no change", same))
     check(all([way for _n, way in run] == [GEMINI] for run in less), ("less for the same ticket: it wins", less))
+
+
+def whole_projects() -> None:
     found = defaultdict(list)
     with ProcessPoolExecutor(max(2, min(24, (os.cpu_count() or 4) // 2))) as pool:
         for name, right, changed, tries, too_high in pool.map(project, [(name, seed) for name in PROJECTS for seed in range(SEEDS)]):
@@ -546,13 +720,14 @@ def whole_projects() -> None:
         print(f"{name}: right in {sum(right for right, _c, _t in runs)} of {SEEDS} projects of {LENGTH} tickets, "
               f"last change after {f'{last[0]} to {last[-1]} tickets (middle {last[len(last) // 2]})' if last else 'none'}; "
               f"changes {dict(Counter(len(changed) for _r, changed, _t in runs))}")
-        check(sum(right for right, _c, _t in runs) >= SEEDS - 1, (name, runs))
+        # In a few the right setting has bad luck with its first tickets and is dropped (SYRD-1262: 20 of 24, before it 23).
+        check(sum(right for right, _c, _t in runs) >= SEEDS - 2, (name, runs))
         check(all(len(changed) <= 4 for _r, changed, _t in runs), (name, "does not take turns", runs))
     check(not any(changed for _r, changed, _t in found["the normal setting is right"]), "no change where there is nothing to gain")
 
 
 def main() -> int:
-    for part in (what_is_offered, the_share, what_wins, what_goes, what_it_costs_us, what_a_way_keeps, a_new_setting_earns_its_own_win, bad_work_of_ones_own, only_alike_tickets, what_a_ticket_goes_on_with, figures, whole_projects):
+    for part in (what_is_offered, the_share, cheaper_models_first, a_share_grows, done_again_twice, what_wins, what_goes, what_it_costs_us, what_a_way_keeps, a_new_setting_earns_its_own_win, bad_work_of_ones_own, only_alike_tickets, what_a_ticket_goes_on_with, figures, a_model_from_below, projects_with_two_ways, whole_projects):
         part()
     print(f"model_choice_test: {CHECKS} checks ok")
     return 0

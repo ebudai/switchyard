@@ -183,6 +183,15 @@ system working, not a bug to route around.
   nothing moves, unless the ticket passed Documentation with the revision you reviewed
   and that stage and owner still take work. `audit_return.documentation` says where it
   goes, or why not. When in doubt, use `audit-kick-back`.
+- `restart-attempt` — audit → the implementer, instead of a kick-back (SYRD-1262): the attempt
+  misses the point or is broken throughout, so repairing it is not worth it. Never for a list
+  of findings, which go back with `audit-kick-back`. The ticket is done again from main, in a new
+  session on a stronger model. The required `--reason` says what is wrong with the attempt as a
+  whole; the new session gets it, is told where the old attempt is, and need not use any of it.
+  It takes `--problems` and `--review-effort` as every verdict does. A second time, or where no
+  stronger model is left, the ticket goes to the Director in `analysis`. The Director can do the
+  same while a ticket is in Implementation or in a review. It works on every ticket, whatever
+  model it ran on, and says nothing of that. The pane that made the attempt cannot submit it any more.
 - `research-sign-off` / `research-kick-back` — where the project runs the research stage:
   research_review → analysis, when every claim in the finding is backed by what was run or
   cited; or → research, with what is missing as the required `--reason`. You review the

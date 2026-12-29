@@ -17,7 +17,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
         sys.path.insert(0, extra)
 
 import json  # noqa: E402
-from model_tries_board import HAIKU, Repo, Tries, check  # noqa: E402
+from model_tries_board import HAIKU, SONNET, Repo, Tries, check  # noqa: E402
 from review_trial_board import read_cli, run  # noqa: E402
 from review_trial_unseen_test import plain, server_reads  # noqa: E402
 
@@ -43,7 +43,7 @@ def same_work(board: Tries, repo: Repo, *, tried: bool) -> dict[str, str]:
     board.draws(tried)
     ticket = board.new(1)
     check(board.start(ticket) == SAME and board.decision(ticket)["tried"] is tried, (tried, board.now_on("main")))
-    board.handed(ticket, "main")
+    board.handed(ticket, "main", model=HAIKU)
     look("in implementation")
     commit = lambda name, text: repo.commit(name, repo.main[0], {"new.txt": text})  # noqa: E731
     board.do(ticket, "submit_to_audit", "main", commit_hash=commit(f"one-{tried}", "work\n"))
@@ -52,12 +52,19 @@ def same_work(board: Tries, repo: Repo, *, tried: bool) -> dict[str, str]:
     look("in review")
     board.do(ticket, "audit_kick_back", "audit", reason="two things to fix", problems=2, review_effort="more", needed_complexity=1)
     board.deliver()
-    board.handed(ticket, "main", session="relaunched")
+    board.handed(ticket, "main", model=HAIKU, session="relaunched")
     look("returned")
     board.do(ticket, "submit_to_audit", "main", commit_hash=commit(f"two-{tried}", "work, better\n"))
     board.deliver()
     board.handed(ticket, "audit", session="again")
     look("in review again")
+    # SYRD-1262: not even to Audit, which gives the attempt up.
+    board.do(ticket, "restart_attempt", "audit", reason="it misses the point", problems=5, review_effort="more")
+    look("given up")
+    board.deliver()
+    check(board.now_on("main")[1:] == (SONNET, "high"), board.now_on("main"))
+    board.handed(ticket, "main", model=SONNET, session="anew")
+    look("done again")
     seen["notices"], seen["answers"] = plain(board.sent), plain(board.answers)
     seen["switches"] = plain(board.asked)
     return seen
@@ -84,7 +91,7 @@ def sameness(cluster, root: Path) -> None:
             differ.append(f"{what}: ...{one[max(0, at - 90):at + 90]!r} and ...{other[max(0, at - 90):at + 90]!r}")
         named = one.replace("invalid choice: 'model-tries'", "").replace("pgu1110_syrd1102_model_tries.sql", "")
         for word in ("model_tr", "model-tr", "model tr", "allowance_points", "rated_usd"):
-            check(word not in named, f"{what} says {word}: {named[max(0, named.find(word) - 100):named.find(word) + 100]}")
+            check(word not in named.replace("pgu1157_syrd1262_restart_attempt.sql", ""), f"{what} says {word}: {named[max(0, named.find(word) - 100):named.find(word) + 100]}")
     check(not differ, f"{len(differ)} differ:\n" + "\n".join(differ[:12]))
     for what, text in seen[True].items():
         if what.endswith("reads model-tries"):

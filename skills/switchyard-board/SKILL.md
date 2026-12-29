@@ -557,6 +557,26 @@ The ticket's `audit_return` says where each goes. When the board does not know,
 that return is refused and moves nothing: for the kick-back, ask the director
 with `request-dependency`, and kick back once the return is recorded.
 
+### An attempt that is not worth repairing
+
+Where the work misses the point, or is broken throughout, do not list what to
+repair. Have it done again, instead of a kick-back:
+
+```bash
+ticket-board-write restart-attempt <id> --reason-file PATH --problems N --review-effort less|normal|more
+```
+
+It is never for a list of findings, however long: work that could be repaired goes
+back with `audit-kick-back`. Say in the reason what is wrong with the attempt as a
+whole, because the new session reads it before it starts. The ticket goes back to its
+implementer, who begins again from main in a new session on a stronger model and need
+not use anything of the old attempt; its commit stays reachable. A second time, or
+where there is no stronger model, the ticket goes to the director. The command is
+Audit's, on a ticket it holds, and the director's.
+
+If it was your attempt, stop working on it. The board refuses to take it in, and
+hands you the ticket anew when your turn has ended.
+
 ## When you are told to act
 
 1. Read the whole ticket.

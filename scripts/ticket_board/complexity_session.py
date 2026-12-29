@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import api_credits, complexity_recovery as _rec, demand_start, listener_health, model_policy, model_tries, provider_fallback, role_kinds, role_session_loss, session_context, switch_outcome, ticket_complexity as tc, training_policy
+from . import api_credits, attempt_restart, complexity_recovery as _rec, demand_start, listener_health, model_policy, model_tries, provider_fallback, role_kinds, role_session_loss, session_context, switch_outcome, ticket_complexity as tc, training_policy
 
 SWITCH_SCRIPT = Path(__file__).resolve().parents[1] / "provider_fallback_switch.py"
 USAGE_INTERVAL_SECONDS = 15.0
@@ -402,6 +402,7 @@ def _resolve_plan(
     )
     if not base_rt:
         return None
+    restart, new_model = attempt_restart.status(conn, ticket_id), True
     if read_error:
         return {
             "error": f"cannot read saved model for {target_role}: {read_error}",
@@ -412,27 +413,35 @@ def _resolve_plan(
             "cur_model": (running_model or "").strip(),
             "cur_effort": (running_effort or "").strip(),
             "primary_family": primary_family,
+            "restart": restart,
         }
     mappings, proj_fable = _project_complexity_config(conn)
     pool = available_models if available_models is not None else getattr(session_clear, "complexity_available_models", None)
     try:
-        kept = _chosen_with_fallback(active_fb, level, ticket_allow_fable)
-        res = kept or tc.resolve_for_role(
-            base_rt,
-            base_model,
-            level,
-            configured_effort=base_effort,
-            project_mappings=mappings,
-            allow_fable=bool(ticket_allow_fable),
-            project_fable_enabled=bool(proj_fable),
-            available_models=pool,
-        )
-        res = _pass_over_refused_level(
-            session_clear, res, runtime=base_rt, base_model=base_model, base_effort=base_effort,
-            endpoint=str((role_def or {}).get("endpoint") or "") if base_rt == "claude-glm" else "",
-        )
+        kept = None if restart else _chosen_with_fallback(active_fb, level, ticket_allow_fable)
+
+        def normal_of(one: int | None) -> tc.ComplexityResolution:
+            found = kept or tc.resolve_for_role(
+                base_rt,
+                base_model,
+                one,
+                configured_effort=base_effort,
+                project_mappings=mappings,
+                allow_fable=bool(ticket_allow_fable),
+                project_fable_enabled=bool(proj_fable),
+                available_models=pool,
+            )
+            return _pass_over_refused_level(
+                session_clear, found, runtime=base_rt, base_model=base_model, base_effort=base_effort,
+                endpoint=str((role_def or {}).get("endpoint") or "") if base_rt == "claude-glm" else "",
+            )
+
+        if restart:  # SYRD-1262: a stronger model than those that had it, whatever the tries would give it
+            res, new_model = attempt_restart.stronger(restart, level, normal_of)
+        else:
+            res = normal_of(level)
         normal = res
-        if started.get("enabled"):
+        if started.get("enabled") and not restart:
             res = model_tries.choose(
                 session_clear, conn, started, res, ticket_id=ticket_id, role=target_role, role_def=role_def or {},
                 allow_fable=bool(ticket_allow_fable), on_fallback=active_fb is not None, pulled=_is_pull_board(conn),
@@ -447,6 +456,7 @@ def _resolve_plan(
             "cur_model": (running_model or base_model or "").strip(),
             "cur_effort": (running_effort or "").strip(),
             "primary_family": primary_family,
+            "restart": restart,
         }
 
     # G1: Never relaunch the exact registered process again for the same target after `applied`,
@@ -481,7 +491,8 @@ def _resolve_plan(
     moves = (base_rt, provider_fallback.provider_allowance(base_rt, target_model, billing)) != (
         cur_rt, provider_fallback.provider_allowance(cur_rt, cur_model, billing))
     held = _out_of_quota(conn, base_rt, target_model, billing) if moves and not matches else ""
-    if held:  # the pane goes on with what it runs
+    wait = held if attempt_restart.unfit(restart, cur_model) else ""
+    if held and not wait:  # the pane goes on with what it runs
         res = dataclasses.replace(res, applied=False, keep_configured=True, reason=held, ignored_reason=held)
         matches, base_rt, crosses, target_model, target_effort = True, cur_rt, False, cur_model, (running_effort or "").strip()
     return {
@@ -499,6 +510,9 @@ def _resolve_plan(
         "matches": matches,
         "from_runtime": cur_rt if crosses else "",
         "chosen": res != normal,
+        "restart": restart,
+        "new_model": new_model,
+        "wait": wait,
     }
 
 
@@ -577,7 +591,7 @@ def _finalize_switch(
         sid = _fresh_startup_session_id(session_clear.gate(), target_role, started_epoch)
         provider_fallback.note_session(
             conn, ticket_id=ticket_id, role=target_role, runtime=base_rt, model=target_model,
-            effort=target_effort, complexity=level, session_id=sid, new_round=not first_handoff,
+            effort=target_effort, complexity=level, session_id=sid, new_round=not first_handoff or bool(meta.get("restart")),
         )
         if first_handoff:
             session_clear.cleared.add((ticket_id, target_role))
@@ -690,7 +704,8 @@ def _finalize_switch(
         "failed_proc": meta.get("pre_proc_key"), "pane_killed": False,
         "recovered": True, "detail": detail, "notification_id": notification_id, "wait_count": 0,
     }
-    if "process authority is not enabled" not in detail.lower():
+    ends = bool(meta.get("ends"))  # SYRD-1262: the Director is given the ticket, and told why
+    if not ends and "process authority is not enabled" not in detail.lower():
         _rec.alert_relaunch_failure(
             session_clear, conn,
             ticket_id=ticket_id, role=target_role, runtime=base_rt,
@@ -705,7 +720,7 @@ def _finalize_switch(
             )
         except Exception:
             pass
-    return None if first_handoff else True
+    return None if first_handoff or ends else True
 
 
 def _reap_child(session_clear: Any, conn: Any, role: str, *, from_background: bool) -> tuple[bool, bool | None]:
@@ -921,20 +936,24 @@ def switch_needed(session_clear: Any, conn: Any, ticket_id: str, target_role: st
     if target_role in children:
         return True
     plan = _resolve_plan(session_clear, conn, ticket_id, target_role)
+    if plan and attempt_restart.waits(plan):
+        return True
     if not plan or plan.get("non_ephemeral") or plan.get("error"):
         return False
     if plan["matches"]:
         return False
     hold = _rec.failure_hold_decision(session_clear, conn, ticket_id, target_role, plan, note_applied_fn=_note_applied)
-    return hold != "bypass"
+    return hold != "bypass" or attempt_restart.ends(plan)
 
 
 def should_skip_continuation(session_clear: Any, conn: Any, ticket_id: str, target_role: str) -> bool:
     """If a package sibling continuation would run a ticket on the wrong complexity model, start fresh instead (F3)."""
     plan = _resolve_plan(session_clear, conn, ticket_id, target_role)
-    if not plan or plan.get("non_ephemeral") or plan.get("error"):
+    if not plan or plan.get("non_ephemeral"):
         return False
-    return not plan["matches"]
+    if plan.get("restart"):  # SYRD-1262: a new session is what was asked for
+        return True
+    return not plan.get("error") and not plan["matches"]
 
 
 def note_continued(session_clear: Any, conn: Any, ticket_id: str, target_role: str) -> None:
@@ -956,6 +975,19 @@ def note_continued(session_clear: Any, conn: Any, ticket_id: str, target_role: s
             ignored_reason=res.ignored_reason or ("" if res.applied else res.reason),
             primary_family=plan["primary_family"],
         )
+
+
+def _restart_waits(session_clear: Any, conn: Any, notification_id: int, attempts: int, why: str) -> bool:
+    session_clear.ledger.requeue(conn, notification_id, attempts, f"restart_waits: {why}", delay_seconds=attempt_restart.WAIT_SECONDS)
+    return False
+
+
+def _restart_ends(session_clear: Any, conn: Any, notification_id: int, restart: Mapping[str, Any], why: str) -> bool:
+    """No stronger model does it: the Director decides, and this hand-over is over."""
+    session_clear.logger.warning("%s is not done again: %s", restart["ticket_id"], why)
+    attempt_restart.to_director(conn, restart, why)
+    session_clear.ledger.discard(conn, notification_id, "restart_to_director")
+    return False
 
 
 def before_clear(
@@ -992,6 +1024,17 @@ def before_clear(
                 primary_family=provider_fallback.model_family(plan["runtime"], plan["cur_model"]),
             )
         return None
+    restart = plan.get("restart")
+    # Once the Director gave the ticket out again, it runs on the strongest there is, even one that was had.
+    again = bool(restart) and restart["outcome"] == "again" and not restart["submitted"]
+    if restart:
+        attempt_restart.keep(session_clear, conn, restart)
+    if again and not plan.get("config_read_error") and (plan.get("error") or not plan["new_model"]):
+        return _restart_ends(session_clear, conn, notification_id, restart, (
+            f"no stronger model could be chosen: {plan['error']}" if plan.get("error") else
+            "there is no stronger model for it than the one that failed"))
+    if why := attempt_restart.waits(plan, keep_model_reason):
+        return _restart_waits(session_clear, conn, notification_id, attempts, why)
     if plan.get("error"):
         if plan.get("config_read_error"):
             session_clear.logger.warning(
@@ -1033,12 +1076,14 @@ def before_clear(
     )
     if hold == "wait":
         return False
+    cannot = f"{plan['target_model']} could not be started for it"
     if hold == "bypass":
-        return None
+        return _restart_ends(session_clear, conn, notification_id, restart, cannot) if attempt_restart.ends(plan) else None
 
     meta = {
         "ticket_id": ticket_id, "target_role": target_role, "notification_id": notification_id,
         "kind": kind, "target": target, "attempts": attempts, "first_handoff": True, "from_runtime": plan["from_runtime"], "chosen": plan["chosen"],
+        "restart": bool(restart), "ends": attempt_restart.ends(plan),
         "base_rt": plan["base_rt"], "base_model": plan.get("base_model", ""),
         "target_model": plan["target_model"], "target_effort": plan["target_effort"],
         "cur_model": plan["cur_model"], "cur_effort": plan["cur_effort"], "level": plan["level"],
@@ -1046,7 +1091,8 @@ def before_clear(
         "pre_proc_key": _rec.registered_proc_key(session_clear.gate(), target_role),
         "started_at": datetime.now(timezone.utc), "started_epoch": time.time(),
     }
-    return _launch_switch(session_clear, conn, meta, switcher=switcher)
+    switched = _launch_switch(session_clear, conn, meta, switcher=switcher)
+    return _restart_ends(session_clear, conn, notification_id, restart, cannot) if switched is None and attempt_restart.ends(plan) else switched
 
 
 def _own_session_id_if_held(conn: Any, gate: Any, ticket_id: str, role: str) -> str:
@@ -1089,6 +1135,8 @@ def before_subsequent_handoff(
       * None  -- no switch needed (already matches, parked, or non-resumable pull conversation kept and recorded).
     """
     plan = _resolve_plan(session_clear, conn, ticket_id, target_role)
+    if plan and (why := attempt_restart.waits(plan, keep_model_reason)):
+        return _restart_waits(session_clear, conn, notification_id, attempts, why)
     if not plan or plan.get("non_ephemeral") or plan.get("error"):
         if plan and plan.get("config_read_error"):
             session_clear.logger.warning(
@@ -1151,12 +1199,14 @@ def before_subsequent_handoff(
     )
     if hold == "wait":
         return False
+    ends = (session_clear, conn, notification_id, plan["restart"], f"{plan['target_model']} could not be started for it")
     if hold == "bypass":
-        return None
+        return _restart_ends(*ends) if attempt_restart.ends(plan) else None
 
     meta = {
         "ticket_id": ticket_id, "target_role": target_role, "notification_id": notification_id,
         "kind": kind, "target": target, "attempts": attempts, "first_handoff": False, "from_runtime": plan["from_runtime"], "chosen": plan["chosen"],
+        "ends": attempt_restart.ends(plan),
         "base_rt": plan["base_rt"], "base_model": plan.get("base_model", ""),
         "target_model": plan["target_model"], "target_effort": plan["target_effort"],
         "cur_model": plan["cur_model"], "cur_effort": plan["cur_effort"], "level": plan["level"],
@@ -1164,7 +1214,8 @@ def before_subsequent_handoff(
         "pre_proc_key": _rec.registered_proc_key(session_clear.gate(), target_role),
         "started_at": datetime.now(timezone.utc), "started_epoch": time.time(),
     }
-    return _launch_switch(session_clear, conn, meta, switcher=switcher, resume_session_id=resume_sid)
+    switched = _launch_switch(session_clear, conn, meta, switcher=switcher, resume_session_id=resume_sid)
+    return _restart_ends(*ends) if switched is None and attempt_restart.ends(plan) else switched
 
 
 # Re-export token usage helpers from complexity_usage so complexity_session stays concise.

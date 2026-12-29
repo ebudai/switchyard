@@ -14,8 +14,9 @@ import sys
 from typing import Any, Callable
 
 try:
-    from . import batch_testing_ops, batch_testing_switch, documentation_gate, model_tries_ops, read_client, research_stage, review_answers, review_trials, ticket_causes, ticket_complexity, ticket_size, write_client
+    from . import attempt_restart, batch_testing_ops, batch_testing_switch, documentation_gate, model_tries_ops, read_client, research_stage, review_answers, review_trials, ticket_causes, ticket_complexity, ticket_size, write_client
 except ImportError:  # pragma: no cover - `python write_client.py` runs outside the package
+    import attempt_restart  # type: ignore[no-redef]
     import documentation_gate  # type: ignore[no-redef]
     import batch_testing_ops  # type: ignore[no-redef]
     import batch_testing_switch  # type: ignore[no-redef]
@@ -46,7 +47,8 @@ RESEARCH_MOVES = {
 RESEARCH_COMMANDS = frozenset({"research_brief", "set_research_brief", *RESEARCH_MOVES})
 #: The plan gate's commands; set-ticket-deliverable is set-deliverable under the board's operation name.
 PLAN_COMMANDS = frozenset({"set_deliverable", "set_ticket_deliverable", "request_scope_change", "plan_ticket",
-                           *ticket_complexity.CLI_COMMANDS, *ticket_size.CLI_COMMANDS, *ticket_causes.CLI_COMMANDS})
+                           *ticket_complexity.CLI_COMMANDS, *ticket_size.CLI_COMMANDS, *ticket_causes.CLI_COMMANDS,
+                           *attempt_restart.CLI_COMMANDS})
 
 
 def documentation_decision(client: Any, args: argparse.Namespace, command: str) -> dict[str, Any]:
@@ -132,6 +134,7 @@ def add_plan_parsers(subparsers: Any, free_text: Callable[..., Any]) -> None:
     ticket_complexity.add_parsers(subparsers, free_text)
     ticket_size.add_parsers(subparsers, free_text)
     ticket_causes.add_parsers(subparsers)
+    attempt_restart.add_parsers(subparsers, free_text)
     deliverable = subparsers.add_parser(
         "set-deliverable", aliases=["set-ticket-deliverable"],
         help="Director: name the deliverable of the approved plan a ticket serves, or that it is unplanned and why")
@@ -251,6 +254,8 @@ def plan_command(client: Any, args: argparse.Namespace, command: str) -> dict[st
         return ticket_size.run_cli_command(client, args)
     if command in ticket_causes.CLI_COMMANDS:
         return ticket_causes.run_cli_command(client, args)
+    if command in attempt_restart.CLI_COMMANDS:
+        return attempt_restart.run_cli_command(client, args)
     if command in ticket_complexity.CLI_COMMANDS:
         return ticket_complexity.run_cli_command(client, args, command)
     if command in ("set_deliverable", "set_ticket_deliverable"):

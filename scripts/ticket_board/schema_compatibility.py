@@ -468,6 +468,12 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds a nullable column to test_batch_repairs, and replaces reading a test batch, filing its repair and "
         "telling of it with the same signatures: an older read does not read the column, and words the recommendation "
         "from the cause as it did"),
+    "pgu1157_syrd1262_restart_attempt.sql": OlderCode(
+        True, "adds the ticket_restarts table, functions only the new board and listener call, and a trigger that refuses a "
+        "submission only from a session that was not cleared since its attempt was given up, which an older listener does "
+        "at the next hand-over; replaces set_aside_review_conversation, model_try_facts, model_tries_to_count and "
+        "save_model_try_level with the same signatures: an older listener does a given-up attempt again on the model it would "
+        "choose anyway, and settles a level again where a restart is waiting to count"),
 }
 
 

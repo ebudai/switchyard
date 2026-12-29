@@ -7,6 +7,7 @@ alone brought it to its first submission. Whatever came after, at whatever setti
 from __future__ import annotations
 
 import statistics
+import time
 from collections import Counter
 from typing import Any, Mapping, Sequence
 
@@ -34,15 +35,18 @@ def _paid(rounds: Sequence[Mapping[str, Any]], way: str) -> list[Mapping[str, An
     return [one for one in rounds if model_cost.way_of(one["runtime"], one["counted_model"] or one["model"]) == way]
 
 
-def outcome(ticket: dict[str, Any], decision: Mapping[str, Any], *, plan: str) -> dict[str, Any]:
-    """One finished ticket. `why` is why it is no evidence, and '' when it is."""
+def outcome(ticket: dict[str, Any], decision: Mapping[str, Any], *, plan: str,
+            restarts: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+    """One finished ticket. `why` is why it is no evidence, and '' when it is. One that was done again is evidence for the
+    setting that failed: the lost attempt and what it took to do it again are what that setting cost (SYRD-1262)."""
     setting = Setting(decision["runtime"], decision["model"], decision["effort"])
     read = model_results.read(ticket)
     path = model_results._path(ticket) or []
     handed_in, _seconds = model_results._first_submission(ticket, path)
     rounds = model_results._own(ticket["rounds"])
     built = model_results._own(r for r in ticket["rounds"] if not r["audits"])
-    first = [r for r in built if handed_in is not None and r["at"] <= handed_in + model_results.SKEW_SECONDS]
+    first = [r for r in built if handed_in is not None and r["at"] <= handed_in + model_results.SKEW_SECONDS
+             and (not restarts or r["at"] < restarts[0]["at"])]
     by = model_results._built_by(first)
     why = decision["ended_why"] and f"it could not start: {decision['ended_why']}"
     if not why and not ticket["commit"]:
@@ -51,12 +55,16 @@ def outcome(ticket: dict[str, Any], decision: Mapping[str, Any], *, plan: str) -
         why = "no review of it is recorded"
     if not why and ticket["level"] != decision["level"]:
         why = "its rating was corrected"
+    if not why and restarts and not restarts[0]["counts"]:
+        why = "it was done again at a time when that did not count"
     if not why and any(r["fallback"] for r in first):
         why = "it was built on a provider fallback"
     if not why and read["unknown"]:
         why = read["unknown"]
     if not why and by != [model_results._combo(*setting)]:
         why = f"it was built with {', '.join(model_results.name(one) for one in by) or 'a model nobody recorded'}"
+    # An attempt given up before anybody reviewed it was a round all the same.
+    given_up = sum(not one["in_review"] for one in restarts)
     whole = model_results.NOT_RECORDED not in read["auditors"]
     kinds = {title: _sum(rounds, key) for key, title in _KINDS} if whole else {title: None for _key, title in _KINDS}
     used = model_cost.together([model_cost.used(r, plan=plan) for r in rounds]) if whole else model_cost.UNKNOWN
@@ -64,7 +72,7 @@ def outcome(ticket: dict[str, Any], decision: Mapping[str, Any], *, plan: str) -
         "id": ticket["id"], "level": decision["level"], "setting": setting, "tried": decision["tried"], "guarded": decision["guarded"],
         "ways": tuple(decision["ways"]),
         "decided_at": decision["decided_at"], "done_at": ticket["done_at"], "why": why or "", "auditors": read["auditors"],
-        "rounds": read["rounds"], "sent_back": read["sent_back"], "missed": read["missed"], "seconds": read["seconds"],
+        "rounds": None if read["rounds"] is None else read["rounds"] + given_up, "sent_back": read["sent_back"], "missed": read["missed"], "seconds": read["seconds"],
         "used": used, "kinds": kinds, "requests": _sum(rounds, "calls") if whole else None, "usd": _sum(_paid(built, model_cost.CREDITS), "rated_usd"),
         "waited": _sum(_paid(built, model_cost.FREE), "waited_seconds"),
         # The same with none as zero, for a repair's to be added to: a ticket not paid that way says nothing above.
@@ -102,13 +110,24 @@ def _with_repairs(one: dict[str, Any], uses: Sequence[dict[str, Any] | None]) ->
             one[key] = one["spent"][key]
 
 
+def _restarts(facts: Mapping[str, Any], ticket: str) -> list[Mapping[str, Any]]:
+    return sorted((one for one in facts.get("restarts") or [] if one["ticket_id"] == ticket), key=lambda one: one["number"])
+
+
+def failures(facts: Mapping[str, Any], level: int) -> list[tuple[Setting, float]]:
+    """The settings whose attempt at a ticket of this level had to be done again, and when: known before it is finished."""
+    decided = {one["ticket_id"]: one for one in facts["decisions"]}
+    its = [(decided.get(one["ticket_id"]), one["at"]) for one in facts.get("restarts") or [] if one["counts"]]
+    return [(Setting(d["runtime"], d["model"], d["effort"]), at) for d, at in its if d and d["level"] == level]
+
+
 def outcomes(facts: Mapping[str, Any], *, plan: str) -> list[dict[str, Any]]:
     decided = {one["ticket_id"]: one for one in facts["decisions"]}
     repaired = ticket_causes.repairs(facts.get("causes"))
     entries = {t["id"]: t for t in [*(facts.get("repairs") or []), *facts["tickets"]]}
     found = []
     for ticket in facts["tickets"]:
-        one = outcome(ticket, decided[ticket["id"]], plan=plan)
+        one = outcome(ticket, decided[ticket["id"]], plan=plan, restarts=_restarts(facts, ticket["id"]))
         its = repaired.of.get(one["id"])
         if its:
             one["repairs"] = [repair for repair, _state in its]
@@ -199,6 +218,33 @@ def notice(level: int, changes: Sequence[dict[str, Any]], found: Sequence[dict[s
     return "\n".join(out)
 
 
+def _shares(facts: Mapping[str, Any], level: int, good: Sequence[dict[str, Any]], state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The present share of each setting on trial (SYRD-1262), as the next ticket of a role that has all of them meets it."""
+    if not facts["settings"].get("enabled") or level in (facts["settings"].get("pinned") or []):
+        return {}
+    offers = {}
+    for way, offer in (state.get("offers") or {}).items():
+        normal, *settings = (model_choice.setting_of(key) for key in (offer["normal"], *offer["settings"]))
+        offers[way] = model_choice.Offer(normal, tuple(settings))
+    if not offers:
+        return {}
+    its = model_choice.Level(good, offers, state, time.time(), failures(facts, level))
+    return {one["setting"].key: one for one in its.shares(list(offers), one_in=int(facts["settings"].get("one_in") or model_choice.ONE_IN))}
+
+
+def _restarted(facts: Mapping[str, Any]) -> list[dict[str, Any]]:
+    decided = {one["ticket_id"]: one for one in facts["decisions"]}
+    said = lambda one: Setting(*one).said() if one and one[1] else "not recorded"  # noqa: E731
+    found = []
+    for one in facts.get("restarts") or []:
+        its = decided.get(one["ticket_id"]) if one["counts"] else None
+        found.append({"ticket": one["ticket_id"], "level": its["level"] if its else one["level"], "by": one["by_role"], "at": one["at"],
+                      "from": said([its["runtime"], its["model"], its["effort"]] if its else one["ran"]),
+                      "to": said(one["became"]) if one["became"] or one["outcome"] == "again" else "", "why_director": one["outcome_why"],
+                      "reason": one["reason"], "counts": one["counts"]})
+    return found
+
+
 def report(facts: Mapping[str, Any]) -> dict[str, Any]:
     levels = facts["levels"]
     plan = next((one["state"].get("plan") for one in levels.values() if one["state"].get("plan")), "")
@@ -213,14 +259,17 @@ def report(facts: Mapping[str, Any]) -> dict[str, Any]:
         offers, best = state.get("offers") or {}, state.get("best") or {}
         here = [t for t in found if t["level"] == level]
         good = evidence(found, level)
-        settings = dict.fromkeys([key for offer in offers.values() for key in offer["settings"]] + [t["setting"].key for t in here])
+        shares = _shares(facts, level, good, state)
+        failed = Counter(setting.key for setting, _at in failures(facts, level))
+        settings = dict.fromkeys([key for offer in offers.values() for key in offer["settings"]] + [t["setting"].key for t in here] + [*failed])
         rows = []
         for key in settings:
             setting = model_choice.setting_of(key)
             mine = [t for t in good if t["setting"] == setting]
             offer = offers.get(setting.way) or {}
             now = best.get(setting.way, offer.get("normal")) == key
-            if not mine and not now:
+            share = shares.get(key)
+            if not mine and not now and share is None and not failed[key]:
                 continue
             costed = _costed(mine)
             only_repairs = bool(mine) and not costed
@@ -241,6 +290,7 @@ def report(facts: Mapping[str, Any]) -> dict[str, Any]:
                 "missed": _said([t["missed"] for t in mine if t["sent_back"]], "{:.1f}".format) if any(t["sent_back"] for t in mine) else "",
                 "seconds": _said([t["seconds"] for t in mine], review_comparison._time),
                 "waited": paid(model_cost.FREE, "waited", review_comparison._time),
+                "share": share["share"] if share else None, "share_why": share["why"] if share else "", "restarts": failed[key],
                 "ids": [t["id"] for t in mine]})
             for name, count in (("repairs", len(mine) - len(costed)), ("repaired", sum(bool(t.get("repairs")) for t in costed)),
                                 ("repairs_in_no_row", sum(t["id"] in nowhere for t in mine))):
@@ -250,7 +300,7 @@ def report(facts: Mapping[str, Any]) -> dict[str, Any]:
         lost = sum(repair in ids or first in ids for repair, first in nowhere.items())
         out.append({
             **({"repairs_in_no_row": lost} if lost else {}),
-            "level": level, "pinned": level in (facts["settings"].get("pinned") or []), "rows": rows,
+            "level": level, "left_to_the_rest": 1 - sum(one["share"] for one in shares.values()), "pinned": level in (facts["settings"].get("pinned") or []), "rows": rows,
             "cheaper": [[model_cost.WAYS[one], model_cost.WAYS[two]] for one, two, _key in state.get("cheaper") or []],
             "best_not_free": _named(state["not_free"]) if state.get("not_free") else "",
             "left_out": dict(Counter(t["why"] for t in here if t["why"])),
@@ -263,7 +313,7 @@ def report(facts: Mapping[str, Any]) -> dict[str, Any]:
             key: sorted(entries) for key, entries in (facts["mappings"] or {}).items() if entries},
         "tries_now": [tried(d) for d in open_now if d["tried"]],
         "tries_done": [tried(d) for d in facts["decisions"] if d["tried"] and d["state"] in ("done", "cancelled")],
-        "decided": len(facts["decisions"]),
+        "decided": len(facts["decisions"]), "restarts": _restarted(facts),
         "no_rate": sorted({r["counted_model"] for t in [*facts["tickets"], *(facts.get("repairs") or [])] for r in t["rounds"]
                            if r["runtime"] in ("claude", "claude-sdk") and r["counted_model"] and not model_cost.has_rate(r["counted_model"])}),
     }
@@ -271,17 +321,26 @@ def report(facts: Mapping[str, Any]) -> dict[str, Any]:
 
 def describe(result: Mapping[str, Any]) -> str:
     settings = result["settings"]
-    out = [f"Tries are {'on: chance gives 1 in ' + str(settings['one_in']) + ' rated tickets another model or effort' if settings['enabled'] else 'off'}."]
+    out = [f"Tries are {'on: chance gives at most 1 in ' + str(settings['one_in']) + ' rated tickets another model or effort, until one has earned more' if settings['enabled'] else 'off'}."]
     if result["mapped"]:
         out.append("Pinned by the project's own mapping: " + "; ".join(f"{key} level {', '.join(levels)}" for key, levels in result["mapped"].items()) + ".")
     for level in result["levels"]:
         out += ["", f"Complexity {level['level']}" + (" (pinned)" if level["pinned"] else "")]
         if not level["rows"]:
             out.append("  Nothing is known yet: every ticket starts with the level table.")
+        waiting = [row for row in level["rows"] if row["share"] == 0 and not (row["tickets"] or row["restarts"] or row["now"])]
         for row in level["rows"]:
+            if row in waiting:
+                continue
             marks = [mark for mark, on in (("used now", row["now"]), ("the level table's", row["normal"])) if on]
             out.append(f"  {row['setting']}{' (' + ', '.join(marks) + ')' if marks else ''}: {row['tickets']} "
                        f"ticket{'' if row['tickets'] == 1 else 's'}" + ("" if row["enough"] else f"; too few to judge ({review_comparison.ENOUGH} are needed)"))
+            if row["now"] and settings["enabled"] and not level["pinned"]:
+                out.append(f"    {'Share of the tickets now':<32}{level['left_to_the_rest']:.0%}, what the tries leave, for a role that starts with it")
+            elif row["share"] is not None:
+                out.append(f"    {'Share of the tickets now':<32}{row['share']:.0%}: {row['share_why']}")
+            if row["restarts"]:
+                out.append(f"    {'Done again from the start':<32}{row['restarts']}")
             if not row["tickets"]:
                 continue
             kinds = ", ".join(f"{review_comparison._tokens(round(value))} {kind}" for kind, value in row["tokens"].items() if value is not None)
@@ -297,6 +356,8 @@ def describe(result: Mapping[str, Any]) -> str:
                          f", but {lost} of a ticket in no row: that cost is in none" if lost else "")),
                      ("Repaired later, repairs included", str(row["repaired"]) if row.get("repaired") else None)]
             out += [f"    {title:<32}{text}" for title, text in lines if text]
+        if waiting:
+            out.append(f"  To be tried after these: {', '.join(row['setting'] for row in waiting)}.")
         lost = level.get("repairs_in_no_row")
         if lost:
             out.append(f"  {lost} repair{'' if lost == 1 else 's'} of a ticket that is in no row: the cost is in none.")
@@ -311,6 +372,12 @@ def describe(result: Mapping[str, Any]) -> str:
             out += ["", f"{title} ({len(result[key])})"]
             out += [f"  {t['id']}, complexity {t['level']}, {t['role']}: {t['setting']}" + (f"; ended: {t['ended']}" if t["ended"] else "")
                     for t in result[key]]
+    if result["restarts"]:
+        out += ["", f"Restarts ({len(result['restarts'])})"]
+        for one in result["restarts"]:
+            to = f"then {one['to']}" if one["to"] else "then to the Director" + (f": {one['why_director']}" if one["why_director"] else "")
+            out.append(f"  {one['ticket']}, complexity {one['level'] or 'not rated'}, by {one['by']}: {one['from']}, {to}; "
+                       f"{'counts for the setting' if one['counts'] else 'counts for no setting'}. Why: {' '.join(one['reason'].split())}")
     if result["no_rate"]:
         out += ["", f"No list price is recorded for {', '.join(result['no_rate'])}, so what it uses is not known (model_cost.py)."]
     plan = result["plan"] if result["plan"] in model_cost.CLAUDE_POINTS_PER_USD else ""

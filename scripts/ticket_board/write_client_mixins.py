@@ -101,6 +101,14 @@ class TicketRepairWrites:
         payload = {"clear": True} if cause is None else {"cause": cause, **({"commit": commit} if commit else {})}
         return self._ticket_action(ticket_id, "set_caused_by", payload, caller_role=caller_role)
 
+    def restart_attempt(self, ticket_id: str, *, reason: str, problems: int | None = None, review_effort: str | None = None,
+                        caller_role: str | None = None) -> dict[str, Any]:
+        """SYRD-1262: the attempt is not worth repairing; it is done again from main, on a stronger model."""
+        measured = {"problems": problems, "review_effort": review_effort}
+        return self._ticket_action(ticket_id, "restart_attempt",
+                                   {"reason": reason, **{key: value for key, value in measured.items() if value is not None}},
+                                   caller_role=caller_role)
+
     def set_size(self, ticket_id: str, *, size: str | None, reason: str, caller_role: str | None = None) -> dict[str, Any]:
         """Director or User: a ticket's size, small, medium or large, or none, with why (SYRD-1090)."""
         return self._ticket_action(ticket_id, "set_size", {"reason": reason, **({"size": size} if size else {"clear": True})},

@@ -35,6 +35,7 @@ from scripts.ticket_board.frontend_script_detail import SCRIPT_DETAIL  # noqa: E
 
 MIGRATION = ROOT / "scripts/ticket_board/migrations/pgu1149_syrd1232_ticket_causes.sql"
 UNDO = MIGRATION.with_name("pgu1156_syrd1254_undo_commit.sql")
+RESTART = MIGRATION.with_name("pgu1157_syrd1262_restart_attempt.sql")
 OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
 FUNCTIONS = ("ticket_first_cause", "repair_causes", "ticket_cause_status", "cause_writer", "set_ticket_cause",
              "model_results_facts", "model_try_facts", "file_test_batch_ticket", "tell_test_batch_result")
@@ -1016,6 +1017,7 @@ def upgraded(cluster, root: Path) -> None:
     # As an upgrade runs them, the later ones follow: SYRD-1265 replaced one of its functions since.
     fixture.psql(old, next(MIGRATION.parent.glob("pgu*_syrd1265_known_faults.sql")).read_text())
     fixture.psql(old, UNDO.read_text())  # and SYRD-1254 two of them again
+    fixture.psql(old, RESTART.read_text())  # and SYRD-1262 one
     check(carried()[0].startswith("PGU-4:") and "PGU-3" not in carried()[0], carried())
     fresh = build_board(cluster, "fresh")
 
@@ -1049,8 +1051,8 @@ def copies(_cluster, _root: Path) -> None:
         schema_function_drift.assert_no_drift(*names)
     except AssertionError as exc:
         check(False, str(exc))
-    # SYRD-1254 replaced two in place.
-    later = dict.fromkeys(("tell_test_batch_result", "file_test_batch_ticket"), UNDO.name)
+    # SYRD-1254 replaced two in place, SYRD-1262 one.
+    later = {**dict.fromkeys(("tell_test_batch_result", "file_test_batch_ticket"), UNDO.name), "model_try_facts": RESTART.name}
     check(all(schema_function_drift.owning_migration(name).name.endswith(later.get(name, MIGRATION.name)) for name in names),
           "the newest copy")
     schema = schema_function_drift.SCHEMA.read_text()

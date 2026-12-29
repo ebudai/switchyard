@@ -7,7 +7,7 @@ import logging
 import subprocess
 from typing import Any, Callable
 
-from . import batch_detective, batch_rule, complexity_session, context_continuation, hermes_ticket_boundary, research_finding, session_context, test_tier, ticket_complexity
+from . import attempt_restart, batch_detective, batch_rule, complexity_session, context_continuation, hermes_ticket_boundary, research_finding, session_context, test_tier, ticket_complexity
 from .notification_ledger import NotificationLedger
 
 #: What each supported CLI is told, in its own composer, to start the next
@@ -218,11 +218,12 @@ class NotificationSessionClear:
         """The notice as it is delivered: a cleared session is told its role first (SYRD-788), and a continued
         ticket's hand-off says so first (SYRD-626). A hand-off says the ticket's test tier after it (SYRD-836), how to
         test it where the project tests in batches (SYRD-1223), and a research ticket's brief or finding (SYRD-842). Router hand-offs also include up to 5 similar past complexity
-        cases when enabled (SYRD-1037). A test batch names no ticket, so its hand-off has nothing of these (SYRD-1231)."""
+        cases when enabled (SYRD-1037), and a ticket to be done again says so (SYRD-1262). A test batch names no ticket, so its hand-off has nothing of these (SYRD-1231)."""
         if kind == batch_detective.NOTICE_KIND:
             return f"{batch_detective.CLEARED_PREFACE}\n\n{message}" if target_role in self.ephemeral_roles() else message
         message = batch_rule.handoff(conn, ticket_id, target_role, kind, test_tier.handoff(conn, ticket_id, kind, message))
         message = research_finding.handoff(conn, ticket_id, kind, message)
+        message = attempt_restart.handoff(conn, ticket_id, target_role, kind, message)
         cases_block = _router_similar_cases_block(conn, ticket_id, target_role, kind, self.logger)
         if cases_block:
             message = f"{message}\n\n{cases_block}"
@@ -410,6 +411,7 @@ class NotificationSessionClear:
             provider_fallback.note_session(
                 conn, ticket_id=ticket_id, role=target_role, runtime=runtime,
                 model=live_model or "", effort=live_effort or "", complexity=cx_lvl,
+                new_round=attempt_restart.begins(attempt_restart.status(conn, ticket_id)),
             )
         if not batch:
             self.cleared.add((ticket_id, target_role))

@@ -5,7 +5,9 @@ normal setting, from the level table, and every setting that may be tried there.
 
 `settle` decides after a ticket has finished, in two steps. First, within each way of paying, the setting that uses least
 for the whole ticket, among those whose work holds up. What we pay plays no part in it. Then, between those, the one that
-costs us least. `start` decides what a new ticket begins with.
+costs us least. `start` decides what a new ticket begins with: a setting on trial has a share of the tickets that starts
+small and grows with its good tickets (SYRD-1262). A *failure* is a ticket whose work somebody had done again from the
+start: two of them end a setting's trying, whatever its figures.
 
 Every comparison is a difference. Nothing here divides by a cost, so a cost of zero is a number like any other.
 """
@@ -37,6 +39,19 @@ OUT_CHANCE = 0.002
 GAPS = {"rounds": 0.3, "sent_back": 0.1}
 #: A setting tried this often without being better has had its turn.
 TURN = 2 * ENOUGH
+#: The part of the tickets a setting on trial gets (SYRD-1262): at first, after STEPS[0] good tickets, and after STEPS[1].
+#: Simulated in model_choice_test: with these a cheaper good model is found sooner than with one fixed share for all, and a
+#: bad one gets no more tickets than the smallest share gives it.
+SHARES = (0.10, 0.25, 0.50)
+STEPS = (3, 6)
+#: Bad tickets among the last this many that take a setting back to the smallest share, at once.
+FALL_BACK, LOOK_BACK = 2, 3
+#: A ticket is bad when it took this many more review rounds than what is in use takes on average, or came back after sign-off.
+BAD_ROUNDS = 1.5
+#: This many tickets done again from the start drop a setting at that level.
+FAILURES = 2
+#: The efforts of a cheaper model that are tried before the present model's own steps.
+STRONG = ("high", "xhigh")
 #: Two costs this close, as a share of the larger, are a tie, and rounds and time decide, once
 #: both had their turn.
 CLOSE = 0.05
@@ -47,6 +62,7 @@ MOST = 60
 SHUFFLES = 999
 NOT_RARE = DROP_CHANCE * (1 + SHUFFLES)
 DAY = 86400.0
+DONE_AGAIN = "its work had to be done again from the start, more than once"
 WORSE_WORK = "the work of the other holds up less well"
 EFFORTS = ("low", "medium", "high", "xhigh")  # `max` is never tried
 
@@ -68,6 +84,11 @@ class Setting(NamedTuple):
     def quality(self) -> tuple[str, str, str]:
         """The same model does the same work whoever pays: claude-sdk on the credits and claude on the plan are one."""
         return "claude" if self.runtime == "claude-sdk" else self.runtime, self.model, self.effort
+
+    @property
+    def step(self) -> str:
+        """The effort, which agy has in the model's name."""
+        return self.model.rpartition("-")[2] if self.runtime == "agy" else self.effort
 
     @property
     def named(self) -> str:
@@ -94,6 +115,7 @@ class Offer(NamedTuple):
 # What may be tried.
 
 _TIERS = {"claude": ("haiku", "sonnet", "opus"), "agy:gemini": ("helium", "neon"), "agy:claude": ("sonnet", "opus")}
+_NAMES = ("haiku", "sonnet", "opus", "fable", "helium", "neon", "luna", "terra", "sol")
 
 
 def rank(kind: str, model: str, effort: str) -> tuple[int, int] | None:
@@ -103,6 +125,13 @@ def rank(kind: str, model: str, effort: str) -> tuple[int, int] | None:
         effort = low.rpartition("-")[2]
     tier = next((n for n, name in enumerate(_TIERS.get(kind, ())) if f"-{name}-" in f"{low}-"), None)
     return None if tier is None or effort not in EFFORTS else (tier, EFFORTS.index(effort))
+
+
+def tier(model: str) -> str:
+    """Which model this is, whatever its version, its CLI or its effort: 'sonnet' of claude-sonnet-5-6 and of agy's
+    claude-sonnet-5-5-high. One with no name we know is only itself."""
+    parts = str(model or "").lower().split("-")
+    return next((name for name in _NAMES if name in parts), "-".join(parts))
 
 
 def within(kind: str, settings: Iterable[Setting], *, normal: Setting, ceiling: Setting, from_normal: bool) -> Offer | None:
@@ -258,8 +287,13 @@ class Level:
     """What is known of one complexity level now: its outcomes by setting, the offers, and what was settled before."""
 
     def __init__(self, outcomes: Iterable[dict[str, Any]], offers: Mapping[str, Offer], state: Mapping[str, Any] | None,
-                 now: float) -> None:
+                 now: float, failures: Iterable[tuple[Setting, float]] = ()) -> None:
         self.offers, self.now = dict(offers), now
+        #: When each model's tickets had to be done again, whoever paid: the same model does the same work.
+        self._failed: dict[Any, list[float]] = {}
+        for setting, at in failures:
+            if now - at <= KEEP_DAYS * DAY:
+                self._failed.setdefault(setting.quality, []).append(at)
         state = state or {}
         self.best = {way: key for way, key in (state.get("best") or {}).items()}
         self.before = {way: dict(was) for way, was in (state.get("before") or {}).items()}
@@ -306,6 +340,13 @@ class Level:
             if self.best.get(way, now.key) != now.key:  # it is not offered any more: this level starts anew
                 self.best.pop(way)
                 self.before.pop(way, None)
+            if now != offer.normal and self.failed(now) >= FAILURES:  # at once: this is no average that two could take turns in
+                back = setting_of((self.before.get(way) or {}).get("key", ""))
+                back = back if back in offer.settings and back != now and self.failed(back) < FAILURES else offer.normal
+                changes.append({"way": way, "from": now.key, "to": back.key, "why": DONE_AGAIN, "measure": measure})
+                self.before[way] = {"key": now.key, "at": self.now}
+                self.best[way] = back.key
+                continue
             if self._since(way, now) < ENOUGH:
                 continue  # a change stands for some tickets, or two that are close would take turns
             won: tuple[Setting, str] | None = None
@@ -315,7 +356,7 @@ class Level:
                         won = old, f"{WORSE_WORK}: {why}"
             if won is None:
                 better = [(self._mean(one, now, measure), offer.place(one), one, verdict.better) for one in offer.settings
-                          if one != now and (verdict := self.versus(one, now, measure)).better]
+                          if one != now and self.failed(one) < FAILURES and (verdict := self.versus(one, now, measure)).better]
                 if better:
                     _use, _place, one, why = min(better)
                     won = one, "less use for the whole ticket" if why == "less" else why
@@ -361,6 +402,10 @@ class Level:
         why = _worse(ones, twos, ENOUGH, OUT_CHANCE)
         return "" if why and _worse(twos, ones, ENOUGH, OUT_CHANCE) else why
 
+    def failed(self, setting: Setting) -> int:
+        """How many of its tickets had to be done again from the start."""
+        return len(self._failed.get(setting.quality, []))
+
     def _since(self, way: str, setting: Setting) -> float:
         """How many tickets a setting has had since the way's setting last changed."""
         return self._new(setting, (self.before.get(way) or {}).get("at"))
@@ -397,6 +442,8 @@ class Level:
         """Where a setting's trying stands: 'new', 'begun', 'later' when others should have a turn first, 'done', or why
         it was dropped."""
         verdict = self.versus(setting, against, measure)
+        if self.failed(setting) >= FAILURES:
+            return f"dropped: {DONE_AGAIN}"
         if verdict.worse:
             return f"dropped: {verdict.worse}"
         # Counted as finished, whether or not its cost is known: one that never is must not be tried for ever.
@@ -408,15 +455,15 @@ class Level:
             return "done" if min(verdict.tickets) >= ENOUGH else "later"  # nothing speaks for it so far
         return "begun" if tried else "new"
 
-    def next_try(self, ways: Sequence[str], among: Mapping[str, Offer] | None = None) -> Setting | None:
-        """The setting whose turn it is. One at a time, so that each soon has enough tickets. `among` is what this
-        ticket may be given, where that is less than what the level offers."""
+    def order(self, ways: Sequence[str], among: Mapping[str, Offer] | None = None) -> list[tuple[Setting, Setting, str]]:
+        """The settings to try, the one whose turn it is first, each with what it is measured against and in what. `among`
+        is what this ticket may be given, where that is less than what the level offers."""
         among = self.offers if among is None else among
         chosen = self.chosen(ways)
         if chosen is None:
-            return None
-        waiting: list[tuple[float, float, int, Setting]] = []
-        had: list[tuple[float, Setting]] = []
+            return []
+        waiting: list[tuple[float, float, int, Setting, Setting, str]] = []
+        had: list[tuple[float, Setting, Setting, str]] = []
         for number, way in enumerate(w for w in ways if w in self.offers and w in among):
             offer, best = self.offers[way], self.best_of(way)
             own = way == chosen.way
@@ -425,6 +472,7 @@ class Level:
             for setting in offer.settings:
                 if setting not in among[way].settings or setting == chosen:
                     continue
+                against, measure = (chosen, "costs_us") if setting == best else (best, measure_of(way))
                 if setting == best:
                     state = self.turn(setting, chosen, "costs_us")
                     after = 3.0
@@ -434,22 +482,92 @@ class Level:
                     if self._no_hope(offer, setting, best, dropped):
                         continue
                     if setting.key == (self.before.get(way) or {}).get("key") and self._since(way, setting) < ENOUGH and not state.startswith("dropped"):
-                        state, after = "begun", -1.0  # the old one is the first to be tried again
+                        state, after = "begun", -100.0  # the old one is the first to be tried again
                 if state.startswith("dropped"):
                     continue
                 if state == "done":
-                    had.append((max((t["done_at"] for t in self.tickets(setting)), default=0.0), setting))
-                else:
-                    against, measure = (chosen, "costs_us") if setting == best else (best, measure_of(way))
-                    lead = 0.0
-                    if state == "begun" and after >= 0:  # of those begun, the one that promises most goes on
-                        after = -50.0 + number
-                        lead = (self._mean(setting, against, measure) - self._mean(against, setting, measure)
-                                if min(self.versus(setting, against, measure).tickets) >= DROP_FROM else -float("inf"))
-                    waiting.append((after + (100 if state == "later" else 0), lead, offer.place(setting), setting))
+                    had.append((max((t["done_at"] for t in self.tickets(setting)), default=0.0), setting, against, measure))
+                    continue
+                lead = 0.0
+                if after < 0:
+                    pass
+                elif self._cheaper_model(offer, setting, best):
+                    # Before any effort step of the present model, begun or not: the nearest model, its most effort first.
+                    after = -80.0 + number + 0.01 * (offer.place(best) - offer.place(setting))
+                elif state == "begun":  # of those begun, the one that promises most goes on
+                    after = -50.0 + number
+                    lead = (self._mean(setting, against, measure) - self._mean(against, setting, measure)
+                            if min(self.versus(setting, against, measure).tickets) >= DROP_FROM else -float("inf"))
+                waiting.append((after + (200 if state == "later" else 0), lead, offer.place(setting), setting, against, measure))
         if waiting:
-            return min(waiting)[3]
-        return min(had)[1] if had else None
+            return [one[3:] for one in sorted(waiting)]
+        return [one[1:] for one in sorted(had)[:1]]
+
+    @staticmethod
+    def _cheaper_model(offer: Offer, setting: Setting, best: Setting) -> bool:
+        """The best that a model below the present one can do. A free model has no place among the others."""
+        return (setting.way != model_cost.FREE and setting.named != best.named and setting.step in STRONG
+                and offer.place(setting) < offer.place(best))
+
+    def next_try(self, ways: Sequence[str], among: Mapping[str, Offer] | None = None) -> Setting | None:
+        """The setting whose turn it is."""
+        return next((setting for setting, _against, _measure in self.order(ways, among)), None)
+
+    def earned(self, setting: Setting, against: Setting, measure: str) -> tuple[int, str]:
+        """How far a setting's share has grown, as a place in SHARES, and why. Its tickets are looked at in their order:
+        FALL_BACK bad ones of the last LOOK_BACK, or one done again from the start, and it begins anew after them."""
+        base = self.tickets(against)
+        usual = [t["rounds"] for t in base if t["rounds"] is not None]
+        usual_rounds = sum(usual) / len(usual) if usual else 1.0
+        bad = lambda t: bool(t["sent_back"]) or t["rounds"] is not None and t["rounds"] >= usual_rounds + BAD_ROUNDS  # noqa: E731
+        since = max(self._failed.get(setting.quality, []), default=None)
+        run: list[dict[str, Any]] = []
+        fell = "a ticket of it was done again from the start" if since is not None else ""
+        for t in sorted(self.tickets(setting), key=lambda t: (t["done_at"], t["id"])):
+            if since is not None and t["decided_at"] <= since:
+                continue
+            run.append(t)
+            if sum(map(bad, run[-LOOK_BACK:])) >= FALL_BACK:
+                run, fell = [], f"{FALL_BACK} of {LOOK_BACK} tickets in a row were bad"
+        good = len(run)
+        reached = sum(good >= step for step in STEPS)
+        after = f" since {fell}" if fell else ""
+        count = f"{good} finished ticket{'' if good == 1 else 's'}{after}"
+        if not reached:
+            return 0, f"{count}; {STEPS[0]} good ones are needed for more"
+        for figure, title in (("rounds", "more review rounds"), ("sent_back", "more of them sent back")):
+            strata = _alike(run, base, lambda t: None if t[figure] is None else float(t[figure]))
+            if not strata:
+                return 0, f"{count}, and no ticket like them to compare with"
+            one, two = _means(strata)
+            if one - two >= GAPS[figure]:
+                return 0, f"{count}, and {title} than {against.said()}"
+        cost = _alike(run, base, lambda t: getattr(t["used"], measure))
+        if not cost or sum(len(pair[0]) for pair in cost) < STEPS[0]:
+            return 0, f"{count}, and what they used is not known"
+        if any(one > two for one, two in map(_means, _amounts(cost))):
+            return 0, f"{count}, and they used more than {against.said()}"
+        known = sum(sum(len(pair[0]) for pair in cost) >= step for step in STEPS)
+        return min(reached, known), f"{count}, which held up and used no more than {against.said()}"
+
+    def shares(self, ways: Sequence[str], among: Mapping[str, Offer] | None = None, *, one_in: int = ONE_IN) -> list[dict[str, Any]]:
+        """The part of the tickets each setting on trial gets now, in the order they are drawn, and why. All tries together
+        are 1 in `one_in`, until a setting has earned more: then they are what it has earned. What one has earned comes
+        first, and the rest of the room goes to the others in their order, the smallest share each."""
+        found = []
+        for number, (setting, against, measure) in enumerate(self.order(ways, among)):
+            step, why = self.earned(setting, against, measure)
+            found.append({"setting": setting, "step": step, "why": why, "turn": number})
+        room = max([1 / one_in, *(SHARES[one["step"]] for one in found if one["step"])])
+        out = []
+        for one in sorted(found, key=lambda one: (-one["step"], one["turn"])):
+            share = min(SHARES[one["step"]], room)
+            room -= share
+            if share > 1e-9:
+                out.append({**one, "share": share})
+            else:
+                out.append({**one, "share": 0.0, "why": f"{one['why']}; it waits its turn"})
+        return out
 
     @staticmethod
     def _no_hope(offer: Offer, setting: Setting, best: Setting, dropped: Mapping[Setting, str]) -> bool:
@@ -468,17 +586,24 @@ class Level:
 def start(level: Level, ways: Sequence[str], *, among: Mapping[str, Offer] | None = None, draw: float = 1.0,
           one_in: int = ONE_IN) -> tuple[Setting, bool] | None:
     """What a new ticket starts with, and whether that is a try. `ways` are how its role can pay, the role's own first.
-    `draw` is chance, from 0 to 1: it alone decides which ticket is a try."""
+    `draw` is chance, from 0 to 1: it alone decides which ticket is a try, and of what."""
     among = {way: offer for way, offer in (level.offers if among is None else among).items() if way in ways}
     chosen = level.chosen([way for way in ways if way in among])
     if chosen is None:
         return None
-    if draw * one_in < 1:
-        tried = level.next_try(ways, among)
-        if tried is not None:
-            return tried, True
+    if draw < most(one_in):
+        upto = 0.0
+        for one in level.shares(ways, among, one_in=one_in):
+            upto += one["share"]
+            if draw < upto:
+                return one["setting"], True
     allowed = among[chosen.way]
     return (chosen if chosen in allowed.settings else allowed.normal), False
+
+
+def most(one_in: int = ONE_IN) -> float:
+    """The most that tries can be of all tickets: a draw from here on needs no look at what is known."""
+    return max(1 / one_in, SHARES[-1])
 
 
 def rework(setting: Setting, normal: Setting, kind: str) -> Setting:

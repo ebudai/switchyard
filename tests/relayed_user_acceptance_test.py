@@ -43,6 +43,13 @@ MIGRATIONS = ROOT / "scripts/ticket_board/migrations"
 #: Every migration from the one that introduced relaying onward. An upgraded
 #: board applies the sequence, not one file, and the last body installed wins.
 UPGRADE = [p.read_text() for p in ordered_files(MIGRATIONS) if migration_number(p.name) >= 952]
+#: SYRD-1306: pgu1012 takes `ticket_notification_state` and then `tickets`, and the board's change scan reads them the
+#: other way round, so with the scan running one of the two was refused as deadlocked now and then. Here the upgrade
+#: holds the first table for longer than a scan interval before it asks for the second: a scan that is running is
+#: then always caught between them, and the migration refused.
+CROSSING = (MIGRATIONS / "pgu1012_syrd662_user_waits.sql").read_text()
+HOLD_PAST_A_SCAN = ("BEGIN;\nLOCK TABLE ticket_board.ticket_notification_state IN ACCESS EXCLUSIVE MODE;\n"
+                    "SELECT pg_sleep(2.5);\n")
 
 RELAY = "relay_user_sign_off"
 KICK_BACK_RELAY = "relay_user_kick_back"
@@ -112,7 +119,10 @@ def main() -> int:
             commit_git_dir=str(cache),
             database_url=t.conninfo(sock, port, db, t.SERVICE_ROLE),
         )
-        server = t.TicketBoardServer(("127.0.0.1", 0), app, director_notifier=t.QuietNotifier())
+        # The migrations are applied with psql, which does not retry as a deploy does, so no reader may run beside
+        # them: the change scan's first pass is a day off. Nothing here listens for the board's live updates.
+        events = t.TicketBoardEventHub(app, scan_interval_seconds=86400.0)
+        server = t.TicketBoardServer(("127.0.0.1", 0), app, events=events, director_notifier=t.QuietNotifier())
         t.TEST_WRITE_TOKEN = server.write_token
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -471,8 +481,9 @@ def main() -> int:
 
             # -- The upgrade. ---------------------------------------------------
             before = revision()
+            assert UPGRADE.count(CROSSING) == 1, "the step whose lock order crosses the scan's is applied"
             for step in UPGRADE:
-                t.psql(admin, step)
+                t.psql(admin, HOLD_PAST_A_SCAN + step if step == CROSSING else step)
             after_all = revision()
             assert after_all > before, (before, after_all)
             added = relays(document())
@@ -606,6 +617,7 @@ def main() -> int:
         finally:
             server.shutdown()
             server.server_close()
+            events.close()  # the server closes only a hub it made itself
             thread.join(timeout=2)
     print("relayed_user_acceptance_test: ok")
     return 0

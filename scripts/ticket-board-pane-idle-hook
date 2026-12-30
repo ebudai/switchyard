@@ -804,6 +804,27 @@ def _write_session(
 #: report it; a `/resume` says `resume`, a compaction `compact` (SYRD-638).
 NEW_CONVERSATION_SOURCES = frozenset({"startup", "clear", "new"})
 CONVERSATION_OWNERS_DIR = "conversation-owners"
+#: One file per conversation this pane's provider opened and no turn has begun in (SYRD-1304). Only while it stands does
+#: the launcher say nothing of losing that conversation (scripts/fresh_start_note.py): without it, not known.
+TURNLESS_DIR = "turnless-conversations"
+TURN_END_EVENTS = frozenset({"Stop", "StopFailure", "PostInvocation", "agentStop", "post_llm_call"})
+
+
+def _mark_turnless(session_dir: Path, session_id: str) -> None:
+    try:
+        (session_dir / TURNLESS_DIR).mkdir(mode=0o700, exist_ok=True)
+        (session_dir / TURNLESS_DIR / session_id).touch(mode=0o600)
+    except OSError:
+        pass  # no mark: its loss is reported
+
+
+def _forget_turnless(session_dir: Path, *session_ids: str) -> None:
+    for session_id in session_ids:
+        if session_id and "/" not in session_id:
+            try:
+                (session_dir / TURNLESS_DIR / session_id).unlink()
+            except (OSError, ValueError):
+                pass
 
 
 def _opens_new_conversation(source: str, payload: object) -> bool:
@@ -820,8 +841,8 @@ def _opens_new_conversation(source: str, payload: object) -> bool:
 
 
 def _claim_new_conversation(session_dir: Path, target: str, session_id: str, source: str,
-                            environ: dict[str, str]) -> None:
-    """Record a conversation this pane's provider just opened as the pane's role's own (SYRD-638).
+                            environ: dict[str, str]) -> bool:
+    """Record a conversation this pane's provider just opened as the pane's role's own (SYRD-638). True for a first claim.
 
     The launcher resumes, in a worktree several roles share, only a conversation some record shows to be the
     role's; this is that record, made at the one moment it is certain. The first claim stands. Never fatal.
@@ -830,23 +851,24 @@ def _claim_new_conversation(session_dir: Path, target: str, session_id: str, sou
     declared = _env_first(environ, "TICKET_BOARD_CALLER_ROLE")
     role = role or declared
     if not role or (declared and declared != role) or not session_id or "/" in session_id or session_id in (".", ".."):
-        return
+        return False
     owners = (session_dir.parent.parent if session_dir.parent.name == "roles" else session_dir) / CONVERSATION_OWNERS_DIR
     try:
         os.mkdir(owners, 0o700)
     except FileExistsError:
         pass
     except OSError:
-        return
+        return False
     try:
         if not stat.S_ISDIR(owners.lstat().st_mode):
-            return
+            return False
         fd = os.open(owners / session_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except OSError:
-        return
+        return False
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(json.dumps({"role": role, "target": target, "session_id": session_id, "how": f"hook:{source}",
                                  "at": time.time()}, sort_keys=True) + "\n")
+    return True
 
 
 def _session_id_from_file(path: Path) -> str:
@@ -1365,6 +1387,8 @@ def main(argv: list[str] | None = None) -> int:
         payload = _read_stdin_json(timeout=args.stdin_timeout if should_wait_for_session_payload else 0.0)
     session_id = _extract_session_id(payload, os.environ, args.session_id)
     launched_session_id = args.session_id.strip() or _env_session_id(os.environ)
+    if args.state != "idle" or args.source.rsplit(".", 1)[-1] in TURN_END_EVENTS:
+        _forget_turnless(session_dir, existing_session_id, session_id)  # a turn: these conversations hold one
     resume_session_id = args.session_id.strip() or _launcher_resume_session_id(os.environ)
     switched = bool(existing_session_id and session_id and session_id != existing_session_id)
     provider = _started_by_pane_provider(os.getpid()) if switched and _may_report_pane_switch(args.source) else 0
@@ -1380,7 +1404,12 @@ def main(argv: list[str] | None = None) -> int:
     ):
         _write_session(session_dir, target, session_id, source=args.source, payload=payload)
         if session_id != existing_session_id and _opens_new_conversation(source, payload):
-            _claim_new_conversation(session_dir, target, session_id, source, os.environ)
+            first = _claim_new_conversation(session_dir, target, session_id, source, os.environ)
+            # Not one the launcher resumed (agy does not say which its start is), nor Copilot's, whose sessionStart
+            # comes with its first prompt (SYRD-1201).
+            if (first and session_id != _launcher_resume_session_id(os.environ)
+                    and not args.source.startswith(COPILOT_SOURCE_PREFIX)):
+                _mark_turnless(session_dir, session_id)
         if session_id != existing_session_id:
             _append_resume_history(session_dir, target, {
                 "event": "recorded", "session_id": session_id, "previous": existing_session_id,

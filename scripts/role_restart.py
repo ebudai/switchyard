@@ -572,6 +572,24 @@ def _role_is_busy(
     return restart_busy.why_busy(gate, role.target)
 
 
+def start_outcome(role: Any, session_dir: Path, conversation: str, launched_at: float) -> str:
+    """What the start that came up did with the role's conversation, from the launcher's own decision for it (SYRD-1304):
+    resumed, or started fresh. A start that wrote no decision since `launched_at` is said so, rather than guessed."""
+    from scripts.resume_history import read_resume_history
+
+    decided = [entry for entry in read_resume_history(role.target, session_dir)
+               if entry.get("by") == "launcher" and float(entry.get("time") or 0) >= launched_at]
+    if not decided:
+        return "no start decision was recorded for it"
+    event, taken = str(decided[-1].get("event") or ""), str(decided[-1].get("session_id") or "")
+    if event == "resumed":
+        return f"it resumed its recorded conversation ({taken})"
+    if event == "resume_unverified":
+        return f"it resumed its recorded conversation ({taken}), which was not verified as running"
+    kept = f"; {conversation} was not resumed" if conversation and conversation != "none recorded" else ""
+    return f"it started a fresh conversation{kept}"
+
+
 def restart_role_command(
     config: Any,
     *,
@@ -665,8 +683,8 @@ def restart_role_command(
                        f"{launcher._command_name(role.cli[0])} / {role.model}")
         if dry_run:
             print_func(f"switchyard: would {verb} {role.role}" + (" through a successor, as it is this command's own "
-                       "pane" if own else "") + f"; its recorded conversation ({conversation}) resumes where its "
-                       "rules keep it")
+                       "pane" if own else "") + f"; its recorded conversation ({conversation}) is what it tries to "
+                       "resume")
             return 0
         if own:
             # The successor takes the role's lifecycle lock for its whole transaction; it is handed over here, and a
@@ -685,8 +703,8 @@ def restart_role_command(
             if problem:
                 print_func(f"switchyard: {problem}")
                 return 1
-            print_func(f"switchyard: {role.role}'s pane ends once this command exits, and starts again on its "
-                       f"recorded conversation ({conversation}); `switchyard status {config.project}` shows it back")
+            print_func(f"switchyard: {role.role}'s pane ends once this command exits, and starts again trying to resume "
+                       f"its recorded conversation ({conversation}); `switchyard status {config.project}` shows it back")
             return 0
         registered = facts["registration"] or {}
         before = pane_tree(pane[0], root) if pane else {}
@@ -740,6 +758,7 @@ def restart_role_command(
 
         daemons = ([(pid, start) for pid, start in before.items() if cbs.is_live_daemon_or_helper_pid(pid, proc_root=root)]
                    if alive and launcher._command_name(role.cli[0]) in ("claude", "claude-glm") else [])
+        launched_at = time.time()  # SYRD-1304: the launcher decisions written from here on are this restart's
         if daemons:
             role_runner(launcher.tmux_kill_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             claude_session_recover._stop_verified_daemons(daemons, proc_root=root, sleep=sleep, clock=clock)
@@ -789,7 +808,7 @@ def restart_role_command(
         print_func(f"switchyard: {verb}ed {role.role}{second}: pid {row['process_pid']} (generation "
                    f"{row.get('generation')}) replaces {old[0] or 'nothing'}{', which has ended' if before else ''}, "
                    f"registered by the board, with the current release's hooks, prompt and {len(wanted)} board "
-                   f"variable(s); its recorded conversation ({conversation}) resumes where its rules keep it")
+                   f"variable(s); {start_outcome(role, session_dir, conversation, launched_at)}")
         from scripts.interrupted_switch import settled
 
         settled(config, config_path=config_path, role_name=role.role, restarted=True, print_func=print_func)

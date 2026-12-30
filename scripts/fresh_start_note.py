@@ -11,6 +11,10 @@ the pane's own resume history, which only the tenant's account can read. Every s
 * a record resumed though its agy had moved to another conversation in its worktree, which the record refused and the
   launcher could not take (`agy_switch_refused`): reported though that pane resumes.
 
+A `preflight_refused` whose conversation no turn ever began in is not reported (SYRD-1304): the provider writes a
+conversation's file only with its first message, so a missing file alone proves nothing. The pane's hook keeps a mark
+for such a conversation (`never_had_a_turn`); without the mark it is not known, and reported.
+
 Not these, which are deliberate or have nothing to lose: a fresh session per ticket, an ephemeral role, a ticket
 boundary's cutover, a start that asked for a fresh one, and a role's first start. Nor a first start on a runtime the
 role was switched to: the session it resumed before is the one the switch kept for its return to the runtime it left
@@ -30,6 +34,8 @@ if TYPE_CHECKING:
     from scripts.team_launcher import RoleConfig
 
 NOTE_SUFFIX = ".fresh_start"
+#: Where the pane's hook marks a conversation no turn has begun in (`ticket-board-pane-idle-hook`, SYRD-1304).
+TURNLESS_DIR = "turnless-conversations"
 #: The start decisions that leave a role's conversation behind.
 REPORTED_EVENTS = frozenset({"preflight_refused", "resume_failed", "agy_switch_refused"})
 #: Reported though the pane resumes: it resumed a conversation its provider had left (scripts/agy_last_conversation.py).
@@ -76,6 +82,19 @@ def _kept_for_another_runtime(role: RoleConfig, session_dir: Path, session_id: s
     return False
 
 
+def never_had_a_turn(session_dir: Path, session_id: str) -> bool:
+    """Whether the pane's own record shows that no turn was ever begun in conversation `session_id` (SYRD-1304).
+
+    The pane's hook marks a conversation its provider opens (`turnless-conversations/<id>` in the role's session store)
+    and removes the mark at the first sign of a turn. A resume, a compaction and the start's pane-state seed leave it
+    as it is. No mark means not known, which is reported: a conversation with turns, and one opened before the hooks
+    kept the mark, look the same here.
+    """
+    if not session_id or "/" in session_id or session_id in (".", ".."):
+        return False
+    return (Path(session_dir).expanduser() / TURNLESS_DIR / session_id).is_file()
+
+
 def noted(role: RoleConfig, session_dir: Path, event: str, session_id: str = "", detail: str = "") -> None:
     """From `_decided`: keep a start decision that leaves the role's conversation behind, for its next fresh pane."""
     if getattr(role, "ephemeral", False) or getattr(role, "fresh_session_per_ticket", False):
@@ -87,6 +106,8 @@ def noted(role: RoleConfig, session_dir: Path, event: str, session_id: str = "",
         if _kept_for_another_runtime(role, session_dir, session_id):
             return  # a first start on the runtime a switch chose: that session waits for its own (SYRD-1008)
         detail = f"its record of {session_id}, a session it resumed before, is gone; started a fresh one"
+    elif event == "preflight_refused" and never_had_a_turn(session_dir, session_id):
+        return  # SYRD-1304: nothing it held is lost, and its missing file is no sign that it was
     elif not (event in REPORTED_EVENTS or event.startswith(REPORTED_PREFIX)) or not session_id:
         return
     note = {"event": event, "session_id": session_id[:128], "detail": " ".join(detail.split())[:MAX_DETAIL]}

@@ -30,6 +30,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -1040,6 +1041,32 @@ def test_cut_short_board_answer_is_refused_in_words() -> None:
         finally:
             server.shutdown()
             server.server_close()
+
+
+def test_the_last_line_says_whether_the_start_resumed_or_started_fresh() -> None:
+    """SYRD-1304: the success line says what the start did with the conversation, from the launcher's own decision
+    for this restart -- not a prediction that the conversation resumes."""
+    from scripts.resume_history import append_resume_history, resume_history_path
+
+    for event, sid, words in (
+        ("resumed", "0000abcd-0000-4000-8000-000000001304", "it resumed its recorded conversation (0000abcd-0000-4000-8000-000000001304)"),
+        ("fresh_started", "", "it started a fresh conversation"),
+    ):
+        with project() as (config, path, kernel, base):
+            rig = Rig(config, path, kernel, base)
+            registered(rig)
+
+            def decide(config=config, rig=rig, event=event, sid=sid) -> None:
+                role = next(r for r in config.roles if r.role == rig.role)
+                session_dir = launcher.role_session_dir(config, role)
+                append_resume_history(resume_history_path(role.target, session_dir),
+                                      {"by": "launcher", "time": time.time(), "event": event, "session_id": sid})
+
+            rig.ensure_then = decide
+            code = rig.run()
+            line = next((s for s in rig.said if "restarted app" in s), "")
+            check(code == 0 and words in line and "resumes where" not in line,
+                  f"{event}: the success line says what the start did: code={code} {rig.said}")
 
 
 def main() -> int:

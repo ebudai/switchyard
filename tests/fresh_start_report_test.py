@@ -75,7 +75,9 @@ class Tmux:
 
 def launcher_scenario() -> dict:
     from scripts import fresh_start_note as note_module
+    from scripts import role_restart
     from scripts import team_launcher as launcher
+    from fresh_start_turn_record_test import Pane
     from provider_store_fixture import agy_conversation, write_session
 
     seen: dict = {}
@@ -142,6 +144,15 @@ def launcher_scenario() -> dict:
                 path = note_module.note_path(role.target, own(role))
                 return json.loads(path.read_text()) if path.exists() else None
 
+            def opened(role, session_id: str, *, turned: bool) -> None:
+                """The pane's CLI opens `session_id`, as its real hook reports it, and takes a turn when `turned`
+                (SYRD-1304). The launcher has cleared the pane's session record by then."""
+                (own(role) / launcher.session_file_name(role.target)).unlink(missing_ok=True)
+                pane = Pane(work, role.role, target=role.target, session_dir=own(role))
+                pane.opens(session_id)
+                if turned:
+                    pane.hook("busy", "claude.UserPromptSubmit", session_id)
+
             def start(role, tmux: Tmux | None = None) -> dict:
                 tmux = tmux or Tmux()
                 with redirect_stderr(io.StringIO()):
@@ -162,8 +173,11 @@ def launcher_scenario() -> dict:
                 record(role, conversation)
                 first = start(role)
                 first["tmux"].live.clear()  # stopped
+                launched = time.time()
                 second = start(role, first["tmux"])
                 seen[f"{name} resumes"] = [flag(c, role) for c in second["started"]] + [first["note"], second["note"]]
+                # SYRD-1304: the restart's last line says what the start did, from the launcher's own decision for it.
+                seen[f"{name} outcome"] = role_restart.start_outcome(role, own(role), conversation, launched)
 
             # SYRD-950's cause, rlg's designer: recorded on the conversation its SessionStart opened; agy then moved to
             # another in the same worktree, which every hook reported and the record refused ("kept ... refused").
@@ -213,11 +227,24 @@ def launcher_scenario() -> dict:
                                                      moved_cwd=str(work / "worktrees" / "elsewhere"))
             seen["guard: not an id"] = agy_case(sid(38), "not-a-conversation", hold_moved=False, hooks=2)
 
-            # The store does not hold it: fresh, and the note says so.
+            # The store does not hold it, and a turn began in it: fresh, and the note says so.
             role = roles["designer2"]
-            record(role, sid(3))
+            opened(role, sid(3), turned=True)
+            launched = time.time()
             gone = start(role)
             seen["store lacks it"] = [flag(gone["started"][-1], role), gone["note"]]
+            seen["store lacks it outcome"] = role_restart.start_outcome(role, own(role), sid(3), launched)
+            # SYRD-1304: a role that never had a conversation, restarted, and restarted again with no message in between.
+            # Each start's SessionStart opened a conversation no turn went into: its file is never written, and nothing
+            # in it is lost, so neither start says anything.
+            never = replace(roles["designer2"], role="never", target="pgu-never:0.0", tmux_session="pgu-never",
+                            workdir=str(work / "worktrees" / "never"))
+            opened(never, sid(12), turned=False)
+            first_restart = start(never)
+            opened(never, sid(13), turned=False)
+            second_restart = start(never)
+            seen["never had a turn"] = [flag(first_restart["started"][-1], never), first_restart["note"],
+                                        second_restart["note"]]
             # A pane that resumes removes a note an earlier start left.
             converse(role, sid(4))
             record(role, sid(4))
@@ -373,9 +400,10 @@ def board_scenario() -> dict:
 
 def live_scenario() -> dict:
     """End to end, on SYRD-767's live rig: the real launcher starts a real tmux pane whose command registers with the
-    production socket handler. A recorded conversation whose transcript Claude no longer keeps: the pane starts fresh,
-    and its registration carries the note through the handler to the board's registration."""
+    production socket handler. A recorded conversation no turn ever began in (SYRD-1304): the pane starts fresh, and its
+    registration carries no note, since nothing it held was lost."""
     import role_restart_registration_live_test as live
+    from fresh_start_turn_record_test import Pane
     from scripts import team_launcher as launcher
 
     rig = live.Live()
@@ -384,8 +412,9 @@ def live_scenario() -> dict:
         role = config.roles[0]
         sessions = launcher.role_session_dir(config, role)
         sessions.mkdir(parents=True, exist_ok=True)
-        (sessions / launcher.session_file_name(role.target)).write_text(
-            json.dumps({"target": role.target, "session_id": sid(11)}))  # no transcript: Claude has not got it
+        # The CLI opened it, as the real hook reports, and took no turn: Claude has written no transcript for it.
+        Pane(rig.tmp, role.role, target=role.target, session_dir=sessions).opens(sid(11))
+        assert launcher.session_id_for_role(role, sessions) == sid(11), "FAILED CHECK: the hook recorded the session"
         rig.start(config)
         row = dict(rig.board.store.assignment or {})
         return {"note": row.get("resume_note"), "registered": bool(row.get("process_pid"))}
@@ -427,7 +456,18 @@ def main() -> int:
     resumed, note = got["store lacks it"]
     check(resumed == "" and note and note["event"] == "preflight_refused" and note["session_id"] == sid(3)
           and "not present" in note["detail"],
-          f"a recorded conversation the store does not hold: fresh, and the note names it and why: {got['store lacks it']}")
+          f"a recorded conversation the store does not hold, a turn having begun in it: fresh, and the note names it and "
+          f"why: {got['store lacks it']}")
+    check(got["store lacks it outcome"] == f"it started a fresh conversation; {sid(3)} was not resumed",
+          f"SYRD-1304: the restart's last line says it started fresh, and which conversation it did not resume: "
+          f"{got['store lacks it outcome']}")
+    for name, conversation in (("designer", sid(1)), ("designer2", sid(2))):
+        check(got[f"{name} outcome"] == f"it resumed its recorded conversation ({conversation})",
+              f"SYRD-1304: a restart that resumed says so: {got[f'{name} outcome']}")
+    turnless_started, turnless_note, again_note = got["never had a turn"]
+    check(turnless_started == "" and turnless_note is None and again_note is None,
+          f"SYRD-1304: a conversation no turn began in, restarted, and restarted again with no message between: fresh, "
+          f"and no notice: {got['never had a turn']}")
     check(got["resume removes a note"] == [sid(4), None], f"a pane that resumes removes a note left earlier: "
                                                          f"{got['resume removes a note']}")
     starts, note = got["resume failed"]
@@ -451,6 +491,10 @@ def main() -> int:
           and f"main started a fresh conversation at its launch instead of resuming {sid(9)} (preflight_refused): "
               f"team-launcher: recorded claude session for main is not present" in told[0]["message"],
           f"the board tells the Director: the role, the conversation, and why: {board}")
+    check(told[0]["message"].endswith("Its earlier context is not in that pane: nothing was resumed.")
+          and "still where the provider keeps it" not in told[0]["message"],
+          f"SYRD-1304: the notice says only what is true: nothing was resumed, and no claim the file is still kept: "
+          f"{told[0]['message']}")
     check(board["again noted"] is False and board["no note"] is False and board["told in all"] == 1
           and board["bad event"] is False,
           f"once per role and conversation; no note, or a malformed one, says nothing: {board}")
@@ -466,9 +510,14 @@ def main() -> int:
     check(board["listener may"] is not True and "permission denied" in str(board["listener may"]),
           f"only the board service's registration writes it: {board['listener may']}")
     alive = live_scenario()
-    check(alive["registered"] and alive["note"] and alive["note"]["event"] == "preflight_refused"
-          and alive["note"]["session_id"] == sid(11) and "not present" in alive["note"]["detail"],
-          f"end to end: the fresh pane's registration hands the note, through the socket handler, to the board: {alive}")
+    check(alive["registered"] and alive["note"] is None,
+          f"end to end, SYRD-1304: a recorded conversation no turn began in, its file never written: the fresh pane "
+          f"registers and no note reaches the board: {alive}")
+    # SYRD-1304: schema.sql's copy of the notice is the one a fresh board runs; it must be the migration's (pgu1173).
+    # Last, so that the behaviour checks above answer first for a migration that changed the words.
+    import schema_function_drift
+
+    schema_function_drift.assert_no_drift("note_fresh_start")
     print(f"fresh_start_report_test: {CHECKS} checks ok")
     return 0
 

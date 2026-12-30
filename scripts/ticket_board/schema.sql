@@ -31603,8 +31603,7 @@ BEGIN
                p_role, v_session, v_event, CASE WHEN v_detail = '' THEN '' ELSE ': ' || v_detail END)
     ELSE
         format('%s started a fresh conversation at its launch instead of resuming %s (%s)%s. Its earlier context '
-               'is not in that pane: nothing was resumed, though its last conversation is still where the '
-               'provider keeps it.',
+               'is not in that pane: nothing was resumed.',
                p_role, v_session, v_event, CASE WHEN v_detail = '' THEN '' ELSE ': ' || v_detail END)
     END;
     queued := ticket_board.enqueue_notification(

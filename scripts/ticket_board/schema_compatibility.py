@@ -521,6 +521,9 @@ DECLARED: dict[str, OlderCode] = {
     "pgu1172_syrd1303_batch_long_floor.sql": OlderCode(
         True, "replaces test_batch_runs_long with the same signature: an older listener is told of a batch that runs long "
         "no sooner than ten minutes, and nothing else changes"),
+    "pgu1173_syrd1304_turnless_fresh_start.sql": OlderCode(
+        True, "replaces note_fresh_start with the same signature: only the words of the fresh-start notice change, and "
+        "older code calls nothing new; a conversation no turn began in is no longer noted, which older code never relies on"),
 }
 
 

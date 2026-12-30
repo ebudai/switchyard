@@ -194,10 +194,17 @@ def _boot_time_epoch_seconds(proc_root: Path = Path("/proc")) -> float:
 def read_process_table(
     proc_root: Path = Path("/proc"),
 ) -> tuple[tuple[int, int, int, int, float], ...]:
-    """(pid, ppid, cpu ticks, session, start time) for every visible process (SYRD-101, SYRD-1263)."""
-    from . import notify_listener as listener
+    """(pid, ppid, cpu ticks, session, start time) for every visible process.
 
-    return __import__("importlib").import_module(".proc_table", __package__).read_process_table(
+    The start time is epoch seconds, or 0.0 when it could not be worked out.
+    Consumers accept rows without it, and treat a missing one as unknown rather
+    than as old -- guessing the other way would let an unreadable process be
+    dismissed as somebody else's leftovers (SYRD-101, SYRD-1263).
+    """
+    from . import notify_listener as listener
+    from . import proc_table
+
+    return proc_table.read_process_table(
         proc_root, boot=listener._boot_time_epoch_seconds(proc_root)
     )
 

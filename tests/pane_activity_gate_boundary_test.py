@@ -625,7 +625,10 @@ def test_the_readers_build_their_gate_from_notify_listener_when_they_run() -> No
 # another leaf module that imports nothing of the board.
 # SYRD-591: the composer snapshot asks the same leaf module which rules are a box's edges, after its
 # notify_listener import.
-LATER_IMPORTS = {"PaneActivityGate._target_cursor_state": ["from . import pane_composer, provider_prompt"],
+# SYRD-1263/1287: read_process_table delegates to proc_table, a stdlib-only leaf
+# module imported when it runs so pane_activity_gate loads no sibling at import.
+LATER_IMPORTS = {"read_process_table": ["from . import proc_table"],
+                 "PaneActivityGate._target_cursor_state": ["from . import pane_composer, provider_prompt"],
                  "composer_snapshot_from_pane_text": ["from . import pane_composer"],
                  "PaneActivityGate._untrusted_idle_source_trace": ["from . import fresh_pane_motion"],
                  "PaneActivityGate._idle_cursor_trace": ["from . import turn_screen"],  # SYRD-1183

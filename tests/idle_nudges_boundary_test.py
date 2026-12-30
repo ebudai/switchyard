@@ -553,7 +553,8 @@ def test_the_listener_wires_it_with_late_bound_providers() -> None:
 def test_the_loop_runs_the_passes_where_it_did() -> None:
     lcls = _class(_tree("notify_listener.py"), "TicketBoardNotifyListener")
     listen = next(f for f in lcls.body if isinstance(f, ast.FunctionDef) and f.name == "listen_once")
-    order = [x.func.attr for x in ast.walk(listen) if isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute)
+    order = [x.func.attr for x in sorted((n for n in ast.walk(listen) if isinstance(n, ast.Call)), key=lambda n: (n.lineno, n.col_offset))
+             if isinstance(x.func, ast.Attribute)
              and isinstance(x.func.value, ast.Name) and x.func.value.id == "self" and x.func.attr in ("refresh_workflow", *PUBLIC, "process_reminder_snooze_due", "process_due_notifications")]
     # SYRD-537: the reminder-snooze due pass runs first, so a due batch's notice
     # is written before any producer can remind about its members.

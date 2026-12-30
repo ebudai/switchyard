@@ -148,16 +148,40 @@ def closed_after_finished_batch(cluster, root: Path) -> None:
 
 
 def never_due_on_judged_commit(cluster, root: Path) -> None:
-    """No due batch runs on a commit a finished batch has already judged, while explicit batch-run still works."""
+    """No due batch runs on a commit a finished batch has already judged, while explicit batch-run still works;
+    `batches` and `director` say why none starts until main moves (SYRD-1326)."""
     board = runs.Runs(cluster, "judged", root, every=2)
     try:
         c1 = board.commit("c1")
         board.passed(c1)
+        # Nothing pending / not due: as today.
+        check(board.record()["judged_hold"] is None and "waits for main to move" not in board.read("batches"),
+              "nothing pending: no hold line")
         # Two tickets with commits from another repository (unknown to main's git repo: neither absorbed nor ahead).
         unknown_a, unknown_b = "a" * 40, "b" * 40
         board.app._validate_commit_hash = lambda h: h
-        t1, t2 = board.close(commit=unknown_a), board.close(commit=unknown_b)
-        check(board.record()["due"] and board.record()["since_started"] == [t1, t2], "due on unknown commits")
+        t1 = board.close(commit=unknown_a)
+        check(not board.record()["due"] and board.record()["judged_hold"] is None
+              and "waits for main to move" not in board.read("batches"), "not due: no hold line")
+        t2 = board.close(commit=unknown_b)
+        rec = board.record()
+        check(rec["due"] and rec["since_started"] == [t1, t2], "due on unknown commits")
+        check(rec["judged_hold"] == {"commit": c1, "batch": 1, "state": "passed",
+                                     "reason": f"main is at {c1[:12]}, already judged by batch 1 (passed)"},
+              ("JSON reports judged hold", rec["judged_hold"]))
+        shown = board.read("batches")
+        check(f"main is at {c1[:12]}, already judged by batch 1 (passed)" in shown
+              and "starts when main moves" in shown and "batch-run starts one now" in shown
+              and "one that is due starts by itself" not in shown, ("batches names hold reason", shown))
+        check(f"waiting for main to move past {c1[:12]} (batch 1 passed)" in board.read("director"),
+              ("director line names hold reason", board.read("director")))
+        # Paused: as today (no hold line).
+        board.ok(board.write("pause-work", "--mode", "drain", "--reason", "check pause"))
+        check(board.record()["judged_hold"] is None and "waits for main to move" not in board.read("batches")
+              and "one that is due starts by itself" in board.read("batches"), "paused: no hold line")
+        board.ok(board.write("resume-work", "--reason", "done pause"))
+        check(board.record()["judged_hold"] is not None and "batch 1 (passed)" in board.read("batches"),
+              "resumed: hold line returns")
         board.quiet(5)
         check(board.asked() == [], ("program refuses to start a due batch on already-judged C1", board.asked()))
         # Direct SQL guard: start_test_batch_run refuses C1 when asked_at IS NULL.
@@ -166,17 +190,88 @@ def never_due_on_judged_commit(cluster, root: Path) -> None:
             check(res is None, ("SQL start_test_batch_run refuses due run on judged commit", res))
         # Explicit batch-run on C1 IS allowed.
         board.ok(board.write("batch-run", "--commit", c1))
+        check(board.record()["judged_hold"] is None, "asked batch-run clears hold line")
         board.passes(board.over(2))
         check(board.batch(2)["commit"] == c1 and board.state(2) == "passed" and len(board.asked()) == 1, board.batch(2))
 
-        # Now two more unknown-repo tickets; once main advances to C2, the due batch starts on C2.
+        # Now two more unknown-repo tickets; once main advances to C2, the hold line goes and the due batch starts on C2.
         t3, t4 = board.close(commit="c" * 40), board.close(commit="d" * 40)
+        check(board.record()["judged_hold"]["batch"] == 2 and "batch 2 (passed)" in board.read("batches"),
+              ("hold names latest judging batch 2", board.record()["judged_hold"], board.read("batches")))
         board.quiet(3)
         check(len(board.asked()) == 1, "still refuses C1")
         c2 = board.commit("c2")
+        check(board.record()["judged_hold"] is None and "waits for main to move" not in board.read("batches"),
+              "main moved: hold line gone")
         board.passes(board.over(3))
         check(board.batch(3)["commit"] == c2 and board.batch(3)["reason"] == "due" and board.state(3) == "passed", board.batch(3))
         check([t["id"] for t in board.batch(3)["tickets"]] == [t3, t4], board.batch(3)["tickets"])
+
+        # Stopped by hand with `batch-result failed`: commit counts as judged and `batches` says so.
+        c3 = board.commit("c3")
+        board.ok(board.write("batch-start", "--commit", c3))
+        board.ok(board.write("batch-result", "failed", "--note", "stopped by hand"))
+        t5, t6 = board.close(commit="e" * 40), board.close(commit="f" * 40)
+        rec = board.record()
+        check(rec["due"] and rec["since_started"] == [t5, t6], "due after manual failed batch")
+        check(rec["judged_hold"] == {"commit": c3, "batch": 4, "state": "failed",
+                                     "reason": f"main is at {c3[:12]}, already judged by batch 4 (failed)"},
+              ("JSON reports failed hold", rec["judged_hold"]))
+        shown = board.read("batches")
+        check(f"main is at {c3[:12]}, already judged by batch 4 (failed)" in shown
+              and "starts when main moves" in shown and "batch-run starts one now" in shown, shown)
+        board.quiet(3)
+        check(len(board.asked()) == 2, "no due batch starts on manually failed C3")
+
+        # Open batch (running, then to_judge) on C3 with due tickets pending: as today (no hold line).
+        board.ok(board.write("batch-start", "--commit", c3))
+        t7, t8 = board.close(commit="1" * 40), board.close(commit="2" * 40)
+        rec = board.record()
+        check(rec["open"]["state"] == "running" and rec["due"] and rec["since_started"] == [t7, t8], rec)
+        check(rec["judged_hold"] is None and "waits for main to move" not in board.read("batches")
+              and "waiting for main to move" not in board.read("director"),
+              ("open running: no hold line", rec["judged_hold"], board.read("batches"), board.read("director")))
+        board.ok(board.write("batch-failure", "fine", "--run", f"red@{c3}"))
+        board.ok(board.write("batch-result", "to-judge"))
+        rec = board.record()
+        check(rec["open"]["state"] == "to_judge" and rec["due"] and rec["judged_hold"] is None
+              and "waits for main to move" not in board.read("batches")
+              and "waiting for main to move" not in board.read("director"),
+              ("open to_judge: no hold line", rec["judged_hold"], board.read("batches"), board.read("director")))
+        board.ok(board.write("batch-judge", "fine", "--fault", "product", "--commit", "none"))
+        board.ok(board.write("batch-result", "failed", "--note", "done judging"))
+        check(board.record()["judged_hold"]["batch"] == 5, ("held again on batch 5", board.record()["judged_hold"]))
+
+        # `cannot`: listener may not run batches -> as today (no hold line).
+        board.environ["TICKET_BOARD_PROCESS_AUTHORITY"] = "0"
+        board.passes(lambda: board.record()["cannot"] is not None)
+        rec = board.record()
+        check(rec["due"] and rec["cannot"] and rec["judged_hold"] is None
+              and "waits for main to move" not in board.read("batches")
+              and "waiting for main to move" not in board.read("director"),
+              ("cannot: no hold line", rec["cannot"], rec["judged_hold"], board.read("director")))
+        board.environ["TICKET_BOARD_PROCESS_AUTHORITY"] = "1"
+        board.passes(lambda: board.record()["cannot"] is None)
+        check(board.record()["judged_hold"]["batch"] == 5, "held returns once cannot clears")
+
+        # `runs` false (no test command declared): as today (no hold line).
+        board.declare({"every": 2})
+        rec = board.record()
+        check(not rec["runs"] and not rec["cannot"] and rec["due"] and rec["judged_hold"] is None
+              and "waits for main to move" not in board.read("batches")
+              and "waiting for main to move" not in board.read("director"),
+              ("no test command: no hold line", rec["runs"], rec["judged_hold"], board.read("director")))
+
+        # `last_passed` fallback when the judging batch fell off the 30-batch window.
+        from scripts.ticket_board import batch_testing_ops
+
+        fb = batch_testing_ops._judged_hold(
+            board.app,
+            {"batches": [], "last_passed": {"id": 99, "commit": c3, "state": "passed", "cut_short": False}},
+        )
+        check(fb == {"commit": c3, "batch": 99, "state": "passed",
+                     "reason": f"main is at {c3[:12]}, already judged by batch 99 (passed)"},
+              ("last_passed fallback reports hold", fb))
     finally:
         board.shut()
 
@@ -230,6 +325,14 @@ def replaced_and_cut_short(cluster, root: Path) -> None:
         check(rec["since_started"] == [t_on_c2], ("replaced batch must not absorb ticket closed on its commit", rec["since_started"]))
         check(board.batch(2)["tickets"] == [], ("replaced batch stays empty", board.batch(2)["tickets"]))
         board.ok(board.write("batch-result", "passed"))
+        # Main is at c2, which only appeared in replaced batch 2: not judged, so no hold line when due.
+        board.app._validate_commit_hash = lambda h: h
+        board.close(commit="9" * 40)
+        rec = board.record()
+        check(rec["due"] and rec["judged_hold"] is None
+              and "waits for main to move" not in board.read("batches")
+              and "waiting for main to move" not in board.read("director"),
+              ("replaced batch does not hold", rec["judged_hold"], board.read("batches"), board.read("director")))
 
         # Cut short twice on c_cut, then recorded as failed (cut_short = true): a due run on c_cut is still allowed.
         held, started_mark = root / "hold", root / "started"
@@ -251,6 +354,11 @@ def replaced_and_cut_short(cluster, root: Path) -> None:
         held.unlink()
         board.app._validate_commit_hash = lambda h: h
         t_u1, t_u2 = board.close(commit="e" * 40), board.close(commit="f" * 40)
+        rec = board.record()
+        check(rec["due"] and rec["judged_hold"] is None
+              and "waits for main to move" not in board.read("batches")
+              and "waiting for main to move" not in board.read("director"),
+              ("cut-short failed batch does not hold", rec["judged_hold"], board.read("batches"), board.read("director")))
         board.passes(board.over(6))
         check(board.batch(6)["commit"] == c_cut and board.batch(6)["reason"] == "due" and board.state(6) == "passed", board.batch(6))
         check({t["id"] for t in board.batch(6)["tickets"]} >= {t_u1, t_u2}, board.batch(6)["tickets"])

@@ -220,12 +220,38 @@ def _suite(payload: dict[str, Any]) -> str:
     return suite
 
 
+def _judged_hold(app: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """When a due batch waits for main to move because main's commit was already judged (SYRD-1301, SYRD-1326)."""
+    from . import batch_runs
+
+    tip = batch_runs.main_tip(getattr(app, "commit_git_dirs", ()))[0].lower()
+    if not tip:
+        return None
+    batches = list(payload.get("batches") or ())
+    if payload.get("last_passed"):
+        batches.append(payload["last_passed"])
+    for batch in batches:
+        if (batch.get("commit") == tip and batch.get("state") in ("passed", "failed")
+                and not batch.get("cut_short")):
+            return {"commit": tip, "batch": batch["id"], "state": batch["state"],
+                    "reason": f"main is at {_short(tip)}, already judged by batch {batch['id']} ({batch['state']})"}
+    return None
+
+
 def status(app: Any, _query: Any = None) -> dict[str, Any]:
     """The record, read-only; "not available" on a board older than it."""
     with app._pg_connect() as conn:
         if not _result(conn.execute("SELECT to_regprocedure('ticket_board.test_batch_status()') IS NOT NULL AS present").fetchone()):
             return {"available": False}
-        return {"available": True, **_result(conn.execute("SELECT ticket_board.test_batch_status() AS status").fetchone())}
+        payload = {"available": True, **_result(conn.execute("SELECT ticket_board.test_batch_status() AS status").fetchone())}
+        if (payload.get("runs") and not payload.get("cannot") and not payload.get("asked")
+                and payload.get("due") and not payload.get("open")
+                and not _result(conn.execute(
+                    "SELECT EXISTS (SELECT FROM ticket_board.work_pauses WHERE ended_at IS NULL) AS paused").fetchone())):
+            payload["judged_hold"] = _judged_hold(app, payload)
+        else:
+            payload["judged_hold"] = None
+        return payload
 
 
 def _count(number: int, noun: str, plural: str = "") -> str:
@@ -273,12 +299,14 @@ def line(payload: dict[str, Any]) -> str:
     if not payload.get("available"):
         return ""
     parts, latest = [], payload["open"] or next((b for b in payload["batches"] if b["state"] != "replaced"), None)
-    cannot = payload.get("cannot")
+    cannot, held = payload.get("cannot"), payload.get("judged_hold")
     if payload.get("asked"):
         parts.append(f"the one asked for cannot start: {cannot}" if cannot else "one asked for starts by itself")
     if payload["due"] and (cannot or not payload.get("asked")):
+        waiting = f", waiting for main to move past {_short(held['commit'])} (batch {held['batch']} {held['state']})" if held else ""
         parts.append(f"due ({_count(len(_counted(payload)), 'ticket')} Done since the last was started"
-                     + (f", {REASON_WORDS['no_work']})" if payload.get("due_reason") == "no_work" else ")"))
+                     + (f", {REASON_WORDS['no_work']}" if payload.get("due_reason") == "no_work" else "")
+                     + f"{waiting})")
     if latest and latest["state"] != "passed":
         parts.append(f"batch {latest['id']} on {latest['commit'][:12]} {_state(latest)}")
     if not parts:
@@ -374,10 +402,14 @@ def describe(payload: dict[str, Any]) -> str:
         if payload.get("ahead"):
             lines.append(f"Done, but not in main as the board's copy of the repository has it: {', '.join(payload['ahead'])}. A batch "
                          "of main leaves out what main does not have, so they count once it does")
+    held = payload.get("judged_hold")
     if every or payload.get("runs"):
         lines.append("You run the batches: the project declares no test command (batch_testing.run)" if not payload.get("runs") else
                      f"A program should run the batches, and cannot: {payload['cannot']}. Until that is put right, run them yourself"
                      if payload.get("cannot") else
+                     f"A program runs the batches, and waits for main to move: main is at {_short(held['commit'])}, already judged by "
+                     f"batch {held['batch']} ({held['state']}). The next one starts when main moves; batch-run starts one now"
+                     if held else
                      "A program runs the batches: one that is due starts by itself, and batch-run asks for one")
     asked = payload.get("asked")
     if asked:

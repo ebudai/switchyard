@@ -157,16 +157,23 @@ class NotificationActivityHold:
         self._busy_this_pass: dict[str, ActivityTrace] = {}
         #: SYRD-1295: why a notification released past another owned ticket's run keeps the pane's current model.
         self._keep_model_reason: dict[int, str] = {}
+        #: SYRD-1321: other owned tickets' `(holder, origin)` pairs a notification was released past.
+        self._other_ticket_holders: dict[int, list[tuple[background_child.Holder, dict[str, Any]]]] = {}
 
     def begin_pass(self, conn: Any) -> None:
         """A delivery pass begins: each held notice is looked at once in it, and each busy pane once (SYRD-1109)."""
         self._busy_this_pass.clear()
         self._keep_model_reason.clear()
+        self._other_ticket_holders.clear()
         self.ledger.begin_pass(conn)
 
     def keep_model_reason(self, notification_id: int) -> str:
         """Why the pane's current model must be kept when `notification_id` was released past another ticket's run."""
         return self._keep_model_reason.get(notification_id, "")
+
+    def other_ticket_holders(self, notification_id: int) -> list[tuple[background_child.Holder, dict[str, Any]]]:
+        """Other owned tickets' `(holder, origin)` pairs that `notification_id` was released past (SYRD-1321)."""
+        return list(self._other_ticket_holders.get(notification_id, ()))
 
     @staticmethod
     def _decode_text(value: Any) -> str:
@@ -436,7 +443,7 @@ class NotificationActivityHold:
         value = row["created_at"] if isinstance(row, dict) else row[0]
         return "" if value is None else self._decode_text(value).strip()
 
-    def _finished_turn_other_ticket_leases(
+    def _finished_turn_other_ticket_lease_pairs(
         self,
         conn: Any,
         role: str,
@@ -444,11 +451,11 @@ class NotificationActivityHold:
         ticket_id: str,
         activity_trace: ActivityTrace,
         holders: tuple[background_child.Holder, ...],
-    ) -> list[str]:
-        """Owned other-ticket leases behind a `pane_child_work` trace from a finished turn's nested sessions (SYRD-1295).
+    ) -> list[tuple[background_child.Holder, dict[str, Any]]]:
+        """Owned other-ticket `(holder, origin)` pairs behind a finished turn's nested `pane_child_work` (SYRD-1295, SYRD-1321).
 
-        Returns the sorted owned ticket IDs when the pane is trusted-idle, every
-        holder descends from a finished turn's detached command, every holder
+        Returns the sorted `(holder, origin)` pairs when the pane is trusted-idle,
+        every holder descends from a finished turn's detached command, every holder
         resolves to an open execution lease of a ticket `role` still owns, and
         none of those tickets is `ticket_id`. Returns `[]` otherwise so current-turn
         work, unknown commands, and commands of `ticket_id` itself keep holding.
@@ -488,13 +495,34 @@ class NotificationActivityHold:
         except Exception as exc:
             self.logger.warning("Failed to read tickets for nested leases %s: %s", wanted, exc)
             return []
-        terminal, owned = self._terminal_states(), set()
+        terminal, known = self._terminal_states(), {}
         for row in rows:
             values = [row[name] for name in ("id", "state", "assignee")] if isinstance(row, dict) else list(row)[:3]
             tid, state, assignee = (value.decode() if isinstance(value, bytes) else str(value or "") for value in values)
-            if not background_child.lapsed({"id": tid, "state": state, "assignee": assignee}, role, terminal):
-                owned.add(tid)
-        return sorted(owned) if len(owned) == len(wanted) else []
+            origin = {"id": tid, "state": state, "assignee": assignee}
+            if not background_child.lapsed(origin, role, terminal):
+                known[tid] = origin
+        if len(known) != len(wanted):
+            return []
+        return sorted(
+            ((holder, known[leased[holder.key]]) for holder in holders),
+            key=lambda pair: (pair[1]["id"], pair[0].pid),
+        )
+
+    def _finished_turn_other_ticket_leases(
+        self,
+        conn: Any,
+        role: str,
+        target: str,
+        ticket_id: str,
+        activity_trace: ActivityTrace,
+        holders: tuple[background_child.Holder, ...],
+    ) -> list[str]:
+        """Owned other-ticket leases behind a `pane_child_work` trace from a finished turn's nested sessions (SYRD-1295)."""
+        pairs = self._finished_turn_other_ticket_lease_pairs(
+            conn, role, target, ticket_id, activity_trace, holders
+        )
+        return sorted({origin["id"] for _, origin in pairs})
 
     def _should_defer_for_activity(self, activity_trace: ActivityTrace) -> bool:
         return activity_trace.busy
@@ -617,6 +645,7 @@ class NotificationActivityHold:
         gate = getattr(self.activity_gate(), "__self__", None)
         target = (getattr(gate, "role_targets", None) or {}).get(target_role, "")
         other_owned: list[str] = []
+        other_pairs: list[tuple[background_child.Holder, dict[str, Any]]] = []
         if not lapsed and reason not in PRIOR_TURN_HOLD_REASONS:
             # SYRD-1295: a finished turn's leased run for another ticket (such
             # as `tests/sweep.py` spawning suites in new sessions after the turn
@@ -630,9 +659,10 @@ class NotificationActivityHold:
                 and holders
                 and self._is_active_ticket(conn, ticket_id, target_role)
             ):
-                other_owned = self._finished_turn_other_ticket_leases(
+                other_pairs = self._finished_turn_other_ticket_lease_pairs(
                     conn, target_role, target, ticket_id, activity_trace, holders
                 )
+                other_owned = sorted({origin["id"] for _, origin in other_pairs})
             if not other_owned:
                 # Whatever is holding it now, it is not a finished turn's leftovers.
                 # Forgetting the wait is deliberate: a pane that went back to work
@@ -659,6 +689,15 @@ class NotificationActivityHold:
                 ):
                     return ""
                 other_owned = owned
+                owned_set = set(owned)
+                other_pairs = sorted(
+                    (
+                        (holder, origins[holder.key])
+                        for holder in holders
+                        if (origins.get(holder.key) or {}).get("id") in owned_set
+                    ),
+                    key=lambda pair: (pair[1]["id"], pair[0].pid),
+                )
         now = self.monotonic()
         started = self._prior_turn_hold_started_at.setdefault(notification_id, now)
         held = now - started
@@ -729,6 +768,13 @@ class NotificationActivityHold:
             self._keep_model_reason[notification_id] = (
                 f"kept pane model while background command for {tickets} is running (prior-turn bound)"
             )
+            # SYRD-1321: record the running other-ticket holders so the delivered
+            # notice carries SYRD-1247's note naming each command and ticket.
+            if other_pairs:
+                self._other_ticket_holders[notification_id] = other_pairs
+        else:
+            self._keep_model_reason.pop(notification_id, None)
+            self._other_ticket_holders.pop(notification_id, None)
         self._prior_turn_hold_started_at.pop(notification_id, None)
         return PRIOR_TURN_HOLD_DELIVER
 
@@ -741,6 +787,8 @@ class NotificationActivityHold:
         """
         if release == PRIOR_TURN_HOLD_DELIVER and (
                 not activity_trace.busy or activity_trace.reason in PRIOR_TURN_HOLD_REASONS):
+            if not activity_trace.busy and "notification_id" in notice:
+                self._other_ticket_holders.pop(notice["notification_id"], None)
             return release
         return self._release_prior_turn_hold(conn, activity_trace=activity_trace, **notice)
 

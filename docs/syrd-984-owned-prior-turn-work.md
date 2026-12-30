@@ -82,9 +82,11 @@ whatever ticket they are leased for.
   declared deadline, earlier handoffs sent before the held notice itself was
   queued (`ticket_notification_queue.created_at`) do not suppress delivery as
   `owner_already_acted`, the pane keeps its current model
-  so `apply-model` does not refuse over the running command, and the command is
-  not touched. Notices about the ticket the command runs for, and panes with a
-  turn under way, stay held.
+  so `apply-model` does not refuse over the running command, the delivered
+  notice carries SYRD-1247's note naming each running command and its ticket
+  (saying not to work in its worktree and that its run goes on; SYRD-1321), and
+  the command is not touched. Notices about the ticket the command runs for, and
+  panes with a turn under way, stay held.
 
 ### What it does not change
 

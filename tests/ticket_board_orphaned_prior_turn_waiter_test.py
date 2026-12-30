@@ -507,6 +507,16 @@ def _owned_lease_connection(
                     if key in keys and assignee == role
                 ]
                 return _Result(matched)
+            if "SELECT child, ticket_id FROM ticket_board.execution_leases WHERE child = ANY" in text:
+                keys = set(params[0] or ()) if params else set()
+                return _Result([(key, tid) for key, (tid, _state, _assignee) in leases.items() if key in keys])
+            if "SELECT id, state, assignee FROM ticket_board.tickets WHERE id = ANY" in text:
+                wanted = set(params[0] or ()) if params else set()
+                seen: dict[str, tuple[str, str, str]] = {}
+                for tid, state, assignee in leases.values():
+                    if tid in wanted:
+                        seen[tid] = (tid, state, assignee)
+                return _Result(list(seen.values()))
             if "FROM ticket_board.execution_leases" in text and "deadline" in text:
                 keys = set(params[0] or ()) if params else set()
                 matched = [(dl,) for key, dl in (deadlines or {}).items() if key in keys]
@@ -593,6 +603,13 @@ def test_active_ticket_handoff_past_other_owned_ticket_run_with_and_without_dead
         listener.listen_once(max_notifications=1)
 
         assert len(pane.sent) == 1, f"{label}: past bound active ticket B must be delivered: {pane.sent}"
+        body = pane.sent[0][1]
+        assert "SYRD-100" in body and "not stopped" in body and "Do not work in its worktree" in body, (
+            f"{label}: delivered handoff must carry SYRD-1247 note naming SYRD-100: {body!r}"
+        )
+        assert "waiting in your queue behind SYRD-200" in body, (
+            f"{label}: delivered handoff must say SYRD-100 waits behind SYRD-200: {body!r}"
+        )
         assert any(
             trace is not None and ORPHANED_PRIOR_TURN_WAITER in [str(item) for item in trace]
             for trace in conn.traces

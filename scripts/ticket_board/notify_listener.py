@@ -1075,7 +1075,11 @@ WHERE (r.definition->>'active')::boolean
                 if self.dispatch.send(
                     conn, notification_id=notification_id, ticket_id=ticket_id,
                     target_role=target_role, kind=kind, target=target,
-                    message=kickback_background_bypass.append_note(self.session_clear.announced(conn, ticket_id, target_role, kind, self.eligibility.delivered_text(kind, payload, message, conn=conn, notification_id=notification_id, attempts=attempts)), ticket_id, kickback_bypass),
+                    message=kickback_background_bypass.append_note(
+                        self.session_clear.announced(conn, ticket_id, target_role, kind, self.eligibility.delivered_text(kind, payload, message, conn=conn, notification_id=notification_id, attempts=attempts)),
+                        ticket_id,
+                        kickback_bypass or (self.activity_hold.other_ticket_holders(notification_id) if release == PRIOR_TURN_HOLD_DELIVER else []),
+                    ),
                     payload=payload, attempts=attempts, pane_busy=pane_busy, activity_trace=activity_trace, composer_before=composer_before,
                 ):
                     delivered_this = True

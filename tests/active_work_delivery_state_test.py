@@ -253,6 +253,93 @@ VALUES (clock_timestamp(), 'PGU-7', 'director', 'transition', 'send', 'director_
         single = app.get_ticket("PGU-1")
         check(single["active_work_delivery"]["state"] == "failed", f"get_ticket agrees: {single['active_work_delivery']}")
 
+        # SYRD-1299: a dropped transition handoff in this visit reports "dropped"
+        # with its reason instead of "none", unless the owner commented AFTER the drop.
+        # An owner comment from BEFORE the drop (e.g. "waiting for C") must leave it "dropped".
+        app.update_ticket("PGU-4", {"comment": {"who": "research", "text": "waiting for C"}}, caller_role="research")
+        t.psql(admin, """
+INSERT INTO ticket_board.notification_trace
+    (ts, ticket_id, target_role, kind, event, ticket_state_at_event, ticket_assignee_at_event,
+     pane_busy_determination, busy_reason)
+VALUES (clock_timestamp(), 'PGU-4', 'research', 'transition', 'drop',
+        'in_progress', 'research', 'busy', 'owner_already_acted');
+""")
+        for read in (app.get_ticket("PGU-4"),
+                     {ticket["id"]: ticket for ticket in app.list_tickets()[0]}["PGU-4"]):
+            dropped = read["active_work_delivery"]
+            check(dropped["state"] == "dropped" and dropped["reason"] == "owner_already_acted",
+                  f"a dropped handoff reports dropped with reason even after an earlier owner comment: {dropped}")
+            check(bool(dropped["at"]), f"and records when it was dropped: {dropped}")
+
+        # A comment from someone else (e.g. director) after the drop does not clear "dropped".
+        app.update_ticket("PGU-4", {"comment": {"who": "director", "text": "checking in"}}, caller_role="director")
+        check(app.get_ticket("PGU-4")["active_work_delivery"]["state"] == "dropped",
+              "a non-owner comment leaves the handoff reported as dropped")
+
+        # An owner comment AFTER the drop confirms the owner has the ticket.
+        app.update_ticket("PGU-4", {"comment": {"who": "research", "text": "picking this up now"}}, caller_role="research")
+        confirmed = app.get_ticket("PGU-4")["active_work_delivery"]
+        check(confirmed["state"] == "delivered" and confirmed.get("confirmed_by") == "owner_comment",
+              f"an owner comment after a drop clears dropped to delivered: {confirmed}")
+
+        # A drop LATER than the visit's last send reports "dropped" until a newer send arrives.
+        t.psql(admin, """
+INSERT INTO ticket_board.notification_trace
+    (ts, ticket_id, target_role, kind, event, ticket_state_at_event, ticket_assignee_at_event,
+     pane_busy_determination, busy_reason)
+SELECT entered_current_state_at + interval '5 seconds', 'PGU-3', 'app', 'transition', 'drop',
+       'in_progress', 'app', 'busy', 'owner_already_acted'
+FROM ticket_board.ticket_notification_state WHERE ticket_id = 'PGU-3';
+""")
+        after_send_drop = app.get_ticket("PGU-3")["active_work_delivery"]
+        check(after_send_drop["state"] == "dropped" and after_send_drop["reason"] == "owner_already_acted",
+              f"a drop later than the visit's last send reads dropped, not delivered: {after_send_drop}")
+        t.psql(admin, """
+INSERT INTO ticket_board.notification_trace
+    (ts, ticket_id, target_role, kind, event, ticket_state_at_event, ticket_assignee_at_event,
+     pane_busy_determination, busy_reason)
+SELECT entered_current_state_at + interval '10 seconds', 'PGU-3', 'app', 'transition', 'send',
+       'in_progress', 'app', 'idle', 'idle'
+FROM ticket_board.ticket_notification_state WHERE ticket_id = 'PGU-3';
+""")
+        check(app.get_ticket("PGU-3")["active_work_delivery"]["state"] == "delivered",
+              "a send newer than the drop reads delivered again")
+
+        # A drop from an earlier visit, or from before a same-stage reassignment
+        # (current_assignment_at > drop ts while entered_current_state_at is unchanged),
+        # is not reported in the new assignment.
+        t.seed_postgres_ticket(admin, "PGU-8", title="drop earlier visit", state="audit", assignee="audit")
+        t.psql(admin, """
+DELETE FROM ticket_board.ticket_notification_queue WHERE ticket_id = 'PGU-8';
+INSERT INTO ticket_board.notification_trace
+    (ts, ticket_id, target_role, kind, event, ticket_state_at_event, ticket_assignee_at_event,
+     pane_busy_determination, busy_reason)
+SELECT entered_current_state_at - interval '1 hour', 'PGU-8', 'audit', 'transition', 'drop',
+       'audit', 'audit', 'busy', 'owner_already_acted'
+FROM ticket_board.ticket_notification_state WHERE ticket_id = 'PGU-8';
+""")
+        earlier_drop = app.get_ticket("PGU-8")["active_work_delivery"]
+        check(earlier_drop["state"] == "none",
+              f"a drop from before this stage visit is not reported: {earlier_drop}")
+        t.psql(admin, """
+INSERT INTO ticket_board.notification_trace
+    (ts, ticket_id, target_role, kind, event, ticket_state_at_event, ticket_assignee_at_event,
+     pane_busy_determination, busy_reason)
+SELECT entered_current_state_at + interval '1 second', 'PGU-8', 'audit', 'transition', 'drop',
+       'audit', 'audit', 'busy', 'owner_already_acted'
+FROM ticket_board.ticket_notification_state WHERE ticket_id = 'PGU-8';
+""")
+        check(app.get_ticket("PGU-8")["active_work_delivery"]["state"] == "dropped",
+              "a drop inside the current assignment reads dropped")
+        t.psql(admin, """
+UPDATE ticket_board.ticket_notification_state
+SET current_assignment_at = entered_current_state_at + interval '10 seconds'
+WHERE ticket_id = 'PGU-8';
+""")
+        reassigned_drop = app.get_ticket("PGU-8")["active_work_delivery"]
+        check(reassigned_drop["state"] == "none",
+              f"a drop from before current_assignment_at is not reported after same-stage reassignment: {reassigned_drop}")
+
     print(f"active_work_delivery_state_test: {CHECKS} checks ok")
     return 0
 

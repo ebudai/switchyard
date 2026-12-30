@@ -94,10 +94,12 @@ def test_legacy_and_configured_sql_bytes_and_parameters() -> None:
     # recorded run / NULL::jsonb).
     # SYRD-1232 re-pin: added cause column (ticket_board.ticket_cause_status(t.id), asked only of a ticket that is in
     # ticket_causes / NULL::jsonb).
+    # SYRD-1299 re-pin: added active_work_delivery_dropped_at, active_work_delivery_dropped_reason, and
+    # active_work_delivery_dropped_confirmed_at for dropped transition handoffs.
     expected = {
-        "legacy": "cade68cb50a63836660534086a917e08d97a4574d736d36243c3415199ea223c",
-        "configured": "b6a991cb26db2e4a76d2498d0bd5f30e1d7395850e208cec8ba3b4ae05be187b",
-        "plan": "7e5b9876a671304d75186a53afa8e6fe79ab257c08f256941da844ac2e936448",
+        "legacy": "af4b6f9796476657cad4c89a889236ce2043baf629dece29e943d04fc1a60db9",
+        "configured": "a46b69b1a64ea870beed24c637e818257dbd3c90fcd3c990913b86f19e11b3f6",
+        "plan": "03c13fa46503e2db1073a63da3fad2bf400f72466ea72fc2ec21a98df698b21e",
     }
     for name, workflow in (("legacy", None), ("configured", configured_workflow()), ("plan", plan_gated_workflow())):
         conn = ReadOnlyConnection(workflow)

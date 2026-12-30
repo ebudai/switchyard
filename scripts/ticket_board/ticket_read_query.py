@@ -122,6 +122,10 @@ notification_scope AS (
         scoped.queued_for_assignee,
         scoped.queued_behind_ticket,
         notification_state.entered_current_state_at,
+        greatest(
+            notification_state.entered_current_state_at,
+            (to_jsonb(notification_state)->>'current_assignment_at')::timestamptz
+        ) AS assignment_entered_at,
         COALESCE(notification_state.awaiting_role, '') AS awaiting_role,
         {owner_sql} AS owner_role,
         -- SYRD-568: waiting in an implementer's queue is not anybody's current work.
@@ -169,7 +173,10 @@ notification_candidates AS (
         queued.id IS NOT NULL AS active_work_delivery_queued,
         unconfirmed.last_unconfirmed_at AS active_work_delivery_unconfirmed_at,
         unconfirmed.unconfirmed_reason AS active_work_delivery_unconfirmed_reason,
-        owner_write.confirmed_at AS active_work_delivery_confirmed_at
+        owner_write.confirmed_at AS active_work_delivery_confirmed_at,
+        dropped.last_dropped_at AS active_work_delivery_dropped_at,
+        dropped.dropped_reason AS active_work_delivery_dropped_reason,
+        drop_owner_write.confirmed_at AS active_work_delivery_dropped_confirmed_at
     FROM notification_scope
     -- The owner's live runtime registration: a send before it reached a provider
     -- that has since been replaced, not the one running now (SYRD-595).
@@ -246,6 +253,30 @@ notification_candidates AS (
           AND c.who = notification_scope.owner_role
           AND c.ts > unconfirmed.last_unconfirmed_at
     ) owner_write ON true
+    -- SYRD-1299: a transition handoff dropped by the listener for this owner in
+    -- this visit, when nothing was delivered or queued since. Reported as
+    -- "dropped" with the reason unless the owner acted on the ticket afterwards.
+    LEFT JOIN LATERAL (
+        SELECT trace.ts AS last_dropped_at,
+               trace.busy_reason AS dropped_reason
+        FROM ticket_board.notification_trace trace
+        WHERE trace.ticket_id = notification_scope.id
+          AND trace.target_role = notification_scope.owner_role
+          AND trace.kind = 'transition'
+          AND trace.event = 'drop'
+          AND trace.ticket_state_at_event = notification_scope.state
+          AND (notification_scope.assignment_entered_at IS NULL
+               OR trace.ts >= notification_scope.assignment_entered_at)
+        ORDER BY trace.ts DESC, trace.id DESC
+        LIMIT 1
+    ) dropped ON true
+    LEFT JOIN LATERAL (
+        SELECT min(c.ts) AS confirmed_at
+        FROM ticket_board.ticket_comments c
+        WHERE c.ticket_id = notification_scope.id
+          AND c.who = notification_scope.owner_role
+          AND c.ts > dropped.last_dropped_at
+    ) drop_owner_write ON true
 ),
 active_work AS (
     SELECT
@@ -262,6 +293,9 @@ active_work AS (
         notification_candidates.active_work_delivery_unconfirmed_at,
         notification_candidates.active_work_delivery_unconfirmed_reason,
         notification_candidates.active_work_delivery_confirmed_at,
+        notification_candidates.active_work_delivery_dropped_at,
+        notification_candidates.active_work_delivery_dropped_reason,
+        notification_candidates.active_work_delivery_dropped_confirmed_at,
         -- There is exactly one visible current ticket per logical owner. The
         -- send timestamp remains separate evidence and does not rank work.
         notification_candidates.is_actionable_current
@@ -312,6 +346,9 @@ SELECT
     active_work.active_work_delivery_unconfirmed_at,
     active_work.active_work_delivery_unconfirmed_reason,
     active_work.active_work_delivery_confirmed_at,
+    active_work.active_work_delivery_dropped_at,
+    active_work.active_work_delivery_dropped_reason,
+    active_work.active_work_delivery_dropped_confirmed_at,
     COALESCE(active_work.active_work_highlight, false) AS active_work_highlight,
     COALESCE(notification_state.awaiting_role, '') AS awaiting_role,
     {snooze_sql} AS reminder_snooze,

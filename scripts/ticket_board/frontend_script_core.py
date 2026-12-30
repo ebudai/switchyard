@@ -968,10 +968,14 @@ SCRIPT_CORE = """    const TICKET_REF_PATTERN = /\\b(?:[a-z0-9_]+:)?([A-Z][A-Z0-
         summary = `Not yet delivered to ${owner}${tries}`;
       } else if (delivery.state === 'unconfirmed') {
         summary = `Sent to ${owner}, not confirmed received`;
+      } else if (delivery.state === 'dropped') {
+        summary = `Handoff dropped for ${owner}: ${delivery.reason || 'dropped'}`;
       } else {
         summary = `No notice recorded for ${owner}`;
       }
-      const reason = delivery.state === 'failed' ? '' : (delivery.waiting_because || delivery.reason);
+      const reason = (delivery.state === 'failed' || delivery.state === 'dropped')
+        ? ''
+        : (delivery.waiting_because || delivery.reason);
       return [summary, reason, delivery.at, delivery.next_attempt_at && `next try ${delivery.next_attempt_at}`]
         .filter(Boolean).join(' · ');
     }

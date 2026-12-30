@@ -113,12 +113,13 @@ def main() -> int:
     if not shutil.which("node"):
         raise SystemExit("active_work_delivery_frontend_test: node is required")
 
-    failed, pending, unconfirmed, none, delivered, unhighlighted, legacy, held = render_cards([
+    failed, pending, unconfirmed, dropped, none, delivered, unhighlighted, legacy, held = render_cards([
         ticket({"state": "failed", "reason": "tmux_target_missing", "at": "2026-09-24T19:25:13-04:00", "attempts": 1}),
         ticket({"state": "pending", "attempts": 3, "reason": "runtime_assignment_unresolved",
                 "next_attempt_at": "2026-09-24T19:30:00-04:00"}),
         ticket({"state": "unconfirmed", "reason": "no_submission_witnessed", "at": "2026-09-24T21:51:49-04:00"},
                owner="director"),
+        ticket({"state": "dropped", "reason": "owner_already_acted", "at": "2026-12-29T10:00:00-05:00"}),
         ticket({"state": "none"}),
         ticket({"state": "delivered", "at": "2026-09-24T19:26:00-04:00"}),
         ticket({"state": "failed", "reason": "x"}, highlight=False),
@@ -131,7 +132,7 @@ def main() -> int:
 
     # The card: the highlight, and no status line of any kind.
     for name, card in (("failed", failed), ("pending", pending), ("unconfirmed", unconfirmed),
-                       ("none", none), ("delivered", delivered)):
+                       ("dropped", dropped), ("none", none), ("delivered", delivered)):
         check("card-active-work" in card["className"], f"a {name} card keeps its highlight: {card['className']}")
         on_card = " | ".join(card["texts"])
         check({"MEFP-1", "Queue"} <= set(card["texts"]) and any(text in card["texts"] for text in ("Ops", "Director")),
@@ -153,6 +154,8 @@ def main() -> int:
     check(unconfirmed["title"] == ("Sent to Director, not confirmed received · no_submission_witnessed"
                                    " · 2026-09-24T21:51:49-04:00"),
           f"unconfirmed, as SYRD-268 left it: {unconfirmed['title']!r}")
+    check(dropped["title"] == "Handoff dropped for Ops: owner_already_acted · 2026-12-29T10:00:00-05:00",
+          f"dropped, with reason and time (SYRD-1299): {dropped['title']!r}")
     check(none["title"] == "No notice recorded for Ops", f"no notice: {none['title']!r}")
     check(delivered["title"] == "", f"a delivered notice claims nothing: {delivered['title']!r}")
     check(unhighlighted["title"] == "" and "card-active-work" not in unhighlighted["className"],

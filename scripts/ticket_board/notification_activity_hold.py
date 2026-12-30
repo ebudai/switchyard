@@ -665,12 +665,13 @@ class NotificationActivityHold:
         if not lapsed and held < self.prior_turn_hold_max_seconds:
             return ""
         # Only a handoff can be the same assignment twice. A comment's notice
-        # is a different message, whatever was sent before it (SYRD-583). On the
-        # active-ticket other-run path, count only sends at or after this queue
-        # row was created so an earlier handoff of the same ticket (even when it
-        # kept its serial slot) cannot discard a later unblock or re-assignment
-        # (SYRD-1295).
-        since = self._notification_created_at(conn, notification_id) if other_owned and kind == "transition" else ""
+        # is a different message, whatever was sent before it (SYRD-583). Count
+        # only sends at or after this queue row was created so an earlier
+        # handoff of the same ticket (before a kick-back, reroute, or unblock
+        # within the same visit) cannot discard a newer handoff as
+        # `owner_already_acted`, while a SYRD-212 duplicate (queued first, then
+        # the owner told while it waited) is still dropped (SYRD-1295, SYRD-1299).
+        since = self._notification_created_at(conn, notification_id) if kind == "transition" else ""
         notified_at = (
             self._owner_already_notified_at(conn, ticket_id, target_role, since=since)
             if kind == "transition"
@@ -763,40 +764,49 @@ class NotificationActivityHold:
         """When this ticket's owner was last sent this assignment, if ever.
 
         The board's own `active_work_notified_at`: the newest successful send of
-        a transition for this ticket, to this role, in the state it is in now.
+        a transition for this ticket, to this role, in the state it is in now,
+        since the ticket last entered this stage for this owner (SYRD-1299).
         Read here rather than assumed, because it is the difference between a
         handoff nobody has seen -- which must go out -- and a second copy of one
         they already have (SYRD-212). When `since` is given (such as the held
         queue row's `created_at`), only sends at or after that timestamp count
-        (SYRD-1295).
+        too (SYRD-1295).
         """
+        stage_owner_bound = (
+            "  AND (\n"
+            "      greatest(ns.entered_current_state_at, (to_jsonb(ns)->>'current_assignment_at')::timestamptz) IS NULL\n"
+            "      OR trace.ts >= greatest(ns.entered_current_state_at, (to_jsonb(ns)->>'current_assignment_at')::timestamptz)\n"
+            "  )\n"
+        )
         if since:
             result = conn.execute(
-                """
+                f"""
 SELECT max(trace.ts)::text AS last_sent_at
 FROM ticket_board.notification_trace trace
 JOIN ticket_board.tickets t ON t.id = trace.ticket_id
+LEFT JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id
 WHERE trace.ticket_id = %s
   AND trace.target_role = %s
   AND trace.kind = 'transition'
   AND trace.event = 'send'
   AND trace.ticket_state_at_event = t.state
-  AND trace.ts >= %s::timestamptz
+{stage_owner_bound}  AND trace.ts >= %s::timestamptz
 """,
                 (ticket_id, target_role, since),
             )
         else:
             result = conn.execute(
-                """
+                f"""
 SELECT max(trace.ts)::text AS last_sent_at
 FROM ticket_board.notification_trace trace
 JOIN ticket_board.tickets t ON t.id = trace.ticket_id
+LEFT JOIN ticket_board.ticket_notification_state ns ON ns.ticket_id = t.id
 WHERE trace.ticket_id = %s
   AND trace.target_role = %s
   AND trace.kind = 'transition'
   AND trace.event = 'send'
   AND trace.ticket_state_at_event = t.state
-""",
+{stage_owner_bound}""",
                 (ticket_id, target_role),
             )
         row = result.fetchone()

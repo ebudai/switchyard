@@ -1129,56 +1129,54 @@ ORDER BY rank;
         return ticket
 
     def _active_work_delivery(self, row: Any) -> dict[str, Any]:
-        """Whether the current owner's notice for this stage reached them.
+        """Whether the current owner's notice for this stage reached them (SYRD-264/268/697/1299).
 
-        `active_work_highlight` says whose current work a ticket is; it has
-        never said the owner was told, and on mefp a ticket was highlighted as
-        Ops's work while its one notice sat dead-lettered (SYRD-264). This says
-        which of the three it is, from the durable records:
-
-        * ``delivered`` -- a send is traced for this owner at this stage, since its live runtime registered; or an
-          unconfirmed send was followed by the owner's own comment on the ticket (``confirmed_by``, SYRD-697);
-        * ``failed`` -- the notice was dead-lettered, with its reason;
-        * ``pending`` -- the notice is queued and has not been delivered yet,
-          with the last error, if a send has been tried and failed;
-        * ``unconfirmed`` -- a notice was sent and nothing says it arrived:
-          the recipient's own hooks recorded no turn afterwards, or there was
-          no hook record to read -- with the listener's reason (SYRD-268);
-        * ``none`` -- the ticket has an owner and no notice is recorded at all.
-
-        Empty ``state`` when the ticket has no current owner to notify.
+        States: ``delivered`` (traced send since live runtime registration, or owner comment after unconfirmed/dropped),
+        ``failed`` (dead-lettered), ``pending`` (queued), ``unconfirmed`` (sent, not witnessed),
+        ``dropped`` (listener dropped it and owner has not acted since), ``none`` (no record), or ``""`` (no owner).
         """
         get = row.get if hasattr(row, "get") else (lambda key, default=None: row[key])
-        owner = str(get("active_work_owner_role", "") or "")
-        if not owner:
+        if not str(get("active_work_owner_role", "") or ""):
             return {"state": ""}
-        notified_at = self._format_optional_datetime(get("active_work_notified_at"))
+        raw_notified = get("active_work_notified_at")
+        raw_unconfirmed = get("active_work_delivery_unconfirmed_at")
+        raw_dropped = get("active_work_delivery_dropped_at")
+        notified_at = self._format_optional_datetime(raw_notified)
+        queued = bool(get("active_work_delivery_queued", False))
+        # SYRD-1299: a drop newer than the visit's last send (and not superseded
+        # by a queued notice) reads "dropped" until the owner comments afterwards.
+        drop_is_latest = bool(raw_dropped) and not queued and (
+            not raw_notified or raw_dropped > raw_notified
+        ) and (
+            not raw_unconfirmed or raw_dropped > raw_unconfirmed
+        )
+        if drop_is_latest:
+            dropped_at = self._format_optional_datetime(raw_dropped)
+            dropped_confirmed_at = self._format_optional_datetime(get("active_work_delivery_dropped_confirmed_at"))
+            if dropped_confirmed_at:
+                return {"state": "delivered", "at": dropped_confirmed_at, "confirmed_by": "owner_comment",
+                        "confirmed_at": dropped_confirmed_at}
+            return {"state": "dropped", "at": dropped_at,
+                    "reason": str(get("active_work_delivery_dropped_reason", "") or "") or "dropped"}
         if notified_at:
             return {"state": "delivered", "at": notified_at}
-        if get("active_work_delivery_queued", False):
+        if queued:
             attempts = int(get("active_work_delivery_attempts", 0) or 0)
             dead_at = self._format_optional_datetime(get("active_work_delivery_dead_lettered_at"))
             if dead_at:
-                return {
-                    "state": "failed",
-                    "at": dead_at,
-                    "reason": str(get("active_work_delivery_terminal_reason", "") or ""),
-                    "attempts": attempts,
-                }
+                return {"state": "failed", "at": dead_at, "attempts": attempts,
+                        "reason": str(get("active_work_delivery_terminal_reason", "") or "")}
             return {
-                "state": "pending",
-                "attempts": attempts,
-                "reason": str(get("active_work_delivery_last_error", "") or ""), **pane_hold_words.because(get("active_work_delivery_held_for")),
+                "state": "pending", "attempts": attempts,
+                "reason": str(get("active_work_delivery_last_error", "") or ""),
+                **pane_hold_words.because(get("active_work_delivery_held_for")),
                 "next_attempt_at": self._format_optional_datetime(get("active_work_delivery_next_attempt_at")),
             }
-        unconfirmed_at = self._format_optional_datetime(get("active_work_delivery_unconfirmed_at"))
+        unconfirmed_at = self._format_optional_datetime(raw_unconfirmed)
         confirmed_at = self._format_optional_datetime(get("active_work_delivery_confirmed_at"))
-        if unconfirmed_at and confirmed_at:  # the owner wrote on the ticket after that send: it has the work (SYRD-697)
-            return {"state": "delivered", "at": unconfirmed_at, "confirmed_by": "owner_comment",
-                    "confirmed_at": confirmed_at}
+        if unconfirmed_at and confirmed_at:  # owner wrote after that send: it has the work (SYRD-697)
+            return {"state": "delivered", "at": unconfirmed_at, "confirmed_by": "owner_comment", "confirmed_at": confirmed_at}
         if unconfirmed_at:
-            # Sent, and no turn followed in the recipient's pane. Reported as
-            # exactly that, and never as delivered (SYRD-268).
             return {"state": "unconfirmed", "at": unconfirmed_at,
                     "reason": get("active_work_delivery_unconfirmed_reason") or "no_submission_witnessed"}
         return {"state": "none"}

@@ -317,6 +317,159 @@ def active_turn_and_notice_about_a_hold(rig) -> None:
         kb._kill_job(pid)
 
 
+def kicked_back_ticket_delivered_past_lapsed_child_run(rig) -> None:
+    """SYRD-1299: a kicked-back ticket is delivered past a lapsed child, and current_assignment_at bounds _owner_already_notified_at.
+
+    When an earlier ticket's finished-turn background command is now lapsed (the
+    other ticket was moved away), `_release_prior_turn_hold` checks
+    `_owner_already_notified_at`. Sends from before this ticket last entered the
+    stage for this owner (round 1 before Audit kick-back, or before same-stage
+    reassignment) must not count.
+    """
+    import psycopg
+
+    _configure_bound(rig)
+    kb._adopt(rig)
+    rig.seed(B, "in_progress", "app")
+    settle(rig)
+    # Round 1: B was delivered to app, then submitted to audit.
+    rig.do(B, "force_move", "director", state="audit", assignee="audit")
+    rig.passes()
+
+    # app starts a background command for A, then A leaves app's hands (lapsed lease).
+    rig.seed(A, "in_progress", "app")
+    settle(rig)
+    rig.in_a_turn("app")
+    pid = _spawn_job(rig, deadline="3h")
+    try:
+        _wait_for_lease(rig)
+        kb._end_turn(rig)
+        rig.do(A, "force_move", "director", state="done", assignee="unassigned")
+        rig.passes()
+
+        # Round 2: Audit kicks B back to in_progress/app while A's lapsed child still runs.
+        mark = len(rig.typed)
+        rig.do(B, "force_move", "director", state="in_progress", assignee="app")
+        msgs = _wait_for_b_bound(rig, mark, timeout=20.0)
+        assert any(B in m for m in msgs), (
+            f"kicked-back B must be delivered past A's lapsed child: {msgs}; traces={_traces(rig, B)}"
+        )
+        assert "owner_already_acted" not in _traces(rig, B), (
+            f"earlier round send must not drop round 2 as owner_already_acted: {_traces(rig, B)}"
+        )
+        kb._end_turn(rig)
+
+        # Direct check of the current_assignment_at bound in _owner_already_notified_at
+        # (with since=""): before reassignment, round 2's transition send is found; after
+        # same-stage reassignment (in_progress/app -> in_progress/main -> in_progress/app),
+        # entered_current_state_at stays unchanged while current_assignment_at advances, so
+        # the earlier assignment's transition send must no longer count.
+        with psycopg.connect(rig.listener_url) as conn:
+            before_reassign = rig.listener.activity_hold._owner_already_notified_at(conn, B, "app")
+        assert before_reassign, "round 2 transition send must be found before same-stage reassignment"
+
+        rig.do(B, "force_move", "director", state="in_progress", assignee="main")
+        rig.passes()
+        rig.do(B, "force_move", "director", state="in_progress", assignee="app")
+        rig.passes()
+        with psycopg.connect(rig.listener_url) as conn:
+            after_reassign = rig.listener.activity_hold._owner_already_notified_at(conn, B, "app")
+        assert after_reassign == "", (
+            f"earlier assignment's send must not count after same-stage reassignment: {after_reassign!r}"
+        )
+        assert alive(pid), "A's lapsed child must remain untouched"
+    finally:
+        kb._kill_job(pid)
+
+
+def unblocked_ticket_delivered_and_real_drop_visible_past_lapsed_child(rig) -> None:
+    """SYRD-1299 + SYRD-1295: unblock within the same visit delivers past a lapsed child, and a real listener drop reads 'dropped'.
+
+    1. B is handed to app, then blocked by C; app works on A and A leaves app's
+       hands (lapsed child); C finishes so B is unblocked -> B's unblock handoff
+       is delivered, not dropped as owner_already_acted.
+    2. A SYRD-212 duplicate (queued first while app is busy, then a send occurs
+       while it waits) is dropped by the real listener as owner_already_acted,
+       and TicketBoardApp.get_ticket(B)['active_work_delivery'] reads 'dropped'
+       with reason='owner_already_acted' until app comments on B.
+    """
+    _configure_bound(rig)
+    kb._adopt(rig)
+    rig.seed(C, "analysis", "director")
+    rig.seed(B, "in_progress", "app")
+    settle(rig)
+    rig.do(B, "set_blockers", "director", blocked_by=[C], blocked_reason="needs C")
+    rig.seed(A, "in_progress", "app")
+    settle(rig)
+
+    rig.in_a_turn("app")
+    pid = _spawn_job(rig, deadline="3h")
+    try:
+        _wait_for_lease(rig)
+        kb._end_turn(rig)
+        rig.do(A, "force_move", "director", state="done", assignee="unassigned")
+        rig.passes()
+
+        # 1. C finishes -> B is unblocked within the same visit while A's lapsed child runs.
+        mark = len(rig.typed)
+        rig.do(C, "force_move", "director", state="done", assignee="unassigned")
+        msgs = _wait_for_b_bound(rig, mark, timeout=20.0)
+        assert any(B in m and "unblocked" in m for m in msgs), (
+            f"unblocked B must be delivered past A's lapsed child: {msgs}; traces={_traces(rig, B)}"
+        )
+        assert "owner_already_acted" not in _traces(rig, B), (
+            f"unblock handoff must not be dropped as owner_already_acted: {_traces(rig, B)}"
+        )
+        assert rig.app.get_ticket(B)["active_work_delivery"]["state"] == "delivered", (
+            f"unblocked B should read delivered: {rig.app.get_ticket(B)['active_work_delivery']}"
+        )
+
+        # 2. Real-listener SYRD-212 duplicate: queued first while app is busy,
+        # then a send happens while it waits; when app's turn ends, the listener
+        # drops the duplicate as owner_already_acted and active_work_delivery
+        # reads "dropped" (not "delivered" from the earlier send) until app comments.
+        rig.in_a_turn("app")
+        rig.sql(
+            "INSERT INTO ticket_board.ticket_notification_queue "
+            "  (ticket_id, kind, target_role, message, payload, dedupe_key) "
+            f"VALUES ('{B}', 'transition', 'app', '{B} queued duplicate', "
+            f"  jsonb_build_object('kind','transition','id','{B}','new_state','in_progress','target_role','app'), "
+            f"  'syrd1299:syrd212-dup:{B}');"
+        )
+        # Owner is told while the queued notice waits behind app's active turn.
+        rig.sql(
+            "INSERT INTO ticket_board.notification_trace "
+            "  (ts, ticket_id, target_role, kind, event, ticket_state_at_event, ticket_assignee_at_event, "
+            "   pane_busy_determination, busy_reason) "
+            f"VALUES (clock_timestamp() + interval '1 millisecond', '{B}', 'app', 'transition', 'send', "
+            f"        'in_progress', 'app', 'idle', 'idle');"
+        )
+        kb._end_turn(rig)
+        mark_dup = len(rig.typed)
+        rig.passes()
+        assert not any(B in m for m in kb._got(rig, mark_dup)), (
+            f"SYRD-212 duplicate must be dropped, not redelivered: {kb._got(rig, mark_dup)}"
+        )
+        assert "drop:owner_already_acted" in _traces(rig, B), (
+            f"SYRD-212 duplicate must be traced drop:owner_already_acted: {_traces(rig, B)}"
+        )
+        delivery_after_drop = rig.app.get_ticket(B)["active_work_delivery"]
+        assert delivery_after_drop["state"] == "dropped" and delivery_after_drop["reason"] == "owner_already_acted", (
+            f"real listener drop later than last send must read dropped: {delivery_after_drop}"
+        )
+
+        # Once app acts (comments on B), active_work_delivery clears to delivered.
+        rig.app.update_ticket(B, {"comment": {"who": "app", "text": "working on B"}}, caller_role="app")
+        delivery_after_comment = rig.app.get_ticket(B)["active_work_delivery"]
+        assert (
+            delivery_after_comment["state"] == "delivered"
+            and delivery_after_comment.get("confirmed_by") == "owner_comment"
+        ), f"owner comment after real listener drop must clear dropped: {delivery_after_comment}"
+        assert alive(pid), "A's lapsed child must remain untouched"
+    finally:
+        kb._kill_job(pid)
+
+
 CASES = [
     swapped_active_ticket_delivered_past_bound,
     told_before_unblocked_delivered_past_bound,
@@ -325,6 +478,8 @@ CASES = [
     level_switch_keeps_model_past_bound,
     nested_session_sweep_bounded,
     active_turn_and_notice_about_a_hold,
+    kicked_back_ticket_delivered_past_lapsed_child_run,
+    unblocked_ticket_delivered_and_real_drop_visible_past_lapsed_child,
 ]
 rigs.CASES = {case.__name__: (case, lambda: document(ephemeral=("audit", "app"))) for case in CASES}
 rigs.__file__ = __file__

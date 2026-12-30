@@ -366,7 +366,7 @@ the project runs the plan gate)
   you wait (SYRD-133). Prefer it over bare `await-role`: same wait, plus the sentence the
   awaited role needs in order to act. It does not reassign; the work is still yours.
   A comment the awaited role makes after it was told answers it (SYRD-1276): its reminders
-  stop and the owner is told once, to read it (named by its time) and then act or `clear-awaiting-role`. A
+  stop and the ticket's owner (the Director in a stage of the Director's or the User's, and where the awaited role is the owner itself) is told once, to read its comments from the time of its first one on, and then act or `clear-awaiting-role`; a Director that waits on itself is told nothing. A
   Librarian's ends the wait; after any other, escalation is 30 minutes from its last comment.
 - `set-blocked-reason <id> --blocked-reason-file PATH` (or `--clear`) — implementers: keep
   the ticket's blocker explanation current while you own it in an implementation stage,
@@ -1079,7 +1079,7 @@ not the pane you meant.
 Before launching another agent CLI or a neutral probe from inside a pane, clear
 the identity variables. Do **not** clear them for `ticket-board-read` or
 `ticket-board-write`; those commands need the pane's real identity. Nor for
-`switchyard restart-role`: it builds the launch's environment itself, without the
+`switchyard restart-role` or `switchyard start`: each builds the launch's environment itself, without the
 pane's identity or its agent CLI's own variables (SYRD-752).
 
 ```bash

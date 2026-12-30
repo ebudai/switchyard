@@ -503,11 +503,11 @@ DECLARED: dict[str, OlderCode] = {
         "to undo that no judgment supports, and reads the shortened notice as any other"),
     "pgu1165_syrd1282_awaited_answer_recipient.sql": OlderCode(
         True, "adds one function, called only by the two it replaces, and replaces the reminder of a wait and answer_awaiting_role "
-        "with the same signatures: an older listener names the reader a wait's answer goes to as the assignee did, and "
+        "with the same signatures: the words are written by the SQL function, which stays after a rollback, so an older listener delivers the new ones, and "
         "the answer goes to the same reader as before where it was already right"),
     "pgu1168_syrd1290_answered_notice_reads_from_answer.sql": OlderCode(
-        True, "replaces answer_awaiting_role and reword_overtaken_answers with the same signatures: an older listener "
-        "delivers the answered notice's words as SYRD-1283 has them, naming the answer's one comment by its time, and "
+        True, "replaces answer_awaiting_role and reword_overtaken_answers with the same signatures: the words are written by the SQL function, which stays after a rollback, so an older listener "
+        "delivers the new ones, which read from the time of the answer's first comment on, and "
         "a later comment by the awaited role is told no more than before"),
     "pgu1169_syrd1279_keep_begun_active_ticket.sql": OlderCode(
         True, "adds nullable ticket_notification_queue.sending_at, its BEFORE UPDATE clear trigger, "

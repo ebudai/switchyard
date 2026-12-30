@@ -398,7 +398,7 @@ One that was red every time keeps the batch from passing, also when it is red on
 failed. The batch then reads "passed, with known faults" with each suite and ticket, in `batches` and in the notice. The
 notice is one line: a recommended undo and a repair to route come first, then as many suites as it holds, each with its
 ticket, and how many more; name them all to the User from `batches`. An undo recommended with a passed batch is yours
-to decide as with a failed one. A recommendation keeps the
+to decide as with a failed one. A recommendation to undo shows only while a failure judged `product` or `test` still blames its commit: judging the last such failure `--commit none`, another commit or `surroundings` takes it away, and judging it `product` or `test` on that commit again brings it back. A recommendation keeps the
 commit it was given for. If the repair's cause no longer names it, the line and `batches` call it the earlier commit;
 judge that one, not the commit the cause names now. The batch
 is the base and the version to offer, and the next batch shows such a failure as known, not new; judge it and name its
@@ -678,7 +678,7 @@ that had already been handed to it, and `scheduling` is your board's pull policy
 | A ticket it had, with another handed to it in between | One `/clear`, then the hand-off | That ticket's saved conversation is restored, no `/clear` |
 | A ticket it had, released from a hold, nothing else handed since | One update, no `/clear`; nothing when manual control ends | The same; a reviewer whose provider restarted has its saved conversation restored, then one hand-off; an implementer's is restored once the hold has ended, and it is not told to go on before |
 | A ticket it had, released from a hold, another handed in between | One `/clear`, then one hand-off | That ticket's saved conversation is restored, then one hand-off, no `/clear` |
-| **A new ticket in Research**, as the stage's owner | Kept, no `/clear`; one `/clear` when its brief says `--new-topic` | The same |
+| **A new ticket in Research**, as the stage's owner | Kept, no `/clear`; one `/clear` when its brief says `--new-topic` or you asked `force-fresh-context` on it | The same |
 
 **The exception for research.** The research role keeps its conversation from one research ticket to the next, so a
 follow-up question can build on what it just found; you say when it should not (see
@@ -1397,6 +1397,8 @@ cleared conversation, and the brief says so. A brief rewritten without it takes
 it back. It is refused while the researcher is working on that ticket. If the
 ticket comes back to the researcher later, its conversation is not cleared
 again for that.
+
+A question you put to the researcher about a ticket outside Research is work in another stage: its conversation is cleared for it, and the next research ticket starts from that cleared conversation.
 
 A restart or a provider switch still starts a fresh conversation, and a full one
 is compacted by the CLI, which keeps only a summary. So the notice that hands

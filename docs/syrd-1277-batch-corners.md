@@ -13,7 +13,7 @@ failure has a blamed commit and either nothing was judged yet, or the last judgm
 commit. A `--commit none` given with a surroundings judgment is asked again too: the board does not keep whether it was
 said or implied. A commit that was confirmed or corrected is kept, as before.
 
-A failure judged this way before the upgrade is asked about in the same way, since nothing new is stored.
+A failure judged before the upgrade is asked about again only while its last judgment is `surroundings`, since nothing new is stored.
 
 ## A recommendation to undo that no judgment supports
 
@@ -36,7 +36,7 @@ is not enough, a single commit to undo loses what is said beside it (`of PGU-1`,
 keeping `cause changed since`. All of it stands in `batches`.
 
 The shortest form stays within 200 up to nine commits to undo and nine repairs to route, 99 suites and a batch number of
-four digits.
+three digits. With four, one undo whose cause changed, two or more repairs to route and ten or more suites it comes to 201.
 
 Other notices about batches are still cut at 200 where they are long.
 

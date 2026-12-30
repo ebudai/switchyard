@@ -777,6 +777,12 @@ WHERE (r.definition->>'active')::boolean
             delivery_role = target_role
             delivery_started = turn_end_wake.start_step(self)
             kind = self._payload_kind(payload)
+            if kind == "transition" and attempts > 1:
+                # SYRD-1312: if a prior listener died while typing this notice,
+                # claim_notification's trigger just cleared sending_at without
+                # settling serial_focus (to avoid holding a queue row lock while
+                # taking the slot lock). Settle in its own statement now.
+                self.dispatch.settle_after_aborted_send(conn, target_role)
             self.ledger.trace(
                 conn,
                 notification_id=notification_id,

@@ -267,6 +267,7 @@ def test_a_request_is_acted_on_between_deliveries() -> None:
             # Each claimed notice is for a role with no live runtime, so it is requeued: the shortest delivery there is.
             this = SimpleNamespace(**vars(fake), stop_event=SimpleNamespace(is_set=lambda: False), delivered_count=0,
                                    refresh_workflow=lambda conn: None, _claim_notification=lambda conn: claim(this, conn),
+                                   eligibility=SimpleNamespace(begin_pass=lambda: None),  # SYRD-1323: the pass resets it,
                                    _payload_kind=lambda payload: "transition", role_targets={}, workflow=None,
                                    active_runtime_roles={"luna-1"},
                                    ledger=SimpleNamespace(trace=lambda *a, **k: None, requeue=lambda *a, **k: None,

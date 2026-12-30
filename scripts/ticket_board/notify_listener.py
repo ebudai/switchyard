@@ -755,6 +755,7 @@ WHERE (r.definition->>'active')::boolean
             self.refresh_workflow(conn)
         with turn_end_wake.step(self, "activity_hold_begin_pass"):
             self.activity_hold.begin_pass(conn)  # SYRD-1109: what one pass looks at, once
+        self.eligibility.begin_pass()  # SYRD-1323: the published order is asked once per pass
         delivered = 0
         delivery_role: str | None = None
         delivery_started: float | None = None

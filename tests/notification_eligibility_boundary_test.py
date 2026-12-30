@@ -27,11 +27,15 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # SYRD-1276 changed one decision's query, the awaiting-role one: an answered wait keeps only its escalation.
 # SYRD-1309 changed that same query again: an answered wait's escalation is not for a ticket queued behind its
 # implementer's work.
-GOLDEN = "74cefede999694d8bf5e19cb7a02053c1995869809c72f6d7da61e80a0b2d2ec"
+# SYRD-1323: moved from 74cefede... The awaited-role row now asks the board for the published order once per pass
+# (one probe, cached for the rest of the run), and its query is the no-queue variant where this fake answers the
+# probe with nothing. Decisions and logs of all 56 rows are unchanged against main.
+GOLDEN = "a9ae0bc4dd041f77f7170d9497cbe7d5385f77e11b8722617f599a53f322133e"
 MOVED = {"_current_ticket_state", "_current_target_role", "_superseding_awaiting_role",
          "_drop_superseded_notification", "_queue_identity_key", "_announced_queue_identity",
          "_superseded_queue_notice", "_notification_is_current", "_serial_gate_stage",
-         "_finish_current_blocker"}
+         "_finish_current_blocker",
+         "_serial_queue_present"}  # SYRD-1323: a new helper of this class, not one moved from the listener
 RULES = {"TERMINAL_STATES", "NUDGE_ELIGIBLE_STATES", "SUPERSEDABLE_REMINDER_KINDS",
          "DIRECTOR_BOUND_KINDS", "SUPERSEDED_BY_AWAITING_ROLE", "LEGACY_SERIAL_STAGE",
          "LEGACY_NON_SERIAL_ROLES", "SUPERSEDED_QUEUE_NOTICE", "UNNAMED_RESERVATION"}

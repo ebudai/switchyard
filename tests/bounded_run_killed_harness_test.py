@@ -243,6 +243,7 @@ def a_child_started_while_being_stopped_is_stopped_too(spare: set[int]) -> None:
                    "while True: time.sleep(0.05)\n")
         run = f"syrd1310-order-{os.getpid()}"
         process = subprocess.Popen([sys.executable, "-c", command], cwd=tmp, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,  # SYRD-1323: the R2 guard
                                    env={**os.environ, fixture_processes.RUN_ENV: run})
         wait_until("forced order: the command never showed its mark",
                    lambda: process.pid in fixture_processes.marked(run))

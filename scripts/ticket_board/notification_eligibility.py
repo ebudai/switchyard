@@ -79,10 +79,25 @@ class NotificationEligibility:
         self.ledger = ledger
         self._workflow = workflow
         self.decode_text = decode_text
+        self._queue_present_this_pass: bool | None = None
 
     @property
     def workflow(self) -> Any:
         return self._workflow()
+
+    def begin_pass(self) -> None:
+        """A delivery pass begins: the board's published order is asked once in it, not once per notice (SYRD-1323)."""
+        self._queue_present_this_pass = None
+
+    def _serial_queue_present(self, conn: Any) -> bool:
+        """Whether this board has the published order, ticket_board.serial_queue(). A board older than the queue
+        has nothing to read, so nothing waits behind anything there (SYRD-1323)."""
+        present = self._queue_present_this_pass
+        if present is None:
+            row = conn.execute("SELECT to_regprocedure('ticket_board.serial_queue()') IS NOT NULL AS present").fetchone()
+            present = bool(row is not None and (row["present"] if isinstance(row, dict) else row[0]))
+            self._queue_present_this_pass = present
+        return present
 
     def _current_ticket_state(self, conn: Any, ticket_id: str) -> tuple[str, str, bool, bool, bool] | None:
         result = conn.execute(
@@ -627,9 +642,7 @@ WHERE id = %s
         if (target_role == current_assignee and getattr(self, "workflow", None)
                 and any(stage["name"] == current_state and stage["kind"] == "implementation"
                         for stage in self.workflow["stages"])):
-            present = conn.execute(
-                "SELECT to_regprocedure('ticket_board.serial_queue()') IS NOT NULL AS present").fetchone()
-            if present is not None and bool(present["present"] if isinstance(present, dict) else present[0]):
+            if self._serial_queue_present(conn):
                 queued = conn.execute(
                     """
 SELECT coalesce(bool_or(NOT q.active), false) AS waiting,
@@ -731,8 +744,15 @@ WHERE q.ticket_id = %s AND q.kind = 'unresolved_turn_repair' AND q.payload = %s:
                 return False
             # SYRD-1276: once the awaited role has answered, only the escalation is left, 30 minutes after its last
             # comment. to_jsonb keeps a board without the column readable: no column, nobody has answered.
+            # SYRD-1323: a board older than the queue has no queued ticket, so its escalation is decided as before SYRD-1309.
+            if self._serial_queue_present(conn):
+                escalation = ("OR (%s AND clock_timestamp() >= answered.at + interval '30 minutes'\n"
+                              "               AND NOT EXISTS (SELECT FROM ticket_board.serial_queue() sq\n"
+                              "                               WHERE sq.ticket_id = ns.ticket_id AND NOT sq.active))")
+            else:
+                escalation = "OR (%s AND clock_timestamp() >= answered.at + interval '30 minutes')"
             row = conn.execute(
-                """
+                f"""
 SELECT EXISTS (
     SELECT 1 FROM ticket_board.ticket_notification_state ns
     CROSS JOIN LATERAL (SELECT (to_jsonb(ns)->>'awaiting_answered_at')::timestamptz AS at) answered
@@ -743,9 +763,7 @@ SELECT EXISTS (
            -- SYRD-1309: an answered wait's escalation is not for a ticket queued behind its implementer's work;
            -- announce_held_wait_answer re-arms it when the ticket takes up the slot. serial_queue is the view the
            -- listener may read (ticket_serial_waiting is not granted to it).
-           OR (%s AND clock_timestamp() >= answered.at + interval '30 minutes'
-               AND NOT EXISTS (SELECT FROM ticket_board.serial_queue() sq
-                               WHERE sq.ticket_id = ns.ticket_id AND NOT sq.active)))
+           {escalation})
 )
 """,
                 (ticket_id, parsed.get("awaiting_role"), parsed.get("awaiting_since_at"), parsed.get("expires_at"),

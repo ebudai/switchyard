@@ -441,7 +441,7 @@ def tree_at(commit: str, into: Path) -> Path:
                              check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(into, filter="data")
-    return into
+    return fixture_processes.keep_historical_panes_with_their_child(into)  # SYRD-1323: its router helper's panes
 
 
 def run(tree: Path, cases: tuple[str, ...], upgrade_from: Path | None = None) -> dict:

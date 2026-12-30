@@ -24,6 +24,7 @@ from tmux_bus_isolation import isolate_tmux_bus  # noqa: E402
 isolate_tmux_bus()
 
 import ticket_board_write_api_test as t  # noqa: E402
+import migration_scan_hold as scan  # noqa: E402  SYRD-1322
 from workflow_document_eras import before_relaying
 from scripts.ticket_board import write_client  # noqa: E402
 from scripts.ticket_board.migration_order import key as migration_key, ordered_files  # noqa: E402
@@ -139,7 +140,10 @@ def main():
         app.apply_workflow(document, expected_revision=0, dry_run=False, caller_role="director")
 
         # SYRD-771: a write token that starts with "-" (secrets.token_urlsafe gives one about 1 time in 64), every run.
-        server = t.TicketBoardServer(("127.0.0.1", 0), app, director_notifier=t.QuietNotifier(),
+        # The migrations in run_checks are applied with psql beside this server: no change scan runs beside them
+        # (SYRD-1322, after SYRD-1306).
+        events = scan.quiet_event_hub(app)
+        server = t.TicketBoardServer(("127.0.0.1", 0), app, director_notifier=t.QuietNotifier(), events=events,
                                      write_token="-x" + secrets.token_urlsafe(32))
         # "-x", never "-" + a digit or ".": argparse reads "-<digit>..." as a negative number, a value, so a two-item
         # --write-token would still parse (Audit of 7cd71266). With "-x" the two-item form fails every run.
@@ -155,6 +159,7 @@ def main():
         finally:
             server.shutdown()
             server.server_close()
+            events.close()  # the server closes only a hub it made itself
             thread.join()
     print("ticket_board_director_reassign_test: ok")
     return 0
@@ -413,7 +418,7 @@ def run_checks(app, admin, base, write_token, document):
         if migration_key(path.name) > migration_key("pgu926_syrd77_director_reassign.sql")
     ]
     for path in later:
-        t.psql(admin, "BEGIN;\n" + path.read_text() + "\nCOMMIT;")
+        scan.apply_migration(admin, "BEGIN;\n" + path.read_text() + "\nCOMMIT;")
     after = app.workflow_document()
 
     app.apply_workflow(

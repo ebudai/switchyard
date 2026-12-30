@@ -30,6 +30,7 @@ from tmux_bus_isolation import isolate_tmux_bus
 
 isolate_tmux_bus()
 import ticket_board_write_api_test as t
+import migration_scan_hold as scan  # noqa: E402  SYRD-1322
 from schema_function_drift import assert_no_drift
 from scripts.ticket_board.migration_order import key as migration_key, ordered_files
 from scripts.ticket_board.workflow_config import available_transitions, validate
@@ -117,7 +118,10 @@ def main() -> int:
             root / "frames", root / "assets", project="cerulean", ticket_prefix="PGU",
             database_url=t.conninfo(sock, port, db, t.SERVICE_ROLE),
         )
-        server = t.TicketBoardServer(("127.0.0.1", 0), app, director_notifier=t.QuietNotifier())
+        # The migrations below are applied with psql, which does not retry as a deploy does: no change scan beside them
+        # (SYRD-1322, after SYRD-1306).
+        events = scan.quiet_event_hub(app)
+        server = t.TicketBoardServer(("127.0.0.1", 0), app, events=events, director_notifier=t.QuietNotifier())
         t.TEST_WRITE_TOKEN = server.write_token
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -350,7 +354,7 @@ def main() -> int:
             assert added[0]["primitive"] == "return" and added[0]["require_reason"] is True
             assert added[0]["owner_scoped"] is False and added[0]["relays_decision_of"] == "user"
             for later in LATER_MIGRATIONS:
-                t.psql(admin, later)
+                scan.apply_migration(admin, later)
             after_all = revision()
             assert sql(
                 "SELECT document->'migrations'->>'relay_user_rejection' "
@@ -438,6 +442,7 @@ def main() -> int:
         finally:
             server.shutdown()
             server.server_close()
+            events.close()  # the server closes only a hub it made itself
             thread.join(timeout=2)
     print("relayed_user_rejection_test: ok")
     return 0

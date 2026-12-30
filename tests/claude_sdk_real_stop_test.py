@@ -215,7 +215,7 @@ def pause() -> None:
                 interrupts += work_pause.run(listener, conn)
                 status = json.loads(conn.execute("SELECT ticket_board.work_pause_status()::text").fetchone()[0])
                 main = next((r for r in status["pause"].get("roles") or [] if r["role"] == "main"), {})
-                return bool(main.get("interrupted_at")) and main.get("settled") == "idle"
+                return interrupts >= passes and bool(main.get("interrupted_at")) and main.get("settled") == "idle"
             until(is_over, lambda: f"{what}: the board says idle: {rig.record()} {rig.pane.screen()!r}", wait=20)
             check(interrupts == passes, f"{what}: interrupted {interrupts} times")
             for _ in range(5):  # what a waiting command's turn would undo
@@ -268,9 +268,8 @@ def pause() -> None:
         stopped("a prompt waited behind the turn", passes=2)
         director.execute("SELECT ticket_board.resume_work('done')")
         api.pause = 0.0
-        check(any("AFTER-WAITING" in said for said in api.asked), f"it had reached the API: {api.asked}")
         rig.ask("AFTER-WAITED", "REPLY-TO-AFTER-WAITED")
-        check("AFTER-WAITING" in api.asked[-1], f"and it is in the conversation: {api.asked[-1]}")
+        check("AFTER-WAITING" in api.asked[-1], f"it is in the next request's conversation: {api.asked[-1]}")
         api.release.set()
         api.hold.set()
         rig.ask("AFTER-ALL", "REPLY-TO-AFTER-ALL")

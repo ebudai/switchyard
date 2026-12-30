@@ -186,5 +186,8 @@ class PaneDisplay:
         return self._plain(_view.notice_line(sent), label, "  ")
 
     def _queued(self, sent: str) -> None:
-        if self._active_turn_task is not None:
+        if not sent.strip():
+            return
+        if (self._active_turn_task is not None or self._turn_pending
+                or (self._lines is not None and self._lines.pending() > 1)):
             self._rows([*self._echo(sent, "queued: "), ""])

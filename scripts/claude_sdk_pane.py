@@ -778,6 +778,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
         self.out, self.err = out or sys.stdout, err or sys.stderr
         self.totals = UsageTotals()
         self._active_turn_task: asyncio.Task[Any] | None = None
+        self._turn_pending: bool = False
         self._turn_interrupted: bool = False
         self._prompt_open = False  # a prompt's turn says busy and idle itself
         self._background_open, self._background_generation = False, 0  # how many such turns have begun
@@ -1026,6 +1027,8 @@ class ClaudeSdkPane(_display.PaneDisplay):
         elif self._background_open:
             self._lines.redraw()
             self._stop.begin()
+        elif self._lines.interrupt_pending():
+            self._lines.redraw()
         else:
             self._rows(self._plain(dropped + "^C", PROMPT_TEXT, "  "))
             self._lines.show(PROMPT_TEXT)
@@ -1070,8 +1073,12 @@ class ClaudeSdkPane(_display.PaneDisplay):
                     self._rows([*self._echo(text, PROMPT_TEXT), ""])
                 if text in {"/exit", "/quit"}:
                     break
-                if not await self._stop.over():
-                    continue
+                self._turn_pending = True
+                try:
+                    if not await self._stop.over():
+                        continue
+                finally:
+                    self._turn_pending = False
                 if text == "/clear":
                     await self.handle_clear()
                     continue
@@ -1085,6 +1092,9 @@ class ClaudeSdkPane(_display.PaneDisplay):
                     )
                     continue
                 self._active_turn_task = asyncio.create_task(self.handle_prompt(text, kept=lines.kept))
+                if lines.interrupted:
+                    self._turn_interrupted = True
+                    self._stop.end_prompt(self._active_turn_task)
                 try:
                     await self._active_turn_task
                 finally:

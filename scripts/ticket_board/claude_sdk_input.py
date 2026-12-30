@@ -71,6 +71,8 @@ class PromptInput:
         self._lines: deque[str] = deque()
         self._waited = 0  # how many of them, from the first, a Ctrl-C has left waiting
         self.kept = False  # whether the line last read was one of those
+        self._interrupt_first = False  # Ctrl-C arrived for the first pending line before its turn began
+        self.interrupted = False  # whether the line last read was hit by Ctrl-C before its turn began
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._ended = False
         self._ready = asyncio.Event()
@@ -161,6 +163,7 @@ class PromptInput:
         dropped, self.draft = self.draft, ""
         if waiting:
             self._lines.clear()
+            self._interrupt_first = False
         self._waited = len(self._lines)
         return dropped
 
@@ -168,7 +171,32 @@ class PromptInput:
         """A line that was read and has not run: it is the next one again."""
         self._lines.appendleft(line + "\n")
         self._waited += 1
+        self._interrupt_first = False
         self._ready.set()
+
+    def pending(self) -> int:
+        """How many non-empty lines wait to start their turn."""
+        return sum(1 for line in self._lines if line.strip())
+
+    def interrupt_pending(self) -> bool:
+        """Mark the next non-empty pending line as interrupted before its turn begins.
+
+        A second Ctrl-C while it is already marked drops any lines waiting behind it.
+        """
+        while self._lines and not self._lines[0].strip():
+            self._lines.popleft()
+            self._waited = max(0, self._waited - 1)
+        if not self._lines:
+            self._interrupt_first = False
+            return False
+        if self._interrupt_first:
+            first = self._lines[0]
+            self._lines.clear()
+            self._lines.append(first)
+            self._waited = min(self._waited, 1)
+        else:
+            self._interrupt_first = True
+        return True
 
     def open(self) -> None:
         """Start reading the terminal and editing its line, until `close`."""
@@ -180,6 +208,7 @@ class PromptInput:
     async def readline(self) -> str:
         """The next line with its newline, or "" at the end of input."""
         self.kept = False
+        self.interrupted = False
         if not self.live and not self._lines:
             return await asyncio.get_running_loop().run_in_executor(None, self.stream.readline)
         self.open()
@@ -187,7 +216,10 @@ class PromptInput:
             self._ready.clear()
             await self._ready.wait()
         self.kept, self._waited = self._waited > 0, max(0, self._waited - 1)
-        return self._lines.popleft() if self._lines else ""
+        if self._lines:
+            self.interrupted, self._interrupt_first = self._interrupt_first, False
+            return self._lines.popleft()
+        return ""
 
     def close(self) -> None:
         """Take the foot off and give the terminal its own settings back."""

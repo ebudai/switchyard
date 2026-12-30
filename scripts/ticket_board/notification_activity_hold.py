@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
-from . import background_child, background_episode, batch_rule, blocked_pane, composer_hold, delivery_proof
+from . import (
+    background_child,
+    background_episode,
+    batch_rule,
+    blocked_pane,
+    composer_hold,
+    delivery_proof,
+    execution_lease_pass,
+)
 from .notification_dispatch import ComposerSnapshot, NotificationDispatch
 from .notification_eligibility import TERMINAL_STATES, NotificationEligibility
 from .notification_ledger import NotificationLedger
@@ -146,11 +155,18 @@ class NotificationActivityHold:
         self._prior_turn_hold_started_at: dict[int, float] = {}
         #: SYRD-1109: the panes this delivery pass has found busy at a first look, and what it saw.
         self._busy_this_pass: dict[str, ActivityTrace] = {}
+        #: SYRD-1295: why a notification released past another owned ticket's run keeps the pane's current model.
+        self._keep_model_reason: dict[int, str] = {}
 
     def begin_pass(self, conn: Any) -> None:
         """A delivery pass begins: each held notice is looked at once in it, and each busy pane once (SYRD-1109)."""
         self._busy_this_pass.clear()
+        self._keep_model_reason.clear()
         self.ledger.begin_pass(conn)
+
+    def keep_model_reason(self, notification_id: int) -> str:
+        """Why the pane's current model must be kept when `notification_id` was released past another ticket's run."""
+        return self._keep_model_reason.get(notification_id, "")
 
     @staticmethod
     def _decode_text(value: Any) -> str:
@@ -253,15 +269,18 @@ class NotificationActivityHold:
         return pane_busy, trace
 
     def _director_holders_from_finished_turn(self, target: str, trace: ActivityTrace) -> bool:
-        """Whether every holder behind a Director `pane_child_work` trace was spawned by a finished turn's detached command.
+        """Whether every holder behind a Director `pane_child_work` trace was spawned by a finished turn's detached command."""
+        return self._holders_from_finished_turn(target, trace)
+
+    def _holders_from_finished_turn(self, target: str, trace: ActivityTrace) -> bool:
+        """Whether every holder behind a `pane_child_work` trace was spawned by a finished turn's detached command.
 
         Runners like `tests/sweep.py` start each suite in a new session
         (`start_new_session=True`, `bwrap --new-session`) after `trusted_idle_at`,
         so `PaneActivityGate._prior_turn_children` leaves those nested sessions
         out and reports `pane_child_work`. Walking `ppid` in the process table
         attributes them to the finished turn's detached ancestor without
-        touching commands started directly under the pane session or changing
-        any other role's gate verdict (SYRD-1226).
+        touching commands started directly under the pane session (SYRD-1226, SYRD-1295).
         """
         holders = tuple(getattr(trace, "holders", ()) or ())
         if not holders:
@@ -374,6 +393,108 @@ class NotificationActivityHold:
             if not background_child.lapsed({"id": ticket, "state": state, "assignee": assignee}, role, terminal):
                 owned.add(ticket)
         return sorted(owned)
+
+    def _is_active_ticket(self, conn: Any, ticket_id: str, role: str) -> bool:
+        """Whether `ticket_id` is `role`'s active ticket in `serial_focus` (SYRD-1295).
+
+        Never fatal: an older board without `serial_focus`, a role without a
+        serial slot (such as a reviewer), or a connection that cannot answer
+        returns False so SYRD-984's hold stays as it was.
+        """
+        if conn is None or not ticket_id or not role:
+            return False
+        try:
+            if not background_child._one_value(conn.execute(
+                    "SELECT to_regclass('ticket_board.serial_focus') IS NOT NULL").fetchone()):
+                return False
+            row = conn.execute(
+                "SELECT ticket_id FROM ticket_board.serial_focus WHERE implementer = %s",
+                (role,),
+            ).fetchone()
+        except Exception as exc:
+            self.logger.warning("Failed to read active ticket for %s: %s", role, exc)
+            return False
+        if row is None:
+            return False
+        active_id = self._decode_text(row["ticket_id"] if isinstance(row, dict) else (row[0] or ""))
+        return active_id == ticket_id
+
+    def _notification_created_at(self, conn: Any, notification_id: int) -> str:
+        """When the held queue row itself was created, as text (SYRD-1295)."""
+        if conn is None or not notification_id:
+            return ""
+        try:
+            row = conn.execute(
+                "SELECT created_at::text AS created_at FROM ticket_board.ticket_notification_queue WHERE id = %s",
+                (notification_id,),
+            ).fetchone()
+        except Exception as exc:
+            self.logger.warning("Failed to read created_at for notification %s: %s", notification_id, exc)
+            return ""
+        if row is None:
+            return ""
+        value = row["created_at"] if isinstance(row, dict) else row[0]
+        return "" if value is None else self._decode_text(value).strip()
+
+    def _finished_turn_other_ticket_leases(
+        self,
+        conn: Any,
+        role: str,
+        target: str,
+        ticket_id: str,
+        activity_trace: ActivityTrace,
+        holders: tuple[background_child.Holder, ...],
+    ) -> list[str]:
+        """Owned other-ticket leases behind a `pane_child_work` trace from a finished turn's nested sessions (SYRD-1295).
+
+        Returns the sorted owned ticket IDs when the pane is trusted-idle, every
+        holder descends from a finished turn's detached command, every holder
+        resolves to an open execution lease of a ticket `role` still owns, and
+        none of those tickets is `ticket_id`. Returns `[]` otherwise so current-turn
+        work, unknown commands, and commands of `ticket_id` itself keep holding.
+        """
+        if conn is None or not role or not target or not holders:
+            return []
+        if not self._holders_from_finished_turn(target, activity_trace):
+            return []
+        gate = getattr(self.activity_gate(), "__self__", None)
+        pane_pid_of = getattr(gate, "_pane_pid", None)
+        table_reader = getattr(gate, "process_table_reader", None)
+        if not callable(pane_pid_of) or not callable(table_reader):
+            return []
+        pane_pid = pane_pid_of(target)
+        if pane_pid is None:
+            return []
+        try:
+            if not background_child._one_value(conn.execute(
+                    "SELECT to_regclass('ticket_board.execution_leases') IS NOT NULL").fetchone()):
+                return []
+            table = list(table_reader())
+            proc_root = Path(getattr(gate, "proc_root", None) or "/proc")
+            leased = execution_lease_pass.leased_tickets(conn, role, list(holders), table, proc_root, pane_pid)
+        except Exception as exc:
+            self.logger.warning("Failed to resolve nested leases for %s: %s", role, exc)
+            return []
+        if any(not leased.get(holder.key) for holder in holders):
+            return []
+        wanted = sorted({leased[holder.key] for holder in holders})
+        if ticket_id in wanted:
+            return []
+        try:
+            rows = conn.execute(
+                "SELECT id, state, assignee FROM ticket_board.tickets WHERE id = ANY(%s::text[])",
+                (wanted,),
+            ).fetchall()
+        except Exception as exc:
+            self.logger.warning("Failed to read tickets for nested leases %s: %s", wanted, exc)
+            return []
+        terminal, owned = self._terminal_states(), set()
+        for row in rows:
+            values = [row[name] for name in ("id", "state", "assignee")] if isinstance(row, dict) else list(row)[:3]
+            tid, state, assignee = (value.decode() if isinstance(value, bytes) else str(value or "") for value in values)
+            if not background_child.lapsed({"id": tid, "state": state, "assignee": assignee}, role, terminal):
+                owned.add(tid)
+        return sorted(owned) if len(owned) == len(wanted) else []
 
     def _should_defer_for_activity(self, activity_trace: ActivityTrace) -> bool:
         return activity_trace.busy
@@ -493,30 +614,68 @@ class NotificationActivityHold:
         # still owns keeps the pane exactly as before (SYRD-583).
         lapsed = bool(holders) and all(
             background_child.lapsed(origins.get(holder.key), target_role, self._terminal_states()) for holder in holders)
+        gate = getattr(self.activity_gate(), "__self__", None)
+        target = (getattr(gate, "role_targets", None) or {}).get(target_role, "")
+        other_owned: list[str] = []
         if not lapsed and reason not in PRIOR_TURN_HOLD_REASONS:
-            # Whatever is holding it now, it is not a finished turn's leftovers.
-            # Forgetting the wait is deliberate: a pane that went back to work
-            # for its CURRENT turn starts the bound again if it later falls back
-            # to a prior-turn hold. An idle verdict is not that: the first gate
-            # never samples children, and its idle word on every pass reset the
-            # bound the recheck was counting (SYRD-583).
-            if activity_trace is None or activity_trace.busy:
-                self._prior_turn_hold_started_at.pop(notification_id, None)
-            return ""
+            # SYRD-1295: a finished turn's leased run for another ticket (such
+            # as `tests/sweep.py` spawning suites in new sessions after the turn
+            # ended) reports `pane_child_work`. When the pane is trusted-idle,
+            # the notice is the handoff for the role's active ticket, and every
+            # holder traces to a finished turn's owned lease of another ticket,
+            # SYRD-212's 15-minute bound applies rather than forgetting the wait.
+            if (
+                reason == "pane_child_work"
+                and kind == "transition"
+                and holders
+                and self._is_active_ticket(conn, ticket_id, target_role)
+            ):
+                other_owned = self._finished_turn_other_ticket_leases(
+                    conn, target_role, target, ticket_id, activity_trace, holders
+                )
+            if not other_owned:
+                # Whatever is holding it now, it is not a finished turn's leftovers.
+                # Forgetting the wait is deliberate: a pane that went back to work
+                # for its CURRENT turn starts the bound again if it later falls back
+                # to a prior-turn hold. An idle verdict is not that: the first gate
+                # never samples children, and its idle word on every pass reset the
+                # bound the recheck was counting (SYRD-583).
+                if activity_trace is None or activity_trace.busy:
+                    self._prior_turn_hold_started_at.pop(notification_id, None)
+                return ""
         # A finished turn's command under an open lease of a ticket this role
-        # still owns is that ticket's work: no clock releases a handoff past
-        # it. Everything else is bounded. A long owned run is its lease's to
-        # report to the Director, and nothing is typed into the pane (SYRD-984).
-        if not lapsed and self._owned_tickets(conn, target_role, holders):
-            return ""
+        # still owns is that ticket's work: no clock releases a notice past it
+        # (SYRD-984). Exception (SYRD-1295): when the held notice is the
+        # handoff for this role's active ticket and every owned command belongs
+        # to other tickets, SYRD-212's 15-minute bound applies so an idle role
+        # learns its active ticket changed; the command is untouched.
+        if not lapsed and not other_owned:
+            owned = self._owned_tickets(conn, target_role, holders)
+            if owned:
+                if not (
+                    kind == "transition"
+                    and ticket_id not in owned
+                    and self._is_active_ticket(conn, ticket_id, target_role)
+                ):
+                    return ""
+                other_owned = owned
         now = self.monotonic()
         started = self._prior_turn_hold_started_at.setdefault(notification_id, now)
         held = now - started
         if not lapsed and held < self.prior_turn_hold_max_seconds:
             return ""
         # Only a handoff can be the same assignment twice. A comment's notice
-        # is a different message, whatever was sent before it (SYRD-583).
-        notified_at = self._owner_already_notified_at(conn, ticket_id, target_role) if kind == "transition" else ""
+        # is a different message, whatever was sent before it (SYRD-583). On the
+        # active-ticket other-run path, count only sends at or after this queue
+        # row was created so an earlier handoff of the same ticket (even when it
+        # kept its serial slot) cannot discard a later unblock or re-assignment
+        # (SYRD-1295).
+        since = self._notification_created_at(conn, notification_id) if other_owned and kind == "transition" else ""
+        notified_at = (
+            self._owner_already_notified_at(conn, ticket_id, target_role, since=since)
+            if kind == "transition"
+            else ""
+        )
         if notified_at:
             self.eligibility._drop_superseded_notification(
                 conn,
@@ -559,10 +718,16 @@ class NotificationActivityHold:
         # is told once what it is and how to end only it (SYRD-583) -- once per
         # command, and only for one still there and long enough or overdue to
         # matter (SYRD-704).
-        gate = getattr(self.activity_gate(), "__self__", None)
         identity = getattr(gate, "role_identities", {}).get(target_role)
         background_episode.tell(self.ledger, conn, notification_id, holders, origins, gate=gate, role=target_role,
                                 provider_pid=getattr(identity, "pid", None), terminal=self._terminal_states())
+        if other_owned:
+            # SYRD-1295: keep the pane's current model so `apply-model` does not
+            # refuse over the detached command and restart the 15-minute wait.
+            tickets = ", ".join(other_owned)
+            self._keep_model_reason[notification_id] = (
+                f"kept pane model while background command for {tickets} is running (prior-turn bound)"
+            )
         self._prior_turn_hold_started_at.pop(notification_id, None)
         return PRIOR_TURN_HOLD_DELIVER
 
@@ -594,17 +759,35 @@ class NotificationActivityHold:
             self.logger.warning("Failed to read the tickets behind %s: %s", [h.key for h in holders], exc)
             return {}
 
-    def _owner_already_notified_at(self, conn: Any, ticket_id: str, target_role: str) -> str:
+    def _owner_already_notified_at(self, conn: Any, ticket_id: str, target_role: str, *, since: str = "") -> str:
         """When this ticket's owner was last sent this assignment, if ever.
 
         The board's own `active_work_notified_at`: the newest successful send of
         a transition for this ticket, to this role, in the state it is in now.
         Read here rather than assumed, because it is the difference between a
         handoff nobody has seen -- which must go out -- and a second copy of one
-        they already have (SYRD-212).
+        they already have (SYRD-212). When `since` is given (such as the held
+        queue row's `created_at`), only sends at or after that timestamp count
+        (SYRD-1295).
         """
-        result = conn.execute(
-            """
+        if since:
+            result = conn.execute(
+                """
+SELECT max(trace.ts)::text AS last_sent_at
+FROM ticket_board.notification_trace trace
+JOIN ticket_board.tickets t ON t.id = trace.ticket_id
+WHERE trace.ticket_id = %s
+  AND trace.target_role = %s
+  AND trace.kind = 'transition'
+  AND trace.event = 'send'
+  AND trace.ticket_state_at_event = t.state
+  AND trace.ts >= %s::timestamptz
+""",
+                (ticket_id, target_role, since),
+            )
+        else:
+            result = conn.execute(
+                """
 SELECT max(trace.ts)::text AS last_sent_at
 FROM ticket_board.notification_trace trace
 JOIN ticket_board.tickets t ON t.id = trace.ticket_id
@@ -614,8 +797,8 @@ WHERE trace.ticket_id = %s
   AND trace.event = 'send'
   AND trace.ticket_state_at_event = t.state
 """,
-            (ticket_id, target_role),
-        )
+                (ticket_id, target_role),
+            )
         row = result.fetchone()
         if row is None:
             return ""

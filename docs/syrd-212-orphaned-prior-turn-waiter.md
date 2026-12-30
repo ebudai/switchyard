@@ -45,6 +45,12 @@ the sweep SYRD-101 protects is untouched — but the record now distinguishes:
 
 Since SYRD-1226 neither prior-turn reason holds the Director's pane, and neither does a `pane_child_work` whose
 holders all trace to a finished turn's detached command (a sweep's own sessions). Every other role is as above.
+Under SYRD-984 a finished turn's command under an open execution lease for a ticket the role still owns holds
+indefinitely, except (SYRD-1295) when the held handoff is for the role's active ticket (`serial_focus`) and every
+owned holder belongs to another ticket (including nested sessions spawned by a finished turn's leased command while
+the pane is trusted-idle): then the fifteen-minute bound applies (with or without a declared deadline), earlier
+handoffs sent before the held notice itself was queued (`ticket_notification_queue.created_at`) do not count as
+`owner_already_acted`, the pane keeps its current model, and the command is untouched.
 
 **The wait is bounded, where the wait is known.** A probe cannot know how long a
 build should be allowed to run. The handoff can know how long it has been
@@ -59,7 +65,10 @@ and that rule is exactly the fragile heuristic the ticket rules out.
 
 Not simply "deliver anyway". First the board is asked whether the owner already
 reached this ticket — `active_work_notified_at`, the newest successful send of
-this transition to this role in the state it is in now:
+this transition to this role in the state it is in now (on the SYRD-1295
+active-ticket other-run path above, only sends at or after the held queue row's
+`created_at` count, so an earlier handoff of the same ticket does not discard a
+later unblock or re-assignment):
 
 * **Recorded** — the owner has it. Delivering now would hand over the same
   assignment a second time, so the queued copy is discarded as

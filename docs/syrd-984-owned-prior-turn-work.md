@@ -73,7 +73,18 @@ whatever ticket they are leased for.
   the listener reads the holders' open leases. If any is for an owned ticket,
   the verdict becomes a `prior_turn_child_work` hold with those holders.
 - **SYRD-212's bound.** A `prior_turn_child_work` or `orphaned_prior_turn_waiter`
-  hold with any holder under such a lease is never released by the clock.
+  hold with any holder under such a lease is never released by the clock,
+  except (SYRD-1295) when the held notice is the handoff (`transition`) for the
+  role's *active* ticket (`serial_focus`) and every owned holder belongs to
+  another ticket (including nested sessions spawned by a finished turn's leased
+  command, which otherwise report `pane_child_work` while the pane is
+  trusted-idle): then the fifteen-minute bound applies, with or without a
+  declared deadline, earlier handoffs sent before the held notice itself was
+  queued (`ticket_notification_queue.created_at`) do not suppress delivery as
+  `owner_already_acted`, the pane keeps its current model
+  so `apply-model` does not refuse over the running command, and the command is
+  not touched. Notices about the ticket the command runs for, and panes with a
+  turn under way, stay held.
 
 ### What it does not change
 

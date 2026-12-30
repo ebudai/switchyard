@@ -19,6 +19,7 @@ import json
 from typing import Any, Callable
 
 from . import background_hold, composer_hold
+from .pg_interval import seconds_interval
 
 
 #: A pane that is only busy is tried again this soon at the latest (SYRD-1109). Doubling up to five minutes left a
@@ -131,7 +132,7 @@ SELECT ticket_board.record_notification_trace(
             background_hold.note(self, conn, notification_id, background_hold.OWNER_BACKGROUND_WORK)  # SYRD-557
         conn.execute(
             "SELECT ticket_board.requeue_notification(%s::bigint, %s::interval, %s::text)",
-            (notification_id, f"{delay_seconds:g} seconds", error[:500]),
+            (notification_id, seconds_interval(delay_seconds), error[:500]),
         )
 
     def dead_letter(

@@ -141,17 +141,21 @@ def left_in_composer(before: str | None, after: str | None, typed: str = "") -> 
 
 def park_unsubmitted(conn: Any, notification_id: int, target: str, sent_at: float, composer: str,
                      typed: str = "") -> None:
+    from .pg_interval import seconds_interval
+
     conn.execute(
         "SELECT ticket_board.record_unsubmitted_notification(%s::bigint, %s::text, to_timestamp(%s), %s::text, %s::interval)",
         (notification_id, target, sent_at, typed_mark(typed) if typed else sha(composer),
-         f"{UNSUBMITTED_PARK_SECONDS:g} seconds"),
+         seconds_interval(UNSUBMITTED_PARK_SECONDS)),
     )
 
 
 def watch_receipt(conn: Any, notification_id: int, target: str, sent_at: float, submitted_at: float) -> None:
+    from .pg_interval import seconds_interval
+
     conn.execute(
         "SELECT ticket_board.watch_notification_receipt(%s::bigint, %s::text, to_timestamp(%s), to_timestamp(%s), %s::interval)",
-        (notification_id, target, sent_at, submitted_at, f"{RECEIPT_HORIZON_SECONDS:g} seconds"),
+        (notification_id, target, sent_at, submitted_at, seconds_interval(RECEIPT_HORIZON_SECONDS)),
     )
 
 

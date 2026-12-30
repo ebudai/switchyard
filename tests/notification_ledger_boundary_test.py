@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from scripts.ticket_board.notification_ledger import NotificationLedger  # noqa: E402
 from scripts.ticket_board.notify_listener import TicketBoardNotifyListener  # noqa: E402
+from scripts.ticket_board.pg_interval import seconds_interval  # noqa: E402
 
 
 class Connection:
@@ -122,8 +123,29 @@ def test_listener_has_no_write_method_or_set_owner() -> None:
     assert "notify_listener" not in ledger_source
 
 
+def test_requeue_formats_sub_tenth_millisecond_and_extreme_delays_without_exponents() -> None:
+    """SYRD-1297: PostgreSQL rejects scientific notation in interval literals."""
+    ledger = NotificationLedger(logger=logging.getLogger("ledger-boundary"),
+                                requeue_base_seconds=5, requeue_max_seconds=300)
+    conn = Connection()
+    for delay, expected in (
+        (6.05583e-05, "0.000061 seconds"),
+        (1e-09, "0 seconds"),
+        (-1e-09, "0 seconds"),
+        (0.0, "0 seconds"),
+        (0.0001, "0.0001 seconds"),
+        (1e07, "10000000 seconds"),
+    ):
+        assert seconds_interval(delay) == expected
+        ledger.requeue(conn, 11, 1, "provider_starting", delay_seconds=delay)
+        assert conn.statements[-1] == (
+            "SELECT ticket_board.requeue_notification(%s::bigint, %s::interval, %s::text)",
+            (11, expected, "provider_starting"),
+        )
+
+
 if __name__ == "__main__":
     for name, test in sorted(globals().items()):
         if name.startswith("test_") and callable(test):
             test()
-    print("notification_ledger_boundary_test: 4 cases ok")
+    print("notification_ledger_boundary_test: 5 cases ok")

@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -165,6 +166,11 @@ def test_what_a_job_leaves_out(root: Path) -> None:
     found = sweep_batch.what_is_left(repo, root / "left-red", left, [])
     check({entry["suite"]: entry["result"] for entry in found["suites"]} == {"x": "noise", PANE_SUITE: "failed", ROOT_SUITE: "failed",
                                                                           "photo_test": "not_run"} and found["passed"] == 7, found)
+    # SYRD-1313: the root path's log says when the suite started and how it ended, as a sweep's does.
+    root_log = (root / "left-red" / "root" / f"{ROOT_SUITE}.log").read_text(encoding="utf-8").splitlines()
+    check(f"# tests/{ROOT_SUITE}.py: started " in "\n".join(root_log)
+          and re.fullmatch(rf"# tests/{ROOT_SUITE}\.py: ended \S+ after \d+s: exit 1", root_log[-1]) is not None,
+          f"the root path's log has its start, and its last line says how the suite ended: {root_log}")
     commit(repo, **{ROOT_SUITE: DRIFT.replace("drift_test", ROOT_SUITE)})
     check(sweep_batch.as_namespace_root(repo, ROOT_SUITE, root / "left-drift").get("result") == "noise", "live files changed under it")
     # Where the namespace or tmux is missing they are named as not run, not passed over.

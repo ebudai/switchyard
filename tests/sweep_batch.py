@@ -85,24 +85,29 @@ def in_a_pane(argv: list[str], root: Path, out: Path) -> None:
 
 def as_namespace_root(root: Path, suite: str, out: Path) -> dict:
     """One suite as root of a user namespace, behind the boundary that keeps a suite off the live files: its entry for the
-    report, or {} when it passed."""
+    report, or {} when it passed. Its log says when it started and ended, and how, as a sweep's does (SYRD-1313)."""
     out.mkdir(parents=True, exist_ok=True)
     log, scratch = out / f"{suite}.log", sweep._scratch()
     plan = sweep.plan(suite, sandbox=False, root=root)
+    clock = time.monotonic()
     try:
         env = sweep.host_env(plan, scratch, root)
-        with log.open("w", encoding="utf-8") as said:
+        log.write_text(f"# {plan.suite}: host (as root of a user namespace)\n# {plan.suite}: started {sweep_failures.now()}\n",
+                       encoding="utf-8")
+        with log.open("a", encoding="utf-8") as said:
             status = subprocess.run([sys.executable, "-B", str(HERE / "live_boundary.py"), "--run", "--",
                                      "unshare", "--user", "--map-root-user", "--map-auto", *sweep.command(plan)], cwd=root,
                                     env=env, stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT).returncode
     finally:
         sweep_scratch.discard(scratch)
+    ending = sweep_failures.describe_exit(status)
+    sweep_failures.end_log(log, plan.suite, clock, ending)
     print(f"{suite} {'PASS' if status == 0 else 'FAIL'} as root of a user namespace", flush=True)
     if status == 0:
         return {}
     drift = sweep_failures._is_drift_only(SimpleNamespace(plan=plan, status="FAIL", log=log))
-    return {"suite": suite, "result": "noise" if drift else "failed", "log": str(log), "blamed": "",
-            "why": "its checks passed; live files changed under it" if drift else f"exit {status} as root of a user namespace"}
+    return {"suite": suite, "result": "noise" if drift else "failed", "log": str(log), "blamed": "", "ended": ending,
+            "why": "its checks passed; live files changed under it" if drift else f"{ending} as root of a user namespace"}
 
 
 def what_is_left(root: Path, out: Path, report: dict, against: list[str]) -> dict:

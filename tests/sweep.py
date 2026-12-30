@@ -19,8 +19,10 @@ printed in the summary). Each suite runs:
   for a run from a pane.
 
 A suite declared load-sensitive that fails is run once more, alone, and reported as passing on retry if it does.
-Each suite's output goes to DIR/<name>.log; one line per suite is printed, then a summary. Without `--against`, the
-exit status is 1 when any suite failed. Suites start longest first, by the times earlier sweeps recorded (SYRD-1112).
+Each suite's output goes to DIR/<name>.log; one line per suite is printed, then a summary. A suite that is not green
+says how it ended on its printed line, in its log's last line and in report.json (`ended`): its exit code, or the
+signal that killed it by name, and when it started and ended (SYRD-1313). Without `--against`, the exit status is 1
+when any suite failed. Suites start longest first, by the times earlier sweeps recorded (SYRD-1112).
 
 **One large sweep at a time on the host** (SYRD-1112): a run of TURN_SUITES suites or more takes the host's turn
 (`/tmp/switchyard-sweep.turn`, a lock the kernel drops when its holder dies) and, without `--jobs`, three quarters of
@@ -142,6 +144,7 @@ class Result:
     status: str  # PASS, FAIL, PASS-ON-RETRY, TIMEOUT, INTERRUPTED
     seconds: float
     log: Path
+    ending: str = ""  # how the suite's process ended, in words (SYRD-1313)
 
 
 def _requirements_for(root: Path) -> types.ModuleType:
@@ -409,11 +412,14 @@ def _reset_suite_signals() -> None:
 
 def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
              reqs: types.ModuleType | None = None, watch: "ReadWatch | None" = None,
-             record_functions: dict[str, object] | None = None) -> str:
+             record_functions: dict[str, object] | None = None) -> tuple[str, str]:
+    """Run the suite once into `log`: its status, and how its process ended (SYRD-1313), which the log's last line says."""
     if _cancel.is_set():
-        return "INTERRUPTED"
+        return "INTERRUPTED", "the sweep was interrupted before the suite started"
     scratch = _scratch()
     cov = sweep_coverage.CoverageSession(scratch, root) if record_functions is not None else None
+    clock = time.monotonic()
+    ending, logged = "the sweep stopped before the suite ended", False
     try:
         if plan_.where == "sandbox":
             argv, env = sandbox_argv(plan_, scratch, root, cov=cov), {"PATH": PATH}
@@ -421,15 +427,19 @@ def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
             argv, env = command(plan_), host_env(plan_, scratch, root, reqs=reqs)
             if cov is not None:
                 cov.patch_host_env(env)
-        with log.open("w", encoding="utf-8") as out:
-            out.write(f"# {plan_.suite}: {plan_.where}{' (' + plan_.why + ')' if plan_.why else ''}\n")
-            out.write(folders_header(plan_.suite, scratch, root))
-            out.flush()
+        with log.open("w", encoding="utf-8") as head:
+            head.write(f"# {plan_.suite}: {plan_.where}{' (' + plan_.why + ')' if plan_.why else ''}\n")
+            head.write(folders_header(plan_.suite, scratch, root))
+            head.write(f"# {plan_.suite}: started {sweep_failures.now()}\n")
+        logged = True
+        # Appended, not written over: a process the suite leaves behind writes after the ending, not over it (SYRD-1313).
+        with log.open("a", encoding="utf-8") as out:
             if watch is not None:
                 watch.start()  # here, so that nothing the sweep itself reads of the checkout counts
             with _procs_lock:
                 if _cancel.is_set():
-                    return "INTERRUPTED"
+                    ending = "the sweep was interrupted before the suite started"
+                    return "INTERRUPTED", ending
                 proc = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                         stderr=subprocess.STDOUT, preexec_fn=_reset_suite_signals)
                 _active_procs.add(proc)
@@ -437,27 +447,23 @@ def run_once(plan_: Plan, *, root: Path, log: Path, timeout: float,
                 try:
                     proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
-                    try:
-                        proc.terminate()
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        try:
-                            proc.kill()
-                        except OSError:
-                            pass
-                        proc.wait(timeout=5)
-                    return "TIMEOUT"
+                    stopped = sweep_failures.stop_after_timeout(proc)
+                    ending = f"timed out after {timeout:g}s: stopped with {stopped}"
+                    return "TIMEOUT", ending
             finally:
                 with _procs_lock:
                     _active_procs.discard(proc)
+        ending = sweep_failures.describe_exit(proc.returncode)
         if _cancel.is_set():
-            return "INTERRUPTED"
+            return "INTERRUPTED", ending + "; the sweep was interrupted"
         if cov is not None and proc.returncode == 0:
             record_functions.clear()
             record_functions.update(cov.collect())
-        return "PASS" if proc.returncode == 0 else "FAIL"
+        return ("PASS" if proc.returncode == 0 else "FAIL"), ending
     finally:
         sweep_scratch.discard(scratch)
+        if logged:
+            sweep_failures.end_log(log, plan_.suite, clock, ending)
 
 
 def run_suite(plan_: Plan, *, root: Path, out: Path, timeout: float,
@@ -467,21 +473,21 @@ def run_suite(plan_: Plan, *, root: Path, out: Path, timeout: float,
     started = time.monotonic()
     active_reqs = sweep_requirements if reqs is None else reqs
     log = out / f"{Path(plan_.suite).stem}.log"
-    status = run_once(plan_, root=root, log=log, timeout=timeout, reqs=active_reqs, watch=watch,
-                      record_functions=record_functions)
+    status, ending = run_once(plan_, root=root, log=log, timeout=timeout, reqs=active_reqs, watch=watch,
+                              record_functions=record_functions)
     if allow_retry and status in ("FAIL", "TIMEOUT") and not _cancel.is_set() and _load_sensitive(active_reqs, plan_.suite):
         with _alone:
             if not _cancel.is_set():
                 first = log.read_text(encoding="utf-8", errors="replace")
                 retry = log.with_suffix(".retry.log")
-                retry_status = run_once(plan_, root=root, log=retry, timeout=timeout, reqs=active_reqs, watch=watch,
-                                        record_functions=record_functions)
+                retry_status, _retry_ending = run_once(plan_, root=root, log=retry, timeout=timeout, reqs=active_reqs,
+                                                       watch=watch, record_functions=record_functions)
                 if retry_status == "PASS":
                     status = "PASS-ON-RETRY"
                     log.write_text(first + "\n# retried alone (load-sensitive): passed; see the .retry.log\n")
                 elif retry_status == "INTERRUPTED":
                     status = "INTERRUPTED"
-    return Result(plan_, status, time.monotonic() - started, log)
+    return Result(plan_, status, time.monotonic() - started, log, ending)
 
 
 def default_times_path() -> Path:
@@ -1014,7 +1020,9 @@ def declare(suites: int, jobs: int, timeout: float, argv: list[str], *,
 
 def _print_result(result: Result) -> None:
     where = result.plan.where + (f" ({result.plan.why})" if result.plan.why else "")
-    print(f"{Path(result.plan.suite).stem} {result.status} {where} {result.seconds:.0f}s", flush=True)
+    ended = sweep_failures.ending_of(result) if result.status != "PASS" else ""  # how a red one ended (SYRD-1313)
+    how = f": {ended}" if ended else ""
+    print(f"{Path(result.plan.suite).stem} {result.status} {where} {result.seconds:.0f}s{how}", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:

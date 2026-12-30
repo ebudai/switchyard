@@ -6,9 +6,14 @@ Part of `tests/sweep.py`.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
+import signal
+import subprocess
+import time
 import typing
+from datetime import datetime, timezone
 
 if typing.TYPE_CHECKING:
     from sweep import Result
@@ -110,6 +115,77 @@ def _failure_line(result: Result) -> str:
     return lines[-1] if lines else ""
 
 
+def _signal_name(number: int) -> str:
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return f"signal {number}"
+
+
+def describe_exit(returncode: int) -> str:
+    """How a suite's process ended, in words (SYRD-1313): the signal that killed it by name, or its exit code. A sandbox
+    or a shell passes a signal on as 128+n, so that status names the signal too."""
+    if returncode < 0:
+        return f"killed by {_signal_name(-returncode)}"
+    if 128 < returncode <= 128 + 64:
+        number = returncode - 128
+        return f"exit {returncode}: {_signal_name(number)} (128+{number}, as a sandbox or shell passes a signal on)"
+    return f"exit {returncode}"
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def stop_after_timeout(proc: subprocess.Popen) -> str:
+    """Stop a suite that ran past its timeout: SIGTERM, then SIGKILL if it does not go. Says which one ended it."""
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+        return "SIGTERM"
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        proc.wait(timeout=5)
+        return "SIGKILL"
+
+
+def end_log(log: Path, suite: str, clock: float, ending: str) -> None:
+    """Append the log's last line: when the suite ended, how long it ran, and how it ended (SYRD-1313). A log whose last
+    output has no newline gets one first, so that the line is its own and the suite's words stay its words."""
+    with log.open("rb") as raw:
+        raw.seek(0, os.SEEK_END)
+        size = raw.tell()
+        raw.seek(max(size - 1, 0))
+        last = raw.read(1)
+    cut = size > 0 and last != b"\n"
+    with log.open("a", encoding="utf-8") as out:
+        out.write(("\n" if cut else "")
+                  + f"# {suite}: ended {now()} after {time.monotonic() - clock:.0f}s: {ending}\n")
+
+
+# The last line a sweep writes to a suite's log: `# <suite>: ended <UTC time> after <n>s: <how it ended>`.
+_ENDED_RE = re.compile(r"^# (?P<suite>.+?): ended \S+ after \d+s: (?P<how>.*)$")
+
+
+def ending_of(result: Result) -> str:
+    """How the suite's process ended: the sweep's own record of it (SYRD-1313), or for a result read back from a saved
+    log, the last `ended` line of that log. "" when neither has one."""
+    if getattr(result, "ending", ""):
+        return result.ending
+    try:
+        lines = result.log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    for raw in reversed(lines):
+        found = _ENDED_RE.match(raw)
+        if found and found["suite"] == result.plan.suite:
+            return found["how"]
+    return ""
+
+
 def folders_header(suite: str, *folders: Path) -> str:
     """The log line naming the folders this run used, which its failure may quote; a saved base log keeps it."""
     return f"# {suite}: folders {json.dumps([str(folder) for folder in folders])}\n"
@@ -156,7 +232,7 @@ def write_report(path: Path, results: list[Result], comparison: typing.Any, coul
     def add(result: Result, said: str, why: str) -> None:
         stem = Path(result.plan.suite).stem
         culprit = blamed.get(result.plan.suite, "").split(" ")[0]
-        suites[stem] = {"suite": stem, "result": said, "why": why, "log": str(result.log),
+        suites[stem] = {"suite": stem, "result": said, "why": why, "ended": ending_of(result), "log": str(result.log),
                         "blamed": culprit if re.fullmatch(r"[0-9a-f]{7,40}", culprit) else ""}
 
     of = {} if comparison is None else {name: label for label, names in comparison.verdicts.items() for name in names}
@@ -171,9 +247,10 @@ def write_report(path: Path, results: list[Result], comparison: typing.Any, coul
         elif stem in drifted or _is_drift_only(result):
             add(result, "noise", "its checks passed; live files changed under it")
         elif of.get(stem) == "passed on rerun":
-            add(result, "by_chance", _failure_line(result)[:300])
+            add(result, "by_chance", (_failure_line(result) or ending_of(result))[:300])
         else:
-            add(result, "failed", (of.get(stem, "red") + ": " + _failure_line(result))[:300])
+            # A suite that printed nothing is said by how it ended, not by an empty line (SYRD-1313).
+            add(result, "failed", (of.get(stem, "red") + ": " + (_failure_line(result) or ending_of(result)))[:300])
     passed = sum(result.status == "PASS" for result in results)
     path.write_text(json.dumps({"passed": passed, "suites": list(suites.values()), "could_not_run": could_not_run,
                                 "excluded": list(excluded)}, indent=1), encoding="utf-8")

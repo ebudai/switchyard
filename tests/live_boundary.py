@@ -1185,7 +1185,10 @@ def main(argv: list[str]) -> int:
         return 2
     isolate()
     os.environ[WRAPPED_ENV] = "1"
-    return subprocess.run(argv[2:], check=False).returncode
+    status = subprocess.run(argv[2:], check=False).returncode
+    # A signal that ends the command leaves as 128+n, as a shell passes it on (SYRD-1313): a negative status would
+    # otherwise become an exit code of 256-n.
+    return 128 - status if status < 0 else status
 
 
 if __name__ == "__main__":

@@ -52,9 +52,9 @@ def observe(p: Started, **kwargs: Any) -> tuple[str, str]:
 
 def other_program(p: Started) -> None:
     """The role's pane replaced by one that runs neither its own program nor its fallback."""
-    p.tmux("kill-session", "-t", "=pgu-main")
+    p.end_session("pgu-main")
     p.program("other", f"#!{sys.executable}\nimport time\ntime.sleep(600)\n")
-    p.tmux("new-session", "-d", "-s", "pgu-main", "-c", str(p.workdir), str(p.bindir / "other"))
+    p.new_session("pgu-main", "-c", str(p.workdir), str(p.bindir / "other"))
 
 
 def worker_observed(p: Started) -> None:

@@ -178,9 +178,9 @@ def neither(p: Started) -> None:
     """A pane running neither program: counted as stopped, as before this ticket."""
     to_fallback(p)
     a_ticket_branch_and_a_newer_main(p)
-    p.tmux("kill-session", "-t", "=pgu-main")
+    p.end_session("pgu-main")
     p.program("other", f"#!{sys.executable}\nimport time\ntime.sleep(600)\n")
-    p.tmux("new-session", "-d", "-s", "pgu-main", "-c", str(p.workdir), str(p.bindir / "other"))
+    p.new_session("pgu-main", "-c", str(p.workdir), str(p.bindir / "other"))
     before = pane(p)
     code, said = p.start()
     head = subprocess.run(["git", "-C", str(p.workdir), "symbolic-ref", "-q", "--short", "HEAD"],
@@ -253,8 +253,8 @@ def board_refused(p: Started) -> None:
 def dead_pane(p: Started) -> None:
     """A dead pane is not a live one: with a silent board it is counted stopped, as before."""
     p.start_primary()
-    p.tmux("kill-session", "-t", "=pgu-main")
-    p.tmux("new-session", "-d", "-s", "pgu-main", "-c", str(p.workdir), "sleep 1")
+    p.end_session("pgu-main")
+    p.new_session("pgu-main", "-c", str(p.workdir), "sleep 1")
     p.tmux("set-option", "-t", "pgu-main", "remain-on-exit", "on")
     end = time.monotonic() + 60
     while p.tmux("display-message", "-p", "-t", "=pgu-main:0.0", "#{pane_dead}").stdout.strip() != "1":

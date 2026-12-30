@@ -168,6 +168,23 @@ class Project:
     def tmux(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([self.real_tmux, "-S", str(self.socket), *args], capture_output=True, text=True)
 
+    def end_session(self, name: str) -> None:
+        """Kill a session and return once a new one can be started (SYRD-1271).
+
+        Where it was the server's last, the server ends too, and a `new-session` sent before it has gone is refused
+        with "server exited unexpectedly". So ask until tmux no longer says that.
+        """
+        self.tmux("kill-session", "-t", f"={name}")
+        end = time.monotonic() + 30
+        while "server exited unexpectedly" in (asked := self.tmux("list-sessions")).stderr:
+            check(time.monotonic() < end, f"the server that held {name} has gone: {asked.stderr}")
+            time.sleep(0.1)
+
+    def new_session(self, name: str, *args: str) -> None:
+        """A detached session that really started."""
+        done = self.tmux("new-session", "-d", "-s", name, *args)
+        check(done.returncode == 0, f"{name} starts: {done.stderr}")
+
     def runner(self, args: Any, *rest: Any, **kwargs: Any) -> Any:
         if not self.kill_works and "kill-session" in args:
             return subprocess.CompletedProcess(args, 1, "", "")

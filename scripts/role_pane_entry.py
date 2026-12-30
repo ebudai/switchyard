@@ -173,6 +173,9 @@ def _end_for_reload(
     except RuntimeError as exc:
         print(f"switchyard: {exc}", file=sys.stderr)
         return 1
+    # SYRD-1271: ending a server's last session ends the server, and a `new-session` sent while it is still ending is
+    # refused ("server exited unexpectedly"), which left the role down. Any question is answered only once it has gone.
+    runner(launcher.tmux_has_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return 0
 
 

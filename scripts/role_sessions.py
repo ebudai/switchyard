@@ -316,6 +316,8 @@ def _start_role_session(
         kill_proc = runner(launcher.tmux_kill_session_args(role))
         if kill_proc.returncode != 0:
             return int(kill_proc.returncode)
+        # SYRD-1271: waits out a server this kill ended, which would refuse the new session below.
+        runner(launcher.tmux_has_session_args(role), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     launcher.clear_session_record_for_role(role, session_dir)
     launcher.prepare_hermes_home_for_role(declared, session_dir=session_dir)
     capture = capture_module.prepare(capture_file) if armed else None

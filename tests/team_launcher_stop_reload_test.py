@@ -286,12 +286,14 @@ def test_reload_uses_recorded_resume_uuid_when_recreating_session() -> None:
         # SYRD-767: the old pane's process is read before the kill, and waited for before the new session starts.
         assert runner.calls[3] == ["tmux", "display-message", "-p", "-t", "=pgu-ops:0.0", "#{pane_pid}"]
         assert runner.calls[4] == ["tmux", "kill-session", "-t", "=pgu-ops:"]
-        assert runner.calls[5][:5] == ["tmux", "new-session", "-d", "-s", "pgu-ops"]
-        assert f"codex resume {session_id}" in runner.calls[5][-1]
-        assert "--continue" not in runner.calls[5][-1]
-        assert "--last" not in runner.calls[5][-1]
-        assert runner.calls[6] == ["tmux", "display-message", "-p", "-t", "=pgu-ops:0.0", "#{pane_pid}"]
-        assert runner.calls[7] == ["tmux", "display-message", "-p", "-t", "=pgu-ops:0.0", "#{pane_current_command}"]
+        # SYRD-1271: asked again after the kill, which waits out a server that the kill ended.
+        assert runner.calls[5] == ["tmux", "has-session", "-t", "=pgu-ops:"]
+        assert runner.calls[6][:5] == ["tmux", "new-session", "-d", "-s", "pgu-ops"]
+        assert f"codex resume {session_id}" in runner.calls[6][-1]
+        assert "--continue" not in runner.calls[6][-1]
+        assert "--last" not in runner.calls[6][-1]
+        assert runner.calls[7] == ["tmux", "display-message", "-p", "-t", "=pgu-ops:0.0", "#{pane_pid}"]
+        assert runner.calls[8] == ["tmux", "display-message", "-p", "-t", "=pgu-ops:0.0", "#{pane_current_command}"]
         assert ["tmux", "set-option", "-t", "=pgu-ops:", "mouse", "on"] in runner.calls
         assert ["tmux", "set-option", "-t", "=pgu-ops:", "history-limit", "200000"] in runner.calls
         assert ["tmux", "attach", "-t", "=pgu-ops:"] in runner.calls
@@ -447,10 +449,10 @@ def test_reload_without_recorded_resume_id_logs_fresh_start() -> None:
             )
 
     assert "team-launcher: no recorded session id for ops; starting fresh session" in stderr.getvalue()
-    # SYRD-767: after the old pane's process is read (3) and its session killed (4).
-    assert runner.calls[5][:5] == ["tmux", "new-session", "-d", "-s", "pgu-ops"]
-    assert " resume " not in f" {runner.calls[5][-1]} "
-    assert "--resume" not in runner.calls[5][-1]
+    # SYRD-767: after the old pane's process is read (3) and its session killed (4). SYRD-1271: then asked again (5).
+    assert runner.calls[6][:5] == ["tmux", "new-session", "-d", "-s", "pgu-ops"]
+    assert " resume " not in f" {runner.calls[6][-1]} "
+    assert "--resume" not in runner.calls[6][-1]
 
 def test_claude_reload_skips_missing_local_transcript_instead_of_exiting() -> None:
     config = team_launcher.replace(load_project_config("pgu", ROOT / "config" / "team-launcher" / "pgu.json"), desktop_access={"mode": "headless"})
@@ -897,6 +899,62 @@ def test_reload_force_bypasses_live_command_guard() -> None:
     # SYRD-767: the old pane's process, read so the reload can wait for it, then the kill.
     assert runner.calls[1] == ["tmux", "display-message", "-p", "-t", "=pgu-ops:0.0", "#{pane_pid}"]
     assert runner.calls[2] == ["tmux", "kill-session", "-t", "=pgu-ops:"]
+
+class EndingServerRunner(FakeRunner):
+    """tmux after its server's last session is ended: the next command waits for the server to go, and only
+    `new-session` is refused by it (SYRD-1271)."""
+
+    ending = False
+
+    def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[:1] != ["tmux"]:
+            return super().__call__(args, **kwargs)
+        if args[1] == "new-session" and self.ending:
+            self.ending = False
+            self.calls.append(args)
+            return subprocess.CompletedProcess(args, 1, "", "server exited unexpectedly")
+        self.ending = False
+        result = super().__call__(args, **kwargs)
+        self.ending = args[1] == "kill-session" and not self.existing_sessions
+        return result
+
+
+def test_reload_of_the_only_session_starts_after_the_ending_server_has_gone() -> None:
+    config = team_launcher.replace(load_project_config("pgu", ROOT / "config" / "team-launcher" / "pgu.json"), desktop_access={"mode": "headless"})
+    role = next(role for role in config.roles if role.role == "ops")
+    runner = EndingServerRunner(existing_sessions={"pgu-ops"}, current_commands={"pgu-ops:0.0": "codex"})
+
+    with tempfile.TemporaryDirectory(prefix="pgu-team-launcher.") as tmp:
+        code = run_role_pane(role, mode="reload", session_dir=Path(tmp) / "sessions",
+                             pane_state_dir=Path(tmp) / "pane-state", runner=runner)
+
+    assert code == 0, (code, runner.calls)
+    assert "pgu-ops" in runner.existing_sessions, runner.calls
+
+
+def test_resume_fallback_that_ends_the_only_session_starts_after_the_ending_server_has_gone() -> None:
+    config = team_launcher.replace(load_project_config("pgu", ROOT / "config" / "team-launcher" / "pgu.json"), desktop_access={"mode": "headless"})
+    role = next(role for role in config.roles if role.role == "ops")
+    runner = EndingServerRunner(current_commands={"pgu-ops:0.0": "codex"})
+    # The resumed pane is seen running and then fails its start check, so it is ended and started fresh.
+    checks = iter([False, True])
+
+    with tempfile.TemporaryDirectory(prefix="pgu-team-launcher.") as tmp:
+        session_dir = Path(tmp)
+        transcript = session_dir / "codex-session.jsonl"
+        transcript.write_text(transcript_for(role), encoding="utf-8")
+        owned_record(session_dir, role).write_text(json.dumps(
+            {"target": role.target, "session_id": "12345678-1234-5678-9abc-def012345678",
+             "payload": {"transcript_path": str(transcript)}}) + "\n", encoding="utf-8")
+        with redirect_stderr(StringIO()) as said:
+            code = team_launcher._start_role_session(
+                role, session_dir=session_dir, pane_state_dir=session_dir / "pane-state", prefer_resume=True,
+                seed_source="team_launcher.start", post_start_verifier=lambda: next(checks), runner=runner)
+
+    assert ["tmux", "kill-session", "-t", "=pgu-ops:"] in runner.calls, runner.calls
+    assert code == 0, (code, said.getvalue(), runner.calls)
+    assert "pgu-ops" in runner.existing_sessions, runner.calls
+
 
 def test_reload_guard_matches_cli_child_under_shell_in_real_tmux() -> None:
     if shutil.which("tmux") is None:

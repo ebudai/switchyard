@@ -97,8 +97,8 @@ def two_roles(p: Tenant, *, reverse: bool) -> None:
                                 caller="director", expect=201)["ticket"]["id"]
     p.fixture.post_json(p.base, f"/api/tickets/{other}/actions/route", {"assignee": "app"}, caller="director")
     (p.home / ".gemini/antigravity-cli/settings.json").write_text(json.dumps({"trustedWorkspaces": [str(p.workdir), str(p.tmp / "app")]}))
-    p.tmux("kill-session", "-t", "=pgu-app")
-    p.tmux("new-session", "-d", "-s", "pgu-app", str(p.bindir / "claude"), "--model", rig.MODELS["claude"], "--effort", "high")
+    p.end_session("pgu-app")
+    p.new_session("pgu-app", str(p.bindir / "claude"), "--model", rig.MODELS["claude"], "--effort", "high")
     registrar = p.register
     p.register = lambda: (registrar(), bind(p, "app"))  # its panes too, whoever starts them
     p.wait(lambda: p.aconn.execute("SELECT 1 FROM ticket_board.role_runtime_assignments WHERE role = 'app'").fetchone(), "app is registered")

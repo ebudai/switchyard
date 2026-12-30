@@ -292,7 +292,11 @@ def signal_identity(pid: int, start: int, sig: int) -> bool:
 
 def stop_marked(run: str, ledger: str | os.PathLike, *, spare: set[int] = frozenset(),
                 grace: float = STOP_GRACE_SECONDS) -> dict[int, int]:
-    """TERM, then KILL after `grace`, every process carrying the mark or in the ledger; returns what is still alive."""
+    """TERM, then KILL after `grace`, every process carrying the mark or in the ledger; returns what is still alive.
+
+    Each signal goes to processes held still (SYRD-1310): whatever was found is SIGSTOPped, and looked past again until
+    nothing new appears, before any of it is ended. Signalling after one look left a child started in between, with an
+    environment of its own, to nobody once its parent was gone."""
     def living() -> dict[int, int]:
         ours = {pid: start for pid, start in {**recorded(ledger), **marked(run)}.items()
                 if pid not in spare and start_time(pid) == start}
@@ -309,9 +313,18 @@ def stop_marked(run: str, ledger: str | os.PathLike, *, spare: set[int] = frozen
         return not living()
 
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        targets = living()
-        for pid, start in targets.items():
+        targets: dict[int, int] = {}
+        held_by = time.monotonic() + grace  # a bound on the holding, for a forker this account cannot stop
+        while True:
+            new = {pid: start for pid, start in living().items() if targets.get(pid) != start}
+            if not new or time.monotonic() >= held_by:
+                break
+            for pid, start in new.items():
+                signal_identity(pid, start, signal.SIGSTOP)
+            targets.update(new)
+        for pid, start in {**new, **targets}.items():
             signal_identity(pid, start, sig)
+            signal_identity(pid, start, signal.SIGCONT)
         deadline = time.monotonic() + grace
         while not none_left() and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -417,6 +430,11 @@ class Run:
     def track(self, *pids: int) -> None:
         record(self.ledger, {pid: start for pid in pids if (start := start_time(pid)) is not None})
 
+    def tracked_from_birth(self) -> Callable[[], None]:
+        """For `preexec_fn`: the child records itself before it execs (SYRD-1310). `track()` after `Popen` returns is
+        too late when this process is killed in between and the child execs into something without the mark."""
+        return lambda: self.track(os.getpid())
+
     def sweep(self) -> None:
         """Record every process of the run alive now, so the sentinel knows each one by identity: what carries its
         mark, and what has come under this process since it began. The mark alone misses a child that was just started
@@ -458,11 +476,12 @@ class Run:
 
 
 @contextlib.contextmanager
-def owned(directory: str | os.PathLike) -> Iterator[Run]:
+def owned(directory: str | os.PathLike, *, keep_ignored: bool = False) -> Iterator[Run]:
     """Own every process this test starts from here on; stop them all, by identity, on every way out.
 
     Each run has its own mark: a run inside another's process (a suite's "before" child) owns its own descendants,
     and its cleanup never reaches its parent's. The child itself still carries the parent's mark, as it was started.
+    With `keep_ignored`, a stop signal this process ignores (`nohup`) stays ignored (SYRD-1310).
     """
     global current
     run, outer = Run(Path(directory)), current
@@ -486,7 +505,8 @@ def owned(directory: str | os.PathLike) -> Iterator[Run]:
 
     try:
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            handlers[sig] = signal.signal(sig, leave)
+            if not (keep_ignored and signal.getsignal(sig) is signal.SIG_IGN):
+                handlers[sig] = signal.signal(sig, leave)
     except ValueError:  # not the main thread: the parent-death signal and the guardian still hold
         pass
     # The guardian takes no stop signal -- a closed session or a stopped scope sends one to everything in it, and it

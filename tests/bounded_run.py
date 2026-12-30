@@ -90,6 +90,18 @@ has used `run_bounded` until that process exits.
 `Outcome.escaped` counts them. Where the runner cannot become a subreaper or
 list its own children, `sweep_available` is False and they would go unseen.
 
+When the runner itself is stopped (SYRD-1310). Each `run_bounded` call, and each
+`run_mutation_plan` around its calls, is an owned run of `fixture_processes`
+(SYRD-1270), so what was started ends with it:
+- SIGTERM, SIGINT (Ctrl-C) and SIGHUP to the runner stop everything and exit
+  128 + the signal, running every `finally` -- a mutated file is restored,
+  wherever in the plan the signal came. A signal the runner ignores (`nohup`)
+  stays ignored.
+- SIGKILL, which runs nothing: a guardian process in a session of its own stops
+  what carries the run's mark, the command itself, and what is under them.
+  A process that dropped the mark *and* whose parent had already exited is
+  not found this way.
+
 This module bounds time, not reach: run anything that touches the host
 inside its own sandbox.
 """
@@ -97,6 +109,7 @@ inside its own sandbox.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -108,7 +121,9 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Iterator, Mapping, Sequence
+
+import fixture_processes
 
 #: The deadline of a command with nothing measured (`run` given no --case-seconds or --clean-seconds): none
 #: (SYRD-846). The board's long-command lease reports it after 15 minutes; nothing stops it.
@@ -308,6 +323,17 @@ def _cleanup(proc: subprocess.Popen, *, stop_group: bool, before: set[int], swee
     return leftover, unreaped, len(escaped)
 
 
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+@contextlib.contextmanager
+def _owned_run() -> Iterator[fixture_processes.Run]:
+    """SYRD-1310: what starts in here ends with this process, however this process ends."""
+    with tempfile.TemporaryDirectory(prefix="syrd1310-own.") as own, \
+            fixture_processes.owned(own, keep_ignored=True) as owner:
+        yield owner
+
+
 def run_bounded(
     argv: Sequence[str],
     *,
@@ -325,6 +351,14 @@ def run_bounded(
     """
     if timeout is not None and math.isinf(timeout):
         timeout = None
+    with _owned_run() as owner:
+        return _run_owned(owner, argv, timeout=timeout, cwd=cwd, env=env, input_text=input_text, label=label,
+                          grace=grace, output_limit=output_limit)
+
+
+def _run_owned(owner: fixture_processes.Run, argv: Sequence[str], *, timeout: float | None,
+               cwd: str | os.PathLike | None, env: Mapping[str, str] | None, input_text: str | None, label: str,
+               grace: float, output_limit: int) -> Outcome:
     started = time.monotonic()
     sweep = _become_subreaper() and _own_children() is not None
     before = (_own_children() or set()) if sweep else set()
@@ -339,11 +373,12 @@ def run_bounded(
         proc = subprocess.Popen(
             list(argv),
             cwd=cwd,
-            env=dict(env) if env is not None else None,
+            env={**env, **fixture_processes.mark()} if env is not None else None,
             stdin=feed if input_text is not None else subprocess.DEVNULL,
             stdout=out,
             stderr=err,
             start_new_session=True,
+            preexec_fn=owner.tracked_from_birth(),  # by identity too: a command such as `env -i` drops the mark
         )
         status, returncode, reason = TIMEOUT, None, ""
         try:
@@ -466,7 +501,16 @@ def run_mutation_plan(
     given, else `scaled_case_seconds` of the suite's clean runtime: from
     `clean_seconds`, one per suite, or measured here on the clean tree first.
     """
-    root = Path(root)
+    # SYRD-1310: one owned run around the whole plan, so a stop signal between two commands unwinds too.
+    with _owned_run():
+        return _run_plan(mutants, suites, root=Path(root), case_seconds=case_seconds, total_seconds=total_seconds,
+                         env=env, killed_when=killed_when, report=report, grace=grace, clean_seconds=clean_seconds,
+                         timeout_factor=timeout_factor, floor_seconds=floor_seconds,
+                         clean_run_seconds=clean_run_seconds)
+
+
+def _run_plan(mutants, suites, *, root: Path, case_seconds, total_seconds, env, killed_when, report, grace,
+              clean_seconds, timeout_factor, floor_seconds, clean_run_seconds) -> list[MutantResult]:
     total = configured_optional(total_seconds, "SWITCHYARD_BOUNDED_TOTAL_SECONDS")
     deadline = Deadline(DEFAULT_TOTAL_SECONDS if total is None else total)
     explicit = configured_optional(case_seconds, "SWITCHYARD_BOUNDED_CASE_SECONDS")
@@ -519,29 +563,42 @@ def _clean_deadlines(root, suites, deadline, env, killed_when, grace, factor, fl
 
 
 def _run_one(root, mutant, suites, cases, deadline, env, killed_when, grace) -> MutantResult:
+    # SYRD-1310: stop signals wait while the file is being written or put back; one that came is delivered after.
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
     try:
-        original = _apply(root, mutant)
-    except (OSError, ValueError) as exc:
-        return MutantResult(mutant.name, INCONCLUSIVE, f"not applied: {exc}", 0.0)
-    try:
-        records = []
-        for argv, case in zip(suites, cases):
-            budget = deadline.case_timeout(case)
-            if budget <= 0:
-                return MutantResult(mutant.name, INCONCLUSIVE, "the whole-run budget ran out mid-mutant", 0.0, records)
-            outcome = run_bounded(argv, timeout=budget, cwd=root, env=env, label=f"{mutant.name} :: {' '.join(argv)}", grace=grace)
-            records.append({"argv": list(argv), "status": outcome.status, "returncode": outcome.returncode,
-                            "seconds": outcome.seconds, "timeout": outcome.timeout,
-                            "tail": (outcome.stdout + outcome.stderr).strip()[-300:]})
-            if outcome.timed_out:
-                return MutantResult(mutant.name, INCONCLUSIVE, f"timeout: {outcome.reason}", 0.0, records)
-            if not outcome.clean:
-                return MutantResult(mutant.name, INCONCLUSIVE, f"processes outlived cleanup: {outcome.reason}", 0.0, records)
-            if killed_when(outcome):
-                return MutantResult(mutant.name, KILLED, f"failed {' '.join(argv)} (exit {outcome.returncode})", 0.0, records)
-        return MutantResult(mutant.name, SURVIVED, "every suite passed", 0.0, records)
+        try:
+            original = _apply(root, mutant)
+        except (OSError, ValueError) as exc:
+            return MutantResult(mutant.name, INCONCLUSIVE, f"not applied: {exc}", 0.0)
+        try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+            return _run_suites(root, mutant, suites, cases, deadline, env, killed_when, grace)
+        finally:
+            try:
+                signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+            finally:
+                _restore(root, mutant, original)
     finally:
-        _restore(root, mutant, original)
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
+
+def _run_suites(root, mutant, suites, cases, deadline, env, killed_when, grace) -> MutantResult:
+    records = []
+    for argv, case in zip(suites, cases):
+        budget = deadline.case_timeout(case)
+        if budget <= 0:
+            return MutantResult(mutant.name, INCONCLUSIVE, "the whole-run budget ran out mid-mutant", 0.0, records)
+        outcome = run_bounded(argv, timeout=budget, cwd=root, env=env, label=f"{mutant.name} :: {' '.join(argv)}", grace=grace)
+        records.append({"argv": list(argv), "status": outcome.status, "returncode": outcome.returncode,
+                        "seconds": outcome.seconds, "timeout": outcome.timeout,
+                        "tail": (outcome.stdout + outcome.stderr).strip()[-300:]})
+        if outcome.timed_out:
+            return MutantResult(mutant.name, INCONCLUSIVE, f"timeout: {outcome.reason}", 0.0, records)
+        if not outcome.clean:
+            return MutantResult(mutant.name, INCONCLUSIVE, f"processes outlived cleanup: {outcome.reason}", 0.0, records)
+        if killed_when(outcome):
+            return MutantResult(mutant.name, KILLED, f"failed {' '.join(argv)} (exit {outcome.returncode})", 0.0, records)
+    return MutantResult(mutant.name, SURVIVED, "every suite passed", 0.0, records)
 
 
 def summarize(results: Sequence[MutantResult]) -> tuple[str, int]:

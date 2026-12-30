@@ -20,9 +20,12 @@ not lost. A ticket closed again counts again only if its commit is another one t
 **Where counting starts.** At the install or the upgrade, and again when batch testing is turned on while the board has no
 batch yet. An old project is not told of every ticket it ever finished.
 
-**What a batch covers** is written down when it starts. The board service leaves out a ticket whose commit is built on the
-tested one, since it was not in what is tested. It asks its own copy of the repository, and covers a ticket it cannot tell
-of: a project that squashes may record commits that are not on main at all.
+**What a batch covers** is written down when it starts, and grows when a ticket is closed later whose commit is already
+contained in the batch's commit (exact matches immediately in the database, ancestors on the next listener pass;
+SYRD-1301). The board service leaves out a ticket whose commit is built on the tested one, since it was not in what is
+tested. It asks its own copy of the repository, and covers a ticket it cannot tell of: a project that squashes may record
+commits that are not on main at all. A due batch never starts on a commit a finished non-cut-short batch has already
+judged, while an explicit `batch-run` still does.
 
 **States.** `running`, `to_judge`, `passed`, `failed`, and `replaced` for one that was open when the next was started. Only
 `running` and `to_judge` are open, and at most one batch is. `passed` is refused while a failure is not judged, and when

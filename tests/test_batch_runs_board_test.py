@@ -918,10 +918,11 @@ def upgraded_again(cluster, root: Path) -> None:
         check(rig.fixture.psql(admin, question) == rig.fixture.psql(fresh, question), ("an upgraded board is as a fresh one", question))
     later = {"test_batch_facts": "_syrd1277_batch_corners.sql",
              "test_batch_runs_long": "_syrd1303_batch_long_floor.sql",
-             "test_batch_notice_is_current": "_syrd1281_batch_rule_notice.sql"}
+             "test_batch_notice_is_current": "_syrd1281_batch_rule_notice.sql",
+             "test_batch_run_state": "_syrd1301_batch_commit_coverage.sql"}
     for name in ("test_batch_run_state", "record_test_batch_run", "test_batch_notice_is_current", "test_batch_facts",
                  "test_batch_runs_long", "note_test_batch_long", "test_batch_logs_old"):
-        # SYRD-1265, SYRD-1254, SYRD-1277, SYRD-1303 and SYRD-1281 replaced three in place.
+        # SYRD-1265, SYRD-1254, SYRD-1277, SYRD-1303, SYRD-1281 and SYRD-1301 replaced four in place.
         check(owning_migration(name).name.endswith(later[name]) if name in later
               else owning_migration(name).name == LATER.name, name)
         assert_no_drift(name)

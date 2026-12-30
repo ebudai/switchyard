@@ -437,7 +437,10 @@ def stop_with_slow_child(self):
         "    i += 1\\n",
         str(self.data),
     ])
-    time.sleep(0.05)
+    # SYRD-1291: the cleanup starts only once the writer is writing, so the order is given, not hoped for.
+    deadline = time.monotonic() + 10
+    while not (self.data / "late-0").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
 smoke.Cluster.stop = stop_with_slow_child
 def wait_for_term(_cluster, _release):
     (marker / "ready").write_text("1")
@@ -514,6 +517,25 @@ raise SystemExit(smoke.main(["--release", {str(head)!r}, "--project", "audit1264
         if (partial / "locked").exists():
             (partial / "locked").chmod(0o700)
         shutil.rmtree(partial, ignore_errors=True)
+
+    # SYRD-1291: when the final pass removes everything, nothing is reported on stderr.
+    clean = tmp / "syrd1291-clean"
+    clean.mkdir()
+    (clean / "file").write_text("x")
+    real_rmtree = shutil.rmtree
+
+    def rmtree_refuses_unless_forced(path: object, ignore_errors: bool = False) -> None:
+        if not ignore_errors:
+            raise OSError("Directory not empty")
+        real_rmtree(path, ignore_errors=True)
+
+    stderr = io.StringIO()
+    with mock.patch.object(shutil, "rmtree", side_effect=rmtree_refuses_unless_forced), \
+            mock.patch.object(sys, "stderr", stderr):
+        release_smoke._remove_scratch(clean, timeout=0.1)
+    check(not clean.exists(), f"a directory the final pass can clear is removed: {clean}")
+    check("could not remove" not in stderr.getvalue(),
+          f"a clean final pass prints nothing on stderr: {stderr.getvalue()!r}")
 
 
 class Runuser:

@@ -142,6 +142,7 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
         "uat_markdown_browser_test",
         "uat_panel_browser_test",
         "uat_send_to_director_message_browser_test",
+        "uat_tap_redraw_browser_test",
         "user_authority_test",
         "user_reopen_return_rework_browser_test",
     ),

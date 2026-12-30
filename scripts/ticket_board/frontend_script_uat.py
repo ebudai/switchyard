@@ -94,6 +94,18 @@ SCRIPT_UAT = r"""
     // The last refusal of each ticket's panel, kept across the redraw that follows it (SYRD-838).
     const uatRefusals = new Map();
 
+    // The decisions the board last gave each ticket, with what they were computed from (SYRD-1324). A redraw shows them
+    // at once while that stands. Before, every redraw showed "Asking the board" until the board answered again, and a tap
+    // on the Accept button the redraw had replaced, or on the line that took its place, did nothing.
+    const uatDecisionCache = new Map();
+
+    // What `describe` in ui_delegation.py computes Accept and Send to Director from: the ticket's stage, owner and
+    // advertised moves, and the workflow that labels where they go. Nothing else about a ticket, a comment least of all,
+    // takes the buttons away from under a finger.
+    function uatDecisionKey(ticket) {
+      return JSON.stringify([ticket.state, ticket.assignee, ticket.workflow_actions || null, state.workflow || null]);
+    }
+
     const UAT_ASK = { operation: 'ask_director', label: 'Ask Director', mode: 'direct',
                       fields: [{ name: 'question', kind: 'text', label: 'Your question', required: true }],
                       question: 'Send your question to the Director?',
@@ -283,7 +295,15 @@ SCRIPT_UAT = r"""
       panel.appendChild(actions);
       // A draft restored after a redraw is measured too, once it is in the box.
       queueMicrotask(measure);
-      uatDecisions(ticket).then(({ accept, send }) => {
+      // SYRD-1324: decisions already known for this ticket as it stands: its buttons are there with the panel.
+      const known = uatDecisionCache.get(ticket.id);
+      const key = uatDecisionKey(ticket);
+      const decided = known && known.key === key ? Promise.resolve(known.decisions)
+        : uatDecisions(ticket).then((decisions) => {
+          uatDecisionCache.set(ticket.id, { key, decisions });
+          return decisions;
+        });
+      decided.then(({ accept, send }) => {
         loading.remove();
         if (accept) {
           const button = uatButton('Accept', 'primary uat-accept', () => accepting(accept));

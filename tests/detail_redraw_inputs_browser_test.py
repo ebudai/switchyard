@@ -130,7 +130,9 @@ def run_browser_check(playwright: object) -> None:
                     sent = route.request.post_data_json
                     ticket = harness.app.tickets["PGU-601"]
                     # The board stores the reason trimmed, so what it says is what the page has to show.
-                    ticket["complexity"] = {"level": sent["complexity"], "reason": sent["reason"].strip(),
+                    clear = sent.get("clear", False)
+                    ticket["complexity"] = {"level": None if clear else sent["complexity"],
+                                            "reason": "" if clear else sent["reason"].strip(),
                                             "allow_fable": sent["allow_fable"]}
                     harness.app._touch(ticket)
                     route.fulfill(status=200, content_type="application/json", body=json.dumps({"ticket": ticket}))
@@ -151,6 +153,18 @@ def run_browser_check(playwright: object) -> None:
                 else:
                     route.continue_()
 
+            hold_board = {"on": False}
+            held_boards: list[Callable[[], None]] = []
+
+            def board_load(route: Any) -> None:
+                if not hold_board["on"]:
+                    route.continue_()
+                    return
+                hold_board["on"] = False
+                before = route.fetch()  # the board as it is now, given to the page when the check says
+                held_boards.append(lambda: route.fulfill(response=before))
+
+            page.route("**/api/board", board_load)
             page.route("**/actions/set_complexity", set_complexity)
             page.route("**/api/upload*", upload)
 
@@ -261,6 +275,287 @@ def run_browser_check(playwright: object) -> None:
             fable_field.uncheck()
             assert answer.inner_text() == "", "a change to Allow Fable left the answer on its line"
             saved_once_more()
+
+            # SYRD-1311: text typed while a save is held stays in its field, typed before a redraw and after one. The
+            # save still takes the field it did not change, and the answer does not say "Saved." beside what was not saved.
+            partly = "Part saved: a field changed while the save was under way."
+
+            def held_save(typed_after_redraw: bool, sent: str, typed: str) -> None:
+                level_field.select_option("1")
+                reason_field.fill(sent)
+                hold_saves["on"] = True
+                save.click()
+                settles(f"{line_text} === 'Saving...'", "the save never said it was saving")
+                if typed_after_redraw:
+                    redraw()
+                    page.locator("#detailContent [data-draft-key='complexityReason']").fill(typed)
+                else:
+                    reason_field.fill(typed)
+                    redraw()
+                release_saves()
+                hold_saves["on"] = False
+                settles(f"{line_text} === '{partly}'", "the answer did not say what was saved")
+                page.evaluate(FRESH_LOAD)
+                assert complexity() == ("1", typed, False), f"typed text was taken over by the save: {complexity()}"
+                assert answer.inner_text() == partly, f"the answer named a saved value that is not shown: {answer.inner_text()!r}"
+                board = harness.app.tickets["PGU-601"]["complexity"]
+                assert (board["level"], board["reason"]) == (1, sent), f"the board did not take what was sent: {board}"
+                page.evaluate("() => document.activeElement?.blur()")
+
+            held_save(False, "one, sent", "one, sent, typed before a redraw")
+            held_save(True, "two, sent", "two, sent, typed after a redraw")
+            assert answer.inner_text() == partly, f"the answer did not stay: {answer.inner_text()!r}"
+
+            # SYRD-1311 (kick-back): a change made during a held save, with no redraw before it, is kept; what is sent is
+            # read at the press. Each visit starts from the board, so every scenario begins with the same values.
+            def reset_to(level: int, reason: str) -> None:
+                harness.app.tickets["PGU-601"]["complexity"] = {"level": level, "reason": reason, "allow_fable": False}
+                harness.app._touch(harness.app.tickets["PGU-601"])
+                page.evaluate(FRESH_LOAD)  # the page draws the board it has loaded, so load it first
+                open_ticket("PGU-602")
+                open_ticket("PGU-601")
+                assert complexity() == (str(level), reason, False), complexity()
+
+            def hold_then_save() -> None:
+                hold_saves["on"] = True
+                save.click()
+                settles(f"{line_text} === 'Saving...'", "the save never said it was saving")
+
+            def release_and_settle(answer_text: str) -> None:
+                release_saves()
+                hold_saves["on"] = False
+                settles(f"{line_text} === '{answer_text}'", f"the answer did not say {answer_text!r}")
+                page.evaluate(FRESH_LOAD)
+
+            # Allow Fable ticked during the save, focus moved away: the tick stays, the level and reason are saved.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two, sent")
+            hold_then_save()
+            fable_field.check()
+            reason_field.click()
+            release_and_settle(partly)
+            assert complexity() == ("2", "two, sent", True), f"the tick made during the save was lost: {complexity()}"
+            assert harness.app.tickets["PGU-601"]["complexity"]["allow_fable"] is False, "the board took a tick the save did not send"
+
+            # The level changed during the save, focus moved away: the level stays as typed.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two, sent")
+            hold_then_save()
+            level_field.select_option("3")
+            reason_field.click()
+            release_and_settle(partly)
+            assert complexity() == ("3", "two, sent", False), f"the level typed during the save was lost: {complexity()}"
+            assert harness.app.tickets["PGU-601"]["complexity"]["level"] == 2, "the board did not take the level that was sent"
+
+            # 601 saved, then 602 opened before the answer: 602 is drawn from the board, with its own new values.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("alpha")
+            hold_then_save()
+            harness.app.tickets["PGU-602"]["complexity"] = {"level": 3, "reason": "board new", "allow_fable": False}
+            harness.app._touch(harness.app.tickets["PGU-602"])
+            page.evaluate(FRESH_LOAD)
+            open_ticket("PGU-602")
+            release_saves()
+            hold_saves["on"] = False
+            settles("() => state.complexityAnswer?.text === 'Saved.'", "the answer for 601 never came")
+            page.evaluate(FRESH_LOAD)
+            page.evaluate(FRESH_LOAD)
+            assert complexity() == ("3", "board new", False), f"602 was drawn with what 601's save changed: {complexity()}"
+            assert (harness.app.tickets["PGU-601"]["complexity"]["level"], harness.app.tickets["PGU-601"]["complexity"]["reason"]) == (2, "alpha")
+
+            # 601 left during the save and opened again before the answer: the page shows the board, and the answer
+            # says what was saved, with no edit of the person's to keep.
+            reset_to(1, "old one")
+            level_field.select_option("2")
+            reason_field.fill("two")
+            hold_then_save()
+            open_ticket("PGU-602")
+            open_ticket("PGU-601")
+            assert complexity() == ("1", "old one", False), f"the returned page did not show the board: {complexity()}"
+            release_saves()
+            hold_saves["on"] = False
+            settles(f"{line_text} === 'Saved.'", "the answer did not say 'Saved.' on the returned page")
+            page.evaluate(FRESH_LOAD)
+            assert complexity() == ("2", "two", False), f"the returned page kept the old values over the saved ones: {complexity()}"
+
+            # The level set back to what it was before the save, during the save, then a redraw: the person changed it,
+            # so the change stays through the redraw and the answer.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two")
+            hold_then_save()
+            level_field.select_option("1")
+            redraw()
+            release_and_settle(partly)
+            assert complexity() == ("1", "two", False), f"a change back to the old level was taken by the save: {complexity()}"
+            assert harness.app.tickets["PGU-601"]["complexity"]["level"] == 2, "the board did not take the level that was sent"
+
+            # SYRD-1311 (second kick-back): a comment posted during the save clears the draft and stays on the ticket, so
+            # it takes nothing from what was typed since the press.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two")
+            hold_then_save()
+            reason_field.fill("two, and more")
+            page.locator("#detailContent [data-draft-key='commentText']").fill("noted during the save")
+            drawn = page.locator("#detailContent .detail-box").element_handle()
+            page.locator("#detailContent").get_by_role("button", name="Add Comment").click()
+            page.wait_for_function("(node) => !node.isConnected", arg=drawn, timeout=5000)
+            release_and_settle(partly)
+            assert complexity() == ("2", "two, and more", False), f"a comment during the save lost the typing: {complexity()}"
+
+            # A second press that the board refuses leaves the first save its own count of what was typed since.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two")
+            hold_then_save()
+            reason_field.fill("three")
+            refuse["complexity"] = True
+            save.click()
+            refuse["complexity"] = False
+            settles(f"{line_text} === 'Saving...'", "the second save never said it was saving")
+            page.wait_for_timeout(100)
+            assert len(held_saves) == 2, f"both saves should be held: {len(held_saves)}"
+            held_saves.pop()()  # the second is refused first
+            settles(f"{line_text} === 'refused by the test'", "the refusal did not reach the line")
+            release_and_settle(partly)
+            assert complexity() == ("2", "three", False), f"a refused second press lost the typing: {complexity()}"
+
+            # The answer to an earlier press that arrives after a later one's changes nothing.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two")
+            hold_then_save()
+            reason_field.fill("three")
+            save.click()
+            page.wait_for_timeout(100)
+            assert len(held_saves) == 2, f"both saves should be held: {len(held_saves)}"
+            held_saves.pop()()
+            settles(f"{line_text} === 'Saved.'", "the later save was not answered")
+            reason_field.focus()  # a redraw keeps what the focused field shows, so a stale value put there would stay
+            with page.expect_response("**/actions/set_complexity"):
+                release_saves()
+            hold_saves["on"] = False
+            page.wait_for_timeout(200)
+            # The stand-in board takes a save when it answers; a board takes them in press order, so it holds "three".
+            harness.app.tickets["PGU-601"]["complexity"] = {"level": 2, "reason": "three", "allow_fable": False}
+            harness.app._touch(harness.app.tickets["PGU-601"])
+            assert answer.inner_text() == "Saved.", f"an older answer changed the line: {answer.inner_text()!r}"
+            page.evaluate(FRESH_LOAD)
+            assert complexity() == ("2", "three", False), f"an older answer changed the fields: {complexity()}"
+
+            # Typed back, with a second press under way, to what the first press sent: the first answer does not let go of
+            # it, so the second, which sent something else, does not take it.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two")
+            hold_then_save()
+            reason_field.fill("three")
+            save.click()
+            page.wait_for_timeout(100)
+            assert len(held_saves) == 2, f"both saves should be held: {len(held_saves)}"
+            reason_field.fill("two")
+            with page.expect_response("**/actions/set_complexity"):
+                held_saves.pop(0)()
+            page.wait_for_timeout(200)
+            release_and_settle(partly)
+            assert complexity() == ("2", "two", False), f"the first answer let go of what was typed: {complexity()}"
+
+            # A later save that carried what was typed lets it go: the board's next change shows.
+            def board_moves_on(reason: str) -> None:
+                board = harness.app.tickets["PGU-601"]
+                board["complexity"] = {**board["complexity"], "reason": reason}
+                harness.app._touch(board)
+                page.evaluate(FRESH_LOAD)
+
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two")
+            hold_then_save()
+            reason_field.fill("three")
+            release_and_settle(partly)
+            hold_then_save()
+            release_and_settle("Saved.")
+            page.evaluate("() => document.activeElement?.blur()")
+            board_moves_on("board moved on")
+            assert complexity() == ("2", "board moved on", False), f"a saved value stayed over the board: {complexity()}"
+
+            # Typed and put back with no save under way follows the board, as before.
+            reset_to(1, "one, sent")
+            reason_field.fill("something else")
+            reason_field.fill("one, sent")
+            page.evaluate("() => document.activeElement?.blur()")
+            board_moves_on("board moved on")
+            assert complexity() == ("1", "board moved on", False), f"an untouched value stayed over the board: {complexity()}"
+
+            # Typed during the save and then put back to what was sent: everything shown is saved.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two")
+            hold_then_save()
+            reason_field.fill("two, and more")
+            reason_field.fill("two")
+            release_and_settle("Saved.")
+            assert complexity() == ("2", "two", False), complexity()
+
+            # Typed, then left: the next visit starts with the board, however the ticket was left.
+            for leave in (lambda: open_ticket("PGU-602"), lambda: page.evaluate("() => closeDetail()")):
+                reset_to(1, "old one")
+                level_field.select_option("2")
+                reason_field.fill("two")
+                hold_then_save()
+                reason_field.fill("two, then more")
+                leave()
+                open_ticket("PGU-601")
+                assert complexity() == ("1", "old one", False), complexity()
+                release_and_settle("Saved.")
+                assert complexity() == ("2", "two", False), f"what was typed before leaving came back: {complexity()}"
+
+            # The board can have taken the save, and the page be drawn with it, before the answer: the level typed back
+            # to what the board said before stays.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two")
+            hold_then_save()
+            level_field.select_option("1")
+            harness.app.tickets["PGU-601"]["complexity"] = {"level": 2, "reason": "two", "allow_fable": False}
+            harness.app._touch(harness.app.tickets["PGU-601"])
+            redraw()
+            assert complexity() == ("1", "two", False), f"a redraw before the answer lost the typing: {complexity()}"
+            release_and_settle(partly)
+            assert complexity() == ("1", "two", False), complexity()
+
+            # A board load from before the save, answered after it, draws the old values once more: what was typed stays.
+            reset_to(1, "one, sent")
+            level_field.select_option("2")
+            reason_field.fill("two")
+            hold_then_save()
+            level_field.select_option("1")
+            hold_board["on"] = True
+            page.evaluate("() => { void requestBoardReload(); }")
+            for _ in range(100):
+                if held_boards:
+                    break
+                page.wait_for_timeout(20)
+            assert held_boards, "the board load was never held"
+            release_saves()
+            hold_saves["on"] = False
+            settles(f"{line_text} === '{partly}'", "the answer did not say what was saved")
+            held_boards.pop()()
+            page.evaluate(FRESH_LOAD)
+            assert complexity() == ("1", "two", False), f"a load from before the save lost the typing: {complexity()}"
+
+            # A clear stores no reason, so the field empties and the answer is "Saved.".
+            reset_to(2, "to be cleared")
+            level_field.select_option("")
+            hold_then_save()
+            reason_field.fill("")  # emptied during the save: what the board will hold, so nothing is left unsaved
+            release_and_settle("Saved.")
+            assert complexity() == ("", "", False), f"a clear left the sent reason in the field: {complexity()}"
+
             # Leaving the ticket takes the answer away: another visit starts with none.
             open_ticket("PGU-602")
             open_ticket("PGU-601")

@@ -175,11 +175,25 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket, draftFields =
       fableBox.type = 'checkbox';
       fableBox.checked = Boolean(cx && cx.allow_fable);
       fableLabel.append(fableBox, document.createTextNode('Allow Fable (User only)'));
+      const fields = [[levelSelect, 'complexityLevel'], [reasonInput, 'complexityReason'], [fableBox, 'complexityFable']];
+      // SYRD-1311: inputs and presses are numbered in one order, so each save knows what was typed since its own press.
+      const nextNumber = () => (state.complexityNumber = (state.complexityNumber || 0) + 1);
+      const thisVisit = () => (state.complexityVisit?.ticketId === ticket.id ? state.complexityVisit : null);
+      const startVisit = () => thisVisit() || (state.complexityVisit = { ticketId: ticket.id, typed: {} });
+      // The saves under way are the ticket's, not the visit's: one goes on after the ticket is left.
+      const saves = ((state.complexitySaves ||= {})[ticket.id] ||= { pending: 0, applied: 0 });
       if (draftFields) {  // SYRD-1293: what is half set here survives a redraw
         bindDetailDraftField(draftFields, levelSelect, 'complexityLevel', levelSelect.value);
         bindDetailDraftField(draftFields, reasonInput, 'complexityReason', reasonInput.value);
         bindDetailDraftField(draftFields, fableBox, 'complexityFable', fableBox.checked ? 'true' : 'false');
       }
+      // SYRD-1311: the draft holds only what differs from the board it was drawn with, and a board load from before or
+      // after a save can draw the typed value as the board's own. So what was typed during a save is put back from the
+      // record on every draw, until a later save takes it.
+      fields.forEach(([field, key]) => {
+        const typed = thisVisit()?.typed[key];
+        if (typed?.duringSave) setDetailDraftFieldValue(field, typed.value);
+      });
 
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
@@ -198,12 +212,15 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket, draftFields =
       if (state.complexityAnswer?.ticketId === ticket.id) {
         statusEl.textContent = state.complexityAnswer.text;
       }
-      [levelSelect, reasonInput, fableBox].forEach((field) => {
-        ['input', 'change'].forEach((type) => field.addEventListener(type, () => {
+      // SYRD-1311: an input is a change by the person. A change event is also reported when a redraw takes the focused
+      // field away, so only input counts.
+      fields.forEach(([field, key]) => {
+        field.addEventListener('input', () => {
+          startVisit().typed[key] = { number: nextNumber(), value: detailDraftFieldValue(field), duringSave: saves.pending > 0 };
           state.complexityAnswer = null;
           const line = liveLine();
           if (line) line.textContent = '';
-        }));
+        });
       });
 
       saveBtn.addEventListener('click', async () => {
@@ -216,22 +233,47 @@ SCRIPT_COMPLEXITY = """    function renderComplexityDetail(ticket, draftFields =
           answerTo('A one-line reason is required when setting complexity.');
           return;
         }
+        // SYRD-1311: what the board will hold is read at the press; a clear stores no reason.
+        const saved = {
+          complexityLevel: val, complexityReason: val === '' ? '' : reason, complexityFable: String(fableBox.checked),
+        };
+        const pressed = nextNumber();
+        saves.pending += 1;
         answerTo('Saving...');
         try {
-          if (typeof sendBoardWrite === 'function') {
-            await sendBoardWrite(`/api/tickets/${encodeURIComponent(ticket.id)}/actions/set_complexity`, payload);
-          } else {
-            const response = await fetch(`/api/tickets/${encodeURIComponent(ticket.id)}/actions/set_complexity`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload),
-            });
-            if (!response.ok) throw new Error(await response.text());
+          try {
+            if (typeof sendBoardWrite === 'function') {
+              await sendBoardWrite(`/api/tickets/${encodeURIComponent(ticket.id)}/actions/set_complexity`, payload);
+            } else {
+              const response = await fetch(`/api/tickets/${encodeURIComponent(ticket.id)}/actions/set_complexity`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+              });
+              if (!response.ok) throw new Error(await response.text());
+            }
+          } finally {
+            saves.pending -= 1;
           }
-          answerTo('Saved.');
-          markDetailDraftFieldsSaved(ticket.id, {
-            complexityLevel: val, complexityReason: reason, complexityFable: String(fableBox.checked),
-          });
+          // SYRD-1311: a field typed in since this press, on the page shown now, keeps what it shows. Any other field
+          // takes the saved value, and the record forgets what was typed in it, which this press sent. A field typed
+          // since stays on record even where it shows what was saved: a later press still under way may have sent
+          // something else. An answer older than one already taken changes nothing.
+          if (saves.applied < pressed) {
+            const now = thisVisit();
+            const taken = {};
+            let allTaken = true;
+            Object.keys(saved).forEach((key) => {
+              const since = now?.typed[key]?.number > pressed;
+              const shown = since ? detailContentEl.querySelector(`[data-draft-key="${key}"]`) : null;
+              if (!since && now) delete now.typed[key];
+              if (!shown || detailDraftFieldValue(shown) === saved[key]) taken[key] = saved[key];
+              else allTaken = false;
+            });
+            saves.applied = pressed;
+            markDetailDraftFieldsSaved(ticket.id, taken);
+            answerTo(allTaken ? 'Saved.' : 'Part saved: a field changed while the save was under way.');
+          }
           if (typeof requestBoardReload === 'function') await requestBoardReload();
           if (typeof refreshComplexityReport === 'function') await refreshComplexityReport();
         } catch (error) {

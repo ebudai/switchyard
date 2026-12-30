@@ -214,9 +214,12 @@ def run_held_answers(playwright: object, server_port: int, app: RecordingBoardAp
         # The field had a reason: what is typed after the press is kept; the board has the reason that was pressed with.
         reason.fill("Typed before")
         add_held("PGU-501", "Blocked reason: Typed before")
-        reason.fill("Typed before, and more")
+        old = picker.element_handle()
+        page.evaluate(FRESH_LOAD)  # SYRD-1311: drawn again while the answer is held; the removed field still holds the press
+        page.wait_for_function("(node) => !node.isConnected", arg=old, timeout=5000)
+        reason.fill("Typed after the redraw")  # the field shown now, which differs from what was pressed with
         answer_arrives("PGU-501")
-        assert reason.input_value() == "Typed before, and more", f"the answer wrote over it: {reason.input_value()!r}"
+        assert reason.input_value() == "Typed after the redraw", f"the answer wrote over it: {reason.input_value()!r}"
         assert app.tickets[0]["blocked_reason"] == "Typed before", app.tickets[0]["blocked_reason"]
         assert page_errors == [], page_errors
     finally:

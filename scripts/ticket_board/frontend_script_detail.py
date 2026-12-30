@@ -76,6 +76,11 @@ SCRIPT_DETAIL = """    function selectedTicket() {
 
     function renderDetail() {
       const ticket = selectedTicket();
+      // SYRD-1311: what was typed during a complexity save belongs to one visit of a ticket. Every way of leaving it
+      // draws the detail for something else; a comment or a sign-off clears the draft and stays.
+      if (state.complexityVisit && state.complexityVisit.ticketId !== (state.detailOpen ? ticket?.id : null)) {
+        state.complexityVisit = null;
+      }
       if (!state.detailOpen || !ticket) {
         detailContentEl.innerHTML = '<div class="meta">No ticket selected.</div>';
         syncDetailOverlay();

@@ -102,6 +102,14 @@ When the runner itself is stopped (SYRD-1310). Each `run_bounded` call, and each
   A process that dropped the mark *and* whose parent had already exited is
   not found this way.
 
+One thread at a time (SYRD-1325). The cleanup takes every child the process gained during the call to be its own,
+so two calls under way at once stop each other's commands, and report them as `completed`. A `run_bounded` or
+`run_mutation_plan` that begins while another thread of this process is inside one raises `ConcurrentCall` and starts
+nothing. A plan's own calls, and calls from its `report` and `killed_when`, are on its thread and are allowed; calls
+one after another, from any threads, are too. To run copies at once, give each a process of its own: `tests/sweep.py`,
+or one `bounded_run.py` for each. The same applies to a child another thread starts by other means during a call
+(`subprocess`, say): the call cannot tell it from its own and stops it.
+
 This module bounds time, not reach: run anything that touches the host
 inside its own sandbox.
 """
@@ -118,6 +126,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -326,6 +335,37 @@ def _cleanup(proc: subprocess.Popen, *, stop_group: bool, before: set[int], swee
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
+class ConcurrentCall(RuntimeError):
+    """SYRD-1325: another thread of this process is inside a call here; nothing was started."""
+
+
+#: Held by the thread inside a call. Re-entrant, so a plan's own calls pass.
+_calls = threading.RLock()
+
+
+def _forget_calls_of_the_parent() -> None:
+    """A forked child is another process: a call under way in its parent is not one of its own."""
+    global _calls
+    _calls = threading.RLock()
+
+
+os.register_at_fork(after_in_child=_forget_calls_of_the_parent)
+
+
+@contextlib.contextmanager
+def _only_this_thread() -> Iterator[None]:
+    calls = _calls  # a child forked inside releases the lock it inherited, not its new one
+    if not calls.acquire(blocking=False):  # one step, so two threads cannot both pass
+        raise ConcurrentCall(
+            "bounded_run is already running a call in another thread of this process, and two at once would stop each "
+            "other's commands. Nothing was started. Run the copies as processes of their own: tests/sweep.py, or one "
+            "bounded_run.py for each.")
+    try:
+        yield
+    finally:
+        calls.release()
+
+
 @contextlib.contextmanager
 def _owned_run() -> Iterator[fixture_processes.Run]:
     """SYRD-1310: what starts in here ends with this process, however this process ends."""
@@ -351,7 +391,7 @@ def run_bounded(
     """
     if timeout is not None and math.isinf(timeout):
         timeout = None
-    with _owned_run() as owner:
+    with _only_this_thread(), _owned_run() as owner:
         return _run_owned(owner, argv, timeout=timeout, cwd=cwd, env=env, input_text=input_text, label=label,
                           grace=grace, output_limit=output_limit)
 
@@ -502,7 +542,7 @@ def run_mutation_plan(
     `clean_seconds`, one per suite, or measured here on the clean tree first.
     """
     # SYRD-1310: one owned run around the whole plan, so a stop signal between two commands unwinds too.
-    with _owned_run():
+    with _only_this_thread(), _owned_run():
         return _run_plan(mutants, suites, root=Path(root), case_seconds=case_seconds, total_seconds=total_seconds,
                          env=env, killed_when=killed_when, report=report, grace=grace, clean_seconds=clean_seconds,
                          timeout_factor=timeout_factor, floor_seconds=floor_seconds,

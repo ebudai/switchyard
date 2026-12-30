@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -420,6 +421,100 @@ def test_a_run_that_leaves_processes_is_never_a_result() -> None:
         assert [r.result for r in results] == ["inconclusive", "inconclusive"], results
         assert all(r.reason.startswith("processes outlived cleanup") for r in results), results
         assert code == 125, code
+
+
+def in_threads(count: int, call) -> list:
+    """`call(i)` in `count` threads released together; each one's value, or what it raised."""
+    got: list = [None] * count
+    together = threading.Barrier(count)
+
+    def one(i: int) -> None:
+        together.wait()
+        try:
+            got[i] = call(i)
+        except Exception as exc:  # noqa: BLE001 -- what was raised is the result
+            got[i] = exc
+
+    threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert not any(thread.is_alive() for thread in threads), "FAILED CHECK: a thread's call did not return"
+    return got
+
+
+def test_calls_from_several_threads_at_once_are_right_or_refused() -> None:
+    with tempfile.TemporaryDirectory(prefix="s1325.") as d:
+        tmp = Path(d)
+
+        def command(i: int) -> br.Outcome:
+            # Staggered lengths: the short ones end, and clean up, while the long ones still run.
+            script = f"touch {tmp}/started-{i}; sleep {0.2 + 0.1 * i}; echo ran-{i}"
+            return br.run_bounded(["sh", "-c", script], timeout=20, grace=GRACE)
+
+        for round_ in range(3):
+            got = in_threads(8, command)
+            ran = []
+            for i, one in enumerate(got):
+                if isinstance(one, br.Outcome):
+                    assert (one.status, one.returncode, one.stdout) == ("completed", 0, f"ran-{i}\n"), \
+                        f"FAILED CHECK: round {round_}: a wrong result: {one}"
+                    ran.append(i)
+                else:
+                    assert type(one).__name__ == "ConcurrentCall" and "tests/sweep.py" in str(one), \
+                        f"FAILED CHECK: round {round_}: not refused clearly: {one!r}"
+            assert ran, f"FAILED CHECK: round {round_}: every call was refused"
+            started = sorted(int(p.name.rsplit("-", 1)[1]) for p in tmp.glob("started-*"))
+            assert started == ran, f"FAILED CHECK: a refused call started its command: {started} != {ran}"
+            for marker in tmp.glob("started-*"):
+                marker.unlink()
+
+        # One after another, from any thread, as before -- after refusals and after a call that raised.
+        try:
+            br.run_bounded([str(tmp / "no-such-command")], timeout=5, grace=GRACE)
+        except FileNotFoundError:
+            pass
+        for i in (0, 1):
+            one = in_threads(1, lambda _: command(i))[0]
+            assert isinstance(one, br.Outcome) and one.stdout == f"ran-{i}\n", f"FAILED CHECK: in turn: {one!r}"
+        assert command(2).stdout == "ran-2\n", "FAILED CHECK: in turn, on the main thread"
+
+
+def test_a_plan_is_one_call_and_its_own_calls_pass() -> None:
+    with tempfile.TemporaryDirectory(prefix="s1325.") as d:
+        tmp = Path(d)
+        fixture(tmp)
+        original = (tmp / "walk.py").read_bytes()
+        mutant = br.Mutant("empty", "walk.py", (("    return seen\n", "    return set()\n"),))
+        probe = [sys.executable, "-c", "print('inner')"]
+        inner: list[str] = []
+        others: list = []
+
+        def from_a_callback(_result) -> None:
+            inner.append(br.run_bounded(probe, timeout=20, grace=GRACE).stdout)
+            others.extend(in_threads(1, lambda _: br.run_bounded(probe, timeout=20, grace=GRACE)))
+            others.extend(in_threads(1, lambda _: br.run_mutation_plan(
+                [mutant], [[sys.executable, "suite.py"]], root=tmp, case_seconds=20, grace=GRACE)))
+            assert (tmp / "walk.py").read_bytes() == original, "FAILED CHECK: a refused plan touched the file"
+            # A forked child is another process, so the call under way here is not its own.
+            child = os.fork()
+            if child == 0:
+                code = 1
+                try:
+                    code = 0 if br.run_bounded(probe, timeout=20, grace=GRACE).stdout == "inner\n" else 1
+                finally:
+                    os._exit(code)
+            assert os.waitpid(child, 0)[1] == 0, "FAILED CHECK: a forked child was refused"
+
+        results = br.run_mutation_plan([mutant], [[sys.executable, "suite.py"]], root=tmp, case_seconds=20,
+                                       grace=GRACE, report=from_a_callback)
+        assert [r.result for r in results] == ["killed"], f"FAILED CHECK: {results}"
+        assert inner == ["inner\n"], f"FAILED CHECK: the plan's own thread was refused: {inner}"
+        assert [type(one).__name__ for one in others] == ["ConcurrentCall"] * 2, \
+            f"FAILED CHECK: another thread was not refused during a plan: {others}"
+        again = in_threads(1, lambda _: br.run_bounded(probe, timeout=20, grace=GRACE))[0]
+        assert isinstance(again, br.Outcome) and again.stdout == "inner\n", f"FAILED CHECK: after a plan: {again!r}"
 
 
 CASE_ALARM_SECONDS = 60

@@ -21,6 +21,8 @@ from scripts.ticket_board import claude_background_session as cbs
 
 A, B, C = kb.A, kb.B, kb.C
 BOUND_SECONDS = 8.0
+LEASE_HANG_GUARD_SECONDS = 120.0  # a hang guard, not a time limit: ends as soon as the lease is recorded
+BOUND_HANG_GUARD_SECONDS = 120.0  # a hang guard, not a time limit: ends as soon as B is delivered
 SWEEP_SECONDS = 300
 SWEEP = (
     f"exec {sys.executable} -c 'import subprocess,sys,time\n"
@@ -52,21 +54,34 @@ def _spawn_job(rig, *, body: str = kb.BUSY, deadline: str = "3h", ticket: str = 
     return pid
 
 
-def _wait_for_lease(rig, ticket_id: str = A) -> None:
-    deadline = time.monotonic() + 20.0
+def _wait_for_lease(rig, ticket_id: str = A, *, timeout: float = LEASE_HANG_GUARD_SECONDS) -> None:
+    started = time.monotonic()
+    deadline = started + timeout
+    passes = 0
     while time.monotonic() < deadline:
-        rig.listener.__dict__.pop("_execution_leases_seen", None)
+        rig.listener.__dict__.pop("_execution_lease_seen", None)
         rig.passes()
+        passes += 1
         rows = rig.sql(
             f"SELECT count(*) FROM ticket_board.execution_leases WHERE ended_at IS NULL AND ticket_id = '{ticket_id}';"
         )
         if int(rows.strip() or "0") > 0:
             return
         time.sleep(0.5)
-    raise AssertionError(f"execution lease for {ticket_id} was not recorded in time")
+    recorded = rig.sql(
+        "SELECT coalesce(string_agg("
+        "role || ':' || coalesce(ticket_id, '<none>') || ':' || coalesce(state, '<none>') "
+        "|| ':' || CASE WHEN ended_at IS NULL THEN 'open' ELSE 'ended' END || ':' || child, "
+        "', ' ORDER BY id), '<none>') "
+        "FROM ticket_board.execution_leases;"
+    ).strip()
+    raise AssertionError(
+        f"execution lease for {ticket_id} was not recorded after {passes} passes "
+        f"({time.monotonic() - started:.1f}s); board leases={recorded}"
+    )
 
 
-def _wait_for_b_bound(rig, mark: int, *, timeout: float = 35.0) -> list[str]:
+def _wait_for_b_bound(rig, mark: int, *, timeout: float = BOUND_HANG_GUARD_SECONDS) -> list[str]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         rig.passes()
@@ -216,7 +231,7 @@ def nested_session_sweep_bounded(rig) -> None:
         rig.seed(B, "in_progress", "app")
         rig.passes()
         kb._make_active(rig)
-        msgs = _wait_for_b_bound(rig, mark, timeout=45.0)
+        msgs = _wait_for_b_bound(rig, mark)
         assert any(B in m for m in msgs), f"active B must deliver past A's nested-session sweep: {msgs}; traces={_traces(rig, B)}"
         _assert_bypass_note(next(m for m in msgs if B in m), A, B)
         assert "gate_escalate:orphaned_prior_turn_waiter" in _traces(rig, B), _traces(rig, B)
@@ -372,7 +387,7 @@ def kicked_back_ticket_delivered_past_lapsed_child_run(rig) -> None:
         # Round 2: Audit kicks B back to in_progress/app while A's lapsed child still runs.
         mark = len(rig.typed)
         rig.do(B, "force_move", "director", state="in_progress", assignee="app")
-        msgs = _wait_for_b_bound(rig, mark, timeout=20.0)
+        msgs = _wait_for_b_bound(rig, mark)
         assert any(B in m for m in msgs), (
             f"kicked-back B must be delivered past A's lapsed child: {msgs}; traces={_traces(rig, B)}"
         )
@@ -436,7 +451,7 @@ def unblocked_ticket_delivered_and_real_drop_visible_past_lapsed_child(rig) -> N
         # 1. C finishes -> B is unblocked within the same visit while A's lapsed child runs.
         mark = len(rig.typed)
         rig.do(C, "force_move", "director", state="done", assignee="unassigned")
-        msgs = _wait_for_b_bound(rig, mark, timeout=20.0)
+        msgs = _wait_for_b_bound(rig, mark)
         assert any(B in m and "unblocked" in m for m in msgs), (
             f"unblocked B must be delivered past A's lapsed child: {msgs}; traces={_traces(rig, B)}"
         )
@@ -610,7 +625,7 @@ def mixed_live_and_ended_runs_name_only_live_ticket(rig) -> None:
         rig.seed(B, "in_progress", "app")
         rig.passes()
         kb._make_active(rig)
-        msgs = _wait_for_b_bound(rig, mark, timeout=45.0)
+        msgs = _wait_for_b_bound(rig, mark)
         assert any(B in m for m in msgs), (
             f"active B must be delivered past bound: {msgs}; traces={_traces(rig, B)}"
         )

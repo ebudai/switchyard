@@ -534,6 +534,11 @@ DECLARED: dict[str, OlderCode] = {
         "enqueue_awaiting_role_handoff and settle_serial_focus with the same signatures: an older listener "
         "still reads the answer of a queued ticket as before, and the new reminder words are written by the SQL "
         "function, which stays after a rollback"),
+    "pgu1176_syrd1301_batch_commit_coverage.sql": OlderCode(
+        True, "adds an AFTER INSERT OR UPDATE trigger on tickets that records exact-commit batch coverage in "
+        "test_batch_tickets and a listener-only note_test_batch_covered function older code never calls; replaces "
+        "test_batch_run_state and start_test_batch_run with the same signatures, adding keys older listeners ignore "
+        "and refusing only due program runs on an already-judged commit"),
 }
 
 

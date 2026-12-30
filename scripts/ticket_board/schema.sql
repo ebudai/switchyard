@@ -41692,6 +41692,77 @@ END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.note_test_batch_ahead(jsonb) FROM PUBLIC;
 
+-- Exact-commit coverage on ticket close (SYRD-1301): when a ticket enters done (or updates its commit while done) with
+-- the exact commit of an existing non-replaced batch, attach it to that batch immediately so the batch record and
+-- pending counters agree without waiting for a listener pass. Prefers a passed batch, then an open batch, then failed.
+CREATE OR REPLACE FUNCTION ticket_board.note_ticket_covered_by_test_batch()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+DECLARE
+    v_commit text := lower(btrim(coalesce(NEW.commit_hash, '')));
+    v_done_at timestamptz;
+    v_batch bigint;
+BEGIN
+    IF NEW.state <> 'done' OR length(v_commit) < 7 THEN
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'UPDATE' AND OLD.state = 'done' AND lower(btrim(coalesce(OLD.commit_hash, ''))) = v_commit THEN
+        RETURN NULL;
+    END IF;
+    SELECT n.entered_current_state_at INTO v_done_at
+      FROM ticket_board.ticket_notification_state n
+      CROSS JOIN ticket_board.test_batch_state s
+     WHERE n.ticket_id = NEW.id AND n.entered_current_state_at >= s.counting_since;
+    IF v_done_at IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT b.id INTO v_batch
+      FROM ticket_board.test_batches b
+     WHERE b.state <> 'replaced'
+       AND (starts_with(b.commit_hash, v_commit) OR starts_with(v_commit, b.commit_hash))
+     ORDER BY CASE b.state WHEN 'passed' THEN 0 WHEN 'running' THEN 1 WHEN 'to_judge' THEN 2 ELSE 3 END,
+              b.id DESC
+     LIMIT 1;
+    IF v_batch IS NOT NULL THEN
+        INSERT INTO ticket_board.test_batch_tickets (batch_id, ticket_id, commit_hash, done_at)
+        VALUES (v_batch, NEW.id, v_commit, v_done_at)
+        ON CONFLICT (batch_id, ticket_id) DO UPDATE
+           SET commit_hash = EXCLUDED.commit_hash, done_at = EXCLUDED.done_at;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.note_ticket_covered_by_test_batch() FROM PUBLIC;
+DROP TRIGGER IF EXISTS tickets_zzz_test_batch_cover ON ticket_board.tickets;
+CREATE TRIGGER tickets_zzz_test_batch_cover AFTER INSERT OR UPDATE OF state, commit_hash ON ticket_board.tickets
+    FOR EACH ROW EXECUTE FUNCTION ticket_board.note_ticket_covered_by_test_batch();
+
+-- Ancestor-commit coverage reported by the listener (SYRD-1301): {ticket: {"batch": id, "commit": hash}}. The listener
+-- checks git ancestry against existing batches and records tickets whose commit is already contained in a batch's commit.
+CREATE OR REPLACE FUNCTION ticket_board.note_test_batch_covered(p_covered jsonb)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
+BEGIN
+    PERFORM ticket_board.require_ticket_board_listener('note_test_batch_covered');
+    IF p_covered IS NULL OR jsonb_typeof(p_covered) <> 'object' THEN
+        RAISE EXCEPTION 'covered tickets must be a JSON object';
+    END IF;
+    INSERT INTO ticket_board.test_batch_tickets (batch_id, ticket_id, commit_hash, done_at)
+    SELECT b.id, t.id, lower(btrim(t.commit_hash)), n.entered_current_state_at
+      FROM jsonb_each(p_covered) e(ticket_id, info)
+      JOIN ticket_board.test_batch_state s ON true
+      JOIN ticket_board.tickets t ON t.id = e.ticket_id AND t.state = 'done'
+       AND jsonb_typeof(e.info) = 'object'
+       AND lower(btrim(t.commit_hash)) = lower(btrim(coalesce(e.info->>'commit', '')))
+       AND btrim(t.commit_hash) <> ''
+      JOIN ticket_board.ticket_notification_state n ON n.ticket_id = t.id
+       AND n.entered_current_state_at >= s.counting_since
+      JOIN ticket_board.test_batches b ON b.id = (e.info->>'batch')::bigint
+       AND b.state <> 'replaced'
+    ON CONFLICT (batch_id, ticket_id) DO UPDATE
+       SET commit_hash = EXCLUDED.commit_hash, done_at = EXCLUDED.done_at;
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.note_test_batch_covered(jsonb) FROM PUBLIC;
+
 -- Why a batch is due, or NULL. 'due': enough tickets are finished since the last one was started. 'no_work': at least
 -- one is, and for ten minutes nothing was left to work on. Ten minutes since the last of them was finished too, for a
 -- ticket that came and went while no listener looked. Time while work is paused does not count. Not beside a batch that
@@ -42564,10 +42635,26 @@ RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticke
 DECLARE
     d jsonb := ticket_board.declared_workflow();
     idle boolean := ticket_board.test_batch_every(d) IS NOT NULL AND NOT ticket_board.test_batch_work_left();
+    open_id bigint := (SELECT b.id FROM ticket_board.test_batches b WHERE b.state IN ('running', 'to_judge') LIMIT 1);
+    cover jsonb;
 BEGIN
     PERFORM ticket_board.require_ticket_board_listener('test_batch_run_state');
     UPDATE ticket_board.test_batch_state SET idle_since = CASE WHEN idle THEN clock_timestamp() END
      WHERE (idle_since IS NOT NULL) <> idle;
+    -- SYRD-1301: the batches whose commit may already contain a ticket closed after they started, in priority order:
+    -- the last batch that passed, the open batch, and (when none is open) the last that failed.
+    SELECT coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'commit', c.commit_hash, 'state', c.state) ORDER BY c.prio), '[]'::jsonb)
+      INTO cover
+      FROM (
+          SELECT p.id, p.commit_hash, p.state, 0 AS prio
+            FROM (SELECT * FROM ticket_board.test_batches WHERE state = 'passed' ORDER BY id DESC LIMIT 1) p
+          UNION ALL
+          SELECT o.id, o.commit_hash, o.state, 1 AS prio
+            FROM ticket_board.test_batches o WHERE o.id = open_id
+          UNION ALL
+          SELECT f.id, f.commit_hash, f.state, 2 AS prio
+            FROM (SELECT * FROM ticket_board.test_batches WHERE open_id IS NULL AND state = 'failed' ORDER BY id DESC LIMIT 1) f
+      ) c;
     RETURN jsonb_build_object(
         'declared', CASE WHEN ticket_board.test_batch_runs(d) THEN d->'batch_testing' END,
         'next', ticket_board.next_test_batch_run(),
@@ -42578,6 +42665,18 @@ BEGIN
                               AND NOT EXISTS (SELECT FROM ticket_board.work_pauses WHERE ended_at IS NULL)
                               OR EXISTS (SELECT FROM ticket_board.test_batch_state s WHERE s.ahead <> '{}'::jsonb)
                          THEN (SELECT jsonb_object_agg(p.ticket_id, p.commit_hash) FROM ticket_board.test_batch_pending('started') p) END,
+        -- SYRD-1301: finished tickets not yet recorded in the open batch (or in any batch when none is open), to check
+        -- whether an existing batch's commit already contains theirs.
+        'pending', CASE WHEN cover <> '[]'::jsonb THEN (
+                       SELECT jsonb_object_agg(p.ticket_id, p.commit_hash)
+                         FROM ticket_board.test_batch_pending(CASE WHEN open_id IS NOT NULL THEN 'passed' ELSE 'started' END) p
+                        WHERE open_id IS NULL OR NOT EXISTS (
+                              SELECT FROM ticket_board.test_batch_tickets c
+                               WHERE c.batch_id = open_id AND c.ticket_id = p.ticket_id
+                                 AND (c.done_at = p.done_at OR c.commit_hash = p.commit_hash))) END,
+        'cover_batches', cover,
+        'judged', coalesce((SELECT jsonb_agg(DISTINCT b.commit_hash) FROM ticket_board.test_batches b
+                             WHERE b.state IN ('passed', 'failed') AND NOT b.cut_short), '[]'::jsonb),
         'ahead', (SELECT s.ahead FROM ticket_board.test_batch_state s),
         'cannot', (SELECT s.cannot FROM ticket_board.test_batch_state s),
         'untold', (SELECT s.asked_at IS NOT NULL AND s.asked_told_at IS NULL FROM ticket_board.test_batch_state s),
@@ -42644,17 +42743,25 @@ END;
 $$;
 REVOKE ALL ON FUNCTION ticket_board.request_test_batch_run(text, text) FROM PUBLIC;
 
--- The listener starts what next_test_batch_run says, asked again with the row held: NULL when that changed meanwhile.
+-- The listener starts what next_test_batch_run says, asked again with the row held: NULL when that changed meanwhile,
+-- or when a due batch would run on a commit a finished batch has already judged (SYRD-1301).
 CREATE OR REPLACE FUNCTION ticket_board.start_test_batch_run(p_commit text, p_covers text[])
 RETURNS bigint LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ticket_board, pg_temp AS $$
 DECLARE
+    st ticket_board.test_batch_state;
     wanted jsonb;
     new_id bigint;
 BEGIN
     PERFORM ticket_board.require_ticket_board_listener('start_test_batch_run');
-    PERFORM FROM ticket_board.test_batch_state FOR UPDATE;
+    SELECT * INTO st FROM ticket_board.test_batch_state FOR UPDATE;
     wanted := ticket_board.next_test_batch_run();
     IF wanted IS NULL OR coalesce(wanted->>'commit', p_commit) <> p_commit THEN
+        RETURN NULL;
+    END IF;
+    IF st.asked_at IS NULL AND EXISTS (
+        SELECT FROM ticket_board.test_batches b
+         WHERE b.commit_hash = lower(btrim(p_commit))
+           AND b.state IN ('passed', 'failed') AND NOT b.cut_short) THEN
         RETURN NULL;
     END IF;
     new_id := ticket_board.start_test_batch(p_commit, wanted->>'reason', p_covers);
@@ -42945,6 +43052,7 @@ DO $$ BEGIN
     IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'ticket_board_listener') THEN
         GRANT EXECUTE ON FUNCTION ticket_board.test_batch_run_state(), ticket_board.test_batch_pending(text),
             ticket_board.note_test_batch_cannot(text), ticket_board.note_test_batch_ahead(jsonb),
+            ticket_board.note_test_batch_covered(jsonb),
             ticket_board.start_test_batch_run(text, text[]),
             ticket_board.record_test_batch_run(bigint, jsonb) TO ticket_board_listener;
     END IF;

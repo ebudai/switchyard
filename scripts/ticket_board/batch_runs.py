@@ -243,11 +243,14 @@ def repositories(listener: Any, environ: Any) -> tuple[Path, ...]:
 
 
 def look(listener: Any, conn: Any, state: dict[str, Any], environ: Any) -> dict[str, Any]:
-    """Tell the board which finished tickets a batch of main would leave out now, before it says that one is due. Returns
-    what the board says then. `finished` is there only while they would make a batch due if main had them all."""
-    finished, now = state.get("finished"), time.monotonic()
-    if not finished:
+    """Tell the board which finished tickets an existing batch's commit already contains (SYRD-1301) and which a batch
+    of main would leave out (SYRD-1244), before it says that one is due or starts it. Returns what the board says then."""
+    pending, cover_batches = state.get("pending") or {}, state.get("cover_batches") or []
+    finished, judged = state.get("finished"), set(state.get("judged") or ())
+    due_unasked = bool(state.get("next") and not state.get("asked"))
+    if not ((pending and cover_batches) or finished or (due_unasked and judged)):
         return state
+    now = time.monotonic()
     known = getattr(listener, "_batch_repositories_known", None)  # (until when, which): the board may have to be asked
     if known is None or now >= known[0]:
         try:
@@ -256,18 +259,51 @@ def look(listener: Any, conn: Any, state: dict[str, Any], environ: Any) -> dict[
             listener.logger.warning("Test batches: not known which tickets main has: %s", _first_line(exc))
             found = ()
         known = listener._batch_repositories_known = (now + RETRY_SECONDS, found)
-    tip = main_tip(known[1])[0]
+    git_dirs = known[1]
+    if pending and cover_batches:
+        checked = getattr(listener, "_batch_uncovered_checked", None)
+        if checked is None or len(checked) > 1000:
+            checked = listener._batch_uncovered_checked = set()
+        covered: dict[str, dict[str, Any]] = {}
+        for ticket, at in pending.items():
+            for batch in cover_batches:
+                key = (ticket, at, batch["id"], batch["commit"])
+                if key in checked:
+                    continue
+                contained = has_commit(git_dirs, batch["commit"], at)
+                if contained is True:
+                    covered[ticket] = {"batch": batch["id"], "commit": at}
+                    break
+                if contained is False:
+                    checked.add(key)
+        if covered:
+            listener.logger.info("Test batches: covered by an existing batch: %s",
+                                 ", ".join(f"{t} (batch {v['batch']})" for t, v in covered.items()))
+            conn.execute("SELECT ticket_board.note_test_batch_covered(%s::jsonb)", (json.dumps(covered),))
+            state = _value(conn.execute("SELECT ticket_board.test_batch_run_state()::text").fetchone())
+            finished, judged = state.get("finished"), set(state.get("judged") or ())
+            due_unasked = bool(state.get("next") and not state.get("asked"))
+    tip = main_tip(git_dirs)[0]
     if not tip:
         return state
-    ahead = {ticket: at for ticket, at in finished.items() if comes_after(known[1], tip, at)}
-    if ahead and now >= getattr(listener, "_batch_look_again", now):
-        listener._batch_look_again = now + LOOK_SECONDS
-        threading.Thread(target=fetch_main, args=(listener, known[1]), name="ticket-board-test-batch-look", daemon=True).start()
-    if ahead == state["ahead"]:
-        return state
-    listener.logger.info("Test batches: Done and not in main at %s: %s", tip[:12], ", ".join(ahead) or "none")
-    conn.execute("SELECT ticket_board.note_test_batch_ahead(%s::jsonb)", (json.dumps(ahead),))
-    return _value(conn.execute("SELECT ticket_board.test_batch_run_state()::text").fetchone())
+    if finished:
+        ahead = {ticket: at for ticket, at in finished.items() if comes_after(git_dirs, tip, at)}
+        if ahead and now >= getattr(listener, "_batch_look_again", now):
+            listener._batch_look_again = now + LOOK_SECONDS
+            threading.Thread(target=fetch_main, args=(listener, git_dirs), name="ticket-board-test-batch-look", daemon=True).start()
+        if ahead != state["ahead"]:
+            listener.logger.info("Test batches: Done and not in main at %s: %s", tip[:12], ", ".join(ahead) or "none")
+            conn.execute("SELECT ticket_board.note_test_batch_ahead(%s::jsonb)", (json.dumps(ahead),))
+            state = _value(conn.execute("SELECT ticket_board.test_batch_run_state()::text").fetchone())
+            judged = set(state.get("judged") or ())
+            due_unasked = bool(state.get("next") and not state.get("asked"))
+    if due_unasked and tip in judged:
+        # Never start a due batch on a commit a finished batch has already judged (SYRD-1301); re-fetch periodically.
+        state = {**state, "next": None}
+        if now >= getattr(listener, "_batch_look_again", now):
+            listener._batch_look_again = now + LOOK_SECONDS
+            threading.Thread(target=fetch_main, args=(listener, git_dirs), name="ticket-board-test-batch-look", daemon=True).start()
+    return state
 
 
 def fetch_main(listener: Any, git_dirs: tuple[Path, ...]) -> None:

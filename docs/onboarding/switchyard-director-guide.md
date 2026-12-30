@@ -307,7 +307,10 @@ ticket-board-write batch-testing off
 nothing. A batch is due when that many tickets are Done with a commit since the last batch was started.
 It is also due with fewer, but at least one, when for ten minutes no ticket was left that somebody could
 work on: what is in the backlog, a draft, blocked, held by you or waiting for the User does not count.
-A ticket whose commit main does not have yet makes no batch due until main has it; `batches` names it.
+A ticket closed after a batch starts whose commit is already contained in an existing (non-replaced) batch's
+commit joins that batch instead of counting towards the next one.
+A ticket whose commit is built on main (not yet in main as the board's copy has it) makes no batch due until
+main has it; `batches` names it.
 If you run the batches, the board then tells you once, which tickets they are and which commit to
 compare with. While work is paused it waits for the resume.
 
@@ -319,10 +322,11 @@ compare with. While work is paused it waits for the resume.
                   "checks": [{"name": "install", "run": "make install-check"}]}
 ```
 
-- One that is due starts by itself, on main as it is then. `ticket-board-write batch-run
-  [--commit <commit>] [--reason release]` starts one now: do that before a release. While work is
-  paused neither starts, and what waited starts once after the resume. A commit older than the
-  last one that passed is refused: it would take its place as the version to offer.
+- One that is due starts by itself, on main as it is then — unless a finished (non-cut-short) batch
+  has already judged that commit, in which case it waits for main to move. `ticket-board-write batch-run
+  [--commit <commit>] [--reason release]` starts one now, also on an already-judged commit: do that before
+  a release. While work is paused neither starts, and what waited starts once after the resume. A commit
+  older than the last one that passed is refused: it would take its place as the version to offer.
 - It runs as the project's own account, in clean clones, as a job of its own: no role is engaged
   and none has to wait. What failed it runs again several times, on the commit it blames and on
   the one before.
@@ -370,7 +374,8 @@ ticket-board-write batch-result passed        # or to-judge, or failed; --note a
 ```
 
 - `batch-start` covers every ticket Done since the last batch that passed, so the ones of a
-  failed batch too. It leaves out, and names, a ticket whose commit comes after the tested
+  failed batch too; a ticket closed later whose commit is already contained in the batch's commit
+  joins that batch too. It leaves out, and names, a ticket whose commit comes after the tested
   one. It replaces a batch that is still open.
 - `batch-failure` records what is left over after the reruns, one suite at a time. Record a suite that
   passed on a rerun too when its own check had failed: red and green on one commit marks it as failing

@@ -50,7 +50,9 @@ indefinitely, except (SYRD-1295) when the held handoff is for the role's active 
 owned holder belongs to another ticket (including nested sessions spawned by a finished turn's leased command while
 the pane is trusted-idle): then the fifteen-minute bound applies (with or without a declared deadline), earlier
 handoffs sent before the held notice itself was queued (`ticket_notification_queue.created_at`) do not count as
-`owner_already_acted`, the pane keeps its current model, and the command is untouched.
+`owner_already_acted`, the pane keeps its current model, the delivered notice
+carries SYRD-1247's note naming each running command and its ticket (SYRD-1321),
+and the command is untouched.
 
 **The wait is bounded, where the wait is known.** A probe cannot know how long a
 build should be allowed to run. The handoff can know how long it has been

@@ -52,18 +52,18 @@ def _spawn_job(rig, *, body: str = kb.BUSY, deadline: str = "3h", ticket: str = 
     return pid
 
 
-def _wait_for_lease(rig) -> None:
+def _wait_for_lease(rig, ticket_id: str = A) -> None:
     deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline:
         rig.listener.__dict__.pop("_execution_leases_seen", None)
         rig.passes()
         rows = rig.sql(
-            "SELECT count(*) FROM ticket_board.execution_leases WHERE ended_at IS NULL AND ticket_id = 'PGU-700';"
+            f"SELECT count(*) FROM ticket_board.execution_leases WHERE ended_at IS NULL AND ticket_id = '{ticket_id}';"
         )
         if int(rows.strip() or "0") > 0:
             return
         time.sleep(0.5)
-    raise AssertionError("execution lease for PGU-700 was not recorded in time")
+    raise AssertionError(f"execution lease for {ticket_id} was not recorded in time")
 
 
 def _wait_for_b_bound(rig, mark: int, *, timeout: float = 35.0) -> list[str]:
@@ -82,6 +82,20 @@ def _traces(rig, ticket_id: str) -> str:
         "SELECT coalesce(string_agg(event||':'||coalesce(busy_reason,''),', ' ORDER BY id), '') "
         f"FROM ticket_board.notification_trace WHERE ticket_id='{ticket_id}' AND target_role='app';"
     )
+
+
+def _assert_bypass_note(body: str, other_ticket: str, active_ticket: str) -> None:
+    assert other_ticket in body, body
+    assert "not stopped" in body, body
+    assert "Do not work in its worktree" in body, body
+    assert f"waiting in your queue behind {active_ticket}" in body, body
+    assert "can be submitted once it is the active ticket again" in body, body
+
+
+def _assert_no_bypass_note(body: str) -> None:
+    assert "not stopped" not in body, f"unexpected bypass note: {body!r}"
+    assert "Do not work in its worktree" not in body, f"unexpected bypass note: {body!r}"
+    assert "waiting in your queue behind" not in body, f"unexpected bypass note: {body!r}"
 
 
 def swapped_active_ticket_delivered_past_bound(rig) -> None:
@@ -105,6 +119,7 @@ def swapped_active_ticket_delivered_past_bound(rig) -> None:
         kb._make_active(rig)
         msgs = _wait_for_b_bound(rig, mark)
         assert any(B in m for m in msgs), f"swapped active B must be delivered after bound: {msgs}; traces={_traces(rig, B)}"
+        _assert_bypass_note(next(m for m in msgs if B in m), A, B)
         assert "owner_already_acted" not in _traces(rig, B), f"must not drop as owner_already_acted: {_traces(rig, B)}"
         assert "gate_escalate:orphaned_prior_turn_waiter" in _traces(rig, B), _traces(rig, B)
         assert alive(pid), "A's background run must keep running untouched"
@@ -134,6 +149,7 @@ def told_before_unblocked_delivered_past_bound(rig) -> None:
         rig.do(C, "force_move", "director", state="done", assignee="unassigned")
         msgs = _wait_for_b_bound(rig, mark)
         assert any(B in m for m in msgs), f"unblocked B must be delivered after bound: {msgs}; traces={_traces(rig, B)}"
+        _assert_bypass_note(next(m for m in msgs if B in m), A, B)
         assert "owner_already_acted" not in _traces(rig, B), _traces(rig, B)
         assert alive(pid), "A's run without deadline must keep running untouched"
     finally:
@@ -177,6 +193,7 @@ def level_switch_keeps_model_past_bound(rig) -> None:
         kb._make_active(rig)
         msgs = _wait_for_b_bound(rig, mark)
         assert any(B in m for m in msgs), f"B needing another model must deliver after bound: {msgs}; calls={calls}"
+        _assert_bypass_note(next(m for m in msgs if B in m), A, B)
         assert calls == [], f"switcher must not be called while A's detached command runs: {calls}"
         assert alive(pid), "A's run must remain alive"
     finally:
@@ -201,6 +218,7 @@ def nested_session_sweep_bounded(rig) -> None:
         kb._make_active(rig)
         msgs = _wait_for_b_bound(rig, mark, timeout=45.0)
         assert any(B in m for m in msgs), f"active B must deliver past A's nested-session sweep: {msgs}; traces={_traces(rig, B)}"
+        _assert_bypass_note(next(m for m in msgs if B in m), A, B)
         assert "gate_escalate:orphaned_prior_turn_waiter" in _traces(rig, B), _traces(rig, B)
         assert alive(pid), "A's sweep must remain alive"
     finally:
@@ -225,6 +243,7 @@ def unblocked_same_slot_delivered_past_bound(rig) -> None:
         kb._make_active(rig)
         first = _wait_for_b_bound(rig, mark)
         assert any(B in m for m in first), f"initial handoff of B must deliver after bound: {first}"
+        _assert_bypass_note(next(m for m in first if B in m), A, B)
         kb._end_turn(rig)
 
         # B is blocked by C; A is still blocked by B, so B keeps its serial_focus row.
@@ -236,6 +255,7 @@ def unblocked_same_slot_delivered_past_bound(rig) -> None:
         assert any(B in m and "unblocked" in m for m in second), (
             f"unblocked B (same serial_focus slot) must deliver after bound: {second}; traces={_traces(rig, B)}"
         )
+        _assert_bypass_note(next(m for m in second if B in m and "unblocked" in m), A, B)
         assert "owner_already_acted" not in _traces(rig, B), _traces(rig, B)
         assert alive(pid), "A's background run must keep running untouched"
     finally:
@@ -260,6 +280,7 @@ def rerouted_same_slot_delivered_past_bound(rig) -> None:
         kb._make_active(rig)
         first = _wait_for_b_bound(rig, mark)
         assert any(B in m for m in first), f"initial handoff of B must deliver after bound: {first}"
+        _assert_bypass_note(next(m for m in first if B in m), A, B)
         kb._end_turn(rig)
 
         # B moves to Director and back to app; A is still blocked by B, so serial_focus stays on B.
@@ -271,6 +292,7 @@ def rerouted_same_slot_delivered_past_bound(rig) -> None:
         assert any(B in m for m in second), (
             f"rerouted B (same serial_focus slot) must deliver after bound: {second}; traces={_traces(rig, B)}"
         )
+        _assert_bypass_note(next(m for m in second if B in m), A, B)
         assert "owner_already_acted" not in _traces(rig, B), _traces(rig, B)
         assert alive(pid), "A's background run must keep running untouched"
     finally:
@@ -354,6 +376,7 @@ def kicked_back_ticket_delivered_past_lapsed_child_run(rig) -> None:
         assert any(B in m for m in msgs), (
             f"kicked-back B must be delivered past A's lapsed child: {msgs}; traces={_traces(rig, B)}"
         )
+        _assert_no_bypass_note(next(m for m in msgs if B in m))
         assert "owner_already_acted" not in _traces(rig, B), (
             f"earlier round send must not drop round 2 as owner_already_acted: {_traces(rig, B)}"
         )
@@ -417,6 +440,7 @@ def unblocked_ticket_delivered_and_real_drop_visible_past_lapsed_child(rig) -> N
         assert any(B in m and "unblocked" in m for m in msgs), (
             f"unblocked B must be delivered past A's lapsed child: {msgs}; traces={_traces(rig, B)}"
         )
+        _assert_no_bypass_note(next(m for m in msgs if B in m and "unblocked" in m))
         assert "owner_already_acted" not in _traces(rig, B), (
             f"unblock handoff must not be dropped as owner_already_acted: {_traces(rig, B)}"
         )
@@ -470,6 +494,137 @@ def unblocked_ticket_delivered_and_real_drop_visible_past_lapsed_child(rig) -> N
         kb._kill_job(pid)
 
 
+def clean_handoff_and_long_message_note(rig) -> None:
+    """SYRD-1321: no note without a running command; long hand-over message preserves the full note through directorctl."""
+    import os
+    import subprocess
+
+    _configure_bound(rig)
+    kb._adopt(rig)
+    rig.seed(C, "analysis", "director")
+
+    # 1. Clean hand-over with no running command -> no bypass note.
+    mark_clean = len(rig.typed)
+    rig.seed(B, "in_progress", "app")
+    rig.passes()
+    clean_msgs = kb._got(rig, mark_clean)
+    assert any(B in m for m in clean_msgs), f"clean hand-over of B must deliver: {clean_msgs}"
+    _assert_no_bypass_note(next(m for m in clean_msgs if B in m))
+    kb._end_turn(rig)
+
+    # 2. Long hand-over message (> 200 chars) past A's running command -> full bypass note delivered & staged.
+    rig.seed(A, "in_progress", "app")
+    rig.do(B, "set_blockers", "director", blocked_by=[A], blocked_reason="A first")
+    settle(rig)
+    rig.in_a_turn("app")
+    pid = _spawn_job(rig, deadline="3h")
+    try:
+        _wait_for_lease(rig)
+        kb._end_turn(rig)
+        mark = len(rig.typed)
+        long_title = "A very long active ticket title " + ("detail " * 35)
+        rig.sql(f"SET ticket_board.caller_role='director'; UPDATE ticket_board.tickets SET title = '{long_title}' WHERE id = '{B}';")
+        rig.do(B, "set_blockers", "director", blocked_by=[], blocked_reason="")
+        kb._make_active(rig)
+        msgs = _wait_for_b_bound(rig, mark)
+        assert any(B in m for m in msgs), f"long active B must be delivered after bound: {msgs}; traces={_traces(rig, B)}"
+        body = next(m for m in msgs if B in m)
+        assert len(body) > 200, len(body)
+        _assert_bypass_note(body, A, B)
+
+        # Confirm scripts/directorctl stages the full message (including the bypass note) without truncation.
+        base = Path(rig.ctl).parent / "directorctl_stage_test"
+        stage_dir = base / "stage"
+        bin_dir = base / "bin"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        tmux_log = base / "tmux.log"
+        capture_count = base / "count"
+        capture_count.write_text("0\n", encoding="utf-8")
+        tmux_stub = bin_dir / "tmux"
+        tmux_stub.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f'LOG="{tmux_log}"\n'
+            f'COUNT="{capture_count}"\n'
+            'cmd="${1:-}"; shift || true\n'
+            'case "$cmd" in\n'
+            '  display-message)\n'
+            '    if [ "${*: -1}" = "#{pane_in_mode}" ]; then echo 0; exit 0; fi\n'
+            '    exit 0 ;;\n'
+            '  capture-pane)\n'
+            '    c="$(cat "$COUNT")"; c=$((c+1)); printf "%s\\n" "$c" > "$COUNT"\n'
+            '    if [ "$c" -lt 2 ]; then printf "old\\n> queued\\n"; else printf "old\\nWorking\\nesc to interrupt\\n"; fi ;;\n'
+            '  send-keys)\n'
+            '    printf "%s\\n" "$*" >> "$LOG" ;;\n'
+            '  has-session) exit 0 ;;\n'
+            '  *) exit 0 ;;\n'
+            'esac\n',
+            encoding="utf-8",
+        )
+        tmux_stub.chmod(0o755)
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            "TMPDIR": str(stage_dir),
+            "DIRECTORCTL_ENTER_DELAY": "0",
+            "DIRECTORCTL_BOARD_DELIVERY": "1",
+        }
+        proc = subprocess.run(
+            [str(ROOT / "scripts" / "directorctl"), "send", "pgu-app:0.0", body],
+            env=env, text=True, capture_output=True, check=True, timeout=15,
+        )
+        staged = list(stage_dir.glob("directorctl_payload.*.txt"))
+        assert len(staged) == 1, f"expected one staged payload file, got {staged}; out={proc.stdout!r} err={proc.stderr!r}"
+        staged_text = staged[0].read_text(encoding="utf-8")
+        _assert_bypass_note(staged_text, A, B)
+        assert staged_text == body, "directorctl must preserve the full message including the bypass note"
+        assert alive(pid), "A's background run must keep running untouched"
+    finally:
+        kb._kill_job(pid)
+
+
+def mixed_live_and_ended_runs_name_only_live_ticket(rig) -> None:
+    """SYRD-1321: past a live owned run (A) and an ended ticket's run (D), the note names only A."""
+    D = "PGU-720"
+    _configure_bound(rig)
+    kb._adopt(rig)
+    rig.seed(C, "analysis", "director")
+    rig.seed(A, "in_progress", "app")
+    rig.seed(D, "in_progress", "app")
+    settle(rig)
+
+    rig.in_a_turn("app")
+    p1 = _spawn_job(rig, deadline="3h", ticket=A)
+    p2: int | None = None
+    try:
+        p2 = _spawn_job(rig, deadline="3h", ticket=D)
+        _wait_for_lease(rig, A)
+        _wait_for_lease(rig, D)
+        kb._end_turn(rig)
+
+        rig.do(D, "force_move", "director", state="done", assignee="unassigned")
+        rig.passes()
+
+        mark = len(rig.typed)
+        rig.seed(B, "in_progress", "app")
+        rig.passes()
+        kb._make_active(rig)
+        msgs = _wait_for_b_bound(rig, mark, timeout=45.0)
+        assert any(B in m for m in msgs), (
+            f"active B must be delivered past bound: {msgs}; traces={_traces(rig, B)}"
+        )
+        body = next(m for m in msgs if B in m)
+        _assert_bypass_note(body, A, B)
+        assert D not in body, f"ended ticket {D} must not appear in bypass note: {body!r}"
+        assert alive(p1), "A's background run must keep running untouched"
+        assert alive(p2), "D's background run must not be killed"
+    finally:
+        kb._kill_job(p1)
+        if p2 is not None:
+            kb._kill_job(p2)
+
+
 CASES = [
     swapped_active_ticket_delivered_past_bound,
     told_before_unblocked_delivered_past_bound,
@@ -480,6 +635,8 @@ CASES = [
     active_turn_and_notice_about_a_hold,
     kicked_back_ticket_delivered_past_lapsed_child_run,
     unblocked_ticket_delivered_and_real_drop_visible_past_lapsed_child,
+    clean_handoff_and_long_message_note,
+    mixed_live_and_ended_runs_name_only_live_ticket,
 ]
 rigs.CASES = {case.__name__: (case, lambda: document(ephemeral=("audit", "app"))) for case in CASES}
 rigs.__file__ = __file__

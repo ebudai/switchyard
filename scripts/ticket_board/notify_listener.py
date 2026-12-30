@@ -1035,7 +1035,10 @@ WHERE (r.definition->>'active')::boolean
                     target=target,
                     message=message,
                     attempts=attempts,
-                    keep_model_reason=kickback_background_bypass.keep_model_reason(kickback_bypass),
+                    keep_model_reason=(
+                        kickback_background_bypass.keep_model_reason(kickback_bypass)
+                        or (self.activity_hold.keep_model_reason(notification_id) if release == PRIOR_TURN_HOLD_DELIVER else "")
+                    ),
                 ):
                     continue
             # The hold comes after every step of the listener's own that locks the ticket (a context continuation

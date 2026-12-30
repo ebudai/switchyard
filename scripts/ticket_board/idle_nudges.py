@@ -316,6 +316,8 @@ class IdleNudges:
         # the Director a turn later (SYRD-163).
         work_observed_at = self._work_observed_at_for_roles(sorted(idle_since))
         try:
+            from .pg_interval import seconds_interval
+
             result = conn.execute(
                 """
 SELECT ticket_board.notify_idle_turn_end_nudges(
@@ -327,7 +329,7 @@ SELECT ticket_board.notify_idle_turn_end_nudges(
 """,
                 (
                     json.dumps(idle_since, sort_keys=True),
-                    f"{self.idle_stall_grace_seconds:g} seconds",
+                    seconds_interval(self.idle_stall_grace_seconds),
                     json.dumps(work_observed_at, sort_keys=True),
                 ),
             )
@@ -390,6 +392,8 @@ SELECT ticket_board.notify_serial_focus_queue_wakeups(clock_timestamp())
         if idle_since:
             self._reset_busy_backoff_for_idle_roles(conn, idle_since)
         try:
+            from .pg_interval import seconds_interval
+
             result = conn.execute(
                 """
 SELECT ticket_board.notify_idle_stall_nudges(
@@ -403,8 +407,8 @@ SELECT ticket_board.notify_idle_stall_nudges(
 """,
                 (
                     json.dumps(idle_since, sort_keys=True),
-                    f"{self.idle_stall_grace_seconds:g} seconds",
-                    f"{self.idle_stall_nudge_cadence_seconds:g} seconds",
+                    seconds_interval(self.idle_stall_grace_seconds),
+                    seconds_interval(self.idle_stall_nudge_cadence_seconds),
                     self.idle_stall_escalate_after,
                     json.dumps(work_observed_at, sort_keys=True),
                 ),

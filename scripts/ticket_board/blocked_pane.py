@@ -214,11 +214,13 @@ def process(owner: Any, conn: Any, gate: Any, alert_after_seconds: float) -> int
             observed.append(role)
         except Exception as exc:  # a pane that cannot be read is neither blocked nor released
             owner.logger.warning("Failed to read %s's pane for a blocked hook: %s", role, exc)
+    from .pg_interval import seconds_interval
+
     try:
         row = conn.execute(
             "SELECT ticket_board.note_blocked_panes(%s::jsonb, %s::interval)",
             (json.dumps({"observed": observed, "blocked": blocked}, sort_keys=True, ensure_ascii=False),
-             f"{alert_after_seconds:g} seconds"),
+             seconds_interval(alert_after_seconds)),
         ).fetchone()
     except Exception as exc:
         owner.logger.warning("Failed to note blocked panes: %s", exc)

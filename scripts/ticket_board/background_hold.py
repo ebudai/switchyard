@@ -138,12 +138,14 @@ def note(ledger: Any, conn: Any, notification_id: int, reason: str, holders: Any
         present = _present(ledger, conn)
         if not present:
             return
+        from .pg_interval import seconds_interval
+
         if prompt:
             if present != "described":
                 return  # an older board would call it background work, which it is not
             conn.execute(
                 "SELECT ticket_board.note_background_hold(%s::bigint, %s::text, %s::interval, %s::text)",
-                (notification_id, reason, f"{prompt_alert_after_seconds():g} seconds", prompt_hold_description(prompt)),
+                (notification_id, reason, seconds_interval(prompt_alert_after_seconds()), prompt_hold_description(prompt)),
             )
             return
         from . import notice_limits
@@ -151,7 +153,7 @@ def note(ledger: Any, conn: Any, notification_id: int, reason: str, holders: Any
         parsed = [holder for holder in map(background_child.Holder.from_detail, holders or ()) if holder is not None]
         authorized = background_authorization.covered(conn, role, parsed, ticket=ticket_id) if ticket_id else ""
         limit = notice_limits.background_hold_seconds(conn if present == "described" else None)
-        after = AUTHORIZED_ALERT_AFTER if authorized else f"{limit:g} seconds"
+        after = AUTHORIZED_ALERT_AFTER if authorized else seconds_interval(limit)
         children = child_hold_description(conn, holders, limit=limit) if holders and present == "described" else ""
         if children:
             conn.execute(

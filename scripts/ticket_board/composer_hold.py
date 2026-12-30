@@ -148,7 +148,9 @@ def note(ledger: Any, conn: Any, notification_id: int, target_role: str, reason:
         present = _present(ledger, conn)
         if not present:
             return
-        after = f"{alert_after_seconds():g} seconds"
+        from .pg_interval import seconds_interval
+
+        after = seconds_interval(alert_after_seconds())
         if present == "draft":
             draft = draft if isinstance(draft, dict) else {}
             conn.execute(

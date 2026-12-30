@@ -20,15 +20,15 @@ is an answer.
 | The wait | ends | stands until it acts or the wait is cleared |
 | Reminders at 5 and 15 minutes | stop | stop |
 | Director's escalation | none | 30 minutes after that role's **last** comment |
-| The ticket's owner | told once | told once |
+| The ticket's owner (the Director in a stage of the Director's or the User's, and where the awaited role is the owner itself) | told once | told once |
 
 - **The notice to the owner** reads "`<role>` answered your wait: read its
   comments from `<time>` on, then act or clear-awaiting-role" (for the
   Librarian, "then act; the wait has ended"). `<time>` is the time of the
   answer's first comment, so the owner reads every comment the awaited role
   makes before it looks (SYRD-1290; SYRD-1283 had named the one comment, and
-  the time came with it). It goes to the Director where the awaited role is
-  itself the owner. The instruction comes first, because a Director notice is
+  the time came with it). It goes to the Director in a stage of the Director's or the User's, and where the awaited role is
+  itself the owner; a Director that waits on itself is told nothing. The instruction comes first, because a Director notice is
   cut at 200 characters.
 - It replaces the ordinary "new comment" notice for that one comment. It has its
   own queue key, so a later comment's notice does not overwrite it unread.

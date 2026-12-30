@@ -192,8 +192,8 @@ half that matters cannot be the half you forget. It does not reassign anything,
 because the work is still yours; it is waiting.
 
 **A comment from the role you asked answers you.** Once it has been told of the
-wait, its comment on the ticket stops its reminders, and the ticket's owner is
-told once who answered. Read the comment, then act, or end the wait with
+wait, its comment on the ticket stops its reminders, and the ticket's owner, or the Director in a stage of the Director's or the User's,
+is told once who answered. Read its comments, from the first one on, then act, or end the wait with
 `clear-awaiting-role`. A Librarian's comment ends the wait by itself. Any other
 role's leaves it standing - "I will look tomorrow" is a comment too - and the
 Director hears of it 30 minutes after that role's last comment. To ask that role

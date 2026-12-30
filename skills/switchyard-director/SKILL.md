@@ -390,7 +390,7 @@ carried when it was given.
 When the next action is genuinely another role's and there is no ticket to point
 at, `await-role` marks it and surfaces it to you. It clears when that role acts,
 not when they reply; a Librarian's comment is the exception and ends it. Any
-awaited role's comment stops its reminders and tells the ticket's owner once.
+awaited role's comment stops its reminders and tells the ticket's owner, or the Director in a stage of the Director's or the User's, once.
 
 A wait on the User is yours alone, and only in a stage the workflow's
 `user_waits` lists: `ticket-board-write await-user <id> --reason-file PATH --request-file PATH`. Nobody can name the User through
@@ -477,7 +477,7 @@ These reshape the running team rather than a ticket, so they belong to you:
     with `switchyard ephemeral` (below), never `worker_pool.size`;
   - any other role: a workflow-document entry with `template_role` (whose model
     and effort it copies), the template's stages and actors, `slot: null` for a
-    detached session and `ephemeral: true` for a fresh session per ticket,
+    detached session and `ephemeral: true` for a fresh session per ticket (the Research stage's owner still keeps its conversation between research tickets),
     applied with `ticket-board-workflow apply`, then `prepare-role` and
     `team-launcher <project> pane attach-or-start <role>`;
   - either one's model or effort: `switchyard set-role-runtime`.

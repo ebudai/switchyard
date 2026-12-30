@@ -30,6 +30,8 @@ def parse_proc_stat(
     fields = stat[close + 2 :].split()
     if len(fields) < 13:
         return None
+    # A start time of 0.0 means unknown, not old -- guessing the other way would
+    # let an unreadable process be dismissed as somebody else's leftovers (SYRD-101).
     started_at = 0.0
     if boot > 0 and ticks_per_second > 0 and len(fields) >= 20:
         try:

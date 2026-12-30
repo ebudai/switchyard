@@ -157,6 +157,32 @@ class ProcessTablePassCacheTest(unittest.TestCase):
             # 2 calls × (/proc/1000/stat + /proc/stat) = 4 reads, never scanning the 100 unrelated procs
             self.assertLessEqual(reads, 4)
 
+    def test_sweep_table_cache_does_not_share_samples_past_coalesce_seconds(self) -> None:
+        """SYRD-1287: two panes looked at 1.2 s apart do not share a SweepTableCache sample."""
+        from scripts.ticket_board import proc_table
+
+        now = [100.0]
+        calls = 0
+
+        def reader():
+            nonlocal calls
+            calls += 1
+            return ((calls, 1, 0, calls, now[0]),)
+
+        cache = proc_table.SweepTableCache(monotonic=lambda: now[0])
+        with proc_table.use_sweep_cache(cache):
+            first = proc_table.sample_for_current_thread(reader)
+        now[0] = 100.1
+        with proc_table.use_sweep_cache(cache):
+            within = proc_table.sample_for_current_thread(reader)
+        now[0] = 101.2
+        with proc_table.use_sweep_cache(cache):
+            later = proc_table.sample_for_current_thread(reader)
+
+        self.assertEqual(calls, 2, f"expected 2 reads (1 shared, 1 fresh at +1.2s), got {calls}")
+        self.assertEqual(first, within, "panes within coalesce_seconds should share the sample")
+        self.assertNotEqual(first, later, "panes 1.2s apart must not share the sample")
+
     def test_pane_sweep_shares_two_fresh_samples_across_eight_panes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             proc_root = Path(td) / "proc"

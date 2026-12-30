@@ -740,7 +740,12 @@ SELECT EXISTS (
       AND ns.awaiting_since_at = %s::timestamptz
       AND clock_timestamp() < %s::timestamptz
       AND (answered.at IS NULL OR answered.at < ns.awaiting_since_at
-           OR (%s AND clock_timestamp() >= answered.at + interval '30 minutes'))
+           -- SYRD-1309: an answered wait's escalation is not for a ticket queued behind its implementer's work;
+           -- announce_held_wait_answer re-arms it when the ticket takes up the slot. serial_queue is the view the
+           -- listener may read (ticket_serial_waiting is not granted to it).
+           OR (%s AND clock_timestamp() >= answered.at + interval '30 minutes'
+               AND NOT EXISTS (SELECT FROM ticket_board.serial_queue() sq
+                               WHERE sq.ticket_id = ns.ticket_id AND NOT sq.active)))
 )
 """,
                 (ticket_id, parsed.get("awaiting_role"), parsed.get("awaiting_since_at"), parsed.get("expires_at"),

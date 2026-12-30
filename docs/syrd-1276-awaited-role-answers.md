@@ -74,7 +74,9 @@ Director is awaited on its own ticket, that nobody else is there to tell.
 ## Limits
 
 - A ticket queued behind its implementer's active one tells its owner nothing
-  (SYRD-582), so an answer there is not announced; the escalation still is.
+  (SYRD-582) until it takes up the slot. Its answer is held there, and told once
+  then, behind the hand-over; the escalation is held too (SYRD-1309, see
+  `docs/syrd-1309-queued-wait-answer.md`).
 - The comment must come through `add-comment`. A comment a transition writes
   already ends the wait by moving the ticket.
 - A role that comments in the few seconds between receiving the notice and the

@@ -531,9 +531,9 @@ def mirrors() -> None:
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
     # SYRD-1282: the reminder's and the answer's reader moved to the newest migration, which holds both bodies.
     for migration_name, names in (
-            (MIGRATION, ("wait_follows_approval", "set_awaiting_role", "add_comment")),
-            (NAMING, ("answer_awaiting_role", "reword_overtaken_answers")),
-            ("pgu1165_syrd1282_awaited_answer_recipient.sql", ("enqueue_awaiting_role_handoff",))):
+            (MIGRATION, ("wait_follows_approval", "set_awaiting_role")),
+            # SYRD-1309 moved answer_awaiting_role, enqueue_awaiting_role_handoff and add_comment to pgu1175; its test checks them.
+            (NAMING, ("reword_overtaken_answers",))):
         migration = (ROOT / "scripts/ticket_board/migrations" / migration_name).read_text()
         for name in names:
             at = schema.rindex(f"CREATE OR REPLACE FUNCTION ticket_board.{name}(")

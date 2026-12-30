@@ -472,16 +472,16 @@ def mirrors() -> None:
     body = MIGRATION.read_text().split("BEGIN;\n\n", 1)[1].rsplit("\nCOMMIT;\n", 1)[0]
     schema = (ROOT / "scripts/ticket_board/schema.sql").read_text()
     at = schema.rfind(body)
-    # SYRD-797 (pgu1045) and SYRD-1276 (pgu1155) changed add_comment since: its last copy is the latter's.
+    # SYRD-797 (pgu1045), SYRD-1276 (pgu1155) and SYRD-1309 (pgu1175) changed add_comment since: its last copy is pgu1175's.
     heads = [f"CREATE OR REPLACE FUNCTION ticket_board.{name}(" for name in (
         "standing_operator_blockers", "notify_operator_response", "operator_response_is_current",
         "release_external_blocker")]
     check(at >= 0 and all(at <= schema.rfind(h) < at + len(body) for h in heads),
           "schema.sql's last copies of pgu1026's functions are pgu1026's, byte for byte")
-    later = (ROOT / "scripts/ticket_board/migrations/pgu1155_syrd1276_awaited_role_answers.sql").read_text()
+    later = (ROOT / "scripts/ticket_board/migrations/pgu1175_syrd1309_queued_wait_answer.sql").read_text()
     head = "CREATE OR REPLACE FUNCTION ticket_board.add_comment("
     last = schema[schema.rfind(head):schema.index("$$;", schema.index("AS $$", schema.rfind(head))) + 3]
-    check(at < schema.rfind(head) and last in later, "and add_comment's last copy is pgu1155's, byte for byte")
+    check(at < schema.rfind(head) and last in later, "and add_comment's last copy is pgu1175's, byte for byte")
 
 
 def main() -> int:

@@ -11207,12 +11207,19 @@ BEGIN
                      WHEN step = 1 THEN 'New handoff.' ELSE 'Handoff remains unresolved.' END,
                 -- SYRD-1276: what a comment does, to a role that may be able to do nothing else here.
                 CASE WHEN step = 4 OR ticket_board.wait_follows_approval(t) THEN ''
-                     WHEN ns.awaiting_role = 'librarian' THEN ' Your comment answers it and ends the wait.'
+                     -- SYRD-1309: a ticket queued behind its implementer's work is told of an answer when it takes the
+                     -- ticket up, and its wait ends then; the reminder says so.
+                     WHEN ns.awaiting_role = 'librarian' THEN CASE WHEN ticket_board.ticket_serial_waiting(t.id)
+                         THEN ' Your comment answers it; the wait ends when the ticket is taken up.'
+                         ELSE ' Your comment answers it and ends the wait.' END
                      -- SYRD-1282: the same rule answer_awaiting_role tells by, so the reminder names its reader.
                      WHEN ticket_board.awaited_answer_recipient(t.state, t.assignee, ns.awaiting_role) IS NULL
                          THEN ' If a comment is all you can give, comment: these reminders stop.'
-                     ELSE format(' If a comment is all you can give, comment: these reminders stop and %s is told.',
-                                 ticket_board.awaited_answer_recipient(t.state, t.assignee, ns.awaiting_role)) END),
+                     ELSE format(' If a comment is all you can give, comment: these reminders stop and %s is told%s.',
+                                 ticket_board.awaited_answer_recipient(t.state, t.assignee, ns.awaiting_role),
+                                 CASE WHEN ticket_board.ticket_serial_waiting(t.id)
+                                       AND ticket_board.awaited_answer_recipient(t.state, t.assignee, ns.awaiting_role) = t.assignee
+                                      THEN ' when it takes the ticket up' ELSE '' END) END),
             jsonb_build_object('kind', 'awaiting_role', 'id', t.id, 'state', t.state,
                 'assignee', t.assignee, 'awaiting_role', ns.awaiting_role,
                 'awaiting_since_at', ns.awaiting_since_at, 'step', step,
@@ -15710,9 +15717,129 @@ BEGIN
                 'target_role', v_implementer, 'message', v_message, 'serial_activation', true),
             'serial_activation:' || v_ticket.id || ':' || v_implementer || ':' || pg_current_xact_id()::text);
     END IF;
+    -- SYRD-1309: an answer held while the ticket waited is told now, once, after the hand-over.
+    PERFORM ticket_board.announce_held_wait_answer(v_held, v_implementer);
     RETURN v_held;
 END;
 $$;
+
+-- SYRD-1309: what a ticket that waited in its implementer's queue owes its owner when it takes up the slot. An answer
+-- that came while it waited (answer_awaiting_role held it), or one whose notice the listener dropped because the ticket
+-- lost the slot before it was typed, is told once: told means typed (a send), never merely queued. The escalation of a
+-- wait that still stands is re-armed here, 30 minutes from now, whether or not the answer was already told: the listener
+-- dropped it if it fell due while the ticket waited. One already sent is not sent again.
+CREATE OR REPLACE FUNCTION ticket_board.announce_held_wait_answer(p_ticket_id text, p_implementer text)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = ticket_board, pg_temp
+AS $$
+DECLARE
+    t ticket_board.tickets%ROWTYPE;
+    ns ticket_board.ticket_notification_state%ROWTYPE;
+    wait_since timestamptz;
+    ended jsonb;
+    asker text;
+    ends_wait boolean;
+    comment_at text;
+    message text;
+BEGIN
+    SELECT * INTO t FROM ticket_board.tickets WHERE id = p_ticket_id;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    -- Read without a lock: waiting for this row from here deadlocked with a writer that holds it and then updates the
+    -- ticket. An answer is ordered by the ticket's row instead: settle_serial_focus's record of the slot holds it FOR
+    -- KEY SHARE by now, so a comment's UPDATE of the ticket is either committed and read here, or waits and then finds
+    -- the ticket active.
+    SELECT * INTO ns FROM ticket_board.ticket_notification_state WHERE ticket_id = p_ticket_id;
+    IF NOT FOUND OR t.assignee IS DISTINCT FROM p_implementer
+       OR ticket_board.declared_stage_kind(t.state) IS DISTINCT FROM 'implementation'
+       OR ticket_board.wait_follows_approval(t) THEN
+        RETURN;
+    END IF;
+    IF ns.awaiting_role = '' THEN
+        -- A Librarian's answer ends its wait as its notice is queued. If that notice was dropped before it was typed,
+        -- no wait is left to say so: it is found by what was queued for it in this visit to the stage.
+        SELECT tr.detail->'payload' INTO ended
+          FROM ticket_board.notification_trace tr
+         WHERE tr.ticket_id = p_ticket_id AND tr.kind = 'ticket_update' AND tr.event = 'enqueue'
+           AND tr.detail->'payload'->>'ends_wait' = 'true'
+           AND tr.ts >= ns.entered_current_state_at
+         ORDER BY tr.id DESC LIMIT 1;
+        wait_since := (ended->>'awaiting_since_at')::timestamptz;
+    ELSIF ns.awaiting_answered_at >= ns.awaiting_since_at THEN
+        wait_since := ns.awaiting_since_at;
+    END IF;
+    IF wait_since IS NULL THEN
+        RETURN;  -- nothing was answered
+    END IF;
+    IF ns.awaiting_role NOT IN ('', 'librarian') AND NOT EXISTS (
+        SELECT FROM ticket_board.notification_trace queued
+        JOIN ticket_board.notification_trace sent ON sent.notification_id = queued.notification_id
+        WHERE queued.ticket_id = p_ticket_id AND queued.kind = 'awaiting_role' AND queued.event = 'enqueue'
+          AND queued.detail->'payload'->>'step' = '4'
+          AND (queued.detail->'payload'->>'awaiting_since_at')::timestamptz = wait_since
+          AND sent.event IN ('send', 'send_unconfirmed')) THEN
+        PERFORM ticket_board.enqueue_notification(
+            t.id, 'awaiting_role', 'director',
+            format('%s -- %s: %s is awaiting %s. Unresolved handoff escalated to director: %s has answered, and the wait still stands 30 minutes after the ticket was taken up. Read the ticket and act or explicitly clear/retarget the wait.',
+                   t.id, t.title, t.assignee, ns.awaiting_role, ns.awaiting_role),
+            jsonb_build_object('kind', 'awaiting_role', 'id', t.id, 'state', t.state,
+                'assignee', t.assignee, 'awaiting_role', ns.awaiting_role,
+                'awaiting_since_at', wait_since, 'step', 4,
+                'expires_at', clock_timestamp() + interval '4 hours'),
+            format('awaiting_role:%s:%s:%s', t.id, wait_since, 4),
+            clock_timestamp() + interval '30 minutes');
+    END IF;
+    IF ns.awaiting_role = 'librarian' THEN
+        -- A Librarian's answer ends its wait, as it does on an active ticket, now that the owner can act on it.
+        UPDATE ticket_board.ticket_notification_state
+        SET awaiting_role = '', awaiting_since_at = NULL, nudge_count = 0
+        WHERE ticket_id = p_ticket_id;
+        DELETE FROM ticket_board.ticket_notification_queue q
+         WHERE q.ticket_id = p_ticket_id AND q.kind = 'awaiting_role'
+           AND (q.payload->>'awaiting_since_at')::timestamptz = wait_since;
+    END IF;
+    IF EXISTS (
+        SELECT FROM ticket_board.notification_trace queued
+        JOIN ticket_board.notification_trace sent ON sent.notification_id = queued.notification_id
+        WHERE queued.ticket_id = p_ticket_id AND queued.kind = 'ticket_update' AND queued.event = 'enqueue'
+          AND queued.detail->'payload'->>'wait_answered' = 'true'
+          AND (queued.detail->'payload'->>'awaiting_since_at')::timestamptz = wait_since
+          AND sent.event IN ('send', 'send_unconfirmed')) THEN
+        RETURN;
+    END IF;
+    IF ns.awaiting_role = '' THEN
+        PERFORM ticket_board.enqueue_notification(
+            t.id, 'ticket_update', ended->>'target_role', ended->>'message', ended,
+            format('wait_answered:%s:%s:%s', t.id, ended->>'actor', wait_since));
+        RETURN;
+    END IF;
+    asker := ticket_board.awaited_answer_recipient(t.state, t.assignee, ns.awaiting_role);
+    IF asker IS NULL THEN
+        RETURN;
+    END IF;
+    ends_wait := ns.awaiting_role = 'librarian';
+    -- The first comment of the answer: from it on, the owner reads the awaited role's comments (SYRD-1290).
+    SELECT c.ts_text INTO comment_at FROM ticket_board.ticket_comments c
+     WHERE c.ticket_id = p_ticket_id AND c.who = ns.awaiting_role AND c.ts >= wait_since
+     ORDER BY c.position LIMIT 1;
+    message := format('%s: %s answered your wait: read its comments%s, then %s. -- %s', t.id, ns.awaiting_role,
+                      coalesce(' from ' || comment_at || ' on', ''),
+                      CASE WHEN ends_wait THEN 'act; the wait has ended' ELSE 'act or clear-awaiting-role' END, t.title);
+    PERFORM ticket_board.enqueue_notification(
+        t.id, 'ticket_update', asker, message,
+        jsonb_build_object('kind', 'ticket_update', 'id', t.id, 'title', t.title, 'state', t.state,
+            'assignee', t.assignee, 'updated_at', t.updated_at, 'ticket_number', t.ticket_number,
+            'target_role', asker, 'message', message, 'actor', ns.awaiting_role, 'change_summary', 'answered your wait',
+            'wait_answered', true, 'ends_wait', ends_wait, 'awaiting_since_at', wait_since,
+            'comment_at', comment_at),
+        format('wait_answered:%s:%s:%s', t.id, ns.awaiting_role, wait_since));
+END;
+$$;
+REVOKE ALL ON FUNCTION ticket_board.announce_held_wait_answer(text, text) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION ticket_board.slot_implementers(p_ticket_id text, p_old_assignee text, p_new_assignee text)
 RETURNS SETOF text LANGUAGE sql STABLE SET search_path = ticket_board, pg_temp AS $$
@@ -28086,6 +28213,7 @@ DECLARE
     answered timestamptz := clock_timestamp();
     ends_wait boolean := p_role = 'librarian';
     first_answer boolean;
+    held boolean;
     asker text;
     comment_at text;
     message text;
@@ -28109,7 +28237,14 @@ BEGIN
         RETURN false;
     END IF;
     first_answer := ns.awaiting_answered_at IS NULL OR ns.awaiting_answered_at < ns.awaiting_since_at;
-    IF ends_wait THEN
+    -- SYRD-1309: a ticket queued behind its implementer's active work is not theirs yet (SYRD-582). Its answer is held:
+    -- the owner is told once, when the ticket takes up the slot (announce_held_wait_answer), so the wait stands until
+    -- then, and so does its escalation, which the listener holds while the ticket is queued. Only the queued owner's
+    -- notice is held: another reader (the Director who asked the owner) is told now. A blocked ticket has no wait to
+    -- answer (apply_blockers clears it).
+    held := ticket_board.ticket_serial_waiting(p_ticket)
+        AND ticket_board.awaited_answer_recipient(t.state, t.assignee, p_role) IS NOT DISTINCT FROM t.assignee;
+    IF ends_wait AND NOT held THEN
         UPDATE ticket_board.ticket_notification_state
         SET awaiting_role = '', awaiting_since_at = NULL, nudge_count = 0
         WHERE ticket_id = p_ticket;
@@ -28119,7 +28254,7 @@ BEGIN
     DELETE FROM ticket_board.ticket_notification_queue q
      WHERE q.ticket_id = p_ticket AND q.kind = 'awaiting_role'
        AND (q.payload->>'awaiting_since_at')::timestamptz = ns.awaiting_since_at
-       AND (ends_wait OR (q.payload->>'step')::integer < 4);
+       AND ((ends_wait AND NOT held) OR (q.payload->>'step')::integer < 4);
     -- The escalation not yet sent now falls 30 minutes after this comment. A new revision, so that a listener holding
     -- the row can neither acknowledge nor discard it in this version's place (SYRD-159).
     UPDATE ticket_board.ticket_notification_queue q
@@ -28136,6 +28271,10 @@ BEGIN
        AND (q.payload->>'awaiting_since_at')::timestamptz = ns.awaiting_since_at
        AND (q.payload->>'step')::integer = 4;
     IF NOT first_answer THEN
+        RETURN false;
+    END IF;
+    -- SYRD-1309: told when the ticket takes up its slot, not now.
+    IF held THEN
         RETURN false;
     END IF;
     -- SYRD-1282: the same rule the wait's reminder names its reader by.
@@ -28234,7 +28373,10 @@ BEGIN
     comment_actor := ticket_board.current_app_actor();
     -- The ticket's row first, as release_external_blocker and set_blockers take it: a comment and a release
     -- at once are ordered, where both appending at the same position deadlocked.
-    PERFORM 1 FROM ticket_board.tickets t WHERE t.id = add_comment.id FOR NO KEY UPDATE;
+    -- SYRD-1309: FOR UPDATE, which the UPDATE below takes anyway, before anything is written: behind a take-up of this
+    -- ticket a comment then waits here holding nothing. Waiting at that UPDATE instead, it held the notification row,
+    -- which ending a Librarian's answered wait writes, and the two deadlocked.
+    PERFORM 1 FROM ticket_board.tickets t WHERE t.id = add_comment.id FOR UPDATE;
     PERFORM ticket_board.append_ticket_comment(id, comment_actor, text, urgent);
     PERFORM set_config('ticket_board.awaiting_role_comment_touch', 'on', true);
     PERFORM ticket_board.touch_ticket(id);

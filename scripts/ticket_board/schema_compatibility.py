@@ -529,6 +529,11 @@ DECLARED: dict[str, OlderCode] = {
         "note_batch_testing_declared and test_batch_notice_is_current with the same signatures: older code's workflow "
         "updates enqueue rule notices for active roles and an older listener delivers or drops them as ordinary ticket "
         "updates"),
+    "pgu1175_syrd1309_queued_wait_answer.sql": OlderCode(
+        True, "adds one function only settle_serial_focus calls, and replaces answer_awaiting_role, "
+        "enqueue_awaiting_role_handoff and settle_serial_focus with the same signatures: an older listener "
+        "still reads the answer of a queued ticket as before, and the new reminder words are written by the SQL "
+        "function, which stays after a rollback"),
 }
 
 

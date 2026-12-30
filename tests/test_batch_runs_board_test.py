@@ -707,26 +707,33 @@ def runs_long(cluster, root: Path) -> None:
         board.passes(board.over(3))
         ran = float(board.sql("SELECT ran_seconds FROM ticket_board.test_batches WHERE id = 3;"))
         check(board.state(3) == "passed" and 0 < ran < 60, ("the job's own time is kept", ran))
-        # Only one that passed says how long they take.
-        board.sql("UPDATE ticket_board.test_batches SET ran_seconds = 100 WHERE id = 3; "
+        # Only one that passed says how long they take. The longest that passed took one second: three times that is
+        # three seconds, and the ten-minute floor (SYRD-1303) is what counts.
+        board.sql("UPDATE ticket_board.test_batches SET ran_seconds = 1 WHERE id = 3; "
                   "UPDATE ticket_board.test_batches SET ran_seconds = 10000 WHERE id = 2;")
         (root / "go").unlink()
         hung(4)
         aged(board, 4, 240)
-        check(board.quiet() == [], "not before three times that")
+        check(board.quiet() == [], "not before ten minutes")
+        aged(board, 4, 590)
+        check(board.quiet() == [] and not long_told(board, 4), "not at nine minutes fifty, though three times one second is three seconds")
         # Not while work is paused; after the resume.
         board.ok(board.write("pause-work", "--mode", "drain", "--reason", "x"))
-        aged(board, 4, 310)
+        aged(board, 4, 650)
         check(board.quiet() == [] and not long_told(board, 4), "nothing while work is paused")
         board.ok(board.write("resume-work", "--reason", "x"))
         told = board.passes(lambda: long_told(board, 4)) + board.quiet()
-        check(len(told) == 1 and told[0].startswith(long_line(board, 4) + " (5 min)"), told)
+        check(len(told) == 1 and told[0].startswith(long_line(board, 4) + " (10 min)"), told)
         # A notice still waiting when the batch is over is not given.
         board.ok(board.write("batch-result", "failed"))
+        # The longest that passed took ten minutes: three times that, thirty minutes, is when the notice comes.
+        board.sql("UPDATE ticket_board.test_batches SET ran_seconds = 600 WHERE id = 3;")
         hung(5)
+        aged(board, 5, 1790)
+        check(board.quiet() == [] and not long_told(board, 5), "not at twenty-nine minutes fifty when that took ten")
         gate = board.listener.activity_gate
         board.listener.activity_gate = lambda _target: True
-        aged(board, 5, 310)
+        aged(board, 5, 1810)
         board.passes(lambda: long_told(board, 5))
         board.ok(board.write("batch-result", "failed"))
         board.listener.activity_gate = gate
@@ -911,8 +918,10 @@ def upgraded_again(cluster, root: Path) -> None:
         check(rig.fixture.psql(admin, question) == rig.fixture.psql(fresh, question), ("an upgraded board is as a fresh one", question))
     for name in ("test_batch_run_state", "record_test_batch_run", "test_batch_notice_is_current", "test_batch_facts",
                  "test_batch_runs_long", "note_test_batch_long", "test_batch_logs_old"):
-        # SYRD-1265, SYRD-1254 and then SYRD-1277 replaced one in place (batch_known_faults_board_test, ticket_causes_test).
-        check(owning_migration(name).name.endswith("_syrd1277_batch_corners.sql") if name == "test_batch_facts"
+        # SYRD-1265, SYRD-1254 and then SYRD-1277 replaced one in place (batch_known_faults_board_test, ticket_causes_test);
+        # SYRD-1303 replaced test_batch_runs_long in place again.
+        check(owning_migration(name).name.endswith("_syrd1303_batch_long_floor.sql") if name == "test_batch_runs_long"
+              else owning_migration(name).name.endswith("_syrd1277_batch_corners.sql") if name == "test_batch_facts"
               else owning_migration(name).name == LATER.name, name)
         assert_no_drift(name)
 

@@ -336,7 +336,7 @@ compare with. While work is paused it waits for the resume.
 - A batch whose job was killed, or ended with the machine, is recorded as failed, and the same
   commit is run once more. Cut short twice, it is yours to judge.
 - An unjudged batch keeps the next due one waiting; `batch-run` replaces it. `batch-result failed` stops a running one.
-- A batch that has run three times as long as the longest that passed (six hours while none has) is
+- A batch that has run three times as long as the longest that passed (six hours while none has; ten minutes at least) is
   told to you once, with the command, its log and how long that has had no new line; nothing is stopped.
 - After ten failures of one batch are looked into, each further one runs once more on the tested
   commit and where one of those was blamed; it is blamed there if it fits, and else left over with no commit.

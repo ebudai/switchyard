@@ -518,6 +518,9 @@ DECLARED: dict[str, OlderCode] = {
         True, "adds one function only a new listener calls and two only the board calls, and replaces note_hold_ended and "
         "ticket_context_status with the same signatures: an older listener never asks for a restart's note, so nothing "
         "is owed at a hold's end, and a restarted reviewer's comment stays queued, as before"),
+    "pgu1172_syrd1303_batch_long_floor.sql": OlderCode(
+        True, "replaces test_batch_runs_long with the same signature: an older listener is told of a batch that runs long "
+        "no sooner than ten minutes, and nothing else changes"),
 }
 
 

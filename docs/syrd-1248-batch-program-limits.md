@@ -6,7 +6,7 @@ Three points Audit left open on SYRD-1230, and two notes that went on saying wha
 
 No time limit (the User wants none on test runs). The board decides (`test_batch_runs_long`): a running batch of the
 program's, older than three times the longest run of a batch that passed, or six hours while none has, and not while work
-is paused. The run's time is the job's own (`ran_seconds`, from `result.json`), not the time to the record, which waits
+is paused. Never before ten minutes (SYRD-1303): a quick suite that is a little slow on a busy machine is not long. The run's time is the job's own (`ran_seconds`, from `result.json`), not the time to the record, which waits
 for a listener that was away and, for a batch judged later, for the judge. A batch recorded by hand has none.
 
 The runner leaves `current.json` in the batch's folder before each command. The listener reads it and the log's age and

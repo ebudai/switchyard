@@ -83,7 +83,7 @@ not poll; the board tells it when there is work.
 A role may ask the Librarian something with `request-dependency --role librarian`,
 on a ticket that is not waiting in Documentation. The Librarian can only comment
 there, so its comment is its whole answer: it ends the wait and tells the
-ticket's owner once to read it (SYRD-1276). There are no further reminders and no
+ticket's owner once to read it (SYRD-1276); on a ticket queued behind its implementer's active one, both happen when the ticket takes up the slot (SYRD-1309). There are no further reminders and no
 escalation, and nothing for the Librarian to clear.
 
 ## The surfaces it owns

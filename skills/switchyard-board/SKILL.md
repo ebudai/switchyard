@@ -197,7 +197,7 @@ is told once who answered. Read its comments, from the first one on, then act, o
 `clear-awaiting-role`. A Librarian's comment ends the wait by itself. Any other
 role's leaves it standing - "I will look tomorrow" is a comment too - and the
 Director hears of it 30 minutes after that role's last comment. To ask that role
-again after its answer, use `request-dependency` again.
+again after its answer, use `request-dependency` again. On a ticket still queued behind your active one, you are told when it becomes your active ticket, not before.
 
 **When you are the one asked** about a ticket you do not own, and a comment is
 all you can give, comment on it: that is what stops the reminders. Clear the
@@ -301,7 +301,7 @@ the ticket's `workflow_actions` where the workflow declares it.
 
 A command you leave running under your pane can hold back your next ticket: the
 board does not type into a pane whose children are still working. (The Director's pane is the
-exception for a finished turn's commands; see the Director guide.) There are two narrow
+exception for a finished turn's commands; see the Director guide.) There are three narrow
 exceptions once your turn is over (trusted idle hook) and your composer is empty:
 - For implementers, a ticket sent back to you (a kick-back) that is now your active ticket and has
   not yet been handed over in this stage is delivered anyway if every running command under your
@@ -312,11 +312,11 @@ exceptions once your turn is over (trusted idle hook) and your composer is empty
   that is not your active ticket (for example in a clean clone), pass `--ticket <ID>` to
   `switchyard-bounded` or start it from that ticket's worktree; otherwise its lease is filed under
   your active ticket and holds that active ticket's kick-back.
-- For any implementer or eligible reviewer already holding a handed-over ticket, a batch-testing
-  rule change notice (`batch-testing on`/`off` or a rule command update) is delivered past a
+- For an implementer, or a reviewer outside Documentation and Inspection, holding a handed-over ticket: the notice that batch testing turned on or off, or (implementers only) that the command picking or running your ticket's suites changed, is delivered past a
   running background command so the rule reaches you before a full suite finishes.
+- For implementers, the hand-off of your active ticket, when every command a finished turn left under your pane runs for another ticket of yours, waits at most 15 minutes and is then delivered, without changing the pane's model or touching the command.
 
-Ordinary hand-offs, other later notices after a kick-back was handed over (such as unblocking),
+Other hand-offs, later notices after a kick-back was handed over (such as unblocking),
 commands of the returned ticket itself (for kick-backs), and commands whose ticket is not known
 still hold your pane. Give every background command an end, and finish it before you move the
 ticket on.
@@ -342,7 +342,7 @@ ticket on.
   exited 0 then exits 123. Redirect to a file to keep everything. When the
   command elevates (pkexec, sudo), redirect to a file, not a pipe: a
   descendant running as another user can outlive the wrapper and hold a
-  pipe's reader open, while a file never waits.
+  pipe's reader open, while a file never waits. A wrapper killed outright takes its command's process group with it; a descendant that left the group does not go.
 - **Declare what a long run's own guards allow, so a healthy one never pages
   the director.** `tests/sweep.py` declares its own budget, scaled to its
   suites, `--jobs` and `--timeout`, so run it as it is. Run a mutation plan
@@ -468,7 +468,7 @@ name what changed and the guards, and leaves those that only open it to the next
 batch); only without one, choose
 by hand: the suites you changed, those that name or import a changed file, the
 direct callers' suites and the guards that scan the whole tree. Where the
-project tests in batches (the hand-off says so), no ticket runs the whole
+project tests in batches (the hand-off says so, or a notice when the Director changes it while you hold the ticket), no ticket runs the whole
 suite, unless the Director asked for `full` on it (below): main is tested whole
 once per batch of tickets, by the project's own program where it declares one,
 else by the Director.

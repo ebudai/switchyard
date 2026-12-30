@@ -57,7 +57,7 @@ board tells you when there is work.
 Another role may ask you for something with `request-dependency --role
 librarian`, on a ticket that is not waiting in Documentation. All you can do
 there is comment, so put your whole answer in one `add-comment`. That comment
-ends the wait and tells the ticket's owner to read it: there is nothing to
+ends the wait and tells the ticket's owner to read it (on a ticket queued behind its implementer's active one, when it takes up the slot): there is nothing to
 clear, and nothing else to do. Do not send a first comment that only says you
 will look; it would end the wait.
 

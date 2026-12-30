@@ -67,10 +67,7 @@ and that rule is exactly the fragile heuristic the ticket rules out.
 
 Not simply "deliver anyway". First the board is asked whether the owner already
 reached this ticket — `active_work_notified_at`, the newest successful send of
-this transition to this role in the state it is in now (on the SYRD-1295
-active-ticket other-run path above, only sends at or after the held queue row's
-`created_at` count, so an earlier handoff of the same ticket does not discard a
-later unblock or re-assignment):
+this transition to this role in the state it is in now, since the ticket last entered that state or was last assigned to it, whichever is later, and only sends at or after the held queue row's `created_at` (SYRD-1295, SYRD-1299). So an earlier round's hand-off, before a kick-back, reroute or unblock, does not discard a later one. A drop is shown on the ticket (`active_work_delivery` state `dropped`) until the owner comments on it:
 
 * **Recorded** — the owner has it. Delivering now would hand over the same
   assignment a second time, so the queued copy is discarded as

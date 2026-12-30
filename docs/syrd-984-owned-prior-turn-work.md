@@ -81,7 +81,7 @@ whatever ticket they are leased for.
   trusted-idle): then the fifteen-minute bound applies, with or without a
   declared deadline, earlier handoffs sent before the held notice itself was
   queued (`ticket_notification_queue.created_at`) do not suppress delivery as
-  `owner_already_acted`, the pane keeps its current model
+  `owner_already_acted` (as for every held hand-off, SYRD-1299), the pane keeps its current model
   so `apply-model` does not refuse over the running command, the delivered
   notice carries SYRD-1247's note naming each running command and its ticket
   (saying not to work in its worktree and that its run goes on; SYRD-1321), and
@@ -110,6 +110,7 @@ whatever ticket they are leased for.
   or its worktree so its lease is not filed under the active ticket. Ordinary
   hand-offs, later notices (such as unblocking), unknown commands, and commands
   of the returned ticket itself still hold as above.
+- **SYRD-1281 batch-testing rule exception:** the `test_batch_rule` notice (batch testing turned on or off, or its pick/run command changed) is delivered past any child-work hold under the same trusted-idle, empty-composer condition, whatever ticket the command belongs to. It is traced as `gate_bypass` with busy reason `batch_rule_background_child`, and it never starts the prior-turn hold timer.
 
 ## Not changed here (follow-ups)
 

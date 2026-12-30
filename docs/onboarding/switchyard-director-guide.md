@@ -288,10 +288,11 @@ ticket-board-write batch-testing on [--every 5] [--pick "<command>"] [--run "<co
 ticket-board-write batch-testing off
 ```
 
-- It changes `batch_testing` in the document and nothing else. Each role currently holding active
-  work in Implementation or a review is told once, right away — even while a background command is
-  running, once its turn is over and its composer is empty — and every later hand-off carries the
-  rule too: the implementer to run only the suites the ticket touches, and Audit to review the
+- It changes `batch_testing` in the document and nothing else. Each implementer, and each reviewer outside
+  Documentation and Inspection, already holding a handed-over ticket is told once, right away (one notice a
+  role) — even while a background command is running, once its turn is over and its composer is empty.
+  A changed `--pick` or `--run` while batch testing stays on tells only the implementers whose ticket's
+  command changed, and `--every` alone tells nobody. Every later hand-off carries the rule too: the implementer to run only the suites the ticket touches, and Audit to review the
   recorded runs; on a ticket of test tier `full` it says that instead. No role is restarted, and a
   guide you have edited needs no change for it.
 - `--pick` is the project's command for picking a ticket's suites, and `--run` the one that runs
@@ -502,8 +503,8 @@ switchyard restart-role <project> <role> [--while-holding <ticket>] [--dry-run]
   process has left: the board refuses a new pane while the role's old process is alive, and
   a CLI can take seconds to leave after tmux hangs it up. One still there after 15 seconds
   is sent SIGTERM, then SIGKILL; one that outlives that stops the restart before anything
-  is started. The role's recorded conversation resumes,
-  according to its ephemerality and context rules. The command then proves the restart:
+  is started. The start tries to resume the role's recorded conversation,
+  according to its ephemerality and context rules, and the line that reports the restart says what it did: "it resumed its recorded conversation (X)" (with ", which was not verified as running" when that could not be checked), "it started a fresh conversation" (with "; X was not resumed" when a conversation was recorded), or "no start decision was recorded for it". The command then proves the restart:
   - every process of the old pane ended;
   - the board registered a new process, which stays up;
   - the board variables the launcher gives the role reached it.
@@ -565,6 +566,14 @@ switchyard restart-role <project> <role> [--while-holding <ticket>] [--dry-run]
   When the board refused the new pane's registration, the start
   says so, with the board's reason, and keeps the recorded conversation: the CLI never ran,
   so the conversation is not set aside and no fresh one is started.
+- **A role that starts on a fresh conversation instead of its recorded one is told to you once:**
+  "<role> started a fresh conversation at its launch instead of resuming <id> (<event>). Its earlier context
+  is not in that pane: nothing was resumed." A refused resume (`preflight_refused`) on a conversation in which
+  no turn ever began is not reported, since nothing was lost: the pane's hook marks such a conversation in
+  `turnless-conversations/` in the role's session store. A conversation with no mark, one opened before the
+  hooks kept it included, is reported ([details](../syrd-1304-turnless-conversation-notice.md)). An ephemeral
+  role, or one that starts fresh on each ticket, is not reported at all, since nothing is kept for its next
+  pane; for those, the line that reports the restart says what the start did.
 - **Not `team-launcher ... --dry-run pane`.** A dry run of a `pane` mode is refused,
   because each one starts, ends or attaches the real pane. `switchyard restart-role
   <project> <role> --dry-run` says what a restart would do.
@@ -573,7 +582,7 @@ switchyard restart-role <project> <role> [--while-holding <ticket>] [--dry-run]
 - **Your own pane.** Run it from your pane as the last thing in your turn: the turn that
   runs it is busy until it ends, and that is expected. The command never ends the pane it
   runs in. It arms a successor outside the pane (SYRD-713), started from the same clean
-  environment. The successor ends your pane once the command exits, starts it again on
+  environment. The successor ends your pane once the command exits, starts it again, trying to resume
   your recorded conversation, waits for the board to register the new process, and
   reconnects your display slots. If no successor can be armed, it
   ends nothing and prints the operator's command, `sudo switchyard restart-role <project> <role>`.
@@ -681,7 +690,7 @@ that had already been handed to it, and `scheduling` is your board's pull policy
 | A new ticket | `/clear`, then the hand-off | The same; an implementer keeps the conversation within a package |
 | A ticket it had, with nothing else handed to it since | Kept, no `/clear` | Kept, no `/clear` |
 | A ticket it had, with another handed to it in between | One `/clear`, then the hand-off | That ticket's saved conversation is restored, no `/clear` |
-| A ticket it had, released from a hold, nothing else handed since | One update, no `/clear`; nothing when manual control ends | The same; a reviewer whose provider restarted has its saved conversation restored, then one hand-off; an implementer's is restored once the hold has ended, and it is not told to go on before |
+| A ticket it had, released from a hold, nothing else handed since | One update, no `/clear`; nothing when manual control ends | The same; a reviewer whose provider restarted has its saved conversation restored, then one hand-off; an implementer's is restored once the hold has ended, and it is not told to go on before. A restarted owner told to wait is told once when the last hold ends, also when manual control ends ("the hold on it has ended"). An answered wait does not hold the owner back: its restored note says to read the answer, then act or clear the wait |
 | A ticket it had, released from a hold, another handed in between | One `/clear`, then one hand-off | That ticket's saved conversation is restored, then one hand-off, no `/clear` |
 | **A new ticket in Research**, as the stage's owner | Kept, no `/clear`; one `/clear` when its brief says `--new-topic` or you asked `force-fresh-context` on it | The same |
 
@@ -743,10 +752,14 @@ Nothing is stopped, and the pane stays on its current model while the other tick
 command and its ticket, tells the role not to work in its worktree, and notes that its run goes on,
 its result is kept, and that ticket can be submitted once it is the active ticket again. Ordinary
 hand-offs and other later notices after the kick-back was handed over (such as unblocking) still
-wait as before. The one other exception is a batch-testing rule change notice (`batch-testing on`,
-`off`, or a rule command update, SYRD-1281): for any implementer or eligible reviewer already
-holding handed-over work, it is also delivered past a running background command once the role's
-turn is over (trusted idle hook) and composer is empty.
+wait as before. Two other exceptions exist, each once the turn is over (trusted idle hook) and the composer is empty.
+The first is a batch-testing rule change notice (`batch-testing on`, `off`, or a changed `--pick` or
+`--run`, SYRD-1281): for an implementer, or a reviewer outside Documentation and Inspection, already holding
+handed-over work (a changed `--pick` or `--run` reaches only an implementer whose ticket's command changed),
+it is delivered past a running background command. The second is, for an implementer, the hand-off of its
+active ticket when every command a finished turn left under its pane runs for another ticket of its own: that
+hand-off waits at most 15 minutes and is then delivered, with the pane keeping its model and the command going
+on (SYRD-1295).
 
 **A review stage with two owners balances itself, and your placement wins.** A waiting review goes
 to an idle, empty owner of the same stage. Two exceptions:

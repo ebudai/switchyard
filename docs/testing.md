@@ -377,8 +377,7 @@ check(left == [], f"every fixture process is gone: {left}")
 
 A run sets up four boundaries, each working by process identity (pid AND start time, signalled through a pidfd),
 never by command name:
-- **Signals:** while a run is owned, SIGTERM, SIGINT and SIGHUP raise SystemExit, so a timeout, an interrupt or a
-  closed session runs every `finally`.
+- **Signals:** while a run is owned, SIGTERM, SIGINT and SIGHUP end what runs under the test (TERM, then KILL), daemons such as a tmux server or PostgreSQL included, and raise SystemExit in the main thread, so every `finally` runs without a pool first waiting out its cases. From the signal on no other thread starts a process; a thread that only polls checks `fixture_processes.stopping`.
 - **The parent's death:** each fixture process gets `PR_SET_PDEATHSIG` against the process that started it, so the
   kernel ends the chain even when the test is SIGKILLed.
 - **The run's mark:** every process the run starts inherits a per-run `SWITCHYARD_TEST_FIXTURE_RUN` id. At the end,
@@ -390,3 +389,5 @@ never by command name:
 `tests/fixture_processes_test.py` ends a harness every way a test can end, and checks each fixture process is gone
 while a decoy with the same command line survives. The ways are: success, a failed check, TERM, INT, HUP, SIGKILL,
 and SIGKILL with the guardian killed too.
+
+**A suite whose own processes daemonise** (a real tmux server, PostgreSQL) runs its whole `main` as an owned run: `raise SystemExit(fixture_processes.owned_main(main))`. It also fails the suite when a process the run can identify is still alive after the cleanup. A shell suite re-executes itself under `tests/fixture_processes.py`: `if [[ -z "${SWITCHYARD_TEST_FIXTURE_RUN:-}" ]]; then exec python3 -B "$(dirname "${BASH_SOURCE[0]}")/fixture_processes.py" bash "${BASH_SOURCE[0]}" "$@"; fi`. An environment a test builds from nothing (`env={...}`, `env -i`) must carry `fixture_processes.mark()`, or what it starts is not found at the end. A child that may drop the mark (`env -i`) records itself before it execs with `preexec_fn=run.tracked_from_birth()`. Where ownership cannot reach, give the child a parent-death signal or a pid namespace. A harness that must leave a signal it already ignores (`nohup`) ignored passes `owned(..., keep_ignored=True)`.

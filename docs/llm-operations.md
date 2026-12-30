@@ -86,7 +86,7 @@ and dashes in CLI subcommands.
 - Say what you ran, where, at which SHA, and what it printed, and what you
   reused. “Tests pass” is not evidence when the run belonged to another tree,
   or names no commit, commands or output.
-- Where the project tests in batches (the hand-off says so), the implementer
+- Where the project tests in batches (the hand-off says so, or a notice when the Director changes it while you hold the ticket), the implementer
   runs the suites the ticket touches, not the whole project's (main is tested
   whole once per batch of tickets, by the project's own program where it
   declares one, else by the Director), and records them exactly

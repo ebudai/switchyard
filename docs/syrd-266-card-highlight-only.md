@@ -34,6 +34,7 @@ the card's hover.
   | failed | "Not delivered to Ops: <reason> · <when>" |
   | pending | "Not yet delivered to Ops (attempt N) · <last error> · next try <when>" |
   | unconfirmed | "Sent to Director, not confirmed received · <reason> · <when>" (unchanged) |
+  | dropped | "Handoff dropped for Ops: <reason> · <when>" (until the owner comments on the ticket; then it reads as delivered) |
   | none | "No notice recorded for Ops" |
 
   `renderCard` sets it as the highlighted card's `title`.

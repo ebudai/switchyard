@@ -44,7 +44,7 @@ This module is the reusable fix. Import it from a scratch runner
 Limits (SYRD-845, SYRD-846). The only deadlines are hang protection that
 scales with the run; none stops a long but legitimate run. Anything left
 running is still reported: the board tells the Director about a command
-under a role's pane still running after 15 minutes, with a handle to
+under a role's pane still running past its lease limit (60 minutes unless `set-notice-limits --lease` says otherwise), with a handle to
 interrupt it, and stops nothing itself. That lease is the backstop for a
 run with no deadline.
 - **No whole-run budget by default.** A plan runs until every mutant has a
@@ -126,7 +126,7 @@ from typing import Callable, Iterator, Mapping, Sequence
 import fixture_processes
 
 #: The deadline of a command with nothing measured (`run` given no --case-seconds or --clean-seconds): none
-#: (SYRD-846). The board's long-command lease reports it after 15 minutes; nothing stops it.
+#: (SYRD-846). The board's long-command lease reports it after its limit (60 minutes by default); nothing stops it.
 DEFAULT_CASE_SECONDS: float | None = None
 #: No whole-run budget unless the caller asks for one (SYRD-845).
 DEFAULT_TOTAL_SECONDS: float | None = None
@@ -650,7 +650,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--clean-seconds", type=float, default=None,
                      help="the command's measured clean runtime, for automatic hang protection: the deadline is ten "
                           "times it, at least 60s. With neither option there is no deadline; the board's "
-                          "long-command lease reports a command still running after 15 minutes")
+                          "long-command lease reports a command still running past its limit (60 minutes by default)")
     run.add_argument("command", nargs=argparse.REMAINDER)
     mutate = sub.add_parser("mutate", help="run a JSON mutation plan; one JSON line per mutant, then a summary")
     mutate.add_argument("plan")

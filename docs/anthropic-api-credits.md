@@ -187,7 +187,7 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   turn and the session. A resumed session's tokens and dollars include its
   earlier runs; its requests are those of this pane.
 * **Typing during a turn**: what you type stays on the prompt's row. A line sent
-  then is shown as `queued: ...` and runs after the turn.
+  then, or while a stop is still ending or an earlier line waits to begin, is shown as `queued: ...` and runs after it.
 * **Shell guard**: enforces `ticket-board-shell-guard --runtime claude-sdk` on
   every `Bash` and `Monitor` tool call before execution.
 * **Skills**: loads `~/.claude/skills/` and project `.claude/skills/` via the
@@ -205,7 +205,7 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   role as before, except during a stop pause: the board interrupts that turn too.
   A prompt that waits is not lost: one sent before Ctrl-C and still waiting for the
   turn, or sent while the stop is under way, runs once the turn has ended. Ctrl-C
-  again, before the turn has ended, drops all that waits. During a stop pause the
+  again, before the turn has ended, drops all that waits. Ctrl-C when no turn is running yet, but a line was sent and waits to begin (Enter and Ctrl-C at once), stops that line's turn as it begins: the line stays in the conversation, unanswered, and lines sent behind it still run; Ctrl-C again before then drops those. A slash command such as `/clear` is not stopped this way. During a stop pause the
   board interrupts the turn of a prompt sent before Ctrl-C too; it stays in the
   conversation. A Claude Code that does not end its turn within about six seconds is
   replaced, and the next prompt goes to the new one.

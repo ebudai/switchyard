@@ -367,7 +367,7 @@ the project runs the plan gate)
   awaited role needs in order to act. It does not reassign; the work is still yours.
   A comment the awaited role makes after it was told answers it (SYRD-1276): its reminders
   stop and the ticket's owner (the Director in a stage of the Director's or the User's, and where the awaited role is the owner itself) is told once, to read its comments from the time of its first one on, and then act or `clear-awaiting-role`; a Director that waits on itself is told nothing. A
-  Librarian's ends the wait; after any other, escalation is 30 minutes from its last comment.
+  Librarian's ends the wait; after any other, escalation is 30 minutes from its last comment. On a ticket queued behind its implementer's active one, an answer meant for that owner is held: the owner is told once, when the ticket takes up the slot, a Librarian's answer ends the wait only then, and the escalation counts 30 minutes from then.
 - `set-blocked-reason <id> --blocked-reason-file PATH` (or `--clear`) — implementers: keep
   the ticket's blocker explanation current while you own it in an implementation stage,
   as you find, refine or resolve the reason, instead of leaving the Director to rewrite
@@ -453,7 +453,7 @@ name what changed and the guards, and leaves those that only open it to the next
 batch); only without one, choose by
 hand: the suites you changed, those that name or import a changed file, the direct
 callers' suites and the guards that scan the whole tree. Where the project tests in
-batches (the hand-off says so), no ticket runs the whole suite, unless the Director
+batches (the hand-off says so, or a notice when the Director changes it while you hold the ticket), no ticket runs the whole suite, unless the Director
 asked for `full` on it (below): main is tested whole once per batch of tickets, by the
 project's own program where it declares one, else by the Director
 (`switchyard-director-guide.md`, "Testing in batches"). Record:

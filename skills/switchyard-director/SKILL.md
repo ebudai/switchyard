@@ -514,7 +514,7 @@ These reshape the running team rather than a ticket, so they belong to you:
   is left and where the repair journal is - so a blank pane is never reported as
   success.
 - `switchyard restart-role <project> <role>` restarts one role's pane on the
-  current release, prompt and environment, resuming its recorded conversation:
+  current release, prompt and environment, trying to resume its recorded conversation (the line that reports the restart says whether it did):
   after an upgrade, a prompt change or a new report link. A role on a provider
   fallback restarts on that fallback; only the board moves it back. It refuses, ending
   nothing, a role the launcher would not start again, and it refuses while the

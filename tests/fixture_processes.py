@@ -438,7 +438,13 @@ class Run:
                     if pid not in spare and start_time(pid) == start}
 
         alive = living()
-        if not alive:  # and again: a process just started shows no mark until its environment is in place
+        # And again, twice over: a process just started shows no mark until its environment is in place, for longer on a
+        # busy processor. stop_marked() has looked before the cleanup asks, so this look is for a gap longer than that
+        # one's. Measured (SYRD-1302, Audit): a detached process whose mark stays unreadable past about 0.2 s was left
+        # with the guardian retired; the third look moves that limit to about 0.25 s. It does not cover a longer gap.
+        for _ in range(2):
+            if alive:
+                break
             time.sleep(0.05)
             alive = living()
         named = []

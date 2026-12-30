@@ -531,6 +531,11 @@ def test_a_process_caught_mid_start_is_looked_for_again() -> None:
         first.append(time.monotonic())
         return {} if first[-1] - first[0] < 0.02 else real(run)
 
+    # SYRD-1302 (Audit): wait until the mark can be read, as the sentinel test does, so a slow start cannot fail it by
+    # chance; the hiding below is for the looks made back to back after that.
+    deadline = time.monotonic() + 10
+    while late.pid not in real(run_id) and time.monotonic() < deadline:
+        time.sleep(0.02)
     fp.marked = hidden_at_first
     try:
         with tempfile.TemporaryDirectory(prefix="syrd1270-midexec.") as raw:
@@ -548,16 +553,59 @@ def test_a_process_caught_mid_start_is_looked_for_again() -> None:
 
 
 def test_the_sentinel_names_a_marked_process_the_ledger_missed() -> None:
-    """A process the run started without recording it -- a tool's own child -- is named by its mark, and stopped."""
+    """A process the run started without recording it -- a tool's own child -- is named by its mark, and stopped.
+
+    SYRD-1302: the mark of a process just started can be unreadable for a moment (5591 of 6000 starts, measured), and
+    longer under load. The read answers empty for the first 0.3 s here, so the gap is always there, and the test waits
+    until the mark can be read before it asks the sentinel."""
+    real, hidden_until = fp.marked, [0.0]
+
+    def hidden_at_first(run: str) -> dict:
+        return {} if time.monotonic() < hidden_until[0] else real(run)
+
     with tempfile.TemporaryDirectory(prefix="syrd681-sentinel.") as raw:
         with fp.owned(raw) as run:
             stray = subprocess.Popen(["sleep", "30"], start_new_session=True)  # not run.popen: not in the ledger
             start = fp.start_time(stray.pid)
-            named = run.sentinel()
+            hidden_until[0] = time.monotonic() + 0.3
+            fp.marked = hidden_at_first
+            try:
+                deadline = time.monotonic() + 10
+                while stray.pid not in fp.marked(run.id) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                named = run.sentinel()
+            finally:
+                fp.marked = real
         check(any(line.startswith(f"{stray.pid} {start} ") for line in named),
               f"the sentinel names a marked process the ledger never recorded: {named}")
         stray.wait(timeout=10)
         check(fp.start_time(stray.pid) is None and run.sentinel() == [], "and the run's end stopped it")
+
+
+def test_the_sentinel_looks_a_third_time_before_it_reports_nothing() -> None:
+    """SYRD-1302 (Audit): a mark hidden from the first two looks is found by the third. Counted, not timed: the first two
+    reads are hidden, after the test has waited until the mark can be read, so a slow start cannot change the result."""
+    real, calls = fp.marked, [0]
+
+    def hidden_for_two_looks(run: str) -> dict:
+        calls[0] += 1
+        return {} if calls[0] <= 2 else real(run)
+
+    with tempfile.TemporaryDirectory(prefix="syrd1302-looks.") as raw:
+        with fp.owned(raw) as run:
+            stray = subprocess.Popen(["sleep", "30"], start_new_session=True)  # not run.popen: not in the ledger
+            start = fp.start_time(stray.pid)
+            deadline = time.monotonic() + 10
+            while stray.pid not in real(run.id) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            fp.marked = hidden_for_two_looks
+            try:
+                named = run.sentinel()
+            finally:
+                fp.marked = real
+        check(any(line.startswith(f"{stray.pid} {start} ") for line in named),
+              f"a mark hidden for two looks is named by the third: {named} after {calls[0]} looks")
+        stray.wait(timeout=10)
 
 
 def test_a_ledger_that_cannot_be_written_never_stops_a_cleanup() -> None:

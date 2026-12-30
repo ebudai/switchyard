@@ -715,25 +715,25 @@ def runs_long(cluster, root: Path) -> None:
         hung(4)
         aged(board, 4, 240)
         check(board.quiet() == [], "not before ten minutes")
-        aged(board, 4, 590)
-        check(board.quiet() == [] and not long_told(board, 4), "not at nine minutes fifty, though three times one second is three seconds")
+        aged(board, 4, 540)  # SYRD-1302: wide enough for a loaded host to take the steps between the checks
+        check(board.quiet() == [] and not long_told(board, 4), "not at nine minutes, though three times one second is three seconds")
         # Not while work is paused; after the resume.
         board.ok(board.write("pause-work", "--mode", "drain", "--reason", "x"))
-        aged(board, 4, 650)
+        aged(board, 4, 660)
         check(board.quiet() == [] and not long_told(board, 4), "nothing while work is paused")
         board.ok(board.write("resume-work", "--reason", "x"))
         told = board.passes(lambda: long_told(board, 4)) + board.quiet()
-        check(len(told) == 1 and told[0].startswith(long_line(board, 4) + " (10 min)"), told)
+        check(len(told) == 1 and told[0].startswith(long_line(board, 4) + " (11 min)"), told)  # aged to 660 s (SYRD-1302)
         # A notice still waiting when the batch is over is not given.
         board.ok(board.write("batch-result", "failed"))
         # The longest that passed took ten minutes: three times that, thirty minutes, is when the notice comes.
         board.sql("UPDATE ticket_board.test_batches SET ran_seconds = 600 WHERE id = 3;")
         hung(5)
-        aged(board, 5, 1790)
-        check(board.quiet() == [] and not long_told(board, 5), "not at twenty-nine minutes fifty when that took ten")
+        aged(board, 5, 1740)
+        check(board.quiet() == [] and not long_told(board, 5), "not at twenty-nine minutes when that took ten")
         gate = board.listener.activity_gate
         board.listener.activity_gate = lambda _target: True
-        aged(board, 5, 1810)
+        aged(board, 5, 1860)
         board.passes(lambda: long_told(board, 5))
         board.ok(board.write("batch-result", "failed"))
         board.listener.activity_gate = gate

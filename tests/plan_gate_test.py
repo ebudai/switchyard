@@ -306,6 +306,12 @@ class Flow:
         self.board.busy.clear()
         return batch
 
+    def forget_waiting(self) -> None:
+        """Before an action whose notices the next pass is checked for (SYRD-1305). A pass types one notice into a
+        pane, so an older one -- left waiting by an earlier pass, and due again seconds later -- takes that pass on a
+        slow run, and the checked one follows in a later one."""
+        self.board.sql("DELETE FROM ticket_board.ticket_notification_queue;")
+
 
 def plan_ticket_to_done(f: Flow, t: str, commit: str, *, user: bool = True, close_on: str = "") -> str:
     """A plan ticket, submitted with `commit`, through Audit (and DAT and User Review when `user`) to the Director's
@@ -448,7 +454,6 @@ def milestone_notice(f: Flow) -> None:
         return f.board.sql("SELECT count(*) FROM ticket_board.notification_trace WHERE event = 'enqueue' "
                            "AND detail->'payload'->>'kind' = 'plan_milestone_complete';")
 
-    f.pass_()
     check(f.act("PGU-920", "cancel", "director") == "ok" and notices() == "0",
           "one deliverable's tickets closed is not the milestone: D1.2 has none yet")
     t = "PGU-930"
@@ -456,6 +461,7 @@ def milestone_notice(f: Flow) -> None:
     check(f.act(t, "set_ticket_deliverable", "director", deliverable="D1.2") == "ok"
           and f.act(t, "route", "director", state="in_progress", assignee="ops") == "ok", "D1.2's ticket")
     check(notices() == "0", "a milestone with open work is not complete")
+    f.forget_waiting()
     check(f.act(t, "cancel", "director") == "ok" and notices() == "2",
           "the last one closed: the Director and the plan owner are told")
     told = f.pass_()
@@ -512,7 +518,7 @@ def findings(f: Flow, approved: str) -> None:
     touched = f.store.commit([approved], {PLAN: plan_text([M1, M2]) + "Rewritten while fixing a bug.\n", "src/b.py": "x\n"},
                              "bug fix that edits the plan")
     f.store.publish("roles/app/pgu-950", touched)
-    f.pass_()
+    f.forget_waiting()
     check(f.act(t, "submit_to_audit", "app", commit_hash=touched) == "ok", "the submission itself is not refused")
     check(count(t, "plan_file_touched") == "1" and count(t, "plan_size") == "0"
           and "Plan finding: " in f.board.sql(f"SELECT string_agg(text, '|') FROM ticket_board.ticket_comments WHERE ticket_id = '{t}';")

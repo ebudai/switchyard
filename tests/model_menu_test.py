@@ -573,12 +573,25 @@ def test_what_the_public_list_sends_never_reaches_the_terminal_raw() -> None:
 
 def test_a_screen_of_one_model_makers_still_fits() -> None:
     """The shape of the real public list: many makers with a model or two each, every one under a heading."""
-    many = json.dumps({"data": [{"id": f"maker{n:02d}/model-9", "supported_parameters": ["tools"]} for n in range(30)]})
-    _chosen, _asked, shown = plan("hermes", router=many)
-    start = shown.index("main model:")
-    end = next(i for i, line in enumerate(shown) if i > start and line.startswith("  (number, part of a name"))
-    check(end - start + 2 <= 24 and "  (1-6 of 30: 'more' for the next page)" in shown,
-          f"{end - start + 2} lines with the prompt: {shown[start:end + 1]}")
+    many = json.dumps({"data": [{"id": f"maker{n:02d}/model-9", "supported_parameters": ["tools"]} for n in range(60)]})
+    saved_lines, saved_cols = os.environ.get("LINES"), os.environ.get("COLUMNS")
+    try:
+        os.environ["LINES"], os.environ["COLUMNS"] = "24", "80"
+        _chosen, _asked, shown = plan("hermes", router=many)
+        start = shown.index("main model:")
+        end = next(i for i, line in enumerate(shown) if i > start and line.startswith("  (number, part of a name"))
+        check(end - start + 2 <= 24 and "  (1-6 of 60: 'more' for the next page)" in shown,
+              f"80x24: {end - start + 2} lines with the prompt: {shown[start:end + 1]}")
+        os.environ["LINES"], os.environ["COLUMNS"] = "50", "120"
+        _chosen, _asked, tall_shown = plan("hermes", router=many)
+        check(any("1-21 of 60" in line for line in tall_shown),
+              f"120x50 uses the taller terminal: {[l for l in tall_shown if 'of 60' in l]}")
+    finally:
+        for k, v in (("LINES", saved_lines), ("COLUMNS", saved_cols)):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def test_an_invalid_answer_after_a_filter_puts_the_default_back() -> None:
@@ -678,28 +691,38 @@ class ManyWays(Lists):
 
 
 def test_the_ways_to_one_model_stand_together_the_makers_own_cli_first() -> None:
-    _chosen, _asked, shown = one_list(cli="claude", runner=ManyWays())
+    """Each distinct model is listed once; native-CLI models (Anthropic, OpenAI, Google) come first."""
+    saved_lines = os.environ.get("LINES")
+    os.environ["LINES"] = "50"
+    try:
+        _chosen, _asked, shown = one_list(cli="claude", runner=ManyWays())
+    finally:
+        if saved_lines is None:
+            os.environ.pop("LINES", None)
+        else:
+            os.environ["LINES"] = saved_lines
     rows = rows_of(shown)
-    at = rows.index("Claude Opus 5.6")
-    check(rows[at:at + 4] == ["Claude Opus 5.6", "Claude Opus 5.6, on the monthly API credits",
-                              "Claude Opus 5.6 (High), through Antigravity", "Claude Opus 5.6, through GitHub Copilot"],
-          f"one row a way, next to each other, Claude Code's first: {rows}")
-    check(rows.count("Claude Opus 5.6") == 1 and not [row for row in rows if "effort" in row],
-          f"no row says how a CLI takes its effort: {rows}")
+    check(rows.count("Claude Opus 5.6") == 1, f"each distinct model appears once: {rows}")
+    check(not [row for row in rows if any(s in row for s in ("monthly API credits", "through Antigravity",
+                                                             "through GitHub Copilot", "through Hermes", "effort"))],
+          f"no duplicate harness/billing suffixes: {rows}")
+    # Anthropic, OpenAI and Google native models all come before Hermes/other models.
+    check(rows.index("GPT-9-Astra") < rows.index("z-ai/glm-5.3:free")
+          and rows.index("gemini-3.7-pro") < rows.index("z-ai/glm-5.3:free"),
+          f"Anthropic, OpenAI and Google native models precede Hermes models: {rows}")
     one = model_menu.Choice("claude-opus-5-6", "Claude Opus 5.6")
     listed = [choice.value for choice in model_rows.rows((("agy", (one,)), ("claude", (one,))))]
-    check(listed == ["claude claude-opus-5-6", "agy claude-opus-5-6"],
-          f"the maker's own CLI comes first, whatever order the lists are read in: {listed}")
+    check(listed == ["claude claude-opus-5-6"],
+          f"the maker's own CLI wins and deduplicates the model, whatever order the lists are read in: {listed}")
 
 
-#: For each CLI: a row of the list, and the model that runtime's own question gives.
+#: For each distinct model row: its expected (runtime, model) resolved directly from the model.
 ROWS = (
     ("claude", "Claude Haiku 5.5", "claude-haiku-5-5"),
-    ("claude-sdk", "Claude Haiku 5.5, on the monthly API credits", "claude-haiku-5-5"),
     ("codex", "GPT-9-Luna", "gpt-9-luna"),
     ("agy", "gemini-3.7-pro", "gemini-3.7-pro"),
-    ("hermes", "z-ai/glm-5.3:free, through Hermes", "z-ai/glm-5.3:free"),
-    ("copilot", "kimi-k9, through GitHub Copilot", "kimi-k9"),
+    ("hermes", "z-ai/glm-5.3:free", "z-ai/glm-5.3:free"),
+    ("copilot", "kimi-k9", "kimi-k9"),
 )
 
 
@@ -716,10 +739,20 @@ def test_a_row_of_each_cli_gives_what_the_two_questions_gave() -> None:
         check(("main effort [" in asked[-1]) is bool(effort), f"{row!r}: effort asked only where the way has levels: {asked}")
     chosen, _asked, shown = one_list("Hermes's own default model, as its setup names it")
     check((chosen.cli, chosen.model) == ("hermes", ""), f"Hermes's own setup has a row too: {chosen} {shown[-6:]}")
+    # A model offered by multiple non-native harnesses (hermes + copilot, not claude) asks which harness, defaulting to Hermes.
+    chosen, asked, shown = one_list("claude-sonnet-9", "", cli="codex")
+    check((chosen.cli, chosen.model) == ("hermes", "anthropic/claude-sonnet-9")
+          and any("which way [Hermes]" in p for p in asked),
+          f"multi-harness non-native model asks which way, defaulting to Hermes: {chosen} {asked}")
+    chosen, asked, shown = one_list("claude-sonnet-9", "2", cli="codex")
+    check((chosen.cli, chosen.model) == ("copilot", "claude-sonnet-9")
+          and any("which way [Hermes]" in p for p in asked),
+          f"choosing the second harness picks Copilot: {chosen} {asked}")
 
 
 def test_enter_takes_the_roles_recommended_model_which_is_in_the_first_part() -> None:
-    for cli, (enter, _second, _source) in EXPECTED.items():
+    for cli in ("claude", "codex", "agy", "hermes"):
+        enter = EXPECTED[cli][0]
         chosen, asked, shown = one_list(cli=cli)
         check((chosen.cli, chosen.model) == (cli, enter), f"{cli}: Enter takes {enter or 'no model'}: {chosen}")
         first = shown[:next(i for i, line in enumerate(shown) if "('c')" in line)]
@@ -750,11 +783,9 @@ def test_a_typed_name_asks_for_its_way_only_when_it_must() -> None:
     chosen, asked, _shown = one_list("c", "gpt-9-luna")
     check((chosen.cli, chosen.model) == ("codex", "gpt-9-luna") and not any("which way" in p for p in asked),
           f"one CLI has it, so nothing more is asked: {chosen} {asked}")
-    chosen, asked, shown = one_list("c", "claude-opus-5-6", "2")
-    check((chosen.cli, chosen.model) == ("claude-sdk", "claude-opus-5-6")
-          and any(p.startswith("main model, which way [") for p in asked)
-          and any("several ways" in line or "Which way should run it?" in line for line in shown),
-          f"two CLIs have it: {chosen} {asked}")
+    chosen, asked, shown = one_list("c", "claude-opus-5-6")
+    check((chosen.cli, chosen.model) == ("claude", "claude-opus-5-6") and not any("which way" in p for p in asked),
+          f"native CLI (claude) is chosen directly for Claude models without asking: {chosen} {asked}")
     chosen, asked, shown = one_list("c", "vendor/unknown-9", "Hermes")
     check((chosen.cli, chosen.model) == ("hermes", "vendor/unknown-9")
           and any("no list has 'vendor/unknown-9'" in line for line in shown), f"no list has it: {chosen} {shown[-10:]}")
@@ -771,10 +802,10 @@ def test_a_typed_name_asks_for_its_way_only_when_it_must() -> None:
           f"a row's whole name takes that row: {chosen} {asked}")
     chosen, asked, _shown = one_list("Claude Opus 5.6", cli="codex")
     check((chosen.cli, chosen.model) == ("claude", "claude-opus-5-6") and len(asked) == 2,
-          f"a row's whole name takes it, though other ways have the same model: {chosen} {asked}")
-    chosen, _asked, shown = one_list("claude-opus-5-6", "2")
-    check((chosen.cli, chosen.model) == ("claude-sdk", "claude-opus-5-6"),
-          f"an id of two rows typed at the list shows those rows: {chosen} {shown[-8:]}")
+          f"a row's whole name takes it directly: {chosen} {asked}")
+    chosen, _asked, shown = one_list("claude-opus-5-6")
+    check((chosen.cli, chosen.model) == ("claude", "claude-opus-5-6"),
+          f"a deduplicated model id typed at the list picks its single row directly: {chosen} {shown[-8:]}")
 
 
 def test_a_list_that_cannot_be_read_is_said_once_and_the_catalogue_stands_in() -> None:
@@ -943,8 +974,10 @@ print("RESULT " + json.dumps({"models": results, "tallest": tallest, "widest": w
 '''
 
 
-def on_a_terminal(cli: str, typed: str) -> tuple[dict, str]:
+def on_a_terminal(cli: str, typed: str, *, lines: int = 24, cols: int = 80) -> tuple[dict, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TICKET_BOARD_", "DIRECTORCTL", "TMUX"))}
+    env["LINES"] = str(lines)
+    env["COLUMNS"] = str(cols)
     master, slave = pty.openpty()
     proc = subprocess.Popen([sys.executable, "-B", "-c", CHILD, str(ROOT), cli], stdin=slave, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, env=env, cwd=str(ROOT))
@@ -969,7 +1002,8 @@ def on_a_terminal(cli: str, typed: str) -> tuple[dict, str]:
 
 
 def test_each_cli_on_a_real_terminal() -> None:
-    for cli, (enter, _second, _source) in EXPECTED.items():
+    for cli in ("claude", "codex", "agy", "hermes"):
+        enter = EXPECTED[cli][0]
         # Three roles' questions: Enter, the third row, and a typed name with the way Enter takes: the role's own CLI.
         got, out = on_a_terminal(cli, "\n3\nc\nmy-model\n\n")
         models = got.get("models", [None, None, None])

@@ -333,8 +333,8 @@ def test_a_claude_role_defaults_to_opus_5_6() -> None:
     from scripts.ticket_board import runtime_catalog
 
     offered = [c.value for c in runtime_catalog.RECORDED_MODELS["claude"]]
-    check(offered[:3] == ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
-          f"Opus 5.6 first, the default; Opus 5.5 and Opus 5 still offered: {offered}")
+    check(offered[:3] == ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6"],
+          f"Opus 5.6 first, the default; Fable 5.2 and Sonnet 5.6 offered next: {offered}")
     for role in ("director", "audit", "designer"):
         asked: list[str] = []
         shown: list[str] = []
@@ -342,9 +342,9 @@ def test_a_claude_role_defaults_to_opus_5_6() -> None:
             role, default_cli="claude", input_func=lambda prompt: asked.append(prompt) or "", print_func=shown.append)
         check(plan.cli == "claude" and plan.model == "claude-opus-5-6" and asked[0] == f"{role} model [Claude Opus 5.6]: ",
               f"{role}: Enter at the model question records claude-opus-5-6: {plan} {asked}")
-        check(any(") Claude Opus 5.5" in line for line in shown) and any(line.endswith(") Claude Opus 5") for line in shown),
-              f"{role}: and Opus 5.5 and Opus 5 are listed: {shown}")
-    for row, model in (("Claude Opus 5.5", "claude-opus-5-5"), ("Claude Opus 5", "claude-opus-5")):
+        check(any(") Claude Fable 5.2" in line for line in shown) and any(") Claude Sonnet 5.6" in line for line in shown),
+              f"{role}: and Fable 5.2 and Sonnet 5.6 are listed: {shown}")
+    for row, model in (("Claude Fable 5.2", "claude-fable-5-2"), ("Claude Sonnet 5.6", "claude-sonnet-5-6")):
         plan = team_launcher._prompt_role_runtime_plan("director", default_cli="claude",
                                                        input_func=lambda _prompt, said=iter([row, ""]): next(said),
                                                        print_func=lambda _l: None)

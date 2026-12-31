@@ -4,7 +4,11 @@ Each distinct model appears once, with no duplicate rows for different harnesses
 determined by the model: Claude -> Claude Code (`claude`), Gemini -> Antigravity (`agy`), ChatGPT/GPT -> Codex
 (`codex`), and the rest -> Hermes (or, if several non-native harnesses offer the same model, which harness is asked).
 Native-CLI models (Anthropic, OpenAI, Google) appear first so all three major makers are immediately visible on the
-first screen, followed by Hermes's own default and the remaining models.
+first screen, followed by Hermes's configured models and any remaining non-native models.
+
+For Antigravity (`agy`) models whose effort level is encoded in the model id (e.g. `gemini-4-neon-{low,medium,high,
+xhigh}`), the model menu shows one row per model family (`Gemini Neon`) and delay-selects the effort level at the
+effort stage, resolving to the concrete `agy` model id while keeping `effort` empty.
 
 `ask` returns (runtime, model). A model of '' is that CLI's own default.
 """
@@ -21,6 +25,11 @@ from scripts.ticket_board import model_policy, runtime_catalog, terminal_select
 from scripts.ticket_board.prompt_schema import KIND_SINGLE, Choice, Field
 
 Row = tuple[str, str]  # (runtime, model)
+
+#: Configured Hermes models shown in the unified model menu (instead of dumping all of OpenRouter).
+HERMES_CONFIGURED_MODELS: tuple[Choice, ...] = (
+    Choice("qwen/qwen4-max", "Qwen4 Max"),
+)
 
 #: A runtime in plain words: what the question for a typed name or multi-harness model lists, and the source lines name.
 WAY_NAMES = {
@@ -42,8 +51,9 @@ VENDORS = {
     "meta-llama": "Meta", "mistralai": "Mistral AI", "qwen": "Alibaba", "moonshotai": "Moonshot AI",
     "deepseek": "DeepSeek", "nvidia": "NVIDIA", "cohere": "Cohere", "microsoft": "Microsoft",
 }
-#: agy makes the reasoning level part of the model's id, so each level is a distinct agy model.
+#: agy makes the reasoning level part of the model's id; we collapse levels into one family row and ask effort after.
 LEVEL = re.compile(r"-(low|medium|high|xhigh|max)$")
+LEVEL_ORDER = ("high", "medium", "low", "xhigh", "max")
 HERMES_OWN = "Hermes's own default model, as its setup names it"
 ASK_ATTEMPTS = terminal_select.MAX_ATTEMPTS
 
@@ -87,22 +97,26 @@ def _way(runtime: str, choice: Choice) -> _Way:
     name = raw_label
     if runtime == "agy" and (found := LEVEL.search(base)):
         base, level = base[: found.start()], found.group(1)
-        name = re.sub(r"\s*(?:\((low|medium|high|xhigh|max)\)|(low|medium|high|xhigh|max))$", "", name, flags=re.I)
+        if name == model and choice.description.strip():
+            name = choice.description.strip()
+        name = re.sub(r"(?:[-_\s]+|\s*\()(low|medium|high|xhigh|max)\)?$", "", name, flags=re.I)
     return _Way(runtime, model, maker_of(runtime, model), base, level, name, raw_label)
 
 
-def _label(way: _Way, shared_name: str, *, include_way: bool = False) -> str:
+def _label(way: _Way, shared_name: str, *, include_way: bool = False, include_level: bool = True) -> str:
     """The row: the model's clean name, with no harness suffix unless `include_way` is set (for keep-current)."""
     if not way.model:
         return HERMES_OWN
-    if way.runtime == "agy" and way.raw_label:
+    if way.runtime == "agy" and not include_level:
+        name = way.name or way.key
+    elif way.runtime == "agy" and way.raw_label:
         name = way.raw_label
     else:
         name = shared_name
         if way.maker == "Anthropic" and name and not name.lower().startswith("claude") and name != way.model:
             name = f"Claude {name}"
         name = name or way.model
-        if way.level and name != way.model and not re.search(rf"\b{re.escape(way.level)}\b", name, re.I):
+        if include_level and way.level and name != way.model and not re.search(rf"\b{re.escape(way.level)}\b", name, re.I):
             name = f"{name} ({way.level.capitalize() if way.level != 'xhigh' else 'XHigh'})"
     if way.key.endswith(":free") and ":free" not in name:
         name = f"{name}, free"
@@ -124,12 +138,19 @@ def _plan_rows(
     lists: Sequence[tuple[str, Sequence[Choice]]],
     *,
     first: str = "",
-) -> tuple[tuple[Choice, ...], tuple[Choice, ...], dict[str, tuple[_Way, ...]], dict[str, str]]:
+) -> tuple[
+    tuple[Choice, ...],
+    tuple[Choice, ...],
+    dict[str, tuple[_Way, ...]],
+    dict[str, tuple[_Way, ...]],
+    dict[str, str],
+]:
     """Collapse `lists` into one row per distinct model, partitioned into native-CLI (Tier 0) and other (Tier 1).
 
-    Returns `(tier0_choices, tier1_choices, ambiguous_ways, headings)`.
+    Returns `(tier0_choices, tier1_choices, ambiguous_ways, agy_levels, headings)`.
     """
     order = [runtime for runtime, _choices in lists]
+    runtimes_present = set(order)
     groups: dict[tuple[str, str], list[_Way]] = {}
     for runtime, choices in lists:
         for choice in choices:
@@ -144,14 +165,26 @@ def _plan_rows(
     tier0_entries: list[tuple[str, int, Choice, bool]] = []  # (maker, pos, choice, is_lead)
     tier1_entries: list[tuple[str, int, Choice, bool, tuple[_Way, ...]]] = []
     ambiguous: dict[str, tuple[_Way, ...]] = {}
+    agy_levels: dict[str, tuple[_Way, ...]] = {}
 
     for pos, ((maker, _key), group_ways) in enumerate(groups.items()):
         native = OWN_CLI.get(maker)
         native_ways = [way for way in group_ways if way.runtime == native] if native else []
         if native_ways:
             if native == "agy":
-                # agy encodes reasoning effort in the model id; each distinct agy model is its own row.
-                for idx, way in enumerate(native_ways):
+                leveled = [way for way in native_ways if way.level]
+                unleveled = [way for way in native_ways if not way.level]
+                if leveled:
+                    # Collapse all effort levels of an agy family into one row; effort is delay-selected next.
+                    primary = next((w for w in leveled if found and (w.runtime, w.model) == found), leveled[0])
+                    val = row_value(primary.runtime, primary.model)
+                    is_lead = bool(found and any((w.runtime, w.model) == found for w in leveled))
+                    multi_level = len(leveled) > 1
+                    label = _label(primary, _shared_name(leveled), include_level=not multi_level)
+                    tier0_entries.append((maker, pos * 100, Choice(val, label), is_lead))
+                    if multi_level:
+                        agy_levels[val] = tuple(leveled)
+                for idx, way in enumerate(unleveled, start=1):
                     val = row_value(way.runtime, way.model)
                     is_lead = bool(found and (way.runtime, way.model) == found)
                     tier0_entries.append((maker, pos * 100 + idx, Choice(val, _label(way, way.name)), is_lead))
@@ -162,6 +195,9 @@ def _plan_rows(
                 is_lead = bool(found and any((w.runtime, w.model) == found for w in group_ways))
                 tier0_entries.append((maker, pos * 100, Choice(val, _label(primary, shared)), is_lead))
         else:
+            # Skip non-native duplicates/old versions of Anthropic/OpenAI/Google when their native CLI is present.
+            if native and native in runtimes_present:
+                continue
             # Non-native model: Hermes first (the default for "the rest"), then list order; one entry per runtime.
             sorted_ways = sorted(group_ways, key=lambda w: (w.runtime != "hermes", order.index(w.runtime)))
             by_rt: dict[str, _Way] = {}
@@ -212,13 +248,13 @@ def _plan_rows(
         else:
             headings[choice.value] = maker
 
-    return tier0_choices, tier1_choices, ambiguous, headings
+    return tier0_choices, tier1_choices, ambiguous, agy_levels, headings
 
 
 def rows(lists: Sequence[tuple[str, Sequence[Choice]]], *, first: str = "") -> tuple[Choice, ...]:
     """Every distinct model of `lists` as one choice: native-CLI models first (Anthropic, OpenAI, Google), then the
     rest."""
-    tier0, tier1, _ambiguous, _headings = _plan_rows(lists, first=first)
+    tier0, tier1, _ambiguous, _agy_levels, _headings = _plan_rows(lists, first=first)
     return (*tier0, *tier1)
 
 
@@ -227,6 +263,9 @@ def _read_lists(runtimes: Sequence[str], *, runner: Any, owner_args: Sequence[st
     memory = model_menu.run_memory()
     lists: dict[str, model_menu.Listing] = {}
     for runtime in runtimes:
+        if runtime == "hermes":
+            lists[runtime] = model_menu.Listing(HERMES_CONFIGURED_MODELS, "configured Hermes models", recorded=True)
+            continue
         key = ("list", runtime, tuple(owner_args), runner is None, unverified_because)
         found = memory.get(key)
         if found is None:
@@ -276,6 +315,35 @@ def _ask_way(name: str, listed: bool, ways: Sequence[str], title: str, *, input_
             return named[0]
         print_func(f"switchyard: answer a number from 1 to {len(ways)}, or the way's name")
     raise terminal_select.Cancelled("model")
+
+
+def _ask_agy_effort(
+    role_label: str,
+    ways: Sequence[_Way],
+    *,
+    default_model: str = "",
+    input_func: Callable[[str], str],
+    print_func: Callable[[str], None],
+) -> _Way:
+    """Delay-select the effort level for an Antigravity (`agy`) model whose levels are encoded in the model id."""
+    ordered = sorted(
+        ways,
+        key=lambda w: (LEVEL_ORDER.index(w.level) if w.level in LEVEL_ORDER else len(LEVEL_ORDER), w.level),
+    )
+    default_level = next((w.level for w in ordered if w.model == default_model), "")
+    if not default_level:
+        default_level = next((lvl for lvl in ("medium", "high") if any(w.level == lvl for w in ordered)),
+                             ordered[0].level)
+    field = Field(
+        name="effort",
+        kind=KIND_SINGLE,
+        title=f"{role_label} effort",
+        choices=tuple(Choice(w.level, w.level) for w in ordered),
+        default=default_level,
+        allow_custom=False,
+    )
+    chosen_level = terminal_select.select_one(field, interactive=True, input_func=input_func, print_func=print_func)
+    return next(w for w in ordered if w.level == chosen_level)
 
 
 def _typed_name(title: str, runtimes: Sequence[str], offered: Sequence[Row], refuse: Callable[[str, str], str] | None,
@@ -371,7 +439,7 @@ def ask(
 
     # The row Enter takes heads the list, so it is on the first screen; else the recommended one, else the current.
     lead = default or next((value for value in (mark, row_value(*current) if held else "") if value), "")
-    tier0, tier1, ambiguous, headings = _plan_rows(tuple(by_runtime.items()), first=lead)
+    tier0, tier1, ambiguous, agy_levels, headings = _plan_rows(tuple(by_runtime.items()), first=lead)
     own_rows = [Choice(row_value(runtime, ""), HERMES_OWN) for runtime in own_default]
     for row in own_rows:
         headings[row.value] = maker_of(*split_value(row.value))
@@ -401,6 +469,10 @@ def ask(
         native = OWN_CLI.get(maker_of(*split_value(default)))
         if native and row_value(native, wanted) in choice_values:
             default = row_value(native, wanted)
+        else:
+            fallback = next((c.value for c in choices if split_value(c.value)[0] == default_runtime), "")
+            if fallback:
+                default = fallback
     if mark and mark not in choice_values:
         native = OWN_CLI.get(maker_of(*split_value(mark)))
         if native and row_value(native, recommended) in choice_values:
@@ -417,7 +489,8 @@ def ask(
     if unverified_because == runtime_catalog.SAID_ONCE:
         print_func("  (recorded)")  # every list is marked, so none passes for the account's own (SYRD-250)
 
-    title = f"{label or role} model"
+    role_label = label or role
+    title = f"{role_label} model"
 
     def not_retired(value: str) -> str:  # a name no row matches is told it is retired, and what replaced it
         problem = _retired(runtimes, value)
@@ -433,6 +506,13 @@ def ask(
             used_custom[0] = True
         return result
 
+    # Allow typing a concrete leveled agy model id (e.g. `gemini-4-neon-low`) directly at the list without asking effort.
+    exact_prefix = "exact:"
+    exact_values: dict[str, str] = {}
+    for ways in agy_levels.values():
+        for way in ways:
+            exact_values[way.model.casefold()] = f"{exact_prefix}{row_value(way.runtime, way.model)}"
+
     field = Field(name="model", kind=KIND_SINGLE, title=title, choices=choices, default=default or None,
                   allow_custom=True, required=False, validate=not_retired)
     menu = model_menu.Menu(
@@ -441,18 +521,32 @@ def ask(
         model_of=lambda choice: split_value(choice.value)[1],
         kept=kept, keep_label=keep_label,
         custom=custom_entry,
+        exact_values=exact_values or None,
     )
     picked = model_menu.ask(
         field, choices, menu, interactive=interactive, input_func=input_func, print_func=print_func)
-    if not used_custom[0] and picked != kept and picked in ambiguous:
-        ways = ambiguous[picked]
-        if interactive:
-            chosen_runtime = _ask_way(
-                labels.get(picked, split_value(picked)[1]), True, [w.runtime for w in ways], title,
-                input_func=input_func, print_func=print_func)
-            chosen_way = next(w for w in ways if w.runtime == chosen_runtime)
+    if picked.startswith(exact_prefix):
+        return split_value(picked[len(exact_prefix):])
+    if not used_custom[0] and picked != kept:
+        if picked in agy_levels:
+            ways = agy_levels[picked]
+            preferred = wanted if default_runtime == "agy" and wanted else (
+                held if current and current[0] == "agy" else "")
+            if interactive:
+                chosen_way = _ask_agy_effort(
+                    role_label, ways, default_model=preferred, input_func=input_func, print_func=print_func)
+                return chosen_way.runtime, chosen_way.model
+            chosen_way = next((w for w in ways if w.model == preferred), ways[0])
             return chosen_way.runtime, chosen_way.model
-        return ways[0].runtime, ways[0].model
+        if picked in ambiguous:
+            ways = ambiguous[picked]
+            if interactive:
+                chosen_runtime = _ask_way(
+                    labels.get(picked, split_value(picked)[1]), True, [w.runtime for w in ways], title,
+                    input_func=input_func, print_func=print_func)
+                chosen_way = next(w for w in ways if w.runtime == chosen_runtime)
+                return chosen_way.runtime, chosen_way.model
+            return ways[0].runtime, ways[0].model
     return split_value(picked)
 
 

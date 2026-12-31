@@ -350,6 +350,8 @@ class Menu:
     kept: str | None = None
     keep_label: str = ""
     custom: Callable[[Callable[[str], str], Callable[[str], None]], str | None] | None = None
+    #: Optional casefolded exact model ids -> return values (e.g. concrete leveled agy ids typed directly).
+    exact_values: Mapping[str, str] | None = None
 
     def heading_of(self, choice: Choice) -> str:
         return self.heading(choice) if self.heading else maker_name(self.runtime, choice.value)
@@ -370,6 +372,8 @@ class Menu:
         if self.model_of is None or raw.isdigit():
             return terminal_select._resolve_token(raw, visible)
         folded = raw.casefold()
+        if self.exact_values and folded in self.exact_values:
+            return Choice(self.exact_values[folded])
         for said in (lambda choice: choice.display, self.model_of):
             named = [choice for choice in visible if said(choice).casefold() == folded]
             if named:

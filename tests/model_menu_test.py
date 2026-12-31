@@ -211,7 +211,7 @@ def models_shown(shown: list[str]) -> list[str]:
 #: Per CLI: the model Enter takes, the model at number 2, and words its list's source line holds.
 EXPECTED = {
     "claude": ("claude-opus-5-6", "claude-fable-5-2", "listed by Claude Code's model list in this account"),
-    "claude-sdk": ("claude-fable-5-2", "claude-opus-5-6", "listed by Claude Code's model list in this account"),
+    "claude-sdk": ("claude-opus-5-6", "claude-opus-5-6", "listed by Claude Code's model list in this account"),
     "codex": ("gpt-9-astra", "gpt-9-luna", "listed by Codex's model list in this account"),
     "agy": ("gemini-4-neon-medium", "gemini-3.7-pro", "listed by agy models in this account"),
     "copilot": ("claude-sonnet-9", "gpt-9-sol", "listed by copilot help config"),
@@ -286,8 +286,8 @@ def test_the_list_is_every_model_grouped_by_maker_with_no_prices() -> None:
 
 def test_a_list_that_cannot_be_read_falls_back_to_the_catalog_and_says_so() -> None:
     for cli, said, first in (("claude", "Claude Code's model list in this account could not be read", "claude-opus-5-6"),
-                             ("claude-sdk", "Claude Code's model list in this account could not be read", "claude-opus-5-5"),
-                             ("codex", "Codex's model list in this account could not be read", "gpt-5.6-sol"),
+                             ("claude-sdk", "Claude Code's model list in this account could not be read", "claude-opus-5-6"),
+                             ("codex", "Codex's model list in this account could not be read", "gpt-6.1-sol"),
                              ("copilot", "copilot help config could not be read", "claude-sonnet-5.5"),
                              ("agy", "`agy models` could not be read", "gemini-4-neon-medium")):
         chosen, _asked, shown = plan(cli, runner=Lists(unreadable=True))
@@ -338,16 +338,24 @@ def test_every_place_that_asks_applies_the_projects_setting() -> None:
     def ask(prompt: str) -> str:
         return "cancel" if prompt.startswith("director model") else ""
 
-    for commercial, expected in ((True, True), (False, False)):
-        shown.clear()
-        try:
-            with OpenRouter(openrouter()):
-                team_launcher._prompt_switchyard_role_plan(
-                    commercial=commercial, input_func=ask, print_func=shown.append)
-        except SystemExit:
-            pass
-        check(any(hidden in line for line in shown) is expected,
-              f"new, commercial={commercial}: {[line for line in shown if 'shown' in line]}")
+    saved_hermes = model_rows.HERMES_CONFIGURED_MODELS
+    model_rows.HERMES_CONFIGURED_MODELS = (
+        *saved_hermes,
+        model_menu.Choice("z-ai/glm-5.3:free", "GLM 5.3 Free"),
+    )
+    try:
+        for commercial, expected in ((True, True), (False, False)):
+            shown.clear()
+            try:
+                with OpenRouter(openrouter()):
+                    team_launcher._prompt_switchyard_role_plan(
+                        commercial=commercial, input_func=ask, print_func=shown.append)
+            except SystemExit:
+                pass
+            check(any(hidden in line for line in shown) is expected,
+                  f"new, commercial={commercial}: {[line for line in shown if 'shown' in line]}")
+    finally:
+        model_rows.HERMES_CONFIGURED_MODELS = saved_hermes
     # `set-role-runtime`: porter has no root record, which counts as commercial.
     with OpenRouter(openrouter()):
         code, after, _asked, lines, _ = set_role(["cancel"], runtime="hermes")
@@ -425,10 +433,11 @@ def test_without_a_terminal_nothing_is_read_from_it_and_the_default_stands() -> 
     def never(_prompt: str) -> str:
         raise AssertionError("FAILED CHECK: a non-interactive run asked")
 
-    for cli in ("claude", "codex", "agy", "copilot"):
+    for cli, expected in (("claude", EXPECTED["claude"][0]), ("codex", EXPECTED["codex"][0]),
+                          ("agy", EXPECTED["agy"][0]), ("copilot", "kimi-k9")):
         chosen = team_launcher._prompt_role_runtime_plan(
             "main", default_cli=cli, runner=Lists(), interactive=False, input_func=never, print_func=lambda _l: None)
-        check(chosen.model == EXPECTED[cli][0], f"{cli}: {chosen}")
+        check(chosen.model == expected, f"{cli}: {chosen}")
 
 
 # -- set-role-runtime ---------------------------------------------------------------------------------------------------
@@ -628,8 +637,23 @@ def test_long_names_and_descriptions_stay_within_the_width() -> None:
     long = json.dumps({"data": [{"id": "vendor/" + "x" * 120, "supported_parameters": ["tools"]}]})
     _chosen, _asked, shown = plan("hermes", router=long)
     check(max(len(line) for line in shown if "vendor/xxx" in line) == 79, f"a long id is cut at 79: {shown}")
-    _chosen, _asked, shown = plan("claude-sdk", runner=Lists(unreadable=True))
-    row = next(line for line in shown if line.startswith("  1) Opus 5.5"))
+    shown = []
+    field = team_launcher.Field(
+        name="model",
+        kind="single",
+        title="main model",
+        choices=(model_menu.Choice("claude-opus-5-6", "Opus 5.6", "Very detailed model description " * 5),),
+        default="claude-opus-5-6",
+        allow_custom=True,
+    )
+    model_menu.ask(
+        field,
+        field.choices,
+        model_menu.Menu(runtime="claude", recommended="claude-opus-5-6"),
+        input_func=lambda _p: "",
+        print_func=shown.append,
+    )
+    row = next(line for line in shown if line.startswith("  1) Opus 5.6"))
     check(len(row) <= 79 and row.endswith("...  [recommended, default]"),
           f"a long description is shortened and the marks stay: {len(row)} {row!r}")
 
@@ -707,8 +731,8 @@ def test_the_ways_to_one_model_stand_together_the_makers_own_cli_first() -> None
                                                              "through GitHub Copilot", "through Hermes", "effort"))],
           f"no duplicate harness/billing suffixes: {rows}")
     # Anthropic, OpenAI and Google native models all come before Hermes/other models.
-    check(rows.index("GPT-9-Astra") < rows.index("z-ai/glm-5.3:free")
-          and rows.index("gemini-3.7-pro") < rows.index("z-ai/glm-5.3:free"),
+    check(rows.index("GPT-9-Astra") < rows.index("Qwen4 Max")
+          and rows.index("gemini-3.7-pro") < rows.index("Qwen4 Max"),
           f"Anthropic, OpenAI and Google native models precede Hermes models: {rows}")
     one = model_menu.Choice("claude-opus-5-6", "Claude Opus 5.6")
     listed = [choice.value for choice in model_rows.rows((("agy", (one,)), ("claude", (one,))))]
@@ -721,7 +745,7 @@ ROWS = (
     ("claude", "Claude Haiku 5.5", "claude-haiku-5-5"),
     ("codex", "GPT-9-Luna", "gpt-9-luna"),
     ("agy", "gemini-3.7-pro", "gemini-3.7-pro"),
-    ("hermes", "z-ai/glm-5.3:free", "z-ai/glm-5.3:free"),
+    ("hermes", "Qwen4 Max", "qwen/qwen4-max"),
     ("copilot", "kimi-k9", "kimi-k9"),
 )
 
@@ -739,15 +763,29 @@ def test_a_row_of_each_cli_gives_what_the_two_questions_gave() -> None:
         check(("main effort [" in asked[-1]) is bool(effort), f"{row!r}: effort asked only where the way has levels: {asked}")
     chosen, _asked, shown = one_list("Hermes's own default model, as its setup names it")
     check((chosen.cli, chosen.model) == ("hermes", ""), f"Hermes's own setup has a row too: {chosen} {shown[-6:]}")
-    # A model offered by multiple non-native harnesses (hermes + copilot, not claude) asks which harness, defaulting to Hermes.
-    chosen, asked, shown = one_list("claude-sonnet-9", "", cli="codex")
-    check((chosen.cli, chosen.model) == ("hermes", "anthropic/claude-sonnet-9")
-          and any("which way [Hermes]" in p for p in asked),
-          f"multi-harness non-native model asks which way, defaulting to Hermes: {chosen} {asked}")
-    chosen, asked, shown = one_list("claude-sonnet-9", "2", cli="codex")
-    check((chosen.cli, chosen.model) == ("copilot", "claude-sonnet-9")
-          and any("which way [Hermes]" in p for p in asked),
-          f"choosing the second harness picks Copilot: {chosen} {asked}")
+    # Antigravity leveled families collapse to one row and delay-select effort at the effort stage.
+    chosen, asked, shown = one_list("gemini-4-neon", "low", cli="codex", runner=ResearchLists())
+    check((chosen.cli, chosen.model, chosen.effort) == ("agy", "gemini-4-neon-low", "")
+          and asked[-1] == "main effort [medium]: ",
+          f"agy live family delay-selects effort into the concrete model id: {chosen} {asked}")
+    chosen, asked, shown = one_list("Gemini Neon", "high", cli="codex", runner=Lists(unreadable=True))
+    check((chosen.cli, chosen.model, chosen.effort) == ("agy", "gemini-4-neon-high", "")
+          and asked[-1] == "main effort [medium]: ",
+          f"agy recorded family delay-selects effort into the concrete model id: {chosen} {asked}")
+    # A model offered by multiple non-native harnesses (hermes + copilot) asks which harness, defaulting to Hermes.
+    saved_hermes = model_rows.HERMES_CONFIGURED_MODELS
+    model_rows.HERMES_CONFIGURED_MODELS = (*saved_hermes, model_menu.Choice("moonshotai/kimi-k9", "Kimi K9"))
+    try:
+        chosen, asked, shown = one_list("Kimi K9", "", cli="codex")
+        check((chosen.cli, chosen.model) == ("hermes", "moonshotai/kimi-k9")
+              and any("which way [Hermes]" in p for p in asked),
+              f"multi-harness non-native model asks which way, defaulting to Hermes: {chosen} {asked}")
+        chosen, asked, shown = one_list("Kimi K9", "2", cli="codex")
+        check((chosen.cli, chosen.model) == ("copilot", "kimi-k9")
+              and any("which way [Hermes]" in p for p in asked),
+              f"choosing the second harness picks Copilot: {chosen} {asked}")
+    finally:
+        model_rows.HERMES_CONFIGURED_MODELS = saved_hermes
 
 
 def test_enter_takes_the_roles_recommended_model_which_is_in_the_first_part() -> None:
@@ -815,25 +853,30 @@ def test_a_list_that_cannot_be_read_is_said_once_and_the_catalogue_stands_in() -
             runner=Lists(unreadable=True), commercial=False, input_func=lambda _p: "", print_func=shown.append,
             owner_user="")
     check(sum("release's catalogue of" in line for line in shown) == 1
-          and sum("OpenRouter's model list could not be read" in line for line in shown) == 1,
+          and sum("configured Hermes models" in line for line in shown) == 1,
           f"said once for the whole run: {[line for line in shown if line.startswith('  (')]}")
-    check([(c.role, c.cli, c.model) for c in plan_][-1] == ("ops", "codex", "gpt-5.6-sol"), f"{plan_}")
+    check([(c.role, c.cli, c.model) for c in plan_][-1] == ("ops", "codex", "gpt-6.1-sol"), f"{plan_}")
 
 
 def test_the_one_list_keeps_to_the_projects_setting_row_by_row() -> None:
-    with model_menu.project_policy(model_policy.Policy(commercial=True, declared=True, project="porter")):
-        _chosen, _asked, shown = one_list()
-    text = "\n".join(shown)
-    check("glm-5.3:free" not in text and any("not shown, because this project" in line or
-                                             "not shown, because porter is commercial" in line for line in shown),
-          f"the free offer's row is left out and counted: {[line for line in shown if 'shown' in line]}")
-    # Typed rather than picked, it is refused at the question, naming the role, and the question goes on.
-    with model_menu.project_policy(model_policy.Policy(commercial=True, declared=True, project="porter")):
-        chosen, asked, shown = one_list("c", "z-ai/glm-5.3:free", "", "GPT-9-Luna")  # Hermes alone lists it: no way asked
-    refused = [line for line in shown if "role main" in line and "glm-5.3:free" in line]
-    check((chosen.cli, chosen.model) == ("codex", "gpt-9-luna") and len(refused) == 1
-          and asked.count("main model (exact name, Enter for the list): ") == 2,
-          f"a refused typed name is said and asked again: {chosen} {refused} {asked}")
+    saved_hermes = model_rows.HERMES_CONFIGURED_MODELS
+    model_rows.HERMES_CONFIGURED_MODELS = (*saved_hermes, model_menu.Choice("z-ai/glm-5.3:free", "GLM 5.3 Free"))
+    try:
+        with model_menu.project_policy(model_policy.Policy(commercial=True, declared=True, project="porter")):
+            _chosen, _asked, shown = one_list()
+        text = "\n".join(shown)
+        check("glm-5.3:free" not in text and any("not shown, because this project" in line or
+                                                 "not shown, because porter is commercial" in line for line in shown),
+              f"the free offer's row is left out and counted: {[line for line in shown if 'shown' in line]}")
+        # Typed rather than picked, it is refused at the question, naming the role, and the question goes on.
+        with model_menu.project_policy(model_policy.Policy(commercial=True, declared=True, project="porter")):
+            chosen, asked, shown = one_list("c", "z-ai/glm-5.3:free", "", "GPT-9-Luna")  # Hermes alone lists it: no way asked
+        refused = [line for line in shown if "role main" in line and "glm-5.3:free" in line]
+        check((chosen.cli, chosen.model) == ("codex", "gpt-9-luna") and len(refused) == 1
+              and asked.count("main model (exact name, Enter for the list): ") == 2,
+              f"a refused typed name is said and asked again: {chosen} {refused} {asked}")
+    finally:
+        model_rows.HERMES_CONFIGURED_MODELS = saved_hermes
 
 
 def test_add_role_asks_the_one_list_and_enter_names_no_model() -> None:

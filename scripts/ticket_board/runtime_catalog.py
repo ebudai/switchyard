@@ -154,14 +154,13 @@ RUNTIMES: tuple[Choice, ...] = (
 RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
     "claude": (
         Choice("claude-opus-5-6", "Opus 5.6", "the default for a Claude role"),
-        Choice("claude-opus-5-5", "Opus 5.5", "the previous default, still chosen explicitly"),
-        Choice("claude-opus-5", "Opus 5", "an earlier default, still chosen explicitly"),
-        Choice("claude-haiku-5-5", "Haiku 5.5", "Router's default"),
+        Choice("claude-fable-5-2", "Fable 5.2"),
         Choice("claude-sonnet-5-6", "Sonnet 5.6", "the Detective's default"),
+        Choice("claude-haiku-5-5", "Haiku 5.5", "Router's default"),
     ),
     "claude-sdk": (
-        Choice("claude-opus-5-5", "Opus 5.5", "the default for a Claude Agent SDK role on monthly API credits"),
         Choice("claude-opus-5-6", "Opus 5.6"),
+        Choice("claude-fable-5-2", "Fable 5.2"),
         Choice("claude-sonnet-5-6", "Sonnet 5.6"),
         Choice("claude-haiku-5-5", "Haiku 5.5"),
     ),
@@ -171,15 +170,25 @@ RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
         Choice("glm-5.3-flash", "GLM-5.3-Flash"),
     ),
     "codex": (
-        Choice("gpt-5.6-sol", "GPT-5.6 Sol", "configured for main"),
-        Choice("gpt-5.5", "GPT-5.5", "configured for app and ops"),
+        Choice("gpt-6.1-sol", "GPT-6.1-Sol", "the default for a Codex role"),
+        Choice("gpt-6.3-astra", "GPT-6.3-Astra"),
+        Choice("gpt-6.1-terra", "GPT-6.1 Terra"),
+        Choice("gpt-6-luna", "GPT-6-Luna"),
     ),
     "agy": (
         Choice("gemini-4-neon-medium", "Gemini Neon (Medium)", "the default for an agy role"),
-        Choice("gemini-3.7-flash-high", "Gemini 3.7 Flash High", "configured for inspector"),
-        Choice("gemini-3.7-pro", "Gemini 3.7 Pro"),
         Choice("gemini-4-neon-low", "Gemini Neon (Low)", "a new Researcher's default"),
+        Choice("gemini-4-neon-high", "Gemini Neon (High)"),
+        Choice("gemini-4-neon-xhigh", "Gemini Neon (XHigh)"),
+        Choice("gemini-4-carbon-medium", "Gemini Carbon (Medium)"),
+        Choice("gemini-4-carbon-low", "Gemini Carbon (Low)"),
+        Choice("gemini-4-carbon-high", "Gemini Carbon (High)"),
         Choice("gemini-helium-high", "Gemini Helium (High)", "explicit choice, replacing retired Gemini Hydrogen"),
+        Choice("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+        Choice("gemini-helium-medium", "Gemini Helium (Medium)"),
+        Choice("gemini-helium-low", "Gemini Helium (Low)"),
+        Choice("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+        Choice("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
     ),
     "hermes": (),
     "copilot": (
@@ -326,7 +335,7 @@ def picker_default_model(runtime: str) -> str:
     (`agy models`), the picker promotes this model only when the account actually lists it, falling back to the
     account's first listed model otherwise.
     """
-    recorded = RECORDED_MODELS.get(runtime, ()) if runtime in ("claude", "claude-glm", "agy") else ()
+    recorded = RECORDED_MODELS.get(runtime, ()) if runtime in ("claude", "claude-glm", "codex", "agy") else ()
     return recorded[0].value if recorded else ""
 
 

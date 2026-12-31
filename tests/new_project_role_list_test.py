@@ -201,7 +201,7 @@ def candidate(got: dict, base: dict) -> None:
               "names; numbers from the list are added to it and finish the question" in shown(case),
               f"{label}: the confirmation lists the whole selection and says what Enter and numbers do: {shown(case)}")
         check(all(entry[1] for entry in case["plan"]) and [e for e in case["plan"] if e[0] == "ops"][0][1] == "codex"
-              and "ops model [GPT-5.6 Sol]: " in asks(case)  # one question: its row decides the runtime (SYRD-1096)
+              and "ops model [GPT-6.1-Sol]: " in asks(case)  # one question: its row decides the runtime (SYRD-1096)
               and "ops effort [high]: " in asks(case),
               f"{label}: ops is asked its model and effort like any implementer: {case['plan']}")
     mixed = got["mixed"]

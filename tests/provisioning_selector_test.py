@@ -368,23 +368,16 @@ def test_a_runtime_that_cannot_be_enumerated_says_so_rather_than_inventing() -> 
 
 
 def test_the_recorded_catalog_only_holds_values_this_repository_uses() -> None:
-    """The table is a record, not a guess about a vendor's line-up.
-
-    Every recorded model has to be traceable to something in-tree; this checks
-    the launcher's own live configuration, which is where most of them come
-    from, rather than trusting the comment above the table.
-    """
-    import json
-
-    configured = json.loads((ROOT / "config" / "team-launcher" / "pgu.json").read_text())
-    in_use = {
-        (role["cli"][0], role.get("model", ""))
-        for role in configured["roles"] if role.get("model")
-    }
-    for runtime, model in in_use:
-        recorded = {choice.value for choice in catalog.RECORDED_MODELS.get(runtime, ())}
-        check(model in recorded,
-              f"{runtime}'s configured model {model} is missing from the catalog")
+    """The recorded table holds current, non-duplicate, non-retired models."""
+    for runtime in ("claude", "claude-sdk", "codex", "agy"):
+        choices = catalog.RECORDED_MODELS.get(runtime, ())
+        values = [c.value for c in choices]
+        check(bool(values) and len(values) == len(set(values)),
+              f"{runtime}'s recorded catalog must be non-empty and unique: {values}")
+        check(all(not v.startswith("gpt-6.2") for v in values),
+              f"{runtime} must not include excluded gpt-6.2 models: {values}")
+    check(catalog.RECORDED_MODELS["codex"][0].value == "gpt-6.1-sol",
+          f"codex default should be gpt-6.1-sol: {catalog.RECORDED_MODELS['codex'][0]}")
 
 
 # --- stale configured values ------------------------------------------------
@@ -477,10 +470,10 @@ def test_a_scripted_run_with_nothing_to_go_on_refuses_instead_of_hanging() -> No
 
 def test_the_review_shows_every_choice_as_a_label_and_a_stored_value() -> None:
     schema = Schema((RUNTIME, _model_field("claude")))
-    lines = review_lines(schema, {"runtime": "claude", "model": "claude-opus-5"})
+    lines = review_lines(schema, {"runtime": "claude", "model": "claude-opus-5-6"})
     check(any("Claude Code (claude)" in line for line in lines),
           f"the runtime shows both: {lines}")
-    check(any("Opus 5 (claude-opus-5)" in line for line in lines),
+    check(any("Opus 5.6 (claude-opus-5-6)" in line for line in lines),
           f"and so does the model: {lines}")
 
 

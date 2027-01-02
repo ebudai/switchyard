@@ -132,6 +132,7 @@ HOST_ONLY: dict[str, tuple[str, ...]] = {
         "autonomous_mode_browser_test",
         "board_ui_delegation_browser_test",
         "drain_button_browser_test",
+        "detail_pointer_hold_browser_test",  # SYRD-1330: trusts the board UI user's record, as its UAT siblings do
         "review_page_return_test",
         "router_role_browser_test",
         "tailnet_uat_browser_test",

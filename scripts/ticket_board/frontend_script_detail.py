@@ -74,7 +74,47 @@ SCRIPT_DETAIL = """    function selectedTicket() {
       return `Queue: #${queue.position} in ${queue.implementer}'s queue, behind ${queue.active_ticket || 'nothing active'}${waiting}`;
     }
 
+    // SYRD-1330: a button drawn again between a mouse press and its release gets no click, so a redraw of the open ticket
+    // waits while a mouse or pen is down in it. The wait ends at the release, after the click that follows it in the same
+    // gesture (a timer, so the click has run first), and the ticket is drawn once with the newest state. A pointer that
+    // never comes up ends it after DETAIL_HOLD_LIMIT_MS, and pointercancel or a lost window does the same. Touch keeps
+    // SYRD-1324's remembered decisions, as they were.
+    const DETAIL_HOLD_LIMIT_MS = 10000;
+    const detailHold = { down: false, pending: false, timer: null };
+
+    function detailHoldRelease() {
+      if (!detailHold.down) {
+        return;
+      }
+      detailHold.down = false;
+      window.clearTimeout(detailHold.timer);
+      detailHold.timer = null;
+      window.setTimeout(() => {
+        if (detailHold.down || !detailHold.pending) {
+          return;
+        }
+        detailHold.pending = false;
+        renderDetail();
+      }, 0);
+    }
+
+    document.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'touch' || !detailContentEl.contains(event.target)) {
+        return;
+      }
+      detailHold.down = true;
+      window.clearTimeout(detailHold.timer);
+      detailHold.timer = window.setTimeout(detailHoldRelease, DETAIL_HOLD_LIMIT_MS);
+    }, true);
+    window.addEventListener('pointerup', detailHoldRelease, true);
+    window.addEventListener('pointercancel', detailHoldRelease, true);
+    window.addEventListener('blur', detailHoldRelease);
+
     function renderDetail() {
+      if (detailHold.down) {
+        detailHold.pending = true;
+        return;
+      }
       const ticket = selectedTicket();
       // SYRD-1311: what was typed during a complexity save belongs to one visit of a ticket. Every way of leaving it
       // draws the detail for something else; a comment or a sign-off clears the draft and stays.

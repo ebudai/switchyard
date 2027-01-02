@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -208,10 +209,15 @@ def test_a_shell_suite_that_wraps_itself_passes_a_signal_on_as_128_plus_n() -> N
     """SYRD-1313 (audit r1): a shell suite that runs itself behind live_boundary.py and is then killed by SIGKILL says
     exit 137 (SIGKILL), not exit 247, on the host and in the sandbox."""
     root = _tree({})
+    for name in ("live_boundary.py", "live_boundary_shim.c"):
+        shutil.copy2(HERE / name, root / "tests" / name)
+    shutil.copytree(HERE / "boundary_site", root / "tests" / "boundary_site",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    boundary = shlex.quote(str(root / "tests" / "live_boundary.py"))
     script = ("#!/bin/bash\n"
               "if [ -z \"$WRAP_FIXTURE_INSIDE\" ]; then\n"
               "  export WRAP_FIXTURE_INSIDE=1\n"
-              f"  exec python3 {HERE / 'live_boundary.py'} --run -- bash \"${{BASH_SOURCE[0]}}\" \"$@\"\n"
+              f"  exec python3 {boundary} --run -- bash \"${{BASH_SOURCE[0]}}\" \"$@\"\n"
               "fi\n"
               "kill -KILL $$\n")
     (root / "tests" / "wrap_test.sh").write_text(script, encoding="utf-8")

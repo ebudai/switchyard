@@ -917,7 +917,7 @@ async def an_old_ctrl_c_leaves_later_turns_alone(rig: Rig) -> None:
     check(len(client.sent) == 1, "a line typed during a stop waits")
     await client.say(result(**ABORTED, origin=WOKEN))
     await until(lambda: len(client.sent) == 2, "and is sent when the stop is over")
-    check(rig.told[-2:] == ["Stop", "UserPromptSubmit"], f"after idle: {rig.told}")
+    check(rig.told[-2:] == ["Waiting", "UserPromptSubmit"], f"busy until it is sent, never idle between: {rig.told}")
     await client.say(init())
     await asyncio.sleep(3 * stop.grace)
     check(client.interrupts == 2 and not client.closing and rig.state() == "busy", "the prompt's turn goes on")
@@ -952,8 +952,10 @@ async def ctrl_c_replaces_a_hung_claude_code(rig: Rig) -> None:
         check(rig.told == ["UserPromptSubmit"] and not client.closed, f"no idle while it closes: {rig.told}")
         if answers:  # typed while it closes; otherwise as soon as the record says idle
             terminal.type(text + "\n")
-        await until(lambda: "Stop" in rig.told, "idle")
-        check(client.closed, "idle only once it is closed")
+        ended = "Waiting" if answers else "Stop"  # a prompt that waits keeps the pane busy
+        await until(lambda: ended in rig.told, "the turn is over")
+        check(client.closed, "only once it is closed")
+        check(not answers or "Stop" not in rig.told, f"never idle while the prompt waits: {rig.told}")
         if not answers:
             terminal.type(text + "\n")
         await until(lambda: Client.latest is not client and Client.latest.sent, "the next prompt goes to a new one")
@@ -994,7 +996,8 @@ async def an_interrupted_turn_is_over_at_its_result(rig: Rig) -> None:
     await client.say(result(**ABORTED, user_message_uuid=client.sent[-1]["uuid"]))
     await answers(rig, terminal, client, "next")
     await until(lambda: rig.state() == "idle", "idle")
-    check(rig.told == ["Stop", "UserPromptSubmit", "Stop"] and banners(terminal) == 1, f"idle once each: {rig.told}")
+    check(rig.told == ["Waiting", "UserPromptSubmit", "Stop"] and banners(terminal) == 1,
+          f"idle once, when the prompt that waited is over: {rig.told}")
 
     stop.once_more = 0.2  # Claude Code misses an interrupt that comes with the prompt
     terminal.type("missed\n")

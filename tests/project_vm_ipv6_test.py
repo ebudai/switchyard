@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """SYRD-980: a project VM's network on a host whose outside interface has no usable IPv6.
 
-passt refuses `--outbound-if6` there ("External interface not usable"), so the VM never started. The supervisor reads
-the interface's IPv6 at each start and runs passt bound to both families where it is usable, and IPv4 only
+passt before `2026_12_23.4f22a85` refuses `--outbound-if6` there ("External interface not usable"), so the VM never
+started (from `2026_12_23.4f22a85`, passt accepts it and logs "No IPv6 nameserver available for NDP/DHCPv6" without
+an IPv6 nameserver; the rule stays because older passt still needs it, SYRD-1337). The supervisor reads the
+interface's IPv6 at each start and runs passt bound to both families where it is usable, and IPv4 only
 (`--ipv4-only --outbound-if4`) where it is not: never IPv6 on and unbound, which would reach the host's own addresses
 (SYRD-919).
 - **The rule:** `outbound_ipv6` against `/proc/net/if_inet6` lines for each case measured with real passt.
 - **Real passt:** the supervisor's own rule and argv in a network namespace with a link-local address alone, and in
-  one with a global address; the old form refused in the first.
+  one with a global address; the old form refused on passt through `2026_12_04.a39d958` and accepted from
+  `2026_12_23.4f22a85`.
 - **A supervised start** on project_vm_test's rig (stand-in qemu, ssh and passt) with a link-local address alone:
   the VM runs, passt is IPv4 only and bound, and the record says `ipv6: false`.
 """
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import shutil
 import signal
 import subprocess
@@ -47,8 +51,10 @@ def check(condition: object, detail: object) -> None:
 
 
 def test_the_outside_interface_has_ipv6_only_where_passt_will_bind_it() -> None:
-    """passt 2026_10_02 measured in network namespaces (SYRD-980): `--outbound-if6` runs with a global or ULA address
-    on the interface, default route or not, and exits 1 with a link-local one alone or a deprecated one."""
+    """passt 2026_10_02.cba3570 and 2026_12_04.a39d958 measured in network namespaces (SYRD-980, SYRD-1337):
+    `--outbound-if6` runs with a global or ULA address on the interface, default route or not, and exits 1 with a
+    link-local one alone or a deprecated one. From passt 2026_12_23.4f22a85, `--outbound-if6` starts in those cases
+    too; the rule stays for older passt."""
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         inet6 = Path(tmp) / "if_inet6"
         saved = supervisor.IF_INET6
@@ -112,11 +118,14 @@ RUN
 
 def test_real_passt_starts_with_ipv6_or_without() -> None:
     """The supervisor's own rule and argv, on a host with a link-local IPv6 address alone and on one with a global
-    address, each a network namespace of its own: real passt starts either way, and the old form is refused on the
-    first (SYRD-980, the host setup's first real run)."""
+    address, each a network namespace of its own: real passt starts either way; the old form is refused on the first
+    through passt 2026_12_04.a39d958 (SYRD-980) and starts from passt 2026_12_23.4f22a85 (SYRD-1337)."""
     if subprocess.run(["unshare", "-rn", "true"], capture_output=True).returncode != 0 or not shutil.which("passt"):
         check(True, "no user namespaces or no passt here: measured where there are")
         return
+    version_run = subprocess.run(["passt", "--version"], capture_output=True, text=True, check=False)
+    version_match = re.search(r"^passt (\d{4}_\d{2}_\d{2})\b", version_run.stdout, re.MULTILINE)
+    version = version_match.group(1) if version_match else None
     seen = {}
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         for host in ("link-local", "global"):
@@ -129,8 +138,18 @@ def test_real_passt_starts_with_ipv6_or_without() -> None:
           and "--ipv4-only --outbound-if4 enp9s0" in chosen["link-local"]
           and "--outbound-if6" not in chosen["link-local"],
           f"a link-local address alone: passt runs IPv4 only, bound: {seen['link-local']}")
-    check("both ipv6=False refused" in seen["link-local"] and "External interface not usable" in seen["link-local"],
-          f"where the form bound to both families is refused, as on this host: {seen['link-local']}")
+    both_ll = next((line for line in seen["link-local"].splitlines() if line.startswith("both ")),
+                   seen["link-local"])
+    if version is not None and version <= "2026_12_04":
+        check(both_ll.startswith("both ipv6=False refused ") and "External interface not usable" in both_ll,
+              f"passt {version} refuses the form bound to both families here: {seen['link-local']}")
+    elif version is not None and version >= "2026_12_23":
+        check(both_ll.startswith("both ipv6=False up "),
+              f"passt {version} starts with the form bound to both families here: {seen['link-local']}")
+    else:
+        check((both_ll.startswith("both ipv6=False refused ") and "External interface not usable" in both_ll)
+              or both_ll.startswith("both ipv6=False up "),
+              f"passt {version or 'unknown'} neither starts nor refuses for the known reason: {seen['link-local']}")
     check(chosen["global"].startswith("chosen ipv6=True up ")
           and "--outbound-if4 enp9s0 --outbound-if6 enp9s0" in chosen["global"]
           and "--ipv4-only" not in chosen["global"],

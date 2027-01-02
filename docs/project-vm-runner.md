@@ -166,10 +166,12 @@ So the guest's network is passt, never slirp, with:
   where an unbound socket reached both. It still reaches the internet, and other machines on the LAN as any machine
   there can. **Where that interface has no usable IPv6, the guest is IPv4 only** (SYRD-980): `--ipv4-only
   --outbound-if4 <interface>`, and only the IPv4 DNS servers. Usable means a global-scope address on the interface
-  (a ULA counts) that is not deprecated, tentative or failed. That is passt's own test: with a link-local address
-  alone, with or without an IPv6 default route, or with a deprecated one, `--outbound-if6` exits 1 with "External
-  interface not usable". IPv6 is never left on and unbound, which would carry the guest's IPv6 to the host's own
-  addresses;
+  (a ULA counts) that is not deprecated, tentative or failed. Through passt `2026_12_04.a39d958` (measured on
+  `2026_10_02.cba3570` and `2026_12_04.a39d958`), that was passt's own test: with a link-local address alone, with
+  or without an IPv6 default route, or with a deprecated one, `--outbound-if6` exits 1 with "External interface not
+  usable". From `2026_12_23.4f22a85`, passt starts in those cases (printing "No IPv6 nameserver available for
+  NDP/DHCPv6" without an IPv6 nameserver); the rule stays because older passt still needs it (SYRD-1337). IPv6 is
+  never left on and unbound, which would carry the guest's IPv6 to the host's own addresses;
 - **an nft rule for the VM account** (SYRD-919, the host setup's `switchyard-project-vm-host-reach.service`): passt runs
   as that account, and none of its connections may go to an address of the host's own but loopback. Without it, a
   bound socket still reaches the host's own LAN address: measured through passt in a kit VM, a guest's root that

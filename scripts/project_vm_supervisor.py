@@ -14,8 +14,8 @@
   round 1). passt maps nothing to the host's loopback (`--map-host-loopback none`), and every connection it makes
   for the guest is bound to the interface of the host's default route (`--outbound-if4/6`), which cannot reach the
   host's loopback or its tailnet addresses either (measured: ENETUNREACH and no answer, where an unbound socket
-  reached both). Where that interface has no usable IPv6, passt refuses `--outbound-if6`, so the guest is IPv4 only
-  (`--ipv4-only`), never IPv6 unbound (SYRD-980). The guest's DNS is the host's upstream servers, since the host's
+  reached both). Where that interface has no usable IPv6, passt before 2026_12_23.4f22a85 refuses `--outbound-if6`,
+  so the guest is IPv4 only (`--ipv4-only`), never IPv6 unbound (SYRD-980; rule kept for older passt, SYRD-1337). The guest's DNS is the host's upstream servers, since the host's
   own stub is on its loopback. The guest's ssh is passt's inbound forward on the host's 127.0.0.1;
 - serves the board's port on the host's 127.0.0.1 at the same number, because the board's UI confirmations require
   `Host: 127.0.0.1:<its own port>` (`ui_delegation._same_origin`), and carries each connection into the guest's own
@@ -151,9 +151,11 @@ def outbound_interface() -> str:
 
 def outbound_ipv6(interface: str) -> bool:
     """Whether `interface` has IPv6 that passt will bind the guest's connections to: a global-scope address on it
-    that is not deprecated, tentative or failed. passt's own test, measured (SYRD-980): with only a link-local address
-    -- a default route or not -- or a deprecated one, `--outbound-if6` exits 1, "External interface not usable". A file
-    that cannot be read (IPv6 off in the kernel) is no IPv6."""
+    that is not deprecated, tentative or failed. Measured (SYRD-980, SYRD-1337): on passt through 2026_12_04.a39d958
+    (2026_10_02.cba3570 and 2026_12_04.a39d958), with only a link-local address -- a default route or not -- or a
+    deprecated one, `--outbound-if6` exits 1, "External interface not usable". From 2026_12_23.4f22a85, passt starts
+    there (printing "No IPv6 nameserver available for NDP/DHCPv6" without an IPv6 nameserver); this rule stays so
+    older passt still starts. A file that cannot be read (IPv6 off in the kernel) is no IPv6."""
     try:
         lines = IF_INET6.read_text().splitlines()
     except OSError:

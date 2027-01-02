@@ -378,7 +378,8 @@ def test_qemu_runs_with_free_page_reporting_and_its_network_through_passt() -> N
     check(pairs.get("--outbound-if4") == "enp9s0" and pairs.get("--outbound-if6") == "enp9s0"
           and "--ipv4-only" not in passt,
           "every connection passt makes for the guest is bound to the outside interface (no host loopback, no tailnet)")
-    # SYRD-980: an outside interface with no usable IPv6, where passt refuses --outbound-if6.
+    # SYRD-980: an outside interface with no usable IPv6, where passt before 2026_12_23.4f22a85 refuses
+    # --outbound-if6 (rule kept for older passt, SYRD-1337).
     alone = supervisor.passt_argv(directory, info, "enp9s0", ["192.0.2.53"], False)
     check(alone[:alone.index("--dns")] == ["passt", "--foreground", "--quiet", "--socket", str(directory / "passt.sock"),
                                            "--map-host-loopback", "none", "--ipv4-only", "--outbound-if4", "enp9s0"]

@@ -119,6 +119,8 @@ EXCEPTIONS: dict[tuple[str, str], str] = {
         'a row of the fake process listing this suite writes: no process is started',
     ('tests/project_vm_reports_test.py', 'sleeper = [sys.executable, "-c", "import time; time.sleep(3600)"]'):
         "the report argv the supervisor under test starts with its own streams: a product process, not the test's child (a residual)",
+    ('tests/release_smoke_test.py', '[sys.executable, "-c", "import signal, subprocess, time\\n"'):
+        "the sleep is the stray's own child, which _stop_strays must end: a standin would die with the stray and hide that; it holds no output, and the test kills it",
     ('tests/startup_capture_test.py', 'lives = role("lives", ["sleep", "300"], ["sleep"], scratch)'):
         'a live command of a team-launcher role: team_launcher starts it in a tmux pane of its own',
     ('tests/startup_capture_test.py', 'resumes = role("resumelives", ["/bin/sh", "-c", "exec sleep 300"], ["sleep"], scratch)'):

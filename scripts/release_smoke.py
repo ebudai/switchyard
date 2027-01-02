@@ -474,6 +474,43 @@ def stop(process: subprocess.Popen) -> None:
             process.wait()
 
 
+def _descendants() -> set[int]:
+    """Every process below this one that still runs. Nothing is reaped: a caller in this process waits its own."""
+    parents = {}
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            try:
+                state, parent = (Path("/proc") / entry / "stat").read_bytes().rsplit(b")", 1)[1].split()[:2]
+            except OSError:
+                continue
+            if state != b"Z":
+                parents[int(entry)] = int(parent)
+    found: set[int] = set()
+    above = {os.getpid()}
+    while above:
+        above = {pid for pid, parent in parents.items() if parent in above} - found
+        found |= above
+    return found
+
+
+def _stop_strays(before: set[int]) -> None:
+    """Stop every process below this one that is not in `before`: one that was started here and that nothing holds.
+
+    A SIGTERM that lands while a child is being made raises out of `Popen` with the child already running, so no
+    list has it: the process-binding check's board ran on through the clean-up and made its directory again
+    (SYRD-1335). So does a postmaster while `Cluster` still waits for it to answer."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        strays = _descendants() - before
+        for pid in strays:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + CLEANUP_SECONDS
+        while strays & _descendants() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+
 def tail(path: Path, size: int = 3000) -> str:
     try:
         return path.read_text(encoding="utf-8", errors="replace")[-size:]
@@ -612,11 +649,12 @@ def smoke(release: Path, *, project: str, document: dict[str, Any] | None, pytho
     elif live_stages is None:
         live_stages = [str(stage.get("name")) for stage in document.get("stages", [])]
     board_project = str(document.get("project") or project)
+    before = _descendants()  # the caller's own: not this smoke's to stop
     scratch = Path(tempfile.mkdtemp(prefix="sy-smoke-", dir="/tmp"))  # short: a Unix socket path lives under it
-    say(f"release smoke: working in {scratch}")
     processes: list[subprocess.Popen] = []
     cluster = None
     try:
+        say(f"release smoke: working in {scratch}")
         os.chmod(scratch, 0o700)
         for sub in ("home", "tmux", "panes", "frames", "assets", "shim"):
             (scratch / sub).mkdir()
@@ -739,6 +777,7 @@ def smoke(release: Path, *, project: str, document: dict[str, Any] | None, pytho
                 stop(process)
             if cluster is not None:
                 cluster.stop()
+            _stop_strays(before)
             _remove_scratch(scratch)
         finally:
             _CLEANING_UP = False

@@ -22,7 +22,7 @@ from the repository root, where `scripts.ticket_board` imports; the served proce
    declared workflow as `postgres` and starts the smoke as the owner with `python3 -I`; `for_tenant` takes the
    database and interpreter from the tenant's board unit; with no declared workflow, any project name is READY on
    the release's example; a smoke killed outright leaves no process, and one told to stop also removes its
-   directory; `preview` turns NOT READY into the reason the dry run is
+   directory, even told to as it makes a child it does not yet hold (SYRD-1335); `preview` turns NOT READY into the reason the dry run is
    not ready, and passes a tenant already on the release. preview-upgrade's `_finish_upgrade` (driven through
    upgrade_phases_boundary_test's stand-ins) asks it on root's pinned dry run only, and fails on its reason.
 3. The deploy's watch (`tenant_release_deploy.listener_holds`): a listener that stays up and logged LISTEN
@@ -225,6 +225,15 @@ def scratch_processes(scratch: str) -> list[str]:
     return found
 
 
+def contents(scratch: str | Path) -> str:
+    """What is in a smoke's directory that is still there, for the failure that found it (SYRD-1335)."""
+    root = Path(scratch)
+    if not root.exists():
+        return "gone"
+    names = sorted(f"{path.relative_to(root)}{'/' if path.is_dir() else ''}" for path in root.rglob("*"))
+    return f"{len(names)} entries: {', '.join(names[:60])}"
+
+
 def test_killed(head: Path) -> None:
     """A smoke that is killed leaves no cluster, board or listener running; one told to stop, or whose parent (root's
     `runuser`, when `run_as` gives up) is killed, cleans up."""
@@ -264,9 +273,11 @@ def test_killed(head: Path) -> None:
         check(not left, f"killed ({name}), the smoke leaves nothing running: {left}")
         if sig == signal.SIGTERM:
             check(child.returncode == 143 and not Path(scratch).exists(),
-                  f"told to stop, it stops its processes and removes its directory: {child.returncode}")
+                  f"told to stop, it stops its processes and removes its directory: {child.returncode}; "
+                  f"{scratch} holds {contents(scratch)}")
         if sig == "parent":
-            check(not Path(scratch).exists(), "its parent killed, it stops its processes and removes its directory")
+            check(not Path(scratch).exists(),
+                  f"its parent killed, it stops its processes and removes its directory: {contents(scratch)}")
         shutil.rmtree(scratch, ignore_errors=True)
 
 
@@ -388,7 +399,7 @@ raise SystemExit(smoke.main(["--release", {str(head)!r}, "--project", "audit1236
         (marker / "sent").write_text("1")
         child.wait(timeout=60)
         check(child.returncode == 143, f"SIGTERM during cleanup exits 143: rc={child.returncode}")
-        check(not Path(scratch).exists(), f"SIGTERM during cleanup removes scratch dir: {scratch}")
+        check(not Path(scratch).exists(), f"SIGTERM during cleanup removes scratch dir {scratch}: {contents(scratch)}")
         left = scratch_processes(scratch)
         check(not left, f"SIGTERM during cleanup leaves no processes: {left}")
     finally:
@@ -402,6 +413,177 @@ raise SystemExit(smoke.main(["--release", {str(head)!r}, "--project", "audit1236
                 except OSError:
                     pass
             shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_strays(tmp: Path) -> None:
+    """SYRD-1335: the clean-up's last step ends what was started under the smoke and still runs -- asked first, killed
+    if it ignores that, its own children with it -- and nothing that ran before the smoke did."""
+    import os
+    import signal
+    import time
+
+    def running(pid: int) -> bool:
+        try:
+            return (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[-1].split()[0] != "Z"
+        except OSError:
+            return False
+
+    def ended(process: subprocess.Popen) -> int | None:
+        try:
+            return process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            return None
+
+    mine = fixture_processes.standin(["sleep", "300"])
+    before = release_smoke._descendants()
+    asked = tmp / "syrd1335-asked"
+    polite = fixture_processes.standin(
+        [sys.executable, "-c", "import signal, sys, time; from pathlib import Path\n"
+         f"signal.signal(signal.SIGTERM, lambda *_: (Path({str(asked)!r}).write_text('asked'), sys.exit(0)))\n"
+         "print(flush=True); time.sleep(300)"], stdout=subprocess.PIPE, text=True)
+    deaf = fixture_processes.standin(
+        [sys.executable, "-c", "import signal, subprocess, time\n"
+         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+         "print(subprocess.Popen(['sleep', '60'], stdout=subprocess.DEVNULL).pid, flush=True); time.sleep(60)"],
+        stdout=subprocess.PIPE, text=True)
+    polite.stdout.readline()
+    below = int(deaf.stdout.readline())
+    check(mine.pid in before and running(below), f"the stand-ins run: {mine.pid} {polite.pid} {deaf.pid} {below}")
+    try:
+        with mock.patch.object(release_smoke, "CLEANUP_SECONDS", 2.0):
+            release_smoke._stop_strays(before)
+        check(ended(polite) == 0 and asked.exists(), f"a stray is asked to stop first: {polite.returncode}")
+        check(ended(deaf) == -signal.SIGKILL, f"one that ignores that is killed: {deaf.returncode}")
+        deadline = time.monotonic() + 10
+        while running(below) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        check(not running(below), f"and so is what it had started: {below}")
+        check(mine.poll() is None, f"what ran before the smoke is not its to stop: {mine.returncode}")
+    finally:
+        if running(below):
+            os.kill(below, signal.SIGKILL)
+        for process in (mine, polite, deaf):
+            process.kill()
+            process.wait(timeout=10)
+
+
+def test_stopped_while_a_child_is_made(tmp: Path, head: Path) -> None:
+    """SYRD-1335: a SIGTERM that lands while a child is being made -- it runs, and the smoke does not have it yet --
+    left that child running through the clean-up. The board made then made its directory again; the postmaster kept
+    running while its data was removed.
+
+    The stand-in is the real smoke. "board": the second child `start` makes, the board the process-binding check
+    asks, stops the smoke from between its fork and its exec, and the directory's removal then waits for a child
+    still running to do what it would. "cluster": the smoke is stopped while it waits for the postmaster."""
+    import os
+    import signal
+    import time
+
+    def stopped_at_once(line: str) -> None:
+        if line.startswith("release smoke: working in "):
+            made.append(line.split(" in ", 1)[1])
+            raise SystemExit(143)
+
+    made: list[str] = []
+    try:
+        release_smoke.smoke(head, project="audit1335", document=None, say=stopped_at_once)
+    except SystemExit:
+        pass
+    try:
+        check(made and not Path(made[0]).exists(),
+              f"stopped as it names its directory, it removes it: {made} {made and contents(made[0])}")
+    finally:
+        for left_over in made:
+            shutil.rmtree(left_over, ignore_errors=True)
+
+    for case in ("board", "cluster"):
+        marker = tmp / f"syrd1335-{case}"
+        marker.mkdir()
+        stand_in = f"""
+import os, signal, subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+sys.path.insert(0, {str(ROOT / "tests")!r})
+from scripts import release_smoke as smoke
+from release_smoke_test import scratch_processes
+marker, case = Path({str(marker)!r}), {case!r}
+real_start, real_arm, real_remove, real_run = smoke.start, smoke._dies_with_parent, smoke._remove_scratch, subprocess.run
+started = []
+def stopping_arm(sig, parent=None):
+    arm = real_arm(sig, parent)
+    def armed():
+        arm()
+        (marker / "made").write_text(str(os.getpid()))
+        os.kill(os.getppid(), signal.SIGTERM)
+        # Before its exec until the directory is removed, so what it does then is not a matter of which is quicker.
+        deadline = time.monotonic() + 30
+        while not (marker / "removed").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+    return armed
+def start(argv, **kwargs):
+    started.append(argv)
+    if case != "board" or len(started) != 2:
+        return real_start(argv, **kwargs)
+    smoke._dies_with_parent = stopping_arm
+    try:
+        return real_start(argv, **kwargs)
+    finally:
+        smoke._dies_with_parent = real_arm
+def run(argv, *args, **kwargs):
+    if case == "cluster" and argv[0] == "pg_isready" and not (marker / "made").exists():
+        (marker / "made").write_text("pg_isready")
+        signal.raise_signal(signal.SIGTERM)
+    return real_run(argv, *args, **kwargs)
+def running(pid):
+    try:
+        return (Path("/proc") / pid / "stat").read_text().rsplit(")", 1)[-1].split()[0] != "Z"
+    except OSError:
+        return False
+def remove(scratch, **kwargs):
+    (marker / "scratch").write_text(str(scratch))
+    own = str(os.getpid())
+    made = (marker / "made").read_text()
+    left = [line for line in scratch_processes(str(scratch))
+            if running(line.split(":", 1)[0]) and line.split(":")[0] != own]
+    if made.isdigit() and running(made):
+        left.append(made + ": the child made as the smoke was stopped")
+    (marker / "running").write_text("\\n".join(left))
+    real_remove(scratch, **kwargs)
+    (marker / "removed").write_text("1")
+    deadline = time.monotonic() + 30
+    while made.isdigit() and running(made) and not scratch.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+smoke.start, smoke._remove_scratch, smoke.subprocess.run = start, remove, run
+raise SystemExit(smoke.main(["--release", {str(head)!r}, "--project", "audit1335"]))
+"""
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", stand_in], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True,
+                                 preexec_fn=fixture_processes.child_dies_with_this_process(signal.SIGTERM))
+        scratch = ""
+        try:
+            said, errors = child.communicate(timeout=300)
+            check((marker / "made").exists() and (marker / "scratch").exists(),
+                  f"{case}: the smoke was stopped as its child was made: {said[-1500:]} {errors[-1500:]}")
+            scratch = (marker / "scratch").read_text()
+            check(child.returncode == 143, f"{case}: and exits 143: {child.returncode} {errors[-1500:]}")
+            check(not Path(scratch).exists(), f"{case}: and leaves no directory: {scratch} holds {contents(scratch)}")
+            left = (marker / "running").read_text()
+            check(not left, f"{case}: stopped, it stops every process before it removes its directory: {left}")
+            deadline = time.monotonic() + 30
+            while scratch_processes(scratch) and time.monotonic() < deadline:
+                time.sleep(0.2)
+            check(not scratch_processes(scratch), f"{case}: and no process: {scratch_processes(scratch)}")
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+            if scratch:
+                for entry in scratch_processes(scratch):
+                    try:
+                        os.kill(int(entry.split(":", 1)[0]), signal.SIGKILL)
+                    except OSError:
+                        pass
+                shutil.rmtree(scratch, ignore_errors=True)
 
 
 def test_cleanup_waits_for_slow_child(tmp: Path, head: Path) -> None:
@@ -849,6 +1031,8 @@ def main() -> int:
         test_killed(head)
         test_killed_between_fork_and_exec(tmp)
         test_killed_during_cleanup(tmp, head)
+        test_strays(tmp)
+        test_stopped_while_a_child_is_made(tmp, head)
         test_cleanup_waits_for_slow_child(tmp, head)
         test_preview_hook()
         test_watch(tmp)

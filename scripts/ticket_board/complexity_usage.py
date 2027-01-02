@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import complexity_evidence as evidence, hermes_usage, model_cost, openrouter_free, provider_fallback, session_context
+from . import claude_transcript, complexity_evidence as evidence, hermes_usage, model_cost, openrouter_free, provider_fallback, session_context
 
 USAGE_INTERVAL_SECONDS = 15.0
 SESSION_BIND_WINDOW_SECONDS = evidence.SESSION_BIND_WINDOW_SECONDS
@@ -48,7 +48,6 @@ SEND_SECONDS = 15.0
 COMMIT_LOOKBACK_SECONDS = 86400.0
 #: How long a pass may read transcripts to date older rows (SYRD-1161); it does one at least.
 DATING_SECONDS = 0.5
-SYNTHETIC_MODEL = "<synthetic>"  # Claude Code's own note in a transcript (an interrupt, an API error): no model call
 
 
 def _has_fn(conn: Any, signature: str) -> bool:
@@ -91,12 +90,6 @@ def _session_attached_elsewhere(conn: Any, role: str, ticket_id: str, session_id
         return False
 
 
-def claude_transcript_files(path: Path) -> list[Path]:
-    """A Claude session's transcript and those of its subagents, which Claude Code keeps in a directory named after it."""
-    agents = path.with_suffix("") / "subagents"
-    return [path, *sorted(agents.rglob("*.jsonl"))] if agents.is_dir() else [path]
-
-
 def _started_at(path: Path) -> float | None:
     """When a transcript's first dated line was written."""
     try:
@@ -133,50 +126,17 @@ def parse_claude_usage(
     When `since`/`until` are supplied (for a persistent role sharing one session across tickets),
     only messages whose `timestamp` falls within `[since, until]` are summed.
     """
+    read = claude_transcript.read_entries(path, _parse_iso_ts)
+    if read is None:
+        return None
+    entries, any_ts = read
     by_msg: dict[str, dict[str, Any]] = {}
-    anon_idx = 0
     last_model = ""
     last_effort = ""
     models: list[dict[str, str]] = []
-    any_ts = False
     windowed = since is not None or until is not None
-    raw_entries: list[tuple[float | None, str, str, str, dict[str, Any], str]] = []
-    for source in claude_transcript_files(path):
-        try:
-            with source.open("r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    if any_ts and '"usage"' not in line:
-                        continue  # most lines are tool output; only a message with its usage counts
-                    try:
-                        rec = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(rec, dict):
-                        continue
-                    ts = _parse_iso_ts(rec.get("timestamp"))
-                    if ts is not None:
-                        any_ts = True
-                    eff = rec["effort"].strip() if isinstance(rec.get("effort"), str) else ""
-                    msg = rec.get("message")
-                    if not isinstance(msg, dict):
-                        continue
-                    mod = msg["model"].strip() if isinstance(msg.get("model"), str) else ""
-                    usage = msg.get("usage")
-                    if not isinstance(usage, dict) or mod == SYNTHETIC_MODEL:
-                        continue
-                    msg_id = str(msg.get("id") or "").strip()
-                    if not msg_id:
-                        anon_idx += 1
-                        msg_id = f"__anon_{anon_idx}"
-                    answered = mod
-                    if source is not path:
-                        mod = eff = ""  # a subagent may run another model than the role
-                    raw_entries.append((ts, msg_id, mod, eff, usage, answered))
-        except OSError:
-            if source is path:
-                return None
     rated: dict[str, float | None] = {}
-    for ts, msg_id, mod, eff, usage, answered in raw_entries:
+    for index, ((ts, msg_id, answered, eff, usage), by_subagent) in enumerate(entries):
         if windowed and any_ts:
             if ts is None:
                 continue
@@ -186,11 +146,13 @@ def parse_claude_usage(
                 continue
         elif windowed and not any_ts and not allow_untimed:
             continue
-        if mod:
-            last_model = mod
-            _name_model(models, mod, eff)
-        if eff:
-            last_effort = eff
+        if not by_subagent:  # which may run another model than the role
+            if answered:
+                last_model = answered
+                _name_model(models, answered, eff)
+            if eff:
+                last_effort = eff
+        msg_id = msg_id or f"__anon_{index}"
         by_msg[msg_id] = usage
         rated[msg_id] = model_cost.rated_usd(answered, usage)
     if not by_msg and not (until is not None and any_ts):  # a round that is over and had no call is measured: none
@@ -348,7 +310,7 @@ def usage_for_session(
         if path is None:
             return None
         try:
-            stats = [f.stat() for f in (claude_transcript_files(path) if rt in CLAUDE_RUNTIMES else [path])]
+            stats = [f.stat() for f in (claude_transcript.transcript_files(path) if rt in CLAUDE_RUNTIMES else [path])]
         except OSError:
             return None
         changed, size = max(st.st_mtime_ns for st in stats), sum(st.st_size for st in stats)

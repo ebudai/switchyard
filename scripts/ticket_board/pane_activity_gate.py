@@ -337,6 +337,7 @@ class PaneActivityGate:
         self.process_table_reader = process_table_reader
         self._pass_active: bool = False
         self._pass_process_table: tuple[Sequence[Any], ...] | None = None
+        self.pass_looks: dict[str, tuple[float, Any, bool]] | None = None  # `pane_sweep`'s, for the sweeps of one pass
         self.child_work_sample_delay_seconds = max(0.0, child_work_sample_delay_seconds)
         self.child_work_cpu_ticks = max(0, child_work_cpu_ticks)
 
@@ -717,14 +718,16 @@ class PaneActivityGate:
         return pane_pid if pane_pid > 0 else None
 
     def begin_pass(self) -> None:
-        """Start a listener pass: opt-in pass callers share one process-table reading (SYRD-1263)."""
+        """Start a listener pass: opt-in pass callers share one process-table reading (SYRD-1263), and sweeps a look."""
         self._pass_active = True
         self._pass_process_table = None
+        self.pass_looks = {}
 
     def end_pass(self) -> None:
         """End a listener pass and drop its cached process-table reading (SYRD-1263)."""
         self._pass_active = False
         self._pass_process_table = None
+        self.pass_looks = None
 
     def pass_process_table(self) -> Sequence[Sequence[Any]]:
         """Process table shared across opt-in callers of the current pass; fresh outside a pass (SYRD-1263)."""

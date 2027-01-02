@@ -50,8 +50,11 @@ NOT_RUNNING = frozenset({"no registered provider process", "registered provider 
 WORKING = frozenset({"working", "background work running"})
 
 
-def why_not_eligible(gate: Any, role: str) -> str:
-    """"" when the role can be given work now; otherwise what the board sees instead."""
+def why_not_eligible(gate: Any, role: str, *, busy: bool | None = None) -> str:
+    """"" when the role can be given work now; otherwise what the board sees instead.
+
+    `busy` is what a look at the pane just said. Without it the pane is looked at here, as it is before work is given.
+    """
     from .peer_identity import session_is_live
 
     target = gate.role_targets.get(role)
@@ -68,7 +71,7 @@ def why_not_eligible(gate: Any, role: str) -> str:
         return "stopped on a prompt"
     if state.state != "idle":
         return "working"
-    if gate.eligibility_busy(target):
+    if gate.eligibility_busy(target) if busy is None else busy:
         return "working"
     if role in gate.background_work_roles([role]):
         return "background work running"

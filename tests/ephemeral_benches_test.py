@@ -395,7 +395,7 @@ def test_ephemeral_wizard_skips_implementers_and_audit_and_matches_default_files
     check(not any("Include audit role" in p or "Implementer roles" in p for p in prompts),
           f"no audit or implementer list question: {prompts}")
     check("ephemeral auditors model [Claude Opus 5.6]: " in prompts
-          and "ephemeral implementers model [GPT-5.6 Sol]: " in prompts,
+          and "ephemeral implementers model [GPT-6.1-Sol]: " in prompts,
           f"two worker model questions, named for all auditors and all implementers: {prompts}")
     check(not any(p.startswith(("audit ", "main ", "ops ", "Router (optional)")) for p in prompts),
           f"no template role names or Router asked: {prompts}")
@@ -436,7 +436,7 @@ def test_ephemeral_wizard_skips_implementers_and_audit_and_matches_default_files
     custom_scripted = iter([
         "n", "3",
         "", "",
-        "GPT-5.5", "3",
+        "GPT-6-Luna", "3",
         "c", "deepseek/deepseek-r1:free", "Hermes", "",  # refused: the name is asked again, Enter returns to the list
         "Claude Sonnet 5.6", "2",
         "", "", "", "",
@@ -446,7 +446,7 @@ def test_ephemeral_wizard_skips_implementers_and_audit_and_matches_default_files
     check(not list(custom_scripted), "every non-default scripted answer was consumed")
     custom_roles, custom_bench = benches_onboarding.split_role_plan(custom_plan)
     by_role = {e.role: (e.cli, e.model, e.effort) for e in custom_roles}
-    check(by_role["audit"] == ("codex", "gpt-5.5", "low")
+    check(by_role["audit"] == ("codex", "gpt-6-luna", "low")
           and by_role["main"] == ("claude", "claude-sonnet-5-6", "medium")
           and by_role["ops"] == ("claude", "claude-sonnet-5-6", "medium")
           and custom_bench == (("concurrency", "2"),),
@@ -470,7 +470,7 @@ def test_ephemeral_flag_skips_benches_question_and_matches_interactive() -> None
     check(not any("Ephemeral benches" in p or "Include audit role" in p or "Implementer roles" in p for p in prompts),
           f"neither ephemeral nor audit nor implementer list asked: {prompts}")
     check("ephemeral auditors model [Claude Opus 5.6]: " in prompts
-          and "ephemeral implementers model [GPT-5.6 Sol]: " in prompts, f"worker models asked: {prompts}")
+          and "ephemeral implementers model [GPT-6.1-Sol]: " in prompts, f"worker models asked: {prompts}")
     roles, bench_record = benches_onboarding.split_role_plan(plan)
     check([e.role for e in roles] == ["designer", "director", "audit", "main", "ops"] and bench_record == (),
           f"same roles, benches record comes from flags: {roles} {bench_record}")
@@ -512,14 +512,14 @@ def test_ephemeral_review_summary_shows_benches_not_template_roles() -> None:
         return said[start:end]
 
     # Interactive: designer=n, ephemeral=concurrency 2 ("3"), director=default (2 Enters),
-    # auditors=codex gpt-5.5 / low ("3"), implementers=claude claude-sonnet-5-6 / medium ("2"),
+    # auditors=codex gpt-6-luna / low ("3"), implementers=claude claude-sonnet-5-6 / medium ("2"),
     # detective=off, documentation=librarian (default claude / default effort), research=off, plan=off, proceed=n.
-    inter = run_resolve(["n", "3", "", "", "GPT-5.5", "3", "Claude Sonnet 5.6", "2",
+    inter = run_resolve(["n", "3", "", "", "GPT-6-Luna", "3", "Claude Sonnet 5.6", "2",
                          "", "librarian", "", "", "", "", "n"])
     inter_lines = review_block(inter)
     check(inter_lines == [
         "  director: claude -> claude-opus-5-6 -> effort high",
-        "  ephemeral auditors (2): codex -> gpt-5.5 -> effort low",
+        "  ephemeral auditors (2): codex -> gpt-6-luna -> effort low",
         "  ephemeral implementers (2): claude -> claude-sonnet-5-6 -> effort medium",
         "  librarian: claude -> claude-opus-5-6 -> effort high",
     ], f"interactive ephemeral review shows benches and keeps dedicated roles: {inter_lines}")
@@ -534,7 +534,7 @@ def test_ephemeral_review_summary_shows_benches_not_template_roles() -> None:
         "  designer: claude -> claude-opus-5-6 -> effort high",
         "  director: claude -> claude-opus-5-6 -> effort high",
         "  ephemeral auditors (3): claude -> claude-opus-5-6 -> effort high",
-        "  ephemeral implementers (3): codex -> gpt-5.6-sol -> effort high",
+        "  ephemeral implementers (3): codex -> gpt-6.1-sol -> effort high",
     ], f"flagged ephemeral review shows benches with concurrency 3: {flagged_lines}")
 
     # Non-ephemeral: designer=n, benches=off, audit=y, implementers=default (main; ops always added),
@@ -544,8 +544,8 @@ def test_ephemeral_review_summary_shows_benches_not_template_roles() -> None:
     check(plain_lines == [
         "  director: claude -> claude-opus-5-6 -> effort high",
         "  audit: claude -> claude-opus-5-6 -> effort high",
-        "  main: codex -> gpt-5.6-sol -> effort high",
-        "  ops: codex -> gpt-5.6-sol -> effort high",
+        "  main: codex -> gpt-6.1-sol -> effort high",
+        "  ops: codex -> gpt-6.1-sol -> effort high",
     ], f"non-ephemeral review keeps persistent roles unchanged: {plain_lines}")
 
 

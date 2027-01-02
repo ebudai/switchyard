@@ -104,9 +104,9 @@ def test_the_guided_plan_offers_router_off_by_default() -> None:
 
 def test_turning_router_on_walks_its_model_and_effort() -> None:
     plan, prompts, _ = guided({"Include designer role": "n", "Include audit role": "n", "Router (optional)": "on",
-                               "router model": "GPT-5.5"})  # the row of Codex's own GPT-5.5 (SYRD-1096)
+                               "router model": "GPT-6-Luna"})  # the row of Codex's own GPT-6-Luna (SYRD-1096)
     router = plan[-1]
-    check((router.role, router.cli, router.model, router.effort) == ("router", "codex", "gpt-5.5", "low"),
+    check((router.role, router.cli, router.model, router.effort) == ("router", "codex", "gpt-6-luna", "low"),
           f"Router is chosen like any role, effort offered low first: {router}")
     # SYRD-624: then the documentation gate's menu; SYRD-842: and the research stage's, the role plan's last question.
     check([p.split(" [")[0] for p in prompts[-7:]] == ["Router (optional)", "router model",
@@ -116,9 +116,9 @@ def test_turning_router_on_walks_its_model_and_effort() -> None:
           f"model, then effort, after the choice: {prompts[-7:]}")
     roles, record = launcher_split(plan)
     check([p.role for p in roles] == ["director", "main", "ops"] and record == (("runtime", "codex"),
-          ("model", "gpt-5.5"), ("effort", "low")), f"Router is not a role to create, it is the record: {record}")
+          ("model", "gpt-6-luna"), ("effort", "low")), f"Router is not a role to create, it is the record: {record}")
     from scripts import router_onboarding as ro
-    check(ro.summary_line(record, project="p599") == "switchyard: Router: on (codex -> gpt-5.5 -> effort low) -- assigns "
+    check(ro.summary_line(record, project="p599") == "switchyard: Router: on (codex -> gpt-6-luna -> effort low) -- assigns "
           "implementation work as one more model session; it runs in the background with no pane "
           "(`switchyard attach p599 router` shows it)"
           and ro.summary_line(()).startswith("switchyard: Router: off -- the Director assigns"),

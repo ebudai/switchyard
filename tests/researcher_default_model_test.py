@@ -180,14 +180,14 @@ def test_new_offers_agy_and_neon_low_first() -> None:
           f"the menu says where a Researcher starts: {researcher.description}")
     check(onboarding.RESEARCHER_DEFAULT_CLI == "agy", "agy is the runtime offered first")
 
-    asked = Asked("4", "")
+    asked = Asked("4", "", "")
     chosen, out = choose(asked)
     check(chosen == launcher.RoleSelection(rs.RESEARCHER_ROLE, "agy", model=NEON_LOW, effort=""),
-          f"Enter, Enter: a Researcher on agy with Neon Low and no effort: {chosen}")
-    check(len(asked.prompts) == 2 and not any("effort" in p for p in asked.prompts),
-          f"no effort is asked on agy: {asked.prompts}")
-    check(asked.prompts[1] == "researcher model [Gemini Neon (Low)]: ",
-          f"one question, Enter's answer shown in it: agy's Neon Low (SYRD-1096): {asked.prompts}")
+          f"Enter, Enter, Enter: a Researcher on agy with Neon Low and no effort field: {chosen}")
+    check(len(asked.prompts) == 3
+          and asked.prompts[1] == "researcher model [Gemini Neon]: "
+          and asked.prompts[2] == "researcher effort [low]: ",
+          f"model picks the Gemini Neon family, then delay-selects effort defaulting to low: {asked.prompts}")
     rest, record = onboarding.split_role_plan([chosen])
     check(rest == () and record == (("stage", "researcher"), ("runtime", "agy"), ("model", NEON_LOW)),
           f"and the plan records it: {record}")
@@ -205,7 +205,7 @@ def test_new_offers_agy_and_neon_low_first() -> None:
     def runner(argv, **_kwargs):
         return subprocess.CompletedProcess(argv, 0 if argv[-2:] == ["agy", "models"] else 1, listing, "")
 
-    chosen, out = choose(Asked("4", ""), runner=runner)
+    chosen, out = choose(Asked("4", "", ""), runner=runner)
     check(chosen.model == NEON_LOW and any("lists read in this account" in line and "Antigravity" in line for line in out),
           f"from the account's own list too: {chosen} {out[-2:]}")
     check(not any("gemini-4-hydrogen" in line for line in out),

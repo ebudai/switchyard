@@ -40,7 +40,7 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
             "n", "", "n",                              # no designer, ephemeral off, no audit
             "c", "code-review", "c", "runtime", "",    # two roles of one's own
             "", "",                                    # director: model (Enter), effort
-            "Gemini Neon (Medium)",                    # code-review: an agy row; agy renders no effort (SYRD-1096)
+            "Gemini Neon", "",                         # code-review: agy family row + delay-selected effort (SYRD-1096)
             "", "",                                    # runtime: model, effort
             "", "",                                    # ops: model, effort (always included, SYRD-934)
             "",                                        # Router: Enter keeps it off (SYRD-599)
@@ -102,10 +102,11 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
         "Implementer roles [code-review, runtime]: ",
         "director model [Claude Opus 5.6]: ",
         "director effort [high]: ",
-        "code-review model [GPT-5.6 Sol]: ",
-        "runtime model [GPT-5.6 Sol]: ",
+        "code-review model [GPT-6.1-Sol]: ",
+        "code-review effort [medium]: ",
+        "runtime model [GPT-6.1-Sol]: ",
         "runtime effort [high]: ",
-        "ops model [GPT-5.6 Sol]: ",
+        "ops model [GPT-6.1-Sol]: ",
         "ops effort [high]: ",
         "Router (optional) [off]: ",
         "Detective (optional) [off]: ",  # SYRD-1231
@@ -114,7 +115,7 @@ def test_switchyard_new_prompts_roles_and_skips_designer_when_absent() -> None:
         "Plan gate (optional) [off]: ",  # SYRD-843
     ], prompts
     # agy renders no effort level, so it is not asked for one.
-    assert not any(prompt.startswith("code-review effort") for prompt in prompts)
+    assert "code-review effort [medium]: " in prompts
     assert artifact["project"]["include_designer"] is False
     assert artifact["project"]["include_audit"] is False
     assert artifact["project"]["audit_roles"] == []
@@ -236,9 +237,9 @@ def test_switchyard_new_accepts_role_defaults_and_includes_ops() -> None:
         "director effort [high]: ",
         "audit model [Claude Opus 5.6]: ",
         "audit effort [high]: ",
-        "main model [GPT-5.6 Sol]: ",
+        "main model [GPT-6.1-Sol]: ",
         "main effort [high]: ",
-        "ops model [GPT-5.6 Sol]: ",
+        "ops model [GPT-6.1-Sol]: ",
         "ops effort [high]: ",
         "Router (optional) [off]: ",
         "Detective (optional) [off]: ",  # SYRD-1231

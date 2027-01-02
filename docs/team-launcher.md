@@ -1892,8 +1892,10 @@ designer model [Claude Opus 5.6]:
 ```
 
 Every new project has a Director and an `ops` implementer, so the role question asks only for the others; your own roles are
-typed as one list, separated by commas or spaces. Each role, ops included, is then asked its model, which decides its runtime,
-and its effort ([the model list](syrd-1096-model-list.md)). The default project path follows the project name, not the machine
+typed as one list, separated by commas or spaces. Each role, ops included, is then asked its model from one list of distinct
+models — which decides its runtime (Claude -> Claude Code, GPT -> Codex, Gemini -> Antigravity, other configured models ->
+Hermes) — and its effort, including delay-selected effort for Antigravity models ([the model list](syrd-1096-model-list.md)).
+To move a role onto a non-native harness such as `claude-sdk` (monthly API credits) or `claude-glm`, use `switchyard set-role-runtime --cli`. The default project path follows the project name, not the machine
 slug; editing the slug to `otto` still defaults to `Projects/otto_scheduler`. The path itself is editable for existing
 checkouts or shared locations. If an existing path is not readable and writable by the project agent user, `new` refuses before
 creating users or files. If `new` is not run with sudo/root privileges, it fails before creating files or users. The project

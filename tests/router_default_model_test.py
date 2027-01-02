@@ -84,10 +84,10 @@ def test_new_offers_haiku_high_and_enter_takes_them() -> None:
     check(any("on claude it starts on Haiku 5.5 at high effort" in line
               and "on another runtime on that runtime's own default model" in line for line in said),
           f"and the menu says so, for claude and for every other runtime: {said[:4]}")
-    check(all(any(f") {name}" in line for line in said) for name in ("Claude Opus 5.6", "Claude Opus 5.5", "Claude Opus 5")),
+    check(all(any(f") {name}" in line for line in said) for name in ("Claude Opus 5.6", "Claude Fable 5.2", "Claude Sonnet 5.6")),
           f"the other Claude models are still offered: {said}")
-    chosen, _asked, _said = router("on", "Claude Opus 5", "low")
-    check((chosen.cli, chosen.model, chosen.effort) == ("claude", "claude-opus-5", "low"), f"and chosen by name: {chosen}")
+    chosen, _asked, _said = router("on", "Claude Sonnet 5.6", "low")
+    check((chosen.cli, chosen.model, chosen.effort) == ("claude", "claude-sonnet-5-6", "low"), f"and chosen by name: {chosen}")
 
 
 def test_new_records_them_in_the_design_record_and_the_launcher_entry() -> None:

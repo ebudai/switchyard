@@ -65,11 +65,8 @@ def test_the_catalog_names_claude_and_agy_defaults() -> None:
     offered_claude = catalog.model_catalog("claude").choices
     check(offered_claude[0].value == OPUS_5_6,
           f"Opus 5.6 is offered first for Claude: {[c.value for c in offered_claude]}")
-    opus_5_5 = [c for c in offered_claude if c.value == OPUS_5_5]
-    check(len(opus_5_5) == 1, f"Opus 5.5 is still offered as an explicit choice: {offered_claude}")
-    opus_5 = [c for c in offered_claude if c.value == OPUS_5]
-    check(len(opus_5) == 1 and "configured for" not in opus_5[0].description,
-          f"Opus 5 is still offered, described as no role's configuration: {opus_5}")
+    check(OPUS_5_5 not in {c.value for c in offered_claude} and OPUS_5 not in {c.value for c in offered_claude},
+          f"older Opus versions are omitted from the curated menu: {offered_claude}")
 
     check(catalog.default_model("agy") == "",
           f"add-role leaves agy without a hardcoded model so accounts without Neon Medium never fail launch: {catalog.default_model('agy')!r}")
@@ -79,8 +76,8 @@ def test_the_catalog_names_claude_and_agy_defaults() -> None:
     offered_agy = catalog.model_catalog("agy").choices
     check(offered_agy[0].value == NEON_MEDIUM,
           f"Neon Medium is offered first for agy: {[c.value for c in offered_agy]}")
-    check(any(c.value == FLASH_HIGH for c in offered_agy),
-          f"gemini-3.7-flash-high is still offered as an explicit choice: {offered_agy}")
+    check(FLASH_HIGH not in {c.value for c in offered_agy},
+          f"older gemini-3.7-flash-high is omitted from the curated menu: {offered_agy}")
     check(catalog.retired_default_replacement("claude", OPUS_5) == OPUS_5_6,
           f"stale Opus 5 moves to Opus 5.6: {catalog.RETIRED_DEFAULT_MODELS}")
     check(catalog.retired_default_replacement("claude", OPUS_5_5) == ""
@@ -91,7 +88,9 @@ def test_the_catalog_names_claude_and_agy_defaults() -> None:
           f"gemini-3.7-flash-high is not retired: {catalog.RETIRED_DEFAULT_MODELS} {catalog.RETIRED_MODELS}")
     others = {runtime: catalog.default_model(runtime) for runtime in ("codex", "agy", "hermes", "copilot", "")}
     check(set(others.values()) == {""}, f"every non-Claude runtime keeps its own default in add-role: {others}")
-    other_pickers = {runtime: catalog.picker_default_model(runtime) for runtime in ("codex", "hermes", "copilot", "")}
+    check(catalog.picker_default_model("codex") == "gpt-6.1-sol",
+          f"Codex defaults to gpt-6.1-sol in picker: {catalog.picker_default_model('codex')!r}")
+    other_pickers = {runtime: catalog.picker_default_model(runtime) for runtime in ("hermes", "copilot", "")}
     check(set(other_pickers.values()) == {""}, f"other runtimes keep catalog order in picker: {other_pickers}")
 
 
@@ -163,7 +162,7 @@ def test_new_configures_claude_and_agy_roles_from_recorded_and_live_catalogs() -
             "on", "", "",          # router: on, Enter (Haiku 5.5), high
             "off",                 # detective: off (SYRD-1231)
             "off",                 # documentation gate: off
-            "researcher", "",      # research stage: researcher, Enter (Neon Low)
+            "researcher", "", "",  # research stage: researcher, Enter (Gemini Neon), Enter (low effort)
             "off",                 # plan gate: off
         ])
         with mock.patch.object(team_launcher, "_owner_account_exists", return_value=(runner is not None)):

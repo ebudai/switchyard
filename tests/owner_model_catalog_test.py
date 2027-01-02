@@ -509,7 +509,7 @@ def test_provisioning_says_the_account_is_not_there_rather_than_pretending() -> 
         if "implementer" in prompt:
             return "1"
         if "model" in prompt:
-            return "Gemini Neon (Medium)"  # agy's recorded row (SYRD-1096)
+            return "Gemini Neon"  # agy's collapsed family row (SYRD-1096); effort defaults to medium on ""
         return ""
 
     plan = team_launcher._prompt_switchyard_role_plan(
@@ -540,8 +540,8 @@ def test_the_recorded_fallback_still_contains_the_bad_slug() -> None:
     makes the deferred confirmation below load-bearing rather than tidy.
     """
     recorded = [c.value for c in runtime_catalog.model_catalog("agy").choices]
-    check(CONFIGURED in recorded,
-          f"the recorded agy table offers the bad slug: {recorded}")
+    check("gemini-4-neon-medium" in recorded and "gemini-4-neon-medium" not in OWNER_LISTS,
+          f"the recorded agy table offers a slug absent from the owner's account: {recorded}")
 
 
 def test_the_owner_is_asked_again_once_the_account_exists() -> None:

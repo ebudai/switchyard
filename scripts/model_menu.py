@@ -17,6 +17,7 @@ import contextlib
 import http.client
 import json
 import re
+import shutil
 import subprocess
 import textwrap
 import urllib.request
@@ -43,9 +44,23 @@ HERMES_CATALOG_READ = ("sh", "-c", 'cat -- "$HOME/.hermes/cache/model_catalog.js
 
 #: Runtimes whose own configuration names a model, so Enter keeps that rather than taking the first of a long list.
 OWN_DEFAULT_RUNTIMES = frozenset({"hermes"})
-#: Lines of model rows and maker headings shown at once, so the whole question fits an 80 by 24 terminal.
+#: Lines of model rows and maker headings shown at once on an 80 by 24 terminal (minimum page size).
 SCREEN_ROWS = 12
 WIDTH = 79
+#: Generous fallback dimensions when stdout is not a tty (or reports 0x0).
+DEFAULT_WIDTH = 79
+DEFAULT_HEIGHT = 40
+
+
+def _screen_size() -> tuple[int, int]:
+    """(width, screen_rows) for the current terminal, or generous defaults when not on a tty."""
+    size = shutil.get_terminal_size(fallback=(0, 0))
+    cols = size.columns if size.columns > 0 else DEFAULT_WIDTH + 1
+    lines = size.lines if size.lines > 0 else DEFAULT_HEIGHT
+    width = max(40, cols - 1)
+    chrome = 12 if lines <= 24 else 8
+    screen_rows = max(SCREEN_ROWS, lines - chrome)
+    return width, screen_rows
 
 Runner = Callable[..., "subprocess.CompletedProcess[Any]"]
 
@@ -270,7 +285,8 @@ def recommended_model(role: str, runtime: str) -> str:
     elif role == RESEARCHER_ROLE:
         named = researcher_default_model(runtime)
     recorded = runtime_catalog.RECORDED_MODELS.get(runtime, ())
-    return (named or runtime_catalog.picker_default_model(runtime)
+    picker = "" if runtime == "codex" else runtime_catalog.picker_default_model(runtime)
+    return (named or picker
             or (recorded[0].value if recorded and runtime == "claude-sdk" else ""))
 
 
@@ -335,6 +351,8 @@ class Menu:
     kept: str | None = None
     keep_label: str = ""
     custom: Callable[[Callable[[str], str], Callable[[str], None]], str | None] | None = None
+    #: Optional casefolded exact model ids -> return values (e.g. concrete leveled agy ids typed directly).
+    exact_values: Mapping[str, str] | None = None
 
     def heading_of(self, choice: Choice) -> str:
         return self.heading(choice) if self.heading else maker_name(self.runtime, choice.value)
@@ -355,6 +373,8 @@ class Menu:
         if self.model_of is None or raw.isdigit():
             return terminal_select._resolve_token(raw, visible)
         folded = raw.casefold()
+        if self.exact_values and folded in self.exact_values:
+            return Choice(self.exact_values[folded])
         for said in (lambda choice: choice.display, self.model_of):
             named = [choice for choice in visible if said(choice).casefold() == folded]
             if named:
@@ -377,17 +397,17 @@ def _typed(field: Field, menu: Menu) -> Field:
     return replace(field, validate=validate)
 
 
-def _fit(line: str) -> str:
-    return line if len(line) <= WIDTH else line[: WIDTH - 3] + "..."
+def _fit(line: str, width: int = WIDTH) -> str:
+    return line if len(line) <= width else line[: width - 3] + "..."
 
 
-def _page(menu: Menu, visible: Sequence[Choice], start: int) -> int:
+def _page(menu: Menu, visible: Sequence[Choice], start: int, screen_rows: int = SCREEN_ROWS) -> int:
     """How many of `visible`, from `start`, fit on one screen with their maker headings."""
     rows, shown, heading = 0, 0, None
     for choice in visible[start:]:
         maker = menu.heading_of(choice)
         rows += 1 if maker == heading else 2
-        if rows > SCREEN_ROWS and shown:
+        if rows > screen_rows and shown:
             break
         heading, shown = maker, shown + 1
     return shown
@@ -396,8 +416,9 @@ def _page(menu: Menu, visible: Sequence[Choice], start: int) -> int:
 def _show(field: Field, menu: Menu, visible: Sequence[Choice], start: int, default: str | None,
           print_func: Callable[[str], None]) -> tuple[int, dict[str, str]]:
     """Print one screen. Returns how many models it showed, and which number asks for which other entry."""
+    width, screen_rows = _screen_size()
     print_func(f"{field.title}:")
-    shown = _page(menu, visible, start)
+    shown = _page(menu, visible, start, screen_rows)
     heading = None
     for number, choice in enumerate(visible[start:start + shown], start=start + 1):
         maker = menu.heading_of(choice)
@@ -412,12 +433,12 @@ def _show(field: Field, menu: Menu, visible: Sequence[Choice], start: int, defau
         suffix = f"  [{', '.join(marks)}]" if marks else ""
         description = f" -- {choice.description}" if choice.description else ""
         row = f"  {number}) {choice.display}"
-        if len(row) + len(suffix) > WIDTH:
-            row = row[: max(WIDTH - len(suffix) - 3, 8)] + "..."  # the marks stay
-        room = WIDTH - len(row) - len(suffix)
+        if len(row) + len(suffix) > width:
+            row = row[: max(width - len(suffix) - 3, 8)] + "..."  # the marks stay
+        room = width - len(row) - len(suffix)
         if description and len(description) > room:
             description = textwrap.shorten(description, max(room, 8), placeholder="...")
-        print_func(_fit(f"{row}{description}{suffix}"))
+        print_func(_fit(f"{row}{description}{suffix}", width))
     after = len(visible) - start - shown
     if after or start:
         moves = [word for word, holds in (("'more' for the next page", after), ("'prev' for the last", start)) if holds]
@@ -430,7 +451,7 @@ def _show(field: Field, menu: Menu, visible: Sequence[Choice], start: int, defau
         if (letter == "c" and not field.allow_custom) or not label:
             continue
         numbers[str(number)] = letter
-        print_func(_fit(f"  {number}) {label}  ('{letter}')"))
+        print_func(_fit(f"  {number}) {label}  ('{letter}')", width))
     print_func("  (number, part of a name to filter, Enter for the default, 'cancel' to stop)")
     return shown, numbers
 
@@ -480,12 +501,20 @@ def ask(
         folded = numbers.get(folded, folded)
         if folded == "cancel":
             raise terminal_select.Cancelled(field.name, deliberate=True)
-        if folded == "more" and start + shown < len(visible):
-            pages.append(start)
-            start += shown
+        if folded == "more":
+            if start + shown < len(visible):
+                pages.append(start)
+                start += shown
+                continue
+            refused += 1
+            print_func("switchyard: already on the last page")
             continue
-        if folded == "prev" and pages:
-            start = pages.pop()
+        if folded == "prev":
+            if pages:
+                start = pages.pop()
+                continue
+            refused += 1
+            print_func("switchyard: already on the first page")
             continue
         if folded == "b" and menu.back_label:
             raise terminal_select.Back(field.name, deliberate=True)

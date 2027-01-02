@@ -28,8 +28,13 @@ restarts, reboots, upgrades and a tenant made again with `switchyard new
 and fields before anything changes (SYRD-899).
 
 At a terminal with neither `--cli` nor `--model` it shows one numbered list of
-every runtime's models, and the model chosen decides the runtime; with `--cli`
-and no `--model`, that runtime's models. Both offer keeping the current one
+each distinct model (Claude -> Claude Code, GPT -> Codex, Gemini -> Antigravity,
+other configured models -> Hermes), and the model chosen decides the runtime;
+Antigravity models delay-select their effort level at the effort stage. Pass
+`--cli` without `--model` to pick from a specific runtime's models — including
+non-native harnesses such as `--cli claude-sdk` (monthly API credits) or
+`--cli claude-glm` (GLM through Claude Code), which have no separate rows in
+the unified list. Both offer keeping the current one
 ([the model list](syrd-1096-model-list.md)). With `--effort` and neither, the role keeps its runtime and model and
 nothing is asked.
 

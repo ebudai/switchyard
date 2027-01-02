@@ -106,45 +106,35 @@ RUNTIMES: tuple[Choice, ...] = (
     Choice("copilot", "GitHub Copilot CLI", "takes --reasoning-effort where its installed --help lists the level"),
 )
 
-#: Models this repository has actually been configured with, per runtime.
+#: Models offered in the fallback menu, per runtime.
 #:
-#: Sources, one per entry, all in-tree:
-#:   codex/agy -- `config/team-launcher/pgu.json`, the bundled launcher
-#:     configuration: gpt-5.6-sol (main), gpt-5.5 (app, ops),
-#:     gemini-3.7-flash-high (inspector).
-#:   claude -- claude-opus-5-6, first and so the default a Claude role is
-#:     offered and given (`default_model`): the User's decision on SYRD-1042
-#:     (2026-12-22, after putting syrd's Claude roles on Opus 5.6 and its agy
-#:     implementers on Gemini Neon Medium: "please change the defaults in
-#:     switchyard new to reflect that and the neon medium change as well").
-#:   claude -- claude-opus-5-5, the previous default (SYRD-778, SYRD-886):
-#:     kept as an explicit choice, not retired.
-#:   claude -- claude-opus-5, which that bundled config named until SYRD-886:
-#:     kept as an explicit choice, never a default.
-#:   claude -- claude-haiku-5-5, Router's default (`router_setup.ROUTER_DEFAULT_MODEL`):
-#:     the User's decision on SYRD-779, and what syrd's own Router runs
-#:     (`.switchyard/provision/syrd.json`, effort high).
-#:   claude -- claude-sonnet-5-6, the Detective's default
-#:     (`detective_setup.DETECTIVE_DEFAULT_MODEL`): the User's design of 2026-12-27
-#:     (SYRD-1231), a mid-size model.
-#:   agy -- gemini-4-neon-medium, first and so the default an agy role is
-#:     offered and given (`default_model`): the User's decision on SYRD-1042
-#:     (2026-12-22, "please change the defaults in switchyard new to reflect
-#:     that and the neon medium change as well"), listed by `agy models` on
-#:     2026-12-22 as `gemini-4-neon-medium` ("Gemini Neon (Medium)").
-#:   agy -- `tests/team_launcher_test_helpers.py`'s agy catalog, the shape
-#:     `agy models` returns: gemini-3.7-flash-high (previous default, kept as
-#:     an explicit choice), gemini-3.7-pro.
-#:   agy -- gemini-4-neon-low, a new Researcher's default
-#:     (`research_stage.RESEARCHER_DEFAULT_MODEL`): the User's decision on
-#:     SYRD-1034 (2026-12-21, "thinking researcher should be neon low"), listed
-#:     by `agy models` on 2026-12-21 beside -medium, -high and -xhigh.
-#:   agy -- gemini-helium-high, an explicit choice replacing the retired Gemini
-#:     Hydrogen family: the User on 2026-12-20/21 ("hydrogen has been superceded
-#:     by helium", "hydrogen is being superceded by helium so it should be
-#:     retired"), listed by `agy models` on 2026-12-21 as `gemini-helium-{low,
-#:     medium,high,xhigh}` (no `4-` in Helium's id).
-#:   hermes -- nothing. See the module docstring.
+#: Sources, one per entry:
+#:   claude / claude-sdk -- claude-opus-5-6, first and so the default a Claude
+#:     role is offered and given (`default_model`): the User's decision on
+#:     SYRD-1042 (2026-12-22).
+#:   claude / claude-sdk -- claude-fable-5-2: current Anthropic lineup, included
+#:     per the User's decision of 2026-12-31 (SYRD-1096).
+#:   claude / claude-sdk -- claude-sonnet-5-6, the Detective's default
+#:     (`detective_setup.DETECTIVE_DEFAULT_MODEL`): the User's design of
+#:     2026-12-27 (SYRD-1231).
+#:   claude / claude-sdk -- claude-haiku-5-5, Router's default
+#:     (`router_setup.ROUTER_DEFAULT_MODEL`): the User's decision on SYRD-779.
+#:   codex -- gpt-6.1-sol (picker default for new Codex roles), gpt-6.3-astra,
+#:     gpt-6.1-terra, gpt-6-luna: current OpenAI lineup from Codex's account
+#:     list, curated per the User's decision of 2026-12-31 (SYRD-1096: drop old
+#:     versions and gpt-6.2, default to 6.1 Sol).
+#:   agy -- gemini-4-neon-{medium,low,high,xhigh}: `agy models` (2026-12-21/22);
+#:     medium is the picker default (SYRD-1042), low is a new Researcher's
+#:     default (SYRD-1034).
+#:   agy -- gemini-4-carbon-{medium,low,high}: `agy models`, included per the
+#:     User's decision of 2026-12-31 (SYRD-1096: "if we include fable, we should
+#:     also include carbon").
+#:   agy -- gemini-helium-{high,xhigh,medium,low}: `agy models` (2026-12-21),
+#:     replacing the retired Gemini Hydrogen family.
+#:   agy -- gemini-pro-orchestrator-neon, gemini-pro-orchestrator: `agy models`
+#:     (Orchestrator Neon and Orchestrator Carbon).
+#:   hermes -- nothing in `RECORDED_MODELS` (the unified menu shows Hermes's
+#:     configured models; `--cli hermes` reads OpenRouter/Hermes cache).
 #:   copilot -- the built-in catalog `copilot help config` printed on 1.0.101
 #:     (tests/fixtures/copilot-1.0.101/help-config.txt), first entries only. It is
 #:     what that version knows, not what an account may use, and stays UNVERIFIED.
@@ -154,14 +144,13 @@ RUNTIMES: tuple[Choice, ...] = (
 RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
     "claude": (
         Choice("claude-opus-5-6", "Opus 5.6", "the default for a Claude role"),
-        Choice("claude-opus-5-5", "Opus 5.5", "the previous default, still chosen explicitly"),
-        Choice("claude-opus-5", "Opus 5", "an earlier default, still chosen explicitly"),
-        Choice("claude-haiku-5-5", "Haiku 5.5", "Router's default"),
+        Choice("claude-fable-5-2", "Fable 5.2"),
         Choice("claude-sonnet-5-6", "Sonnet 5.6", "the Detective's default"),
+        Choice("claude-haiku-5-5", "Haiku 5.5", "Router's default"),
     ),
     "claude-sdk": (
-        Choice("claude-opus-5-5", "Opus 5.5", "the default for a Claude Agent SDK role on monthly API credits"),
         Choice("claude-opus-5-6", "Opus 5.6"),
+        Choice("claude-fable-5-2", "Fable 5.2"),
         Choice("claude-sonnet-5-6", "Sonnet 5.6"),
         Choice("claude-haiku-5-5", "Haiku 5.5"),
     ),
@@ -171,15 +160,25 @@ RECORDED_MODELS: dict[str, tuple[Choice, ...]] = {
         Choice("glm-5.3-flash", "GLM-5.3-Flash"),
     ),
     "codex": (
-        Choice("gpt-5.6-sol", "GPT-5.6 Sol", "configured for main"),
-        Choice("gpt-5.5", "GPT-5.5", "configured for app and ops"),
+        Choice("gpt-6.1-sol", "GPT-6.1-Sol", "the default for a Codex role"),
+        Choice("gpt-6.3-astra", "GPT-6.3-Astra"),
+        Choice("gpt-6.1-terra", "GPT-6.1 Terra"),
+        Choice("gpt-6-luna", "GPT-6-Luna"),
     ),
     "agy": (
         Choice("gemini-4-neon-medium", "Gemini Neon (Medium)", "the default for an agy role"),
-        Choice("gemini-3.7-flash-high", "Gemini 3.7 Flash High", "configured for inspector"),
-        Choice("gemini-3.7-pro", "Gemini 3.7 Pro"),
         Choice("gemini-4-neon-low", "Gemini Neon (Low)", "a new Researcher's default"),
+        Choice("gemini-4-neon-high", "Gemini Neon (High)"),
+        Choice("gemini-4-neon-xhigh", "Gemini Neon (XHigh)"),
+        Choice("gemini-4-carbon-medium", "Gemini Carbon (Medium)"),
+        Choice("gemini-4-carbon-low", "Gemini Carbon (Low)"),
+        Choice("gemini-4-carbon-high", "Gemini Carbon (High)"),
         Choice("gemini-helium-high", "Gemini Helium (High)", "explicit choice, replacing retired Gemini Hydrogen"),
+        Choice("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+        Choice("gemini-helium-medium", "Gemini Helium (Medium)"),
+        Choice("gemini-helium-low", "Gemini Helium (Low)"),
+        Choice("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+        Choice("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
     ),
     "hermes": (),
     "copilot": (
@@ -326,7 +325,7 @@ def picker_default_model(runtime: str) -> str:
     (`agy models`), the picker promotes this model only when the account actually lists it, falling back to the
     account's first listed model otherwise.
     """
-    recorded = RECORDED_MODELS.get(runtime, ()) if runtime in ("claude", "claude-glm", "agy") else ()
+    recorded = RECORDED_MODELS.get(runtime, ()) if runtime in ("claude", "claude-glm", "codex", "agy") else ()
     return recorded[0].value if recorded else ""
 
 

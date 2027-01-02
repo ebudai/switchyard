@@ -1372,7 +1372,7 @@ switchyard research-stage <project> disable   # refused while a ticket is in Res
 ```
 
 Plain `enable` declares a detached `researcher` role on agy with
-`gemini-4-neon-low` (agy takes no effort level; "low" is part of the
+`gemini-4-neon-low` (agy takes no effort flag; "low" is part of the
 model id). `--runtime` puts it on another agent CLI. There it copies its
 template's model and effort only when the template runs the same CLI (as the
 Librarian, Designer and Planner do; Router never copies them); otherwise both
@@ -2165,7 +2165,14 @@ while paused the board, the listener, every pane and every conversation stay up,
   `claude-sdk`) also begins turns itself, when a background command, sub-agent or Monitor ends, and the pane says which
   those are; a `claude-sdk` pane says too which answer a prompt that was already waiting when its turn was
   interrupted. All of these are interrupted as well, whenever they begin, and so is a prompt the role scheduled for
-  itself, which its transcript marks (one whose mark cannot be read counts as typed). One turn is not known from a
+  itself, which its transcript marks (one whose mark cannot be read counts as typed). A `claude-sdk` pane between two
+  turns with a prompt still waiting stays busy (`claude-sdk.Waiting`), and the stop interrupts it there: the waiting
+  line begins and is stopped, and it stays in the conversation unanswered. The pane counts as settled only once it says
+  idle itself. The first line of a new `claude-sdk` pane, or the first line after `/clear` (usually the role's
+  hand-off), is not lost to the stop. The pane waits for Claude Code to connect, for up to 30 s from the Ctrl-C, then
+  stops that turn and keeps the line in the conversation. If Claude Code has not connected by then, the pane says
+  `claude-sdk: Claude Code did not connect within 30 s; the line was not sent`, and that line is in no conversation:
+  the role never got it. One turn is not known from a
   typed one in a `claude` or `claude-glm` pane, and runs on: a prompt that was typed during a turn, before you set the
   stop, and waited behind it. Once a pane's
   interrupted turn is over it is told once that work is paused, to record where it is on its ticket, and to start

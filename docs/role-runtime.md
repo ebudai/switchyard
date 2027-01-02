@@ -29,12 +29,13 @@ and fields before anything changes (SYRD-899).
 
 At a terminal with neither `--cli` nor `--model` it shows one numbered list of
 each distinct model (Claude -> Claude Code, GPT -> Codex, Gemini -> Antigravity,
-other configured models -> Hermes), and the model chosen decides the runtime;
-Antigravity models delay-select their effort level at the effort stage. Pass
-`--cli` without `--model` to pick from a specific runtime's models — including
-non-native harnesses such as `--cli claude-sdk` (monthly API credits) or
-`--cli claude-glm` (GLM through Claude Code), which have no separate rows in
-the unified list. Both offer keeping the current one
+Hermes's own default and the release's Hermes models (now Qwen4 Max,
+`qwen/qwen4-max`) -> Hermes), and the model chosen decides the runtime;
+Antigravity models delay-select their effort level at the effort stage. To put a
+role on a harness the list does not show - the monthly API credits
+(`claude-sdk`), GLM through Claude Code (`claude-glm`) or GitHub Copilot
+(`copilot`) - pass `--cli` to `switchyard set-role-runtime` or `switchyard
+add-role`. `switchyard new` does not offer them. Both offer keeping the current one
 ([the model list](syrd-1096-model-list.md)). With `--effort` and neither, the role keeps its runtime and model and
 nothing is asked.
 

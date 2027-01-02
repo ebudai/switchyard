@@ -197,7 +197,10 @@ Sizing follows the window an operator is actually looking at:
 Reconciliation applies both rules, so `show`, `swap`, `hide`, `restore` and
 `recover` repair a running presentation instead of leaving the policy to the
 next bootstrap. Reconciliation also re-decides the viewer's live clients slot
-by slot, which repairs a viewer that an earlier build started.
+by slot, which repairs a viewer that an earlier build started. It does not
+replace the viewer's observer hooks. Only a launch does that (an ordinary
+launch, `resume-provision` or `present bootstrap`), whether the viewer is kept
+or rebuilt (SYRD-1334).
 
 `list` distinguishes missing or dead workers from disconnected display
 clients, reports whether a resume record exists, and lists configured roles

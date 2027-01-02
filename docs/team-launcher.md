@@ -389,7 +389,17 @@ Now a launch keeps a viewer that a terminal is attached to, provided it still
 shows each display slot in order, and says "viewer is open in N terminal(s);
 keeping it". The slots are re-pointed and relabelled in place, and the person's
 terminal stays attached. A viewer nobody is watching, or one whose panes no
-longer show their slots, is rebuilt as before (SYRD-749).
+longer show their slots, is rebuilt as before (SYRD-749). Every launch of the
+viewer layout, a kept viewer included, installs the viewer's two observer hooks
+(`client-attached`, `client-detached`) on the owner's tmux server afresh
+(SYRD-1334). Before this release those hooks used `run-shell -b`, and a client
+lost while such a job ran could crash the whole tmux server. A live server keeps
+the old hook until the project is launched again. So after upgrading, run one
+ordinary launch (`switchyard <project>`), `sudo switchyard resume-provision
+<slug>` or `switchyard present bootstrap` for each project that uses the viewer
+layout. Each project on a shared tmux server has its own hook index and needs
+its own launch. `present show`, `swap`, `hide`, `restore` and `recover` do not
+replace the hooks.
 
 Two things still open a window regardless:
 - `switchyard present bootstrap`, which is asked for one;
@@ -1893,9 +1903,12 @@ designer model [Claude Opus 5.6]:
 
 Every new project has a Director and an `ops` implementer, so the role question asks only for the others; your own roles are
 typed as one list, separated by commas or spaces. Each role, ops included, is then asked its model from one list of distinct
-models — which decides its runtime (Claude -> Claude Code, GPT -> Codex, Gemini -> Antigravity, other configured models ->
-Hermes) — and its effort, including delay-selected effort for Antigravity models ([the model list](syrd-1096-model-list.md)).
-To move a role onto a non-native harness such as `claude-sdk` (monthly API credits) or `claude-glm`, use `switchyard set-role-runtime --cli`. The default project path follows the project name, not the machine
+models — which decides its runtime (Claude -> Claude Code, GPT -> Codex, Gemini -> Antigravity, Hermes's own default
+and the release's Hermes models (now Qwen4 Max, `qwen/qwen4-max`) -> Hermes) — and its effort, including delay-selected
+effort for Antigravity models ([the model list](syrd-1096-model-list.md)). To put a role on a harness the list does
+not show - the monthly API credits (`claude-sdk`), GLM through Claude Code (`claude-glm`) or GitHub Copilot
+(`copilot`) - pass `--cli` to `switchyard set-role-runtime` or `switchyard add-role`. `switchyard new` does not offer
+them. The default project path follows the project name, not the machine
 slug; editing the slug to `otto` still defaults to `Projects/otto_scheduler`. The path itself is editable for existing
 checkouts or shared locations. If an existing path is not readable and writable by the project agent user, `new` refuses before
 creating users or files. If `new` is not run with sudo/root privileges, it fails before creating files or users. The project
@@ -2021,7 +2034,8 @@ project's persistent implementers by name (when ephemeral benches are off), whic
 creates no role and no session; or
 `researcher`, a new Researcher whose model and effort are asked the way
 every role's are. Enter takes agy's `gemini-4-neon-low`
-(SYRD-1034, superseding SYRD-889). agy takes no effort level, so none is asked.
+(SYRD-1034, superseding SYRD-889). agy takes no effort flag, so after the `Gemini Neon` row its level is asked
+(Enter takes Low, giving `gemini-4-neon-low`). Typing `gemini-4-neon-low` skips that question.
 A row of another runtime may be chosen instead. `new` prints the choice
 before anything is created. It is
 recorded as `project.research = {"stage": "role", "role": <implementer>}` or

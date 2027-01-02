@@ -4,7 +4,7 @@ Each distinct model appears once, with no duplicate rows for different harnesses
 determined by the model: Claude -> Claude Code (`claude`), Gemini -> Antigravity (`agy`), ChatGPT/GPT -> Codex
 (`codex`), and the rest -> Hermes (or, if several non-native harnesses offer the same model, which harness is asked).
 Native-CLI models (Anthropic, OpenAI, Google) appear first so all three major makers are immediately visible on the
-first screen, followed by Hermes's configured models and any remaining non-native models.
+first screen, followed by Hermes's own default and the release's Hermes models (and any remaining non-native models).
 
 For Antigravity (`agy`) models whose effort level is encoded in the model id (e.g. `gemini-4-neon-{low,medium,high,
 xhigh}`), the model menu shows one row per model family (`Gemini Neon`) and delay-selects the effort level at the
@@ -26,7 +26,7 @@ from scripts.ticket_board.prompt_schema import KIND_SINGLE, Choice, Field
 
 Row = tuple[str, str]  # (runtime, model)
 
-#: Configured Hermes models shown in the unified model menu (instead of dumping all of OpenRouter).
+#: Release's Hermes models shown in the unified model menu (instead of dumping all of OpenRouter).
 HERMES_CONFIGURED_MODELS: tuple[Choice, ...] = (
     Choice("qwen/qwen4-max", "Qwen4 Max"),
 )
@@ -264,7 +264,7 @@ def _read_lists(runtimes: Sequence[str], *, runner: Any, owner_args: Sequence[st
     lists: dict[str, model_menu.Listing] = {}
     for runtime in runtimes:
         if runtime == "hermes":
-            lists[runtime] = model_menu.Listing(HERMES_CONFIGURED_MODELS, "configured Hermes models", recorded=True)
+            lists[runtime] = model_menu.Listing(HERMES_CONFIGURED_MODELS, "the release's Hermes models", recorded=True)
             continue
         key = ("list", runtime, tuple(owner_args), runner is None, unverified_because)
         found = memory.get(key)

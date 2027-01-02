@@ -484,7 +484,8 @@ def _build_switchyard_add_role_parser() -> argparse.ArgumentParser:
         choices=sorted(launcher.SUPPORTED_CONFIG_CLI_NAMES),
         help=(
             "CLI runtime for the role; omit it, and --model, at a terminal to choose from one "
-            "list of every runtime's models, the model chosen deciding the runtime (default: codex)"
+            "list of each distinct model, its maker deciding the runtime (claude-sdk, claude-glm "
+            "and copilot only with --cli) (default: codex)"
         ),
     )
     parser.add_argument("--audit", action="store_true", help="add the role as an auditor instead of an implementer")
@@ -598,7 +599,8 @@ def _build_switchyard_set_role_runtime_parser() -> argparse.ArgumentParser:
         choices=sorted(launcher.SUPPORTED_CONFIG_CLI_NAMES),
         help=(
             "agent runtime the role should run from now on; omit it, and --model, at a "
-            "terminal to choose from one list of every runtime's models"
+            "terminal to choose from one list of each distinct model, its maker deciding the "
+            "runtime (claude-sdk, claude-glm and copilot only with --cli)"
         ),
     )
     parser.add_argument(
@@ -608,8 +610,8 @@ def _build_switchyard_set_role_runtime_parser() -> argparse.ArgumentParser:
             "model the role should run, checked against the project owner's own catalog; "
             "pass an empty value to drop it and take the runtime's default. Omit it at a terminal "
             "to choose from a numbered list of models, which offers to keep the "
-            "configured one: with --cli that runtime's models, without it every runtime's, the "
-            "model chosen deciding the runtime. Without a terminal the configured model is kept. "
+            "configured one: with --cli that runtime's models, without it one list of each "
+            "distinct model, the model chosen deciding the runtime. Without a terminal the configured model is kept. "
             "Written to the role's launcher entry and wherever the project artifact records the "
             "role, so it lasts across restarts and upgrades"
         ),

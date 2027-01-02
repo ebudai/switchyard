@@ -2,13 +2,13 @@
 
 SYRD-1096. Wherever Switchyard asks for a role's model, it shows a numbered list of models grouped by maker, then
 entering a name, keeping the current one and going back. There are no prices. Since round 2 there is one question per
-role: the list holds each distinct model once (native-CLI models plus Hermes's configured models), and the row chosen
+role: the list holds each distinct model once (native-CLI models plus Hermes's own default and the release's Hermes models (now Qwen4 Max, `qwen/qwen4-max`)), and the row chosen
 decides the runtime.
 
 ## Where it is asked
 
 - `switchyard new`, for every role, Router, Detective, Librarian, Researcher and Planner included, and once for each
-  kind of ephemeral worker. The list holds the curated distinct models (native CLIs and Hermes's configured models).
+  kind of ephemeral worker. The list holds the curated distinct models (native CLIs, plus Hermes's own default and the release's Hermes models (now Qwen4 Max, `qwen/qwen4-max`)).
 - `switchyard set-role-runtime` at a terminal with neither `--cli` nor `--model`: the same distinct-model list. With
   `--cli` and no `--model`: that CLI's models.
 - `switchyard add-role` at a terminal with neither `--cli` nor `--model`, for a role not yet configured: the same
@@ -24,10 +24,12 @@ Naming no model (`k`) where the account refuses the configured one drops it, sin
 
 ## The screen
 
+On a terminal 40 lines high (at 80 by 24 the first page ends after Gemini Neon, with `(1-9 of 15: 'more' for the next page)`):
+
 ```text
-  (lists read in this account, with no model call: Claude Code, Codex,
-  Antigravity)
-  (Hermes: configured Hermes models)
+  (lists read in this account, with no model call: Claude Code, Claude Agent
+  SDK, Codex, Antigravity, GitHub Copilot)
+  (Hermes: the release's Hermes models)
 director model:
  Anthropic
   1) Claude Opus 5.6  [recommended, default]
@@ -59,9 +61,7 @@ Each distinct model appears once, with no duplicate rows for different harnesses
 decides the runtime: Claude models run through Claude Code (`claude`), OpenAI/GPT models through Codex (`codex`),
 Gemini models through Antigravity (`agy`), and other models through Hermes (`hermes`) — or, if several non-native
 harnesses offer the same model, Switchyard asks which harness should run it. Native-CLI models (Anthropic, OpenAI,
-Google) appear first so all three makers are visible right away, followed by Hermes's own default and configured
-models. To assign a role to a non-native harness such as the monthly API credits (`claude-sdk`) or GLM through Claude
-Code (`claude-glm`), pass `--cli claude-sdk` or `--cli claude-glm` to `switchyard set-role-runtime`.
+Google) appear first so all three makers are visible right away, followed by Hermes's own default and the release's Hermes models (now Qwen4 Max, `qwen/qwen4-max`). To put a role on a harness the list does not show - the monthly API credits (`claude-sdk`), GLM through Claude Code (`claude-glm`) or GitHub Copilot (`copilot`) - pass `--cli` to `switchyard set-role-runtime` or `switchyard add-role`. `switchyard new` does not offer them.
 
 Effort is asked after the model wherever the chosen model has levels. For Antigravity (`agy`) models whose effort level
 is encoded in the model id (such as `gemini-4-neon-{low,medium,high,xhigh}`), the model list shows one row per model
@@ -98,13 +98,13 @@ nothing.
 | `codex` | Codex's `models_cache.json`, in its order, without the models it hides | release catalog |
 | `agy` | `agy models` | release catalog |
 | `copilot` | `copilot help config`: what the installed version knows | release catalog |
-| `hermes` | configured Hermes models in the unified menu; `--cli hermes` reads OpenRouter's public list (every model that takes tool calls, free variants included) | Hermes's cached list |
+| `hermes` | Hermes's own default and the release's Hermes models (now Qwen4 Max, `qwen/qwen4-max`) in the unified menu; `--cli hermes` reads OpenRouter's public list (every model that takes tool calls, free variants included) | Hermes's cached list |
 | `claude-glm` | nothing | release catalog |
 
 The lines above the list say which were used, and say when a list could not be read, once a run; a CLI whose list
 cannot be read, one not installed among them, gives the release catalog's models. No read is a model call. While
 the account does not exist yet (`switchyard new`), only the release catalog is used, one line says so and every list
-is marked `(recorded)`. In the unified menu Hermes shows only its configured models (rather than all of OpenRouter);
+is marked `(recorded)`. In the unified menu Hermes shows only its own default and the release's Hermes models (Qwen4 Max) (rather than all of OpenRouter);
 when `--cli hermes` is passed explicitly, OpenRouter's public list is fetched (once a run, with an 8 second limit), or
 Hermes's own cached list when Hermes is configured for another provider. Suites that ask one import
 `tests/offline_model_list.py`, so they fetch nothing.
@@ -122,7 +122,8 @@ account exists, a typed name is taken as written, as before.
 
 ## Code
 
-`scripts/model_menu.py` reads and shows a list. `scripts/model_rows.py` joins every CLI's list into one, names the
-ways, asks the way of a typed name and returns the runtime and model. `model_validation._model_field` builds the one-CLI
+`scripts/model_menu.py` reads and shows a list. `scripts/model_rows.py` joins every CLI's list into one row per
+distinct model and picks the runtime from the maker. It asks the way of a typed name, or of a model that several
+non-native CLIs offer, and asks the level of an agy family, then returns the runtime and model. `model_validation._model_field` builds the one-CLI
 question (`--cli`). `tests/model_menu_test.py` pins both, through the functions and through the real `input` on a
 pseudo-terminal.

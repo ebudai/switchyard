@@ -169,7 +169,10 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   skill file changes, and those leave the pane idle. While a prompt waits in
   the pane the record stays busy from one turn to the next
   (`claude-sdk.Waiting`), also after an interrupted or failed turn, so
-  `restart-role`, a model switch and a stop pause wait for the last one.
+  `restart-role` refuses the pane until the last one has ended, and a model
+  switch waits for it. A stop pause interrupts the line that waits as it begins
+  (the line stays in the conversation, unanswered), and counts the pane as
+  settled only once it says idle itself.
 * **Background commands**: one that finishes while the pane is idle wakes the
   role. Each of its messages is shown as `[background] ...`, with the prompt
   below. A prompt sent meanwhile gets its own reply. Text you were

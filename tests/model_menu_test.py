@@ -862,7 +862,7 @@ def test_a_list_that_cannot_be_read_is_said_once_and_the_catalogue_stands_in() -
             runner=Lists(unreadable=True), commercial=False, input_func=lambda _p: "", print_func=shown.append,
             owner_user="")
     check(sum("release's catalogue of" in line for line in shown) == 1
-          and sum("configured Hermes models" in line for line in shown) == 1,
+          and sum("the release's Hermes models" in line for line in shown) == 1,
           f"said once for the whole run: {[line for line in shown if line.startswith('  (')]}")
     check([(c.role, c.cli, c.model) for c in plan_][-1] == ("ops", "codex", "gpt-6.1-sol"), f"{plan_}")
 

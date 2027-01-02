@@ -22,11 +22,12 @@ about the Director's pane would wait in that same pane, and a Director turn may 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import subprocess
 import time
 from typing import Any
 
-from . import capacity_retry, provider_refusal
+from . import capacity_retry, proc_table, provider_refusal
 
 ROLE = "director"
 REPORT_FUNCTION = "ticket_board.note_director_capacity(jsonb, double precision[], timestamptz)"
@@ -44,7 +45,11 @@ def pane_process(gate: Any, target: str) -> dict | None:
             started = next((row[4] for row in gate.process_table_reader() if row[0] == pid and len(row) > 4), 0.0)
         except OSError:
             return None
-    return {"pid": pid, "start_time": round(float(started), 1)} if started else None
+    if not started:
+        return None
+    # The board ends an episode when this changes, so it is made from `btime` alone (SYRD-1331).
+    kept = proc_table.kernel_start(float(started), Path(getattr(gate, "proc_root", "/proc")))
+    return {"pid": pid, "start_time": round(kept, 1)}
 
 
 def reading(gate: Any) -> tuple[str, Any, dict] | None:

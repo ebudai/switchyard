@@ -154,8 +154,9 @@ class ProcessTablePassCacheTest(unittest.TestCase):
             self.assertIsNotNone(started)
             self.assertIsNotNone(cap)
             self.assertEqual(cap["pid"], 1000)
-            # 2 calls × (/proc/1000/stat + /proc/stat) = 4 reads, never scanning the 100 unrelated procs
-            self.assertLessEqual(reads, 4)
+            # 2 calls × (/proc/1000/stat + /proc/stat) = 4 reads, and one more /proc/stat for the start the capacity
+            # report keeps (SYRD-1331); never scanning the 100 unrelated procs
+            self.assertLessEqual(reads, 5)
 
     def test_sweep_table_cache_does_not_share_samples_past_coalesce_seconds(self) -> None:
         """SYRD-1287: two panes looked at 1.2 s apart do not share a SweepTableCache sample."""

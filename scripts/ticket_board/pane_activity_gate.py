@@ -176,8 +176,11 @@ def _boot_time_epoch_seconds(proc_root: Path = Path("/proc")) -> float:
 
     `/proc/<pid>/stat` gives a start time in clock ticks since boot, which says
     nothing on its own about whether a descendant predates a turn that ended at
-    a known moment. Boot time turns it into a comparable one (SYRD-101).
+    a known moment. Boot time turns it into a comparable one (SYRD-101), with
+    its fraction for the real /proc (SYRD-1331).
     """
+    from . import proc_table
+
     try:
         stat = (proc_root / "stat").read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -185,9 +188,10 @@ def _boot_time_epoch_seconds(proc_root: Path = Path("/proc")) -> float:
     for line in stat.splitlines():
         if line.startswith("btime "):
             try:
-                return float(line.split(None, 1)[1].strip())
+                whole = float(line.split(None, 1)[1].strip())
             except (IndexError, ValueError):
                 return 0.0
+            return proc_table.precise_boot_time(whole) if proc_root == proc_table.REAL_PROC else whole
     return 0.0
 
 

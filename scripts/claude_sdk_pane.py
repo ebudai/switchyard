@@ -371,6 +371,7 @@ class ClaudeAgentSdkBackend:
         self.api_key = api_key or require_api_key(self.environ)
         self.hooks, self.on_unsolicited_turn = hooks, on_unsolicited_turn
         self._client: Any = None
+        self.connecting = False  # a prompt waits for a new Claude Code, which has not been given it yet
         self._reader_task: asyncio.Task[Any] | None = None
         self._prompt: Any = None  # claude_sdk_turns.Prompt: sent, and its turn not ended
         self._client_dead: bool = False
@@ -736,7 +737,11 @@ class ClaudeAgentSdkBackend:
 
     async def run_turn(self, prompt: str, *, session_id: str, transcript_path: Path | None) -> TurnResult:
         try:
-            client = await self._ensure_client(session_id)
+            self.connecting = True
+            try:
+                client = await self._ensure_client(session_id)
+            finally:
+                self.connecting = False  # no await from here until the prompt is `_prompt`
             sent = self._prompt = _turns.Prompt(prompt, asyncio.get_running_loop().create_future())
             try:
                 await client.query(sent.messages())
@@ -1105,7 +1110,6 @@ class ClaudeSdkPane(_display.PaneDisplay):
                 kept = lines.kept and not lines.interrupted
                 self._active_turn_task = asyncio.create_task(self.handle_prompt(text, kept=kept))
                 if lines.interrupted:
-                    self._turn_interrupted = True
                     self._stop.end_prompt(self._active_turn_task)
                 try:
                     await self._active_turn_task

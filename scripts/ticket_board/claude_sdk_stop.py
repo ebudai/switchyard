@@ -10,6 +10,9 @@ the role as before.
 
 A prompt typed meanwhile waits for the stop to end (`over`): one sent to a client that is being closed is lost.
 
+A prompt that still waits for a new Claude Code to connect is not ended: it is interrupted once Claude Code has it, or
+given up after `connect_limit` (SYRD-1319).
+
 An answered turn is over when Claude Code gives its result (`end_prompt`), however long after the interrupt: until then
 the pane is not idle (SYRD-1139). The interrupt ends the turn that runs. A prompt that waits behind that turn is still
 answered, once: Claude Code itself goes on to one it already has, and the pane runs the lines it holds. Ctrl-C again
@@ -39,6 +42,7 @@ class TurnStop:
         self.once_more = 1.0  # after which an answered turn that has not ended is interrupted a second time
         self.quiet = 1.0  # with no new turn, before the pane is idle
         self.limit = 10.0  # after which no further turn is interrupted: news without end must not hold the prompt
+        self.connect_limit = 30.0  # for a new Claude Code to take the prompt that is to be stopped (SYRD-1319)
         self._draining = False
         self._task: asyncio.Task[Any] | None = None
         self._ending: asyncio.Task[Any] | None = None  # an answered turn's interrupt, until that turn is over
@@ -105,8 +109,16 @@ class TurnStop:
 
     async def _end_prompt(self, turn: asyncio.Task[Any]) -> None:
         pane, backend = self.pane, self.pane.backend
+        give_up = time.monotonic() + self.connect_limit
         while not turn.done():
             prompt = getattr(backend, "_prompt", None)
+            if prompt is None and getattr(backend, "connecting", False):  # ending the turn now would lose the line
+                if time.monotonic() < give_up:
+                    await asyncio.sleep(0.05)
+                    continue
+                pane._println(f"claude-sdk: Claude Code did not connect within {self.connect_limit:g} s; "
+                              "the line was not sent")
+                break
             if prompt is None:  # not sent yet, or a backend that does not say
                 await pane._send_interrupt()
                 await asyncio.sleep(0.2)

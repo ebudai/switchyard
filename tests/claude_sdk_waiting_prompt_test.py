@@ -360,10 +360,6 @@ def pause() -> None:
               lambda: f"/clear ran: {rig.record()} {rig.pane.screen()!r}")
         not_settled("between /clear and the prompt")
         gap.close()
-        # After `/clear` the prompt goes to a new Claude Code, and a Ctrl-C before that one is connected loses it
-        # (SYRD-1319, not this test's subject): no pass runs until the prompt is at the API.
-        until(lambda: any("AFTER-WIPED" in said for said in api.asked),
-              lambda: f"the prompt after /clear is sent: {rig.record()} {rig.pane.screen()!r}", wait=30)
         settles("CLEARED", 2, "AFTER-WIPED")
         director.close()
         conn.close()

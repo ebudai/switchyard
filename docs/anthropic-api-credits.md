@@ -209,7 +209,12 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   role as before, except during a stop pause: the board interrupts that turn too.
   A prompt that waits is not lost: one sent before Ctrl-C and still waiting for the
   turn, or sent while the stop is under way, runs once the turn has ended. Ctrl-C
-  again, before the turn has ended, drops all that waits. Ctrl-C when no turn is running yet, but a line was sent and waits to begin (Enter and Ctrl-C at once), stops that line's turn as it begins: the line stays in the conversation, unanswered, and lines sent behind it still run; Ctrl-C again before then drops those. A slash command such as `/clear` is not stopped this way. During a stop pause the
+  again, before the turn has ended, drops all that waits. Ctrl-C when no turn is running yet, but a line was sent and waits to begin (Enter and Ctrl-C at once), stops that line's turn as it begins: the line stays in the conversation, unanswered, and lines sent behind it still run; Ctrl-C again before then drops those. A slash command such as `/clear` is not stopped this way. The first line of a new pane, and the first after `/clear`,
+  waits for a new Claude Code to connect. Ctrl-C in that time waits for the
+  connection too, and then stops the turn: the line stays in the conversation.
+  Measured at a load of about 100, that took about 2 s. The wait is 30 s at most
+  after Ctrl-C. A connection that has not come by then is given up: the pane says
+  that the line was not sent, and is idle. During a stop pause the
   board interrupts the turn of a prompt sent before Ctrl-C too; it stays in the
   conversation. A Claude Code that does not end its turn within about six seconds is
   replaced, and the next prompt goes to the new one.

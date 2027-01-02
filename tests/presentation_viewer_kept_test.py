@@ -149,6 +149,20 @@ def main() -> int:
         said = launch()
         check(viewer_identity() == built and watchers() == person and "keeping it" in said, "run again, still kept")
 
+        # Upgrade over a watched viewer replaces older `run-shell -b` observer hooks in place (SYRD-1334).
+        hook_index = pv._recovery_hook_index(PROJECT, -1)
+        for event in ("client-attached", "client-detached"):
+            tmux("set-hook", "-g", f"{event}[{hook_index}]", f"run-shell -b 'old-hook-{event}'")
+        said = launch()
+        check(viewer_identity() == built and watchers() == person and "keeping it" in said,
+              f"watched viewer with stale hooks is still kept: {said}")
+        for event in ("client-attached", "client-detached"):
+            hook_line = tmux("show-hooks", "-g", f"{event}[{hook_index}]")
+            check(
+                "run-shell " in hook_line and "run-shell -b " not in hook_line and "switchyard-viewer-layout" in hook_line,
+                f"kept viewer must refresh {event}[{hook_index}] off `run-shell -b`: {hook_line!r}",
+            )
+
         # A slot's role changes while the viewer is watched: the kept viewer's label follows.
         pc.presentation_action(config, config_path=config_path, action="hide", slot=2, state_path=state_path,
                                environ={"TICKET_BOARD_CALLER_ROLE": "director"}, runner=subprocess.run)

@@ -259,8 +259,15 @@ def tmux_viewer_observer_hook_args(viewer_session: str, event: str, *, index: in
 
     Global, because a window opened on a slot is a client of the SLOT's session,
     not the viewer's, and a session hook on the viewer would never hear of it.
-    Indexed per project so tenants sharing a server keep their own. Run in the
-    background: a hook that blocks holds up the attach it is reacting to.
+    Indexed per project so tenants sharing a server keep their own.
+
+    Run via foreground `run-shell` with the helper backgrounded in `/bin/sh`
+    rather than `run-shell -b`: the shell closes the job pipe and exits
+    immediately (so attach is not blocked), while avoiding tmux's `run-shell -b`
+    null-dereference in `cmd_run_shell_print` (SYRD-1334: when a client is lost
+    unexpectedly and its session is destroyed while a `-b` job is running, any
+    output, non-zero exit, or signal dereferences `session->curw->window` on a
+    NULL `curw` and segfaults the entire tmux server).
     """
     from scripts import team_launcher as launcher
 
@@ -268,7 +275,10 @@ def tmux_viewer_observer_hook_args(viewer_session: str, event: str, *, index: in
         [sys.executable, str(viewer_layout_helper_path()), f"{viewer_session}:0",
          "--observers", "--socket", "#{socket_path}"]
     )
-    return ["tmux", "set-hook", "-g", f"{event}[{index}]", f"run-shell -b {shlex.quote(helper)}"]
+    return [
+        "tmux", "set-hook", "-g", f"{event}[{index}]",
+        f"run-shell {shlex.quote(f'{helper} </dev/null >/dev/null 2>&1 &')}",
+    ]
 
 
 #: Said when this tmux cannot re-derive the viewer's layout on resize. tmux 3.3

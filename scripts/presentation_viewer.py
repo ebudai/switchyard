@@ -247,6 +247,19 @@ def _launch_viewer(
     print_func: Callable[[str], None] | None = None,
 ) -> None:
     viewer = team_launcher.viewer_session_for_project(config.project)
+
+    def install_observer_hooks() -> None:
+        # Whenever a window opens or closes on a slot, re-decide which pane
+        # sizes it -- both hooks exist on tmux 3.2a (SYRD-221 UAT). Kept
+        # viewers refresh them too so an upgrade replaces any older hook on a
+        # live server (SYRD-1334).
+        for event in ("client-attached", "client-detached"):
+            proc = runner(team_launcher.tmux_viewer_observer_hook_args(
+                viewer, event, index=_recovery_hook_index(config.project, -1)
+            ))
+            if proc.returncode != 0:
+                raise SystemExit(f"switchyard: could not configure viewer {viewer}")
+
     if keep_if_watched and _session_exists(viewer, runner=runner):
         # An ordinary launch over a viewer a person is watching keeps it: rebuilding it ended their window, and a
         # healthy `resume-provision` did exactly that (SYRD-749). What can change in place -- which pane sizes each
@@ -256,6 +269,7 @@ def _launch_viewer(
         watchers = _viewer_watchers(viewer, runner=runner)
         sessions = [display_session_name(config.project, slot) for slot in range(state["slot_count"])]
         if watchers and _viewer_shows_its_slots(viewer, sessions, runner=runner):
+            install_observer_hooks()
             (print_func or print)(
                 f"switchyard: {config.project}'s viewer is open in {len(watchers)} "
                 f"{'terminal' if len(watchers) == 1 else 'terminals'}; keeping it, with its slots refreshed in place")
@@ -320,14 +334,7 @@ def _launch_viewer(
     proc = runner(_exact_target_args(team_launcher.tmux_viewer_unpin_size_args(viewer)))
     if proc.returncode != 0:
         raise SystemExit(f"switchyard: could not release viewer {viewer} to its window")
-    # And whenever a window opens or closes on a slot, re-decide which pane
-    # sizes it -- both hooks exist on tmux 3.2a (SYRD-221 UAT).
-    for event in ("client-attached", "client-detached"):
-        proc = runner(team_launcher.tmux_viewer_observer_hook_args(
-            viewer, event, index=_recovery_hook_index(config.project, -1)
-        ))
-        if proc.returncode != 0:
-            raise SystemExit(f"switchyard: could not configure viewer {viewer}")
+    install_observer_hooks()
     _reconcile_viewer_observers(config, runner=runner)
     for slot in range(state["slot_count"]):
         role = state["slots"][str(slot)] or "hidden"

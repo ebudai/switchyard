@@ -34,6 +34,10 @@ The `claude-sdk` runtime is the inverse:
   `Bash` and `Monitor` tool call (without overriding permission decisions) so
   neither `env` in a tool command nor a model-started `claude` subprocess can
   read credentials or spend credits.
+* A connection to that proxy which Claude Code drops, as a stopped turn does,
+  prints nothing. Any other failure of a request inside the proxy is one line in
+  the pane, `claude-sdk: the loopback proxy failed on a request: ...`, with the
+  key and the token redacted.
 
 ## 1. Install `claude-agent-sdk` (User-owned host install)
 
@@ -214,7 +218,8 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   connection too, and then stops the turn: the line stays in the conversation.
   Measured at a load of about 100, that took about 2 s. The wait is 30 s at most
   after Ctrl-C. A connection that has not come by then is given up: the pane says
-  that the line was not sent, and is idle. During a stop pause the
+  that the line was not sent, and is idle. It says the same, with the reason,
+  when Claude Code fails after the Ctrl-C before it has the line. During a stop pause the
   board interrupts the turn of a prompt sent before Ctrl-C too; it stays in the
   conversation. A Claude Code that does not end its turn within about six seconds is
   replaced, and the next prompt goes to the new one.

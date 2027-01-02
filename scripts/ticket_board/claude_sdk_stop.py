@@ -17,6 +17,9 @@ An answered turn is over when Claude Code gives its result (`end_prompt`), howev
 the pane is not idle (SYRD-1139). The interrupt ends the turn that runs. A prompt that waits behind that turn is still
 answered, once: Claude Code itself goes on to one it already has, and the pane runs the lines it holds. Ctrl-C again
 drops them.
+
+A stop ends with its own turn. A prompt that failed before Claude Code had it is never written, and a stop that went on
+waiting for that would interrupt the next one (SYRD-1333).
 """
 
 from __future__ import annotations
@@ -125,8 +128,10 @@ class TurnStop:
                 if getattr(backend, "_prompt", None) is None:
                     break
                 continue
-            await self._comes(prompt.written, self.grace)
-            if prompt.outcome.done():
+            written = asyncio.create_task(prompt.written.wait())
+            await asyncio.wait({written, turn}, timeout=self.grace, return_when=asyncio.FIRST_COMPLETED)
+            written.cancel()
+            if prompt.outcome.done() or turn.done():
                 return
             prompt.turn_ended.clear()
             behind = pane._background_open  # the turn that runs is not the prompt's

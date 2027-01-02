@@ -59,11 +59,14 @@ import time
 from pathlib import Path
 from typing import Any
 from . import batch_testing
-from .claude_sdk_turns import KEPT_SOURCE, SELF_STARTED_SOURCE
+from .claude_sdk_turns import KEPT_SOURCE, SELF_STARTED_SOURCE, WAITING_SOURCE
 from .tmux_target import exact_tmux_target
 
 #: The pane hook's source for a turn `claude` or `claude-glm` began itself: its prompt is a task notification (SYRD-1169).
 CLI_SELF_STARTED_SOURCES = ("claude.background.UserPromptSubmit", "claude-glm.background.UserPromptSubmit")
+#: Busy records of a `claude-sdk` pane between two turns, its next prompt still waiting (SYRD-1318): the screen looks
+#: like an ended turn's there, and is not. The second is the session start of a `/clear` with a prompt behind it.
+BETWEEN_TURNS_SOURCES = (WAITING_SOURCE, "claude-sdk.SessionStart")
 #: Turns a stop pause interrupts whenever they began: nobody typed them after it.
 UNTYPED_SOURCES = (SELF_STARTED_SOURCE, KEPT_SOURCE, *CLI_SELF_STARTED_SOURCES)
 HOLD_ERROR = "work_paused"
@@ -572,6 +575,8 @@ def _settle(listener: Any, conn: Any, gate: Any, pause_id: int, role: str, targe
     if state is None or state.state not in ("busy", "blocked"):
         _one(conn, "SELECT ticket_board.note_work_pause_settled(%s, %s, 'idle')", (pause_id, role))
         return
+    if getattr(state, "source", "") in BETWEEN_TURNS_SOURCES:
+        return  # the pane says idle itself once nothing waits in it
     lines = _screen(gate, target)
     if runtime not in INTERRUPTED_WORDS or lines is None:
         return

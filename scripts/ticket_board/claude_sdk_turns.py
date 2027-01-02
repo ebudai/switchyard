@@ -23,6 +23,9 @@ SELF_STARTED_SOURCE = "claude-sdk.background.UserPromptSubmit"
 #: The same for the turn of a prompt that waited behind an interrupted one: it was sent before the interrupt, so a stop
 #: pause ends its turn too (SYRD-1139).
 KEPT_SOURCE = "claude-sdk.kept.UserPromptSubmit"
+#: The pane hook's source between two turns, while a prompt still waits in the pane: busy, though nothing runs for a
+#: moment and the screen is still, with an interrupted turn's line and an empty prompt on it (SYRD-1318).
+WAITING_SOURCE = "claude-sdk.Waiting"
 
 
 def starts_turn(message: Any) -> bool:

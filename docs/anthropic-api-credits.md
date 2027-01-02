@@ -127,7 +127,8 @@ When Anthropic returns a credit-exhaustion error (`credit balance is too low` /
 `billing_error`):
 
 1. `claude-sdk` emits a `claude-sdk.StopFailure` hook and settles to `idle` so
-   the pane is at a safe boundary.
+   the pane is at a safe boundary. A prompt that waits in the pane runs first:
+   the pane stays busy until it is over.
 2. The board records a quota hold on the `anthropic_api_credits` allowance
    alone—Claude plan panes (`claude`) and `agy` panes are unaffected.
 3. The notify listener switches the held implementer at a safe boundary to its
@@ -165,7 +166,10 @@ Check live status via `GET /api/provider-fallbacks`, which reports
   `ticket-board-pane-idle-hook`, giving accurate mid-turn `busy` detection and
   idle settling. Only a turn makes the pane busy. Claude Code also sends
   messages between turns, such as when a background command is stopped or a
-  skill file changes, and those leave the pane idle.
+  skill file changes, and those leave the pane idle. While a prompt waits in
+  the pane the record stays busy from one turn to the next
+  (`claude-sdk.Waiting`), also after an interrupted or failed turn, so
+  `restart-role`, a model switch and a stop pause wait for the last one.
 * **Background commands**: one that finishes while the pane is idle wakes the
   role. Each of its messages is shown as `[background] ...`, with the prompt
   below. A prompt sent meanwhile gets its own reply. Text you were

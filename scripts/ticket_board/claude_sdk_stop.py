@@ -100,8 +100,8 @@ class TurnStop:
         if pane._background_open:  # past the limit, and Claude Code goes on starting turns
             pane._emit_background_start()
             return
-        pane.hooks.emit("idle", "claude-sdk.Stop", {"session_id": pane.session_id, "cwd": pane.cwd, "interrupted": True},
-                        session_id=pane.session_id)
+        pane._turn_end("idle", "claude-sdk.Stop",
+                       {"session_id": pane.session_id, "cwd": pane.cwd, "interrupted": True})
 
     async def _end_prompt(self, turn: asyncio.Task[Any]) -> None:
         pane, backend = self.pane, self.pane.backend

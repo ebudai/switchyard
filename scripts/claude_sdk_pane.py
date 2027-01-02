@@ -64,6 +64,7 @@ _OAUTH_STRIP_KEYS = (
 )
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
+_QUIT_LINES, _COMMAND_LINES = ("/exit", "/quit"), ("/clear", "/usage", "/status")  # none of them starts a turn
 
 
 def _import_tb(module_name: str) -> Any:
@@ -778,7 +779,8 @@ class ClaudeSdkPane(_display.PaneDisplay):
         self.out, self.err = out or sys.stdout, err or sys.stderr
         self.totals = UsageTotals()
         self._active_turn_task: asyncio.Task[Any] | None = None
-        self._turn_pending: bool = False
+        self._next_line = ""  # a line taken, and held until a stop is over
+        self._end_owed: tuple[str, str, dict[str, Any]] | None = None  # a turn's end, not told while a prompt waits
         self._turn_interrupted: bool = False
         self._prompt_open = False  # a prompt's turn says busy and idle itself
         self._background_open, self._background_generation = False, 0  # how many such turns have begun
@@ -858,8 +860,35 @@ class ClaudeSdkPane(_display.PaneDisplay):
         if self._at_prompt:
             self._lines.show(PROMPT_TEXT)  # before idle: the board may type as soon as it reads that
         if not later:
-            self.hooks.emit(state, source, payload, record_session=record, session_id=self.session_id)
+            self._turn_end(state, source, payload, record=record)
             self._session_recorded = self._session_recorded or record
+
+    def _prompt_waits(self) -> bool:
+        """Whether a line the pane holds will start a turn by itself: one waiting, or one a stop holds back."""
+        if self._lines is None:
+            return False
+        held = [self._next_line] if self._next_line else []
+        for line in [*held, *self._lines.waiting()]:
+            if line in _QUIT_LINES:
+                break
+            if line not in _COMMAND_LINES:
+                return True
+        return False
+
+    def _turn_end(self, state: str, source: str, payload: dict[str, Any], *, record: bool = False) -> None:
+        """Tell the board a turn or session start is over. While a prompt waits that runs by itself, the pane is
+        still busy (SYRD-1318): a restart would end the prompt with the pane, and a stop pause would call it settled.
+        `run_repl` tells what was held back, should that prompt be dropped after all."""
+        self._end_owed = None
+        if self._prompt_waits():
+            self._end_owed = (state, source, payload)
+            if state == "idle":
+                state = "busy"
+                if source != "claude-sdk.SessionStart":  # the board reads the new session from that source
+                    source = _turns.WAITING_SOURCE
+            else:  # a failure: the hook writes idle for it unless told otherwise
+                payload = {**payload, "prompt_waits": True}
+        self.hooks.emit(state, source, payload, record_session=record, session_id=self.session_id)
 
     def _emit_background_start(self) -> None:
         self.hooks.emit(
@@ -877,13 +906,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
         }
         if self.transcript_path is not None:
             payload["transcript_path"] = str(self.transcript_path)
-        self.hooks.emit(
-            "idle",
-            "claude-sdk.SessionStart",
-            payload,
-            record_session=bool(self.session_id),
-            session_id=self.session_id,
-        )
+        self._turn_end("idle", "claude-sdk.SessionStart", payload, record=bool(self.session_id))
 
     async def handle_clear(self) -> None:
         self.session_id = str(uuid.uuid4())
@@ -921,7 +944,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
                 stop_payload: dict[str, Any] = {"session_id": self.session_id, "cwd": self.cwd, "interrupted": True}
                 if tpath is not None:
                     stop_payload["transcript_path"] = str(tpath)
-                self.hooks.emit("idle", "claude-sdk.Stop", stop_payload, session_id=self.session_id)
+                self._turn_end("idle", "claude-sdk.Stop", stop_payload)
                 settled = True
                 return TurnResult(ok=False, session_id=self.session_id, interrupted=True)
             if not result.ok:
@@ -939,7 +962,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
                 if tpath is not None:
                     fail_payload["transcript_path"] = str(tpath)
                 self._eprintln(f"claude-sdk error ({result.error_kind or 'api_error'}): {result.error_line or safe_msg}")
-                self.hooks.emit("busy", "claude-sdk.StopFailure", fail_payload, session_id=self.session_id)
+                self._turn_end("busy", "claude-sdk.StopFailure", fail_payload)
                 settled = True
                 return result
 
@@ -967,13 +990,7 @@ class ClaudeSdkPane(_display.PaneDisplay):
             if tpath is not None:
                 stop_payload["transcript_path"] = str(tpath)
             should_record = bool(self.session_id and not self._session_recorded)
-            self.hooks.emit(
-                "idle",
-                "claude-sdk.Stop",
-                stop_payload,
-                record_session=should_record,
-                session_id=self.session_id,
-            )
+            self._turn_end("idle", "claude-sdk.Stop", stop_payload, record=should_record)
             if should_record:
                 self._session_recorded = True
             settled = True
@@ -981,29 +998,20 @@ class ClaudeSdkPane(_display.PaneDisplay):
         except asyncio.CancelledError:
             self._turn_over()
             self._println(INTERRUPTED_BANNER)
-            self.hooks.emit(
-                "idle",
-                "claude-sdk.Stop",
-                {"session_id": self.session_id, "cwd": self.cwd, "interrupted": True},
-                session_id=self.session_id,
-            )
+            self._turn_end("idle", "claude-sdk.Stop",
+                           {"session_id": self.session_id, "cwd": self.cwd, "interrupted": True})
             settled = True
             return TurnResult(ok=False, session_id=self.session_id, interrupted=True)
         finally:
             self._prompt_open = False
             self._turn_over()
             if not settled:
-                self.hooks.emit(
-                    "busy",
-                    "claude-sdk.StopFailure",
-                    {
-                        "session_id": self.session_id,
-                        "cwd": self.cwd,
-                        "error": "api_error",
-                        "last_assistant_message": "turn aborted unexpectedly",
-                    },
-                    session_id=self.session_id,
-                )
+                self._turn_end("busy", "claude-sdk.StopFailure", {
+                    "session_id": self.session_id,
+                    "cwd": self.cwd,
+                    "error": "api_error",
+                    "last_assistant_message": "turn aborted unexpectedly",
+                })
             if self._background_open:  # it began as this one ended
                 self._emit_background_start()
 
@@ -1062,6 +1070,8 @@ class ClaudeSdkPane(_display.PaneDisplay):
             while True:
                 lines.show(PROMPT_TEXT)
                 self._at_prompt = True
+                if self._end_owed is not None and not self._prompt_waits():
+                    self._turn_end(*self._end_owed)
                 line = await lines.readline()
                 self._at_prompt = False
                 if line == "":
@@ -1073,12 +1083,12 @@ class ClaudeSdkPane(_display.PaneDisplay):
                     self._rows([*self._echo(text, PROMPT_TEXT), ""])
                 if text in {"/exit", "/quit"}:
                     break
-                self._turn_pending = True
+                self._next_line = text
                 try:
                     if not await self._stop.over():
                         continue
                 finally:
-                    self._turn_pending = False
+                    self._next_line = ""
                 if text == "/clear":
                     await self.handle_clear()
                     continue
@@ -1091,7 +1101,9 @@ class ClaudeSdkPane(_display.PaneDisplay):
                         f"effort={self.effort or 'default'} auth=api_key cwd={self.cwd}"
                     )
                     continue
-                self._active_turn_task = asyncio.create_task(self.handle_prompt(text, kept=lines.kept))
+                # A line a Ctrl-C has already taken is not one a stop pause need end again: a second Ctrl-C drops what waits.
+                kept = lines.kept and not lines.interrupted
+                self._active_turn_task = asyncio.create_task(self.handle_prompt(text, kept=kept))
                 if lines.interrupted:
                     self._turn_interrupted = True
                     self._stop.end_prompt(self._active_turn_task)

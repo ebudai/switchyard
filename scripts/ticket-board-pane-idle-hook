@@ -485,12 +485,12 @@ def _with_provider_failure(record: dict, source: str, payload: dict, *, identity
                            account: dict | None, refused: dict | None, refusal: dict | None = None) -> dict:
     """The record with what ended its turn added."""
     # An exhausted quota leaves the provider at its prompt, waiting: said as idle, from a source no turn-end reminder
-    # trusts, so the hold's one fresh attempt can reach it. Any other API error leaves the state as it was, and keeps
-    # the handling it had.
-    if (payload.get("error") == "rate_limit" and quota.get("status") == "rejected") or (
-        source in ("claude-sdk.StopFailure", "claude-glm.StopFailure")
-    ):
-        record.update({"state": "idle", "source": source, "updated_at": time.time()})
+    # trusts, so the hold's one fresh attempt can reach it. A `claude-sdk` pane with a prompt still waiting stays busy
+    # (SYRD-1318). Any other API error leaves the state as it was, and keeps the handling it had.
+    waits = source == "claude-sdk.StopFailure" and payload.get("prompt_waits") is True
+    if (payload.get("error") == "rate_limit" and quota.get("status") == "rejected") or source in ("claude-sdk.StopFailure", "claude-glm.StopFailure"):
+        state, said = ("busy", "claude-sdk.Waiting") if waits else ("idle", source)
+        record.update({"state": state, "source": said, "updated_at": time.time()})
     if refused:
         record[REFUSAL_FIELD] = refused
     record["provider_error"] = {

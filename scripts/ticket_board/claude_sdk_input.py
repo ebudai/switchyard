@@ -174,9 +174,9 @@ class PromptInput:
         self._interrupt_first = False
         self._ready.set()
 
-    def pending(self) -> int:
-        """How many non-empty lines wait to start their turn."""
-        return sum(1 for line in self._lines if line.strip())
+    def waiting(self) -> list[str]:
+        """The non-empty lines that wait to start their turn, in order."""
+        return [line.strip() for line in self._lines if line.strip()]
 
     def interrupt_pending(self) -> bool:
         """Mark the next non-empty pending line as interrupted before its turn begins.

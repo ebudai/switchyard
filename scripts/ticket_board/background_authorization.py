@@ -207,9 +207,10 @@ def _child_holder(child: str, proc_root: Path) -> background_child.Holder | None
     except ValueError:
         return None
     process = background_episode.read(proc_root, pgid, background_episode.Clock(proc_root))
-    if process is None or not process.live or process.pgid != pgid or int(process.started_at) != started:
+    if process is None or not process.live or process.pgid != pgid or process.second != started:
         return None
-    return background_child.Holder(session=process.session, pgid=pgid, pid=pgid, started_at=process.started_at)
+    return background_child.Holder(session=process.session, pgid=pgid, pid=pgid, started_at=process.started_at,
+                                   ticks=process.ticks, second=process.second)
 
 
 def alert_authority(gate: Any, conn: Any, parsed: dict[str, Any], *, terminal: Iterable[str] = (),

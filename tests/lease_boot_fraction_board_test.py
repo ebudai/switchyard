@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""SYRD-1331, on a real board: a lease open at the upgrade stays one lease, with no second notice.
+
+The listener first takes the boot time as `btime`, as it did until now, and records a command's lease. It then takes
+the boot time with its fraction, which moves the command's start time on by most of a second.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tests"))
+
+import kickback_background_bypass_board_test as kb
+import open_ticket_hold_test as rigs
+from open_ticket_hold_test import check, document, fixture, nl, rig_board
+from returned_ticket_clear_test import settle
+from scripts.ticket_board import execution_lease as lease
+from scripts.ticket_board import execution_lease_pass, proc_table
+
+A = kb.A
+TOLD = "past the default observation threshold"
+HANG_GUARD_SECONDS = 120.0  # a hang guard, not a time limit: ends as soon as the Director is told
+
+
+def _leases(rig) -> list[str]:
+    return rig.sql("SELECT coalesce(string_agg(id || ' ' || child || ' ' || coalesce(ticket_id, '<none>') || ' ' || "
+                   "(ended_at IS NULL), ',' ORDER BY id), '') FROM ticket_board.execution_leases;").strip().split(",")
+
+
+def _told(rig) -> list[str]:
+    return [message for role, message in rig.typed if role == "director" and TOLD in message]
+
+
+def _look(rig) -> None:
+    rig.listener.__dict__.pop("_execution_lease_seen", None)
+    rig.passes()
+
+
+def open_lease_survives_the_upgrade(rig) -> None:
+    execution_lease_pass.MIN_AGE_SECONDS = 1.0
+    os.environ["TICKET_BOARD_LEASE_OBSERVE_SECONDS"] = "2s"
+    btime = float(next(line.split()[1] for line in Path("/proc/stat").read_text().splitlines()
+                       if line.startswith("btime ")))
+    rig.gate.LAUNCHER_SEED_SETTLE_SECONDS = 0.0
+    kb._adopt(rig)
+    rig.seed(A, "in_progress", "app")
+    settle(rig)
+    rig.in_a_turn("app")
+    with mock.patch.object(proc_table, "_measured_boot_time", lambda: btime):
+        while True:
+            pid = rig.spawn(kb.BUSY)
+            if lease.start_ticks(pid) % 100:  # on a whole second the fraction cannot move int(started_at)
+                break
+            kb._kill_job(pid)
+    try:
+        with mock.patch.object(proc_table, "_measured_boot_time", lambda: btime):
+            deadline = time.monotonic() + HANG_GUARD_SECONDS
+            while not _told(rig) and time.monotonic() < deadline:
+                _look(rig)
+                time.sleep(0.5)
+        before, told = _leases(rig), _told(rig)
+        check(len(before) == 1 and before[0].endswith(f"{A} true"), f"the command has one open lease: {before}")
+        check(len(told) == 1, f"the Director is told of it once: {told}; leases={before}")
+        with mock.patch.object(proc_table, "_measured_boot_time", lambda: btime + 0.999):
+            moved = int(proc_table.read_process_row(pid, boot=nl._boot_time_epoch_seconds())[4])
+            child = before[0].split()[1]
+            check(moved != int(child.split("@")[1]), f"the upgrade moves its start into another second: {child} {moved}")
+            for _ in range(4):
+                _look(rig)
+                time.sleep(0.5)
+        after = _leases(rig)
+        check(after == before, f"it is still one lease, open, under the same key: {before} -> {after}")
+        check(_told(rig) == told, f"nobody is told again: {_told(rig)}")
+    finally:
+        kb._kill_job(pid)
+
+
+CASES = [open_lease_survives_the_upgrade]
+rigs.CASES = {case.__name__: (case, lambda: document(ephemeral=("audit", "app"))) for case in CASES}
+rigs.__file__ = __file__
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--case"]:
+        rig_board.build_board = lambda cluster, dbname, before=None: fixture.conninfo(
+            cluster.socket_dir, cluster.port, dbname
+        )
+        raise SystemExit(rigs.run_case(sys.argv[5], *sys.argv[2:5]))
+    raise SystemExit(rigs.main(sys.argv[1:]))

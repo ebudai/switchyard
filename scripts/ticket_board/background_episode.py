@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from . import background_authorization, background_child, execution_lease as lease
+from . import background_authorization, background_child, execution_lease as lease, proc_table
 from .execution_lease_pass import MIN_AGE_SECONDS
 
 #: Where processes are read. A parameter everywhere, looked up when called, so a test can point it elsewhere.
@@ -61,6 +61,9 @@ class Process:
     session: int
     #: Epoch seconds, computed as the activity gate computes it; 0.0 when unknown.
     started_at: float
+    #: The kernel's start ticks, and the whole second a `pid@second` key names it by (SYRD-1331).
+    ticks: int = 0
+    second: int = 0
 
     @property
     def live(self) -> bool:
@@ -108,7 +111,9 @@ def read(proc_root: Path, pid: int, clock: Clock) -> Process | None:
         return None
     fields = stat[stat.rfind(")") + 2:].split() if ")" in stat else []
     try:
-        return Process(pid, fields[0], int(fields[1]), int(fields[2]), int(fields[3]), clock.epoch(int(fields[19])))
+        started_at = clock.epoch(int(fields[19]))
+        return Process(pid, fields[0], int(fields[1]), int(fields[2]), int(fields[3]), started_at,
+                       *proc_table.kernel_identity(started_at, clock.boot))
     except (IndexError, ValueError):
         return None
 
@@ -121,6 +126,9 @@ def still_there(holder: background_child.Holder, now: Process | None) -> bool:
     """Whether `now` is the process this holder was: live, in its group, started when it did."""
     if now is None or not now.live or (holder.pgid and now.pgid != holder.pgid):
         return False
+    # The kernel's ticks say it exactly, whatever has been made of the boot time since (SYRD-1331).
+    if holder.ticks and now.ticks:
+        return now.ticks == holder.ticks
     # A start that could not be read then cannot tell a reused number now; the pid and group still have to match.
     return holder.started_at <= 0 or _same_start(now.started_at, holder.started_at)
 
@@ -145,6 +153,7 @@ def _holder(proc_root: Path, process: Process, finished_turn: bool) -> backgroun
     argv = background_child._argv(proc_root, process.pid)
     return background_child.Holder(
         session=process.session, pgid=process.pgid, pid=process.pid, started_at=process.started_at,
+        ticks=process.ticks, second=process.second,
         command=" ".join(argv), cwd=background_child._cwd(proc_root, process.pid), finished_turn=finished_turn,
         argv=argv)
 
@@ -271,7 +280,7 @@ def alert_is_current(payload: dict[str, Any], *, proc_root: Path | None = None) 
 
     def reported(process: Process | None) -> bool:
         return (process is not None and process.live and process.pgid == pgid
-                and (started <= 0 or process.started_at <= 0 or int(process.started_at) == started))
+                and (started <= 0 or process.started_at <= 0 or process.second == started))
 
     if reported(read(proc_root, pgid, clock)):
         return True

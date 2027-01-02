@@ -71,10 +71,27 @@ def _present(conn: Any, signature: str) -> bool:
     return bool(row["present"] if isinstance(row, dict) else row[0]) if row is not None else False
 
 
+def _panes_busy(listener: Any) -> dict[str, bool]:
+    """Whether each pane that only a look can judge is busy, all looked at together (SYRD-1289): one after another, the
+    idle ones took two seconds each. Empty when that fails; each role is then looked at by itself."""
+    from . import pane_sweep
+    from .pull_pickup import why_not_eligible
+
+    gate = getattr(getattr(listener, "activity_gate", None), "__self__", None)
+    roles = [role["name"] for role in (getattr(listener, "workflow", None) or {}).get("roles", [])
+             if role.get("active") and role.get("runtime") and role.get("name") not in ("director", "user", "unassigned")]
+    try:
+        return pane_sweep.busy_by_role(gate, [role for role in roles if why_not_eligible(gate, role, busy=False) in (
+            "", "background work running")])  # background work is asked about after the look
+    except Exception:
+        return {}
+
+
 def role_evidence(listener: Any) -> dict[str, dict[str, str]]:
     """What the listener sees of each declared role this pass: evidence for the digest, never a filter."""
     from .pull_pickup import why_not_eligible
 
+    looked = _panes_busy(listener)
     gate = getattr(getattr(listener, "activity_gate", None), "__self__", None)
     seen: dict[str, dict[str, str]] = {}
     for role in (getattr(listener, "workflow", None) or {}).get("roles", []):
@@ -88,7 +105,7 @@ def role_evidence(listener: Any) -> dict[str, dict[str, str]]:
             seen[name] = {"state": "unknown", "detail": "the listener has no activity gate"}
             continue
         try:
-            why = why_not_eligible(gate, name)
+            why = why_not_eligible(gate, name, busy=looked.get(name))
         except Exception as exc:  # evidence, not a decision: say what could not be read
             seen[name] = {"state": "unknown", "detail": f"could not be read ({type(exc).__name__})"}
             continue

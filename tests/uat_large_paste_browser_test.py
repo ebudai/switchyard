@@ -103,6 +103,10 @@ def md5(text: str) -> str:
 
 
 def scenario(root: Path, prefix: str) -> dict:
+    # From this tree, not from `root`: the run of main has no such helper (SYRD-1336).
+    sys.path.insert(0, str(ROOT / "tests"))
+    from browser_waits import HANG_GUARD_MS, HANG_GUARD_SECONDS
+
     for extra in (str(root), str(root / "tests")):
         if extra not in sys.path:
             sys.path.insert(0, extra)
@@ -170,12 +174,13 @@ def scenario(root: Path, prefix: str) -> dict:
                     context = browser.new_context(**options)
                     context.grant_permissions(["clipboard-read", "clipboard-write"], origin=board.rstrip("/"))
                     page = context.new_page()
+                    page.set_default_timeout(HANG_GUARD_MS)
                     errors: list[str] = []
                     page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
                     touch = bool(options.get("has_touch"))
                     height = options["viewport"]["height"]
 
-                    def wait_for(predicate, seconds: float = 10.0) -> bool:
+                    def wait_for(predicate, seconds: float = HANG_GUARD_SECONDS) -> bool:
                         end = time.monotonic() + seconds
                         while time.monotonic() < end:
                             if predicate():
@@ -188,31 +193,55 @@ def scenario(root: Path, prefix: str) -> dict:
 
                     def scroll_to(selector: str) -> None:
                         # The board redraws an open ticket on any change, detaching what was found a moment ago.
-                        for _ in range(20):
+                        end = time.monotonic() + HANG_GUARD_SECONDS
+                        while time.monotonic() < end:
                             try:
-                                page.locator(selector).scroll_into_view_if_needed(timeout=2000)
+                                page.locator(selector).scroll_into_view_if_needed()
                                 return
                             except PlaywrightError:
                                 page.wait_for_timeout(200)
                         page.locator(selector).scroll_into_view_if_needed()
 
                     def hit(selector: str) -> bool:
-                        # Within a few seconds: a redraw can catch the control between its old and new copy.
-                        def now() -> bool:
+                        # A redraw can catch the control between its old and new copy, and a loaded computer can take long
+                        # over one: only a control that is drawn, and stays out of reach for five seconds, is said to be.
+                        end = time.monotonic() + HANG_GUARD_SECONDS
+                        out_of_reach = None
+                        while time.monotonic() < end:
                             try:
                                 found = page.locator(selector)
-                                return found.count() == 1 and found.evaluate(HIT, timeout=2000)
+                                if found.count() != 1:
+                                    out_of_reach = None
+                                elif found.evaluate(HIT):
+                                    return True
+                                else:
+                                    out_of_reach = out_of_reach or time.monotonic()
+                                    if time.monotonic() - out_of_reach >= 5:
+                                        return False
                             except PlaywrightError:
-                                return False
-                        return wait_for(now, 5)
+                                out_of_reach = None
+                            page.wait_for_timeout(100)
+                        return False
 
                     def height_of(selector: str):
                         # Once drawn: a block caught mid-redraw measures nothing.
+                        # A redraw of a message this long takes seconds, and a measurement waits for it: one that fails is
+                        # taken again, as hit() does (SYRD-1336).
                         found = page.locator(selector)
-                        if not wait_for(lambda: found.count() == 1 and found.evaluate(RECT)[3] > 0, 20):
+                        height = 0.0
+
+                        def drawn() -> bool:
+                            nonlocal height
+                            try:
+                                height = found.evaluate(RECT)[3] if found.count() == 1 else 0.0
+                            except PlaywrightError:
+                                height = 0.0
+                            return height > 0
+
+                        if not wait_for(drawn):
                             return None
                         page.wait_for_timeout(300)
-                        return found.evaluate(RECT)[3]
+                        return height if wait_for(drawn) else None
 
                     def reachable(panel: str) -> dict:
                         # Each control, scrolled to as the User would scroll the ticket, is in the window and takes
@@ -232,7 +261,7 @@ def scenario(root: Path, prefix: str) -> dict:
                     def open_ticket(ticket: str) -> str:
                         page.goto(board + f"#ticket={ticket}", wait_until="domcontentloaded")
                         panel = f"[data-uat-panel='{ticket}']"
-                        page.locator(f"{panel} [data-uat-decision='send']").wait_for(timeout=15000)
+                        page.locator(f"{panel} [data-uat-decision='send']").wait_for()
                         return panel
 
                     def paste(panel: str, text: str) -> float:
@@ -242,12 +271,12 @@ def scenario(root: Path, prefix: str) -> dict:
                         page.keyboard.press("ControlOrMeta+A")
                         started = time.monotonic()
                         page.keyboard.press("ControlOrMeta+V")
-                        wait_for(lambda: box.evaluate("el => el.value.length") == len(text), 20)
+                        wait_for(lambda: box.evaluate("el => el.value.length") == len(text))
                         return round((time.monotonic() - started) * 1000)
 
                     def dialog_seen() -> dict:
                         dialog = page.locator(".board-ui-dialog")
-                        dialog.wait_for(timeout=10000)
+                        dialog.wait_for()
                         page.wait_for_timeout(300)
                         return {
                             "rect": dialog.evaluate(RECT),
@@ -343,9 +372,9 @@ def scenario(root: Path, prefix: str) -> dict:
                         paste(panel, BIG)
                     scroll_to(f"{panel} [data-uat-decision='send']")
                     press(page.locator(f"{panel} [data-uat-decision='send']"))
-                    page.locator(".board-ui-dialog").wait_for(timeout=10000)
+                    page.locator(".board-ui-dialog").wait_for()
                     seen["send confirm"] = confirm_dialog()
-                    wait_for(lambda: row(send_id)[0] == "user_feedback", 30)
+                    wait_for(lambda: row(send_id)[0] == "user_feedback")
                     seen["sent"] = row(send_id)
                     seen["sent comments"] = user_comments(send_id)
                     sent = page.locator(f"{panel} .uat-message > .uat-part-text")
@@ -373,10 +402,10 @@ def scenario(root: Path, prefix: str) -> dict:
                     seen["limit at the limit"] = limit.count() == 1 and limit.is_visible()
                     press(page.locator(f"{panel} .uat-ask"))
                     seen.update({"ask dialog": None, "ask confirm": None, "question block": None, "question fits": None})
-                    if wait_for(lambda: page.locator(".board-ui-dialog").count() == 1, 5):
+                    if wait_for(lambda: page.locator(".board-ui-dialog").count() == 1):
                         seen["ask dialog"] = dialog_seen()
                         seen["ask confirm"] = confirm_dialog()
-                        wait_for(lambda: len(questions(ask_id)) == 1, 20)
+                        wait_for(lambda: len(questions(ask_id)) == 1)
                         seen["question block"] = height_of(f"{panel} [data-uat-thread] > .uat-part-text")
                         seen["question fits"] = page.evaluate(FITS)
                         wait_for(lambda: page.locator(f"{panel} [data-uat-message]").count() == 1
@@ -388,12 +417,12 @@ def scenario(root: Path, prefix: str) -> dict:
                     press(page.locator(f"{panel} [data-uat-decision='accept']"))
                     seen["accept dialog"] = dialog_seen()
                     seen["accept confirm"] = confirm_dialog()
-                    wait_for(lambda: row(ask_id)[1] == "true", 20)
+                    wait_for(lambda: row(ask_id)[1] == "true")
                     seen["accepted"] = row(ask_id)
                     # With no dialog open, Escape closes the ticket again, as it always has.
                     page.keyboard.press("Escape")
                     seen["escape closes the ticket"] = wait_for(lambda: page.locator(".detail-modal [data-uat-panel]").count() == 0
-                                                                and page.evaluate("() => !state.detailOpen"), 5)
+                                                                and page.evaluate("() => !state.detailOpen"))
                     seen["errors"] = errors
                     out[device] = seen
                     try:

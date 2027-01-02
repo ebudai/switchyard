@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tests.browser_launch import launch  # noqa: E402 - Playwright's build, or the installed headless shell
+from tests.browser_waits import HANG_GUARD_MS, NO_LIVE_UPDATES, PAST_FIVE_SECONDS, late, until  # noqa: E402 - SYRD-1336
 from tests.ticket_board_ui_harness import (  # noqa: E402
     BoardHarness,
     create_clipboard_png_payload,
@@ -55,14 +56,14 @@ FILL = """() => Array.from(document.querySelectorAll(
 # The line the page shows at the moment the answer to the save is taken: a load after it would draw the same answer
 # again from the state, so a check read later would prove nothing about the line that the answer was written to.
 ANSWER_ON_LINE = """async () => {
-  for (let i = 0; i < 500; i++) {
+  for (const end = Date.now() + HANG_GUARD; Date.now() < end;) {
     if (state.complexityAnswer && state.complexityAnswer.text.includes('refused by the test')) {
       return document.querySelector('#detailContent [data-complexity-panel] > .meta')?.textContent ?? null;
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   return 'no answer';
-}"""
+}""".replace("HANG_GUARD", str(HANG_GUARD_MS))
 
 # A load already in flight may have been fetched before the change just made to the fake: let it finish, then load.
 FRESH_LOAD = """async () => {
@@ -114,7 +115,13 @@ def run_browser_check(playwright: object) -> None:
         browser = launch(playwright)
         try:
             page = browser.new_page(viewport={"width": 1280, "height": 900})
+            page.set_default_timeout(HANG_GUARD_MS)
+            # The redraws here are the ones this suite asks for.
+            page.add_init_script(NO_LIVE_UPDATES)
             page_errors: list[str] = []
+            asked_saves: list[str] = []
+            page.on("request", lambda request: asked_saves.append(request.url)
+                    if request.url.endswith("/actions/set_complexity") else None)
             page.on("pageerror", lambda error: page_errors.append(str(error)))
             refuse = {"complexity": False, "upload": False}
             hold_saves = {"on": False}
@@ -144,6 +151,8 @@ def run_browser_check(playwright: object) -> None:
                 answer()
 
             def release_saves() -> None:
+                # SYRD-1336: "Saving..." is on the line before the save has reached the board; wait for the save itself.
+                until(page, lambda: held_saves, "no save is held to be answered")
                 while held_saves:
                     held_saves.pop(0)()
 
@@ -180,17 +189,19 @@ def run_browser_check(playwright: object) -> None:
             def redraw() -> None:
                 old = page.locator("#detailContent .detail-box").element_handle()
                 page.evaluate(FRESH_LOAD)
-                page.wait_for_function("(node) => !node.isConnected", arg=old, timeout=5000)
+                page.wait_for_function("(node) => !node.isConnected", arg=old)
 
             def settles(expression: str, what: str) -> None:
                 try:
-                    page.wait_for_function(expression, timeout=5000)
+                    page.wait_for_function(expression)
                 except Exception as exc:  # noqa: BLE001 - a wait that runs out is this check failing
-                    raise AssertionError(f"{what}: {values()}") from exc
+                    line = page.evaluate("() => document.querySelector('#detailContent [data-complexity-panel] > .meta')"
+                                         "?.textContent ?? null")
+                    raise AssertionError(f"{what}: saves asked {len(asked_saves)}, line {line!r}, {values()}") from exc
 
             page.goto(harness.url, wait_until="domcontentloaded")
             page.locator(".card", has=page.locator(".card-id", has_text="PGU-601")).click()
-            page.locator(".detail-modal").wait_for(timeout=5000)
+            page.locator(".detail-modal").wait_for()
 
             other = open_ticket("PGU-602")
             untouched = open_ticket("PGU-601")
@@ -258,6 +269,8 @@ def run_browser_check(playwright: object) -> None:
                 settles(saved, "the save never answered 'Saved.'")
                 page.evaluate("() => document.activeElement?.blur()")
 
+            # SYRD-1336: a slow computer's answer, later than this suite once waited for one.
+            late(page, "/actions/set_complexity", PAST_FIVE_SECONDS)
             saved_once_more()
             assert complexity() == ("2", "two modules", True), f"what was typed stayed over what was saved: {complexity()}"
             # SYRD-1294: the answer stays on its line through a redraw, and a change to any of the three clears it.
@@ -280,12 +293,18 @@ def run_browser_check(playwright: object) -> None:
             # save still takes the field it did not change, and the answer does not say "Saved." beside what was not saved.
             partly = "Part saved: a field changed while the save was under way."
 
+            def press_held_save() -> None:
+                """Press Save and wait until that save is held at the stand-in board, not only said on the line."""
+                before = len(held_saves)
+                save.click()
+                settles(f"{line_text} === 'Saving...'", "the save never said it was saving")
+                until(page, lambda: len(held_saves) == before + 1, "the save never reached the board")
+
             def held_save(typed_after_redraw: bool, sent: str, typed: str) -> None:
                 level_field.select_option("1")
                 reason_field.fill(sent)
                 hold_saves["on"] = True
-                save.click()
-                settles(f"{line_text} === 'Saving...'", "the save never said it was saving")
+                press_held_save()
                 if typed_after_redraw:
                     redraw()
                     page.locator("#detailContent [data-draft-key='complexityReason']").fill(typed)
@@ -318,8 +337,7 @@ def run_browser_check(playwright: object) -> None:
 
             def hold_then_save() -> None:
                 hold_saves["on"] = True
-                save.click()
-                settles(f"{line_text} === 'Saving...'", "the save never said it was saving")
+                press_held_save()
 
             def release_and_settle(answer_text: str) -> None:
                 release_saves()
@@ -403,7 +421,7 @@ def run_browser_check(playwright: object) -> None:
             page.locator("#detailContent [data-draft-key='commentText']").fill("noted during the save")
             drawn = page.locator("#detailContent .detail-box").element_handle()
             page.locator("#detailContent").get_by_role("button", name="Add Comment").click()
-            page.wait_for_function("(node) => !node.isConnected", arg=drawn, timeout=5000)
+            page.wait_for_function("(node) => !node.isConnected", arg=drawn)
             release_and_settle(partly)
             assert complexity() == ("2", "two, and more", False), f"a comment during the save lost the typing: {complexity()}"
 
@@ -415,10 +433,9 @@ def run_browser_check(playwright: object) -> None:
             reason_field.fill("three")
             refuse["complexity"] = True
             save.click()
-            refuse["complexity"] = False
             settles(f"{line_text} === 'Saving...'", "the second save never said it was saving")
-            page.wait_for_timeout(100)
-            assert len(held_saves) == 2, f"both saves should be held: {len(held_saves)}"
+            until(page, lambda: len(held_saves) == 2, lambda: f"both saves should be held: {len(held_saves)}")
+            refuse["complexity"] = False  # read when the save reaches the stand-in board, so only now
             held_saves.pop()()  # the second is refused first
             settles(f"{line_text} === 'refused by the test'", "the refusal did not reach the line")
             release_and_settle(partly)
@@ -431,8 +448,7 @@ def run_browser_check(playwright: object) -> None:
             hold_then_save()
             reason_field.fill("three")
             save.click()
-            page.wait_for_timeout(100)
-            assert len(held_saves) == 2, f"both saves should be held: {len(held_saves)}"
+            until(page, lambda: len(held_saves) == 2, lambda: f"both saves should be held: {len(held_saves)}")
             held_saves.pop()()
             settles(f"{line_text} === 'Saved.'", "the later save was not answered")
             reason_field.focus()  # a redraw keeps what the focused field shows, so a stale value put there would stay
@@ -455,8 +471,7 @@ def run_browser_check(playwright: object) -> None:
             hold_then_save()
             reason_field.fill("three")
             save.click()
-            page.wait_for_timeout(100)
-            assert len(held_saves) == 2, f"both saves should be held: {len(held_saves)}"
+            until(page, lambda: len(held_saves) == 2, lambda: f"both saves should be held: {len(held_saves)}")
             reason_field.fill("two")
             with page.expect_response("**/actions/set_complexity"):
                 held_saves.pop(0)()
@@ -536,11 +551,7 @@ def run_browser_check(playwright: object) -> None:
             level_field.select_option("1")
             hold_board["on"] = True
             page.evaluate("() => { void requestBoardReload(); }")
-            for _ in range(100):
-                if held_boards:
-                    break
-                page.wait_for_timeout(20)
-            assert held_boards, "the board load was never held"
+            until(page, lambda: held_boards, "the board load was never held")
             release_saves()
             hold_saves["on"] = False
             settles(f"{line_text} === '{partly}'", "the answer did not say what was saved")

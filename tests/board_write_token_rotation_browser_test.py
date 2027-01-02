@@ -59,6 +59,10 @@ def check(condition: object, detail: str) -> None:
 
 
 def scenario(root: Path) -> dict:
+    # From this tree, not from `root`: the run of main has neither the helper nor a need for one of its own (SYRD-1336).
+    sys.path.insert(0, str(ROOT / "tests"))
+    from browser_waits import HANG_GUARD_MS, HANG_GUARD_SECONDS, late
+
     sys.path.insert(0, str(root))
     sys.path.insert(0, str(root / "tests"))
     from tmux_bus_isolation import isolate_tmux_bus
@@ -124,6 +128,7 @@ def scenario(root: Path) -> dict:
                     launch["executable_path"] = "/opt/google/chrome/chrome"
                 browser = playwright.chromium.launch(**launch)
                 page = browser.new_page(viewport={"width": 1280, "height": 1000})
+                page.set_default_timeout(HANG_GUARD_MS)
                 page.on("console", lambda message: console.append(message.text))
                 page.on("pageerror", lambda error: errors.append(f"{error} @ {len(writes)} {getattr(error, 'stack', '')}"))
 
@@ -155,7 +160,7 @@ def scenario(root: Path) -> dict:
                     """Nothing of the write path out, and the events for what was answered in (SYRD-1144). A refused
                     request is sent again only once the board has answered with its new token, however long that takes."""
                     for _ in range(20):
-                        wait_for(lambda: not out, seconds=30)
+                        wait_for(lambda: not out)
                         page.wait_for_timeout(500)  # the last response's event, after the database shows its work
                         if not out:
                             break
@@ -177,7 +182,7 @@ def scenario(root: Path) -> dict:
                     named = {v: k for k, v in TOKENS.items()}
                     return [f"{named.get(w['token'], '?')}{w['status']}" for w in writes[mark:] if w["path"] == path]
 
-                def wait_for(predicate, seconds: float = 15.0) -> bool:
+                def wait_for(predicate, seconds: float = HANG_GUARD_SECONDS) -> bool:
                     end = time.monotonic() + seconds
                     while time.monotonic() < end:
                         if predicate():
@@ -185,16 +190,23 @@ def scenario(root: Path) -> dict:
                         page.wait_for_timeout(100)
                     return predicate()
 
+                def answered_again(mark: int, old: str, new: str) -> bool:
+                    """Nothing out, and every description refused for the old token since `mark` asked again and answered."""
+                    named = {v: k for k, v in TOKENS.items()}
+                    seq = [f"{named.get(w['token'], '?')}{w['status']}" for w in writes[mark:]
+                           if w["path"] == "/api/ui/delegations describe"]
+                    return not out and 1 <= seq.count(f"{old}403") <= seq.count(f"{new}200")
+
                 def open_ticket(ticket: str, marker: str) -> None:
                     page.keyboard.press("Escape")
                     page.locator(".card", has=page.locator(".card-id", has_text=ticket)).first.click()
-                    page.locator(marker).wait_for(timeout=10000)
+                    page.locator(marker).wait_for()
 
                 def note_text(selector: str) -> str:
                     return " | ".join(page.locator(selector).all_inner_texts())
 
                 page.goto(origin + "/", wait_until="domcontentloaded")
-                page.locator(".card-id", has_text="PGU-1").first.wait_for(timeout=10000)
+                page.locator(".card-id", has_text="PGU-1").first.wait_for()
                 page.evaluate("window.__syrd669 = 'the same page'")
 
                 # -- a fresh page -----------------------------------------------------------------------------
@@ -216,11 +228,12 @@ def scenario(root: Path) -> dict:
                 start(TOKENS["B"])
                 sql("SELECT ticket_board.append_ticket_comment('PGU-2', 'director', $c$Another ticket changed.$c$);")
                 seen["redrawn"] = wait_for(lambda: page.locator(f"{panel} [data-uat-message]").count() == 1
-                                           and page.locator(f"{panel} [data-uat-message]").get_attribute("data-drawn") is None,
-                                           seconds=30)
+                                           and page.locator(f"{panel} [data-uat-message]").get_attribute("data-drawn") is None)
+                # The buttons with the new token's answers in, or the panel saying why it has none (main's page).
                 seen["restart_buttons"] = wait_for(
                     lambda: page.locator(f"{panel} [data-uat-decision='accept']").count() == 1
                     and page.locator(f"{panel} [data-uat-decision='send']").count() == 1
+                    and answered_again(mark, "A", "B")
                     or bool(note_text(f"{panel} .soft-note")))
                 seen["restart_note"] = note_text(f"{panel} .soft-note")
                 seen["restart_describe"] = since(mark, "/api/ui/delegations describe")
@@ -232,55 +245,67 @@ def scenario(root: Path) -> dict:
                 if page.locator(f"{panel} [data-uat-decision='accept']").count() == 0:
                     # The before-run: only a reload brings the buttons back.
                     page.reload(wait_until="domcontentloaded")
-                    page.locator(".card-id", has_text="PGU-1").first.wait_for(timeout=10000)
+                    page.locator(".card-id", has_text="PGU-1").first.wait_for()
                     open_ticket("PGU-1", f"{panel} [data-uat-decision='accept']")
                 mark = marked()
                 # Opened before the restart: after it, a page that cannot recover redraws the button away.
                 page.locator(f"{panel} [data-uat-decision='accept']").click()
                 confirm = page.locator("[data-board-ui-dialog='user_sign_off'] [data-board-ui-confirm]")
-                confirm.wait_for(timeout=10000)
+                confirm.wait_for()
                 page.route("**/api/ui/delegations", hold_descriptions)
                 start(TOKENS["C"])
                 confirm.click()
-                seen["accepted"] = wait_for(
-                    lambda: sql("SELECT user_signoff FROM ticket_board.tickets WHERE id='PGU-1';") == "t")
+                def signed_off() -> bool:
+                    return sql("SELECT user_signoff FROM ticket_board.tickets WHERE id='PGU-1';") == "t"
+
+                wait_for(lambda: signed_off() or "refused" in page.locator("#createStatus").inner_text())
+                seen["accepted"] = signed_off()
                 seen["accept_writes"] = since(mark, "/api/tickets/PGU-1/actions/user_sign_off")
                 page.unroute("**/api/ui/delegations")
 
                 # -- a lent operation, restarted after its button was drawn ---------------------------------------
                 lent = "[data-board-ui-actions='PGU-2'] [data-board-ui-op='route']"
                 open_ticket("PGU-2", "[data-board-ui-actions='PGU-2']")
-                seen["lent_offered"] = wait_for(lambda: page.locator(lent).count() == 1, seconds=10)
+                seen["lent_offered"] = wait_for(lambda: page.locator(lent).count() == 1
+                                                or bool(note_text("[data-board-ui-actions='PGU-2'] .soft-note")))
+                seen["lent_offered"] = seen["lent_offered"] and page.locator(lent).count() == 1
                 seen["lent_offered_note"] = note_text("[data-board-ui-actions='PGU-2'] .soft-note")
                 mark = marked()
                 seen["lent_error"] = "route was not offered"
                 dialog = page.locator("[data-board-ui-dialog='route']")
                 if seen["lent_offered"]:
                     page.locator(lent).click()  # opens the dialog and asks the board nothing
-                    dialog.wait_for(timeout=10000)
+                    dialog.wait_for()
                 page.route("**/api/ui/delegations", hold_descriptions)
                 start(TOKENS["D"])
                 if seen["lent_offered"]:
                     dialog.locator("[data-board-ui-field='assignee']").select_option("main")
                     dialog.locator("[data-board-ui-review]").click()
                     wait_for(lambda: dialog.locator("[data-board-ui-summary]").count() == 1
-                             or bool(dialog.locator("[data-board-ui-error]").inner_text()), seconds=10)
+                             or bool(dialog.locator("[data-board-ui-error]").inner_text()))
                     seen["lent_error"] = dialog.locator("[data-board-ui-error]").inner_text()
                     if dialog.locator("[data-board-ui-confirm]").count():
                         dialog.locator("[data-board-ui-confirm]").click()
                     else:
                         dialog.locator("[data-board-ui-cancel]").click()
-                seen["lent_routed"] = wait_for(
-                    lambda: sql("SELECT state || '/' || assignee FROM ticket_board.tickets WHERE id='PGU-2';")
-                    == "in_progress/main", seconds=10)
+                def routed() -> bool:
+                    return sql("SELECT state || '/' || assignee FROM ticket_board.tickets WHERE id='PGU-2';") == "in_progress/main"
+
+                wait_for(lambda: bool(seen["lent_error"]) or routed())  # refused already, or done
+                seen["lent_routed"] = routed()
                 seen["lent_prepare"] = since(mark, "/api/ui/delegations prepare")
                 seen["lent_mint"] = since(mark, "/api/ui/delegations mint")
                 seen["lent_action"] = since(mark, "/api/tickets/PGU-2/actions/route")
                 page.unroute("**/api/ui/delegations")
 
+                if root.resolve() != ROOT:  # the run of main: nothing below is asked of it
+                    seen.update(writes=writes, console=console, errors=errors, origin=origin)
+                    browser.close()
+                    return seen
+
                 # -- a lent operation, restarted between its grant and its request --------------------------------
                 page.reload(wait_until="domcontentloaded")  # the page and its session as fresh as they come
-                page.locator(".card-id", has_text="PGU-3").first.wait_for(timeout=10000)
+                page.locator(".card-id", has_text="PGU-3").first.wait_for()
                 open_ticket("PGU-3", "[data-board-ui-actions='PGU-3'] [data-board-ui-op='route']")
                 restarted = []
 
@@ -299,7 +324,7 @@ def scenario(root: Path) -> dict:
                 dialog.locator("[data-board-ui-confirm]").click()
                 seen["crossed_routed"] = wait_for(
                     lambda: sql("SELECT state || '/' || assignee FROM ticket_board.tickets WHERE id='PGU-3';")
-                    == "in_progress/app", seconds=10)
+                    == "in_progress/app")
                 page.wait_for_timeout(500)
                 seen["crossed_prepare"] = since(mark, "/api/ui/delegations prepare")
                 seen["crossed_mint"] = since(mark, "/api/ui/delegations mint")
@@ -314,11 +339,14 @@ def scenario(root: Path) -> dict:
                 panel = "[data-uat-panel='PGU-4']"
                 open_ticket("PGU-4", panel)
                 seen["build_buttons_before"] = wait_for(
-                    lambda: page.locator(f"{panel} [data-uat-decision='accept']").count() == 1, seconds=5)
+                    lambda: page.locator(f"{panel} [data-uat-decision='accept']").count() == 1)
                 mark = marked()
+                # SYRD-1336: a slow computer's board. The event stream says "a new build" before the page is drawn again,
+                # and only that redraw asks for the descriptions.
+                late(page, "/api/board", 3.0)
                 start(TOKENS["F"], build="syrd669-next-build")
                 sql("SELECT ticket_board.append_ticket_comment('PGU-2', 'director', $c$And again.$c$);")
-                wait_for(lambda: page.evaluate("state.refreshRequired === true"), seconds=30)
+                wait_for(lambda: page.evaluate("state.refreshRequired === true") and answered_again(mark, "E", "F"))
                 seen["build_refresh_required"] = page.evaluate("state.refreshRequired === true")
                 seen["build_describe"] = since(mark, "/api/ui/delegations describe")
 
@@ -342,7 +370,7 @@ def scenario(root: Path) -> dict:
                 seen["build_replayed"] = reloaded("Sent across a new build.")
                 seen["build_comment"] = comments("Sent across a new build.")
                 seen["build_writes"] = since(mark, "/api/tickets/PGU-4/actions/add_comment")
-                page.locator(".card-id", has_text="PGU-4").first.wait_for(timeout=10000)
+                page.locator(".card-id", has_text="PGU-4").first.wait_for()
 
                 # -- and a write refused on a new build is replayed after the reload ----------------------------------
                 # The ticket open, so the page does not refresh itself first, and no description asking for the new
@@ -368,7 +396,7 @@ def scenario(root: Path) -> dict:
                 seen["refusal_writes"] = since(mark, "/api/tickets/PGU-4/actions/add_comment")
                 page.unroute("**/api/tickets/PGU-4/actions/add_comment")
                 page.unroute("**/api/ui/delegations")
-                page.locator(".card-id", has_text="PGU-4").first.wait_for(timeout=10000)
+                page.locator(".card-id", has_text="PGU-4").first.wait_for()
 
                 # -- refused after another request's refresh had already brought the new token --------------------------
                 mark = marked()

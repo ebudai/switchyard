@@ -19,6 +19,7 @@ from scripts.ticket_board.app import ASSIGNEES, STATES, iso_now, project_name_fo
 from scripts.ticket_board.frontend import render_html
 from scripts.ticket_board.project_provision import build_plan, render_board_unit
 from scripts.ticket_board.server import DirectorNotifier, TicketBoardServer
+from tests.browser_waits import HANG_GUARD_MS, NO_LIVE_UPDATES, PAST_FIVE_SECONDS, late, until  # SYRD-1336
 
 
 def load_playwright() -> object:
@@ -147,7 +148,7 @@ def card_ids(page: object) -> list[str]:
 
 def open_ticket(page: object, ticket_id: str) -> None:
     page.locator(".card", has=page.locator(".card-id", has_text=ticket_id)).click()
-    page.locator(".detail-modal").wait_for(timeout=5000)
+    page.locator(".detail-modal").wait_for()
 
 
 def save_evidence(page: object, name: str) -> None:
@@ -167,10 +168,13 @@ def run_browser_check(playwright: object, server: TicketBoardServer, app: Tenant
     browser = playwright.chromium.launch(**launch_options)
     try:
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        page.set_default_timeout(HANG_GUARD_MS)
+        page.add_init_script(NO_LIVE_UPDATES)
         url = f"http://127.0.0.1:{server.server_port}/"
 
+        late(page, "/api/board", PAST_FIVE_SECONDS)  # SYRD-1336: a slow computer's board
         page.goto(url, wait_until="domcontentloaded")
-        page.locator(".card-id", has_text="PGU-2").wait_for(timeout=5000)
+        page.locator(".card-id", has_text="PGU-2").wait_for()
         save_evidence(page, "pgu-board.png")
         page.evaluate("localStorage.setItem('pgu-ticket-board:comment-draft:PGU-2', 'legacy PGU draft')")
         open_ticket(page, "PGU-2")
@@ -205,7 +209,7 @@ def run_browser_check(playwright: object, server: TicketBoardServer, app: Tenant
             }"""
         )
         page.goto(url, wait_until="domcontentloaded")
-        page.locator(".card-id", has_text="SYRD-2").wait_for(timeout=5000)
+        page.locator(".card-id", has_text="SYRD-2").wait_for()
         assert page.title() == "Switchyard Ticket Board"
         assert page.locator("h1").inner_text() == "Switchyard Ticket Board"
         assert page.evaluate(
@@ -237,18 +241,23 @@ def run_browser_check(playwright: object, server: TicketBoardServer, app: Tenant
         assert page.evaluate("localStorage.getItem('pgu-ticket-board:comment-draft:ORB-2')") == "existing Orbital draft before upgrade"
         assert page.evaluate("localStorage.getItem('ticket-board:syrd:SYRD:comment-draft:ORB-2')") is None
 
+        def saved(parent_id: str) -> None:
+            """The board took this parent link, and the page is drawn with it again."""
+            wanted = ("SYRD-2", {"parent_id": parent_id}, "user")  # SYRD-598: the User's edit
+            until(page, lambda: app.update_calls[-1:] == [wanted], lambda: f"not saved: {app.update_calls}")
+            until(page, lambda: parent_input.input_value() == parent_id, lambda: parent_input.input_value())
+            page.wait_for_function("() => !state.loadInFlight && !state.loadQueued")
+
         parent_input.fill("syrd-10")
+        late(page, "/actions/", PAST_FIVE_SECONDS)  # SYRD-1336: and a slow computer's save
         page.get_by_role("button", name="Save Parent Link").click()
-        page.wait_for_timeout(500)
-        assert app.update_calls[-1] == ("SYRD-2", {"parent_id": "SYRD-10"}, "user")  # SYRD-598: the User's edit
-        assert parent_input.input_value() == "SYRD-10"
+        saved("SYRD-10")
         page.get_by_role("button", name="Clear Parent Link").click()
-        page.wait_for_timeout(500)
-        assert app.update_calls[-1] == ("SYRD-2", {"parent_id": ""}, "user")
+        saved("")
 
         comment.fill("Switchyard draft survives reload")
         page.reload(wait_until="domcontentloaded")
-        page.locator(".card-id", has_text="SYRD-2").wait_for(timeout=5000)
+        page.locator(".card-id", has_text="SYRD-2").wait_for()
         open_ticket(page, "SYRD-2")
         assert page.locator("textarea[placeholder='Add a comment or bounce-back note']").input_value() == "Switchyard draft survives reload"
         assert page.evaluate("localStorage.getItem('pgu-ticket-board:comment-draft:PGU-2')") is None
@@ -274,7 +283,7 @@ def run_browser_check(playwright: object, server: TicketBoardServer, app: Tenant
         ) == "STALE pre-upgrade text"
 
         page.reload(wait_until="domcontentloaded")
-        page.locator(".card-id", has_text="SYRD-2").wait_for(timeout=5000)
+        page.locator(".card-id", has_text="SYRD-2").wait_for()
         open_ticket(page, "SYRD-2")
         comment = page.locator("textarea[placeholder='Add a comment or bounce-back note']")
         assert comment.input_value() == "current draft"
@@ -283,16 +292,13 @@ def run_browser_check(playwright: object, server: TicketBoardServer, app: Tenant
         ) == "STALE pre-upgrade text"
 
         comment.fill("")
-        page.wait_for_timeout(300)
-        assert page.evaluate(
-            "localStorage.getItem('ticket-board:syrd:SYRD:comment-draft:SYRD-2')"
-        ) is None
+        page.wait_for_function("localStorage.getItem('ticket-board:syrd:SYRD:comment-draft:SYRD-2') === null")
         assert page.evaluate(
             "localStorage.getItem('pgu-ticket-board:comment-draft:SYRD-2')"
         ) is None
 
         page.reload(wait_until="domcontentloaded")
-        page.locator(".card-id", has_text="SYRD-2").wait_for(timeout=5000)
+        page.locator(".card-id", has_text="SYRD-2").wait_for()
         open_ticket(page, "SYRD-2")
         assert page.locator(
             "textarea[placeholder='Add a comment or bounce-back note']"
@@ -326,7 +332,7 @@ def run_browser_check(playwright: object, server: TicketBoardServer, app: Tenant
         page.get_by_label("Merge target ticket").fill("syrd-10")
         page.get_by_role("button", name="Merge Into…").click()
         merge = page.locator("[data-board-ui-dialog='merge']")
-        merge.locator("[data-board-ui-summary]").wait_for(timeout=5000)
+        merge.locator("[data-board-ui-summary]").wait_for()
         source_title, target_title = (next(i["title"] for i in app.tickets if i["id"] == n) for n in ("SYRD-2", "SYRD-10"))
         assert f"Merging SYRD-2 ({source_title}) into SYRD-10 ({target_title})" in merge.inner_text(), merge.inner_text()
         merge.locator("[data-board-ui-cancel]").click()
@@ -335,7 +341,7 @@ def run_browser_check(playwright: object, server: TicketBoardServer, app: Tenant
 
         app.configure("orbit", "Orbital Ops", "ORB")
         page.goto(url, wait_until="domcontentloaded")
-        page.locator(".card-id", has_text="ORB-2").wait_for(timeout=5000)
+        page.locator(".card-id", has_text="ORB-2").wait_for()
         assert page.title() == "Orbital Ops Ticket Board"
         assert page.locator("h1").inner_text() == "Orbital Ops Ticket Board"
         assert card_ids(page)[:2] == ["ORB-2", "ORB-10"]

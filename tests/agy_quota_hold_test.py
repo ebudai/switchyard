@@ -263,7 +263,7 @@ def run_end_to_end_checks() -> None:
                 return fixture.post_json(base, f"/api/tickets/{ticket}/actions/{op}", body, caller=who)
 
             def holds_api() -> dict:
-                with urllib.request.urlopen(base + "/api/provider-holds", timeout=10) as resp:
+                with urllib.request.urlopen(base + "/api/provider-holds", timeout=120) as resp:
                     return json.loads(resp.read().decode("utf-8"))
 
             doc = workflow(ROOT)
@@ -384,11 +384,20 @@ def run_end_to_end_checks() -> None:
             one_pass()
             mark = len(sends)
 
+            def resets_in(later: float = 0.0) -> str:
+                """The time left to app's reset, as agy writes it, plus `later` seconds: a sibling's screen that names
+                the same moment however long the steps before it took (SYRD-1336)."""
+                left = sql("SELECT ceil(extract(epoch FROM reset_at - clock_timestamp()))::int "
+                           "FROM ticket_board.provider_quota_holds WHERE role = 'app' AND state = 'held';")
+                minutes, seconds = divmod(int(left) + int(later), 60)
+                return f"{minutes}m{seconds}s."
+
             # === Scenario A: app (agy, Gemini) hits wrapped 429 quota: real agy fires PreInvocation -> Stop (no PostInvocation) ===
+            asked_at = time.time()
             run_hook("app", "busy", "gemini.PreInvocation")
             screens[targets["app"]] = agy_screen([
                 "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",
-                "4s.",
+                "60m0s.",
                 "Error ID: f86deb96-9495-449f-99c7-7e891278ae2a-264",
             ], footer=GEMINI_FOOTER)
             run_hook("app", "idle", "gemini.Stop", {"fullyIdle": True})
@@ -404,6 +413,14 @@ def run_end_to_end_checks() -> None:
                   and app_holds[0]["limit"] == "gemini" and app_holds[0]["source"] == "agy.screen"
                   and app_holds[0]["reset_at"] is not None and app_holds[0]["recheck"] is False,
                   f"app agy Gemini hold recorded with absolute reset_at: {app_holds}")
+            # SYRD-1336: when it is released is checked here, as recorded; Scenario D moves the deadline rather than
+            # waiting for it. The reset is the hour the screen named, and the deadline one grace (1 s) after it.
+            grace, reset_at = (float(value) for value in sql(
+                "SELECT extract(epoch FROM deadline - reset_at) || ' ' || extract(epoch FROM reset_at) "
+                "FROM ticket_board.provider_quota_holds WHERE role = 'app' AND state = 'held';").split())
+            check(grace == 1.0 and asked_at + 3600 - 1 <= reset_at <= time.time() + 3600 + 1,
+                  f"app's hold ends one grace after the reset the screen named: deadline - reset_at = {grace} s, "
+                  f"reset_at {reset_at - asked_at:.0f} s after the turn began")
             dir_alerts = [m for r, m in sends[mark:] if r == "director"]
             check(len(dir_alerts) == 1 and "app's agy account is out of quota (gemini)" in dir_alerts[0]
                   and "Individual quota reached" in dir_alerts[0],
@@ -425,11 +442,12 @@ def run_end_to_end_checks() -> None:
                   f"transient capture failure must keep hold standing: {app_hold_after_err}")
 
             # === Scenario B: sibling coalescing (< 60s, same limit), separate allowance (claude), and outside 60s window ===
-            # main (agy, Gemini, PostInvocation path) hits quota ~1s later with 3s reset -> same window & limit='gemini' -> coalesces!
+            # main (agy, Gemini, PostInvocation path) hits quota later, naming a reset 30 s after app's -> inside the 60 s
+            # window & limit='gemini' -> coalesces!
             run_hook("main", "busy", "gemini.PreInvocation")
             screens[targets["main"]] = agy_screen([
                 "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",
-                "3s.",
+                resets_in(30),
                 "Error ID: main-err-1",
             ], footer=GEMINI_FOOTER)
             run_hook("main", "idle", "gemini.PostInvocation")
@@ -444,11 +462,11 @@ def run_end_to_end_checks() -> None:
             check(len(dir_alerts_after_main) == 1,
                   f"sibling agy Gemini hold emits NO duplicate Director alert: {dir_alerts_after_main}")
 
-            # ops (agy, Claude, Stop path) hits quota with the SAME 3s reset -> DIFFERENT allowance (limit='claude') -> own alert!
+            # ops (agy, Claude, Stop path) hits quota with the SAME reset -> DIFFERENT allowance (limit='claude') -> own alert!
             run_hook("ops", "busy", "gemini.PreInvocation")
             screens[targets["ops"]] = agy_screen([
                 "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",
-                "3s.",
+                resets_in(),
                 "Error ID: ops-err-1",
             ], footer=CLAUDE_FOOTER)
             run_hook("ops", "idle", "gemini.Stop", {"fullyIdle": True})
@@ -462,12 +480,16 @@ def run_end_to_end_checks() -> None:
             check(len(dir_alerts_after_ops) == 2 and "ops's agy account is out of quota (claude)" in dir_alerts_after_ops[1],
                   f"agy Claude allowance sends its own Director alert: {dir_alerts_after_ops}")
 
-            # perf (agy, Gemini, Stop path) hits quota with a 10-minute reset (outside the 60s window, e.g. another account)
+            # SYRD-1336: a slow computer's pause. The first reset here was 4 s away, so a pass after such a pause ended
+            # app's hold and sent its recheck before the scenario that fails it was ready.
+            time.sleep(6.0)
+
+            # perf (agy, Gemini, Stop path) hits quota with a reset 5 minutes after app's (outside the 60s window, e.g. another account)
             # -> MUST NOT join app's hold and MUST emit its own Director alert!
             run_hook("perf", "busy", "gemini.PreInvocation")
             screens[targets["perf"]] = agy_screen([
                 "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",
-                "10m.",
+                resets_in(300),
                 "Error ID: perf-err-1",
             ], footer=GEMINI_FOOTER)
             run_hook("perf", "idle", "gemini.Stop", {"fullyIdle": True})
@@ -489,7 +511,9 @@ def run_end_to_end_checks() -> None:
                   "stale/mismatched turn_process start_time is ignored")
 
             # === Scenario D: release after reset+grace, no premature renew on old screen, renew on fresh fail, recover on normal turn ===
-            time.sleep(5.5)  # past 4s reset + 1s grace
+            # app's reset and grace pass: its deadline is moved to now rather than waited for.
+            sql("UPDATE ticket_board.provider_quota_holds SET deadline = clock_timestamp() "
+                "WHERE role = 'app' AND state = 'held';")
             # First pass releases app's hold and queues recheck (and old screen count=1 must NOT renew before recheck!).
             sql("UPDATE ticket_board.ticket_notification_queue SET next_attempt_at = clock_timestamp() "
                 "WHERE dead_lettered_at IS NULL;")
@@ -505,7 +529,7 @@ def run_end_to_end_checks() -> None:
                     run_hook("app", "busy", "gemini.PreInvocation")
                     screens[targets["app"]] = agy_screen([
                         "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",
-                        "4s.",
+                        "60m0s.",
                         "Error ID: f86deb96-9495-449f-99c7-7e891278ae2a-264",
                         "",
                         "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in",

@@ -728,7 +728,7 @@ def wait_for_ticket_field(page: Any, base_url: str, ticket_id: str, expression: 
     ticket_url = f"{base_url.rstrip('/')}/api/tickets/{ticket_id}"
     while time.monotonic() < deadline:
         try:
-            with urlopen(ticket_url, timeout=1) as response:
+            with urlopen(ticket_url, timeout=max(1.0, deadline - time.monotonic())) as response:
                 last_ticket = json.load(response)
             matched = page.evaluate(
                 """([ticket, expr]) => Boolean(Function('ticket', `return (${expr});`)(ticket))""",

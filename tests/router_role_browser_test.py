@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +28,7 @@ for extra in (str(ROOT), str(ROOT / "tests")):
 import browser_launch  # noqa: E402
 import router_role_board_test as rb  # noqa: E402
 from blocked_by_frontend_browser_test import load_playwright  # noqa: E402
+from browser_waits import HANG_GUARD_MS, NO_LIVE_UPDATES, PAST_TEN_SECONDS, late  # noqa: E402 - SYRD-1336
 from board_ui_user_record import trust_board_ui_users  # noqa: E402
 from temporary_cluster import temporary_cluster  # noqa: E402
 
@@ -57,29 +57,17 @@ def enabled_buttons(page) -> dict[str, bool]:
 
 
 def settle(page) -> None:
-    """Wait until the page stops reloading the board: its first load, and the refresh the event stream asks
-    for straight after when earlier writes are newer. A click while that re-render swaps the panel is lost."""
-    last = {"at": time.monotonic()}
-
-    def note(request) -> None:
-        if "/api/board" in request.url:
-            last["at"] = time.monotonic()
-
-    page.on("request", note)
-    try:
-        deadline = time.monotonic() + 15
-        while time.monotonic() - last["at"] < 1.0 and time.monotonic() < deadline:
-            page.wait_for_timeout(100)
-    finally:
-        page.remove_listener("request", note)
+    """Wait until the page has drawn the board and no load of it is under way. A click while a re-render swaps the
+    panel is lost, and with no event stream the page loads only when it is asked to."""
+    page.wait_for_function("() => state.loadSequence > 0 && !state.loadInFlight && !state.loadQueued")
 
 
 def open_ticket(page, base: str, ticket: str) -> None:
     page.goto(base + "/", wait_until="domcontentloaded")
     settle(page)
     page.locator(".card", has=page.locator(".card-id", has_text=ticket)).first.click()
-    page.locator(".detail-modal").wait_for(timeout=5000)
-    page.locator(".detail-modal [data-board-ui-op]").first.wait_for(timeout=10000)
+    page.locator(".detail-modal").wait_for()
+    page.locator(".detail-modal [data-board-ui-op]").first.wait_for()
 
 
 def offered(page) -> list[list[str]]:
@@ -92,14 +80,13 @@ def confirm(page, variant: str, **choices: str) -> None:
     """Choose the operation, fill its fields, review the concrete values and confirm, as the User does."""
     page.locator(f".detail-modal [data-board-ui-variant='{variant}']").click()
     dialog = page.locator("[data-board-ui-dialog]")
-    dialog.locator("[data-board-ui-review], [data-board-ui-confirm]").first.wait_for(timeout=5000)
+    dialog.locator("[data-board-ui-review], [data-board-ui-confirm]").first.wait_for()
     for name, value in choices.items():
         dialog.locator(f"[data-board-ui-field='{name}']").select_option(value)
     if dialog.locator("[data-board-ui-review]").count():  # nothing to fill opens on the confirmation itself
         dialog.locator("[data-board-ui-review]").click()
     dialog.locator("[data-board-ui-confirm]").click()
-    page.wait_for_function("() => /: done for |refused/.test(document.getElementById('createStatus').textContent)",
-                           timeout=10000)
+    page.wait_for_function("() => /: done for |refused/.test(document.getElementById('createStatus').textContent)")
 
 
 def sized_tickets(board) -> None:
@@ -135,6 +122,8 @@ def scenario() -> dict:
                 browser = launch(playwright)
                 try:
                     page = browser.new_page(viewport={"width": 1400, "height": 1000})
+                    page.set_default_timeout(HANG_GUARD_MS)
+                    page.add_init_script(NO_LIVE_UPDATES)
                     errors: list[str] = []
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     open_ticket(page, board.base, "PGU-951")
@@ -158,8 +147,10 @@ def scenario() -> dict:
                         "SELECT string_agg(ticket_id || ':' || decided_by || ':' || authority || ':' "
                         "|| (consumed_at IS NOT NULL)::text, ',' ORDER BY id) FROM ticket_board.ui_delegations;")
                     for ticket in ("PGU-955", "PGU-956", "PGU-957", "PGU-951"):
+                        if ticket == "PGU-955":  # SYRD-1336: a slow computer's board, later than this suite once waited
+                            late(page, "/api/board", PAST_TEN_SECONDS, next_document=True)
                         page.goto(f"{board.base}/?of={ticket}#ticket={ticket}", wait_until="domcontentloaded")  # a done one has no card
-                        page.locator(".detail-modal .card-id, .detail-modal").filter(has_text=ticket).first.wait_for(timeout=10000)
+                        page.locator(".detail-modal .card-id, .detail-modal").filter(has_text=ticket).first.wait_for()
                         settle(page)
                         seen.setdefault("sizes", {})[ticket] = page.locator(".detail-modal [data-ticket-size]").all_text_contents()
                     seen["errors"] = errors

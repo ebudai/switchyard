@@ -24,13 +24,21 @@ from scripts.ticket_board import claude_background_session as cbs
 
 A, B, C = "PGU-700", "PGU-710", "PGU-900"
 BUSY_SECONDS = 300  # an end of its own, for a run that is killed with nothing left to stop it (SYRD-1270)
+# scripts/ticket_board/pane_activity_gate.py marks a child busy when its CPU
+# advances strictly > DEFAULT_CHILD_WORK_CPU_TICKS (2) ticks across
+# DEFAULT_CHILD_WORK_SAMPLE_DELAY_SECONDS (0.6 s). At 100 Hz (10 ms/tick) that
+# is >= 3 ticks (30 ms / 0.6 s = 5% of one core). Burn 10 ms of CPU via
+# process_time() (so preemption cannot collapse a burst to 0 ticks) and sleep
+# 70 ms: ~12.5% of a core (~7-8 ticks per 0.6 s window, >= 2x margin).
+BUSY_WORK_SECONDS = 0.01
+BUSY_SLEEP_SECONDS = 0.07
 BUSY = (
     f"exec {sys.executable} -c 'import time\n"
     "end=time.time()+" f"{BUSY_SECONDS}\n"
     "while time.time()<end:\n"
-    "  t=time.time()\n"
-    "  while time.time()-t<.2: pass\n"
-    "  time.sleep(.02)'"
+    "  t=time.process_time()\n"
+    f"  while time.process_time()-t<{BUSY_WORK_SECONDS}: sum(range(200))\n"
+    f"  time.sleep({BUSY_SLEEP_SECONDS})'"
 )
 
 

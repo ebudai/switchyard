@@ -505,7 +505,16 @@ def scenario(root: Path, full: bool) -> dict:
             # 8. Work for the ticket app still owns is not a lapsed lease: a build
             #    the last turn left running keeps app's pane, untouched.
             wt590 = ticket_worktree(worktrees / "pgu-590-app")
-            build = spawn("app", wt590, "while :; do :; done")
+            # > DEFAULT_CHILD_WORK_CPU_TICKS (2) ticks per DEFAULT_CHILD_WORK_SAMPLE_DELAY_SECONDS (0.6 s)
+            # = >= 30 ms at 100 Hz (5% of a core). Burn 10 ms CPU (process_time) and sleep 70 ms (~12.5%).
+            # Keep bash as the session leader so its redacted summary stays `bash -c [redacted]`;
+            # the trailing `; :` prevents bash from implicitly exec'ing python3.
+            build = spawn("app", wt590,
+                          f"{sys.executable} -c 'import time\n"
+                          "while True:\n"
+                          "  t=time.process_time()\n"
+                          "  while time.process_time()-t<0.01: sum(range(200))\n"
+                          "  time.sleep(0.07)'; :")
             build_start = start_time(build)
             wt581 = ticket_worktree(worktrees / "pgu-581-app")
             lapsed_waiter = spawn("app", wt581, f'while pgrep -f "syrd583-lapsed-wait" >/dev/null; do sleep {WAIT_SECONDS}; done '

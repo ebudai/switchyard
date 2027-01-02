@@ -531,8 +531,17 @@ def test_keep_model_reason_formats_tickets() -> None:
 def test_real_pane_activity_gate_and_real_proc_child() -> None:
     """Real `PaneActivityGate` sampling real `/proc` with a live leased child process of ticket A."""
     target = notify_listener.ROLE_TO_TARGET["main"]
+    # Gate below uses child_work_sample_delay_seconds=0.3 (half the 0.6 s default),
+    # still requiring > DEFAULT_CHILD_WORK_CPU_TICKS (2) ticks (>= 30 ms at 100 Hz,
+    # 10% of one core). Burn 10 ms CPU (process_time) and sleep 30 ms (~25% of a
+    # core, ~7-8 ticks per 0.3 s window, >= 2x margin).
     child = subprocess.Popen(
-        [sys.executable, "-c", "import time; end=time.time()+30\nwhile time.time()<end: sum(range(20000))"],
+        [sys.executable, "-c",
+         "import time; end=time.time()+30\n"
+         "while time.time()<end:\n"
+         "  t=time.process_time()\n"
+         "  while time.process_time()-t<0.01: sum(range(200))\n"
+         "  time.sleep(0.03)"],
         start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

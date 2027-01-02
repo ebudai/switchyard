@@ -364,7 +364,14 @@ def scenario(root: Path, full: bool) -> dict:
             wt627 = ticket_worktree(worktrees / "pgu-627-app")
             # Busy the whole time, as a VM is: a loop that only sleeps is sometimes sampled between its sleeps,
             # read as stale and let past without the lease (SYRD-583 measured it), which is not what is tested here.
-            vm = spawn("app", wt627, "while :; do :; done  # disposable VM for pgu-627")
+            # > DEFAULT_CHILD_WORK_CPU_TICKS (2) ticks per DEFAULT_CHILD_WORK_SAMPLE_DELAY_SECONDS (0.6 s)
+            # = >= 30 ms at 100 Hz (5% of a core). Burn 10 ms CPU (process_time) and sleep 70 ms (~12.5%).
+            vm = spawn("app", wt627,
+                       f"exec {sys.executable} -c 'import time\n"
+                       "while True:\n"
+                       "  t=time.process_time()\n"
+                       "  while time.process_time()-t<0.01: sum(range(200))\n"
+                       "  time.sleep(0.07)'  # disposable VM for pgu-627")
             time.sleep(1.5)
             idle()
             time.sleep(1.5)

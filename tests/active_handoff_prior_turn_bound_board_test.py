@@ -24,11 +24,14 @@ BOUND_SECONDS = 8.0
 LEASE_HANG_GUARD_SECONDS = 120.0  # a hang guard, not a time limit: ends as soon as the lease is recorded
 BOUND_HANG_GUARD_SECONDS = 120.0  # a hang guard, not a time limit: ends as soon as B is delivered
 SWEEP_SECONDS = 300
+# Same duty cycle as kb.BUSY: > DEFAULT_CHILD_WORK_CPU_TICKS (2) ticks per
+# DEFAULT_CHILD_WORK_SAMPLE_DELAY_SECONDS (0.6 s), i.e., >= 3 ticks (5% of a core),
+# using kb.BUSY_WORK_SECONDS / kb.BUSY_SLEEP_SECONDS (~12.5% of a core).
 SWEEP = (
     f"exec {sys.executable} -c 'import subprocess,sys,time\n"
     f"end=time.time()+{SWEEP_SECONDS}\n"
     "while time.time()<end:\n"
-    "  p=subprocess.Popen([sys.executable,\"-c\",\"import time; e=time.time()+5\\nwhile time.time()<e: pass\"],start_new_session=True)\n"
+    f"  p=subprocess.Popen([sys.executable,\"-c\",\"import time; e=time.time()+5\\nwhile time.time()<e:\\n  t=time.process_time()\\n  while time.process_time()-t<{kb.BUSY_WORK_SECONDS}: sum(range(200))\\n  time.sleep({kb.BUSY_SLEEP_SECONDS})\"],start_new_session=True)\n"
     "  time.sleep(2.5)\n"
     "  p.kill(); p.wait()'"
 )

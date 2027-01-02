@@ -317,8 +317,30 @@ def scenario(root: Path, full: bool) -> dict:
                                      "ticket_board.ticket_notification_queue WHERE target_role = 'app';"))
             return [m for t, m in sends if t == targets["app"] and text in m] + [m for m in waiting if text in m]
 
+        def wait_for_daemon(parent_pid: int, marker: bytes, timeout: float = 30.0) -> int:
+            """Wait until the provider's daemon child is live under `parent_pid`."""
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                for entry in Path("/proc").iterdir():
+                    if not entry.name.isdigit():
+                        continue
+                    try:
+                        stat = (entry / "stat").read_text()
+                        fields = stat[stat.rfind(")") + 2:].split()
+                        if fields[0] in "ZX" or int(fields[1]) != parent_pid:
+                            continue
+                        if marker in (entry / "cmdline").read_bytes():
+                            return int(entry.name)
+                    except (OSError, ValueError, IndexError):
+                        continue
+                time.sleep(0.05)
+            raise AssertionError(f"daemon {marker!r} did not start under pid {parent_pid} within {timeout}s")
+
         try:
             restart()
+            # Wait for app-server-daemon-616 before writing App's first `idle`; otherwise a daemon
+            # spawned after that `idle` looks like current-turn work and holds PGU-700 indefinitely.
+            wait_for_daemon(pane_pids["app"], b"app-server-daemon-616")
             store.write(targets["app"], "idle", source="claude.Stop")
             sql("DO $$ BEGIN IF to_regclass('ticket_board.execution_leases') IS NOT NULL THEN "  # main has none
                 "INSERT INTO ticket_board.execution_leases (role, child, pid, pgid, start_ticks, started_at, deadline, "
@@ -425,7 +447,14 @@ def scenario(root: Path, full: bool) -> dict:
                                    "told_app": to_app("was interrupted by the director"),
                                    "providers_alive": all(alive(*provider[r]) for r in roles)}
             # 6. PGU-700 is finished while its commands live on; a CPU-bound one would hold App's pane.
-            busy = spawn("app", scratch, "while :; do :; done # stale-616")
+            # > DEFAULT_CHILD_WORK_CPU_TICKS (2) ticks per DEFAULT_CHILD_WORK_SAMPLE_DELAY_SECONDS (0.6 s)
+            # = >= 30 ms at 100 Hz (5% of a core). Burn 10 ms CPU (process_time) and sleep 70 ms (~12.5%).
+            busy = spawn("app", scratch,
+                         f"exec {sys.executable} -c 'import time\n"
+                         "while True:\n"
+                         "  t=time.process_time()\n"
+                         "  while time.process_time()-t<0.01: sum(range(200))\n"
+                         "  time.sleep(0.07)' # stale-616")
             passes(10)  # old enough to be recorded
             store.write(targets["app"], "idle", source="claude.Stop")
             time.sleep(1.5)

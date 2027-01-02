@@ -9,7 +9,9 @@ The pane of `claude_sdk_real_package_test`, started anew for each case:
 * with a slow connection, a line sent during the stop runs once, and a second Ctrl-C drops a line that waited while the
   first prompt is still held;
 * a connection that never comes does not hold the pane: it is idle after the limit, says the line was not sent, and
-  takes the next prompt.
+  takes the next prompt; a Claude Code that exits while it starts, or does not take the prompt, is said the same way,
+  and without a Ctrl-C it is the turn's error as before (SYRD-1333);
+* after Claude Code died, Ctrl-C while the pane connects again keeps the line too.
 
 Needs the package where a host has it (docs/anthropic-api-credits.md), or `SWITCHYARD_CLAUDE_SDK_PYTHON`.
 """
@@ -18,6 +20,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -63,13 +67,26 @@ def pane_process(tasks: Path, heard: Path) -> int:
     silent = files / "silent-claude"  # it starts and answers nothing, not the SDK's `initialize` either
     silent.write_text("#!/bin/sh\nexec sleep 600\n", encoding="utf-8")
     silent.chmod(0o755)
-    SubprocessCLITransport._find_cli = lambda transport: str(silent) if told("never") else own_cli(transport)  # type: ignore[method-assign]
+    dying = files / "dying-claude"  # it exits while it starts
+    dying.write_text("#!/bin/sh\nsleep 1\necho 'cannot start here' >&2\nexit 1\n", encoding="utf-8")
+    dying.chmod(0o755)
+    SubprocessCLITransport._find_cli = lambda transport: (  # type: ignore[method-assign]
+        str(silent) if told("never") else str(dying) if told("dies") else own_cli(transport))
 
     async def slow(client: Any, *args: Any) -> None:
         await asyncio.sleep(float(told("slow") or 0))
         await connect(client, *args)
 
     claude_agent_sdk.ClaudeSDKClient.connect = slow  # type: ignore[method-assign]
+    query = claude_agent_sdk.ClaudeSDKClient.query
+
+    async def refusing(client: Any, *args: Any, **given: Any) -> None:
+        if told("deaf"):  # it connected, and fails before it has the prompt
+            await asyncio.sleep(1.0)
+            raise OSError("cannot write to it")
+        await query(client, *args, **given)
+
+    claude_agent_sdk.ClaudeSDKClient.query = refusing  # type: ignore[method-assign]
     made = claude_sdk_pane.ClaudeSdkPane.__init__
 
     def init(pane: Any, **given: Any) -> None:
@@ -117,9 +134,22 @@ def silent_children(rig: SimpleNamespace) -> list[str]:
     return found
 
 
+def claude_code(rig: SimpleNamespace) -> list[int]:
+    """The pane's Claude Code processes."""
+    pid = rig.pane.tmux("display-message", "-p", "-t", rig.pane.pane, "#{pane_pid}").stdout.strip()
+    found = []
+    for child in Path(f"/proc/{pid}/task/{pid}/children").read_text(encoding="utf-8").split():
+        try:
+            if b"--input-format" in Path(f"/proc/{child}/cmdline").read_bytes().split(b"\0"):
+                found.append(int(child))
+        except OSError:
+            pass
+    return found
+
+
 def restart(rig: SimpleNamespace, **told: Any) -> None:
     """A new pane process at its first prompt."""
-    for name in ("resume", "slow", "never", "limit"):
+    for name in ("resume", "slow", "never", "dies", "deaf", "limit"):
         (rig.files / name).unlink(missing_ok=True)
     for name, value in told.items():
         (rig.files / name).write_text(str(value), encoding="utf-8")
@@ -233,6 +263,46 @@ def main() -> int:
         (rig.files / "never").unlink()
         rig.ask("AFTER-NEVER", "REPLY-TO-AFTER-NEVER")
         check(held("PAID-THEN-HANG NEVER", "AFTER-NEVER") == 0, f"never: the line went nowhere: {history(rig)!r}")
+        # A Claude Code that exits while it starts: why, and that the line was not sent.
+        # Before the pane takes up the line, while it connects, and while it hands the line to one that connected.
+        for number, (how, delay, why) in enumerate((("dies", 0.0, "exit code 1"), ("dies", 0.3, "exit code 1"),
+                                                    ("deaf", 0.3, "cannot write to it"))):
+            case, tag, after = f"{how}, Ctrl-C after {delay} s", f"PAID-THEN-HANG DIES {number}", f"AFTER-DIES{'ABC'[number]}"
+            restart(rig, **{how: 1})
+            if delay:
+                keys(rig, tag, "Enter")
+                time.sleep(delay)
+                keys(rig, "C-c")
+            else:
+                keys(rig, tag, "Enter", "C-c")
+            stopped(rig, case)
+            screen = history(rig)
+            check(screen.count(NOT_SENT) == 1 and screen.count(BANNER) == 1
+                  and why in screen.split(NOT_SENT)[1].split(BANNER)[0],
+                  f"{case}: the pane says that the line was not sent, and why: {screen!r}")
+            (rig.files / how).unlink()
+            rig.ask(after, f"REPLY-TO-{after}")
+            check(held(tag, after) == 0, f"{case}: the line went nowhere: {history(rig)!r}")
+
+        restart(rig, dies=1)
+        keys(rig, "PAID-THEN-HANG NOSTOP", "Enter")
+        until(lambda: "claude-sdk error" in rig.pane.screen(), lambda: f"no Ctrl-C: the error: {history(rig)!r}", wait=30)
+        check(NOT_SENT not in history(rig) and BANNER not in history(rig),
+              f"no Ctrl-C: the turn failed, and nothing was stopped: {history(rig)!r}")
+
+        # Claude Code died: the next line waits for a new one, and a Ctrl-C meanwhile keeps it like the first.
+        restart(rig, slow=1.0)
+        rig.ask("HELLO", "REPLY")
+        running = claude_code(rig)
+        check(len(running) == 1, f"again: the pane's Claude Code: {running}")
+        os.kill(running[0], signal.SIGKILL)
+        time.sleep(1.0)  # the pane reads the end of its stream
+        keys(rig, "-R")
+        rig.pane.tmux("clear-history", "-t", rig.pane.pane)
+        keys(rig, "PAID-THEN-HANG AGAIN", "Enter", "C-c")
+        stopped(rig, "again")
+        held_once(rig, "again", "PAID-THEN-HANG AGAIN", "AFTER-AGAIN")
+        check(NOT_SENT not in history(rig), f"again: the line was sent: {history(rig)!r}")
         rig.api.release.set()
     print(f"OK: {real.CHECKS} checks")
     return 0

@@ -7,6 +7,8 @@ Keeps the real `ANTHROPIC_API_KEY` inside the `claude_sdk_pane.py` Python proces
 - Every request carrying the valid nonce has its `x-api-key` replaced with the real
   key and is forwarded (with immediate non-buffering SSE streaming via `read1`) to
   upstream.
+- A connection the client drops, as a stopped turn does, is not a fault and says nothing. Anything else that ends a
+  request is said in one redacted line, never as a traceback on the terminal (SYRD-1333).
 """
 
 from __future__ import annotations
@@ -17,7 +19,10 @@ import http.server
 import json
 import secrets
 import socketserver
+import sys
 import threading
+import traceback
+from pathlib import Path
 from typing import Any, Callable
 from urllib import parse as urllib_parse
 
@@ -38,6 +43,12 @@ _HOP_BY_HOP_HEADERS = frozenset({
 class _ThreadingLoopbackServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    report: Callable[[BaseException], None]
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if not isinstance(exc, ConnectionError):
+            self.report(exc)
 
 
 class LoopbackAuthProxy:
@@ -53,10 +64,12 @@ class LoopbackAuthProxy:
         upstream_base_url: str = DEFAULT_ANTHROPIC_BASE_URL,
         proxy_token: str = "",
         redactor: Callable[[str, str, str], str] | None = None,
+        on_fault: Callable[[str], None] | None = None,
     ) -> None:
         self._real_api_key = real_api_key
         self.proxy_token = proxy_token or f"syrd-proxy-{secrets.token_hex(16)}"
         self._redactor = redactor
+        self._on_fault = on_fault or (lambda line: print(line, file=sys.stderr))
         parsed = urllib_parse.urlparse(upstream_base_url or DEFAULT_ANTHROPIC_BASE_URL)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise ValueError(f"invalid upstream ANTHROPIC_BASE_URL: {upstream_base_url!r}")
@@ -92,6 +105,15 @@ class LoopbackAuthProxy:
             if secret:
                 out = out.replace(secret, "[REDACTED]")
         return out
+
+    def _report_fault(self, exc: BaseException) -> None:
+        frames = traceback.extract_tb(exc.__traceback__)
+        where = f" ({Path(frames[-1].filename).name}:{frames[-1].lineno})" if frames else ""
+        line = f"the loopback proxy failed on a request: {type(exc).__name__}: {exc}{where}"
+        try:
+            self._on_fault(self._safe_error(line))
+        except Exception:  # the pane is closing: there is nowhere left to say it
+            pass
 
     def start(self) -> None:
         if self._server is not None:
@@ -236,6 +258,7 @@ class LoopbackAuthProxy:
             do_OPTIONS = _forward
 
         self._server = _ThreadingLoopbackServer(("127.0.0.1", 0), _Handler)
+        self._server.report = self._report_fault
         self.port = int(self._server.server_address[1])
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()

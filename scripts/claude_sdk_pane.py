@@ -215,6 +215,7 @@ class TurnResult:
     interrupted: bool = False
     unshown: str | None = None  # of `text`, what did not reach the screen as it was written; None: none of it did
     error_line: str = ""  # what the pane says of a failed turn, where `error_message` is a reply already on the screen
+    unsent: bool = False  # it failed before Claude Code had the prompt
 
     @property
     def pending(self) -> str:
@@ -473,10 +474,12 @@ class ClaudeAgentSdkBackend:
             raise RuntimeError("claude_sdk_proxy helper module is unavailable")
         if self._proxy is None:
             upstream = str(self.environ.get("ANTHROPIC_BASE_URL") or _DEFAULT_ANTHROPIC_BASE_URL).strip()
+            loop = asyncio.get_running_loop()  # the proxy's threads do not draw on the terminal themselves
             self._proxy = proxy_mod.LoopbackAuthProxy(
                 real_api_key=self.api_key,
                 upstream_base_url=upstream,
                 redactor=_redact,
+                on_fault=lambda line: loop.call_soon_threadsafe(self._emit_stderr, f"claude-sdk: {line}"),
             )
             self._proxy.start()
         return self._proxy.base_url, self._proxy.proxy_token
@@ -736,6 +739,7 @@ class ClaudeAgentSdkBackend:
         return result
 
     async def run_turn(self, prompt: str, *, session_id: str, transcript_path: Path | None) -> TurnResult:
+        sent = None
         try:
             self.connecting = True
             try:
@@ -760,7 +764,8 @@ class ClaudeAgentSdkBackend:
                 await self._disconnect_client()
             safe_msg = self._redact_msg(str(exc))
             kind = "billing_error" if _is_credits_exhausted(safe_msg) else "api_error"
-            return TurnResult(ok=False, session_id=self._current_session_id or session_id, error_kind=kind, error_message=safe_msg)
+            return TurnResult(ok=False, session_id=self._current_session_id or session_id, error_kind=kind, error_message=safe_msg,
+                              unsent=sent is None or not sent.written.is_set())
 
 
 class ClaudeSdkPane(_display.PaneDisplay):
@@ -940,11 +945,14 @@ class ClaudeSdkPane(_display.PaneDisplay):
             if result.session_id and result.session_id != self.session_id:
                 self.session_id = result.session_id
                 tpath = self.transcript_path
-            interrupted = result.interrupted or self._turn_interrupted
+            dropped = result.unsent and self._stop.running  # a Ctrl-C, and Claude Code never had it
+            interrupted = result.interrupted or self._turn_interrupted or dropped
             if interrupted:
                 await self._stop.drain()
             self._turn_over()
             if interrupted:
+                if dropped:
+                    self._println(f"claude-sdk: the line was not sent: {self._redacted(result.error_message)}")
                 self._println(INTERRUPTED_BANNER)
                 stop_payload: dict[str, Any] = {"session_id": self.session_id, "cwd": self.cwd, "interrupted": True}
                 if tpath is not None:

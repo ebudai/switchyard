@@ -627,7 +627,9 @@ def test_the_readers_build_their_gate_from_notify_listener_when_they_run() -> No
 # notify_listener import.
 # SYRD-1263/1287: read_process_table delegates to proc_table, a stdlib-only leaf
 # module imported when it runs so pane_activity_gate loads no sibling at import.
+# SYRD-1331: the boot time's fraction comes from the same leaf module.
 LATER_IMPORTS = {"read_process_table": ["from . import proc_table"],
+                 "_boot_time_epoch_seconds": ["from . import proc_table"],
                  "PaneActivityGate._target_cursor_state": ["from . import pane_composer, provider_prompt"],
                  "composer_snapshot_from_pane_text": ["from . import pane_composer"],
                  "PaneActivityGate._untrusted_idle_source_trace": ["from . import fresh_pane_motion"],

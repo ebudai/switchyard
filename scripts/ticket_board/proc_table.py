@@ -3,11 +3,81 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Iterator, Sequence
+
+
+#: The /proc this machine's clocks describe. Any other root is a recorded or made-up one, and its `stat` is all it has.
+REAL_PROC = Path("/proc")
+#: Two measurements of one boot closer than this are the same one; further apart, the wall clock has been set.
+SAME_BOOT_SECONDS = 0.02
+#: (kernel's whole second, the value given out), so start times do not move from one reading to the next.
+_kept_boot = (0.0, 0.0)
+
+
+def _measured_boot_time() -> float:
+    """Now less the time since boot. The boot clock is read on both sides of the wall clock, and the closest pair
+    taken, so a preemption between the readings cannot move the answer."""
+    best = (float("inf"), 0.0)
+    for _ in range(5):
+        before = time.clock_gettime(time.CLOCK_BOOTTIME)
+        wall = time.clock_gettime(time.CLOCK_REALTIME)
+        after = time.clock_gettime(time.CLOCK_BOOTTIME)
+        best = min(best, (after - before, wall - (before + after) / 2))
+        if best[0] < 0.001:
+            break
+    return best[1]
+
+
+def precise_boot_time(whole: float) -> float:
+    """The boot time with its fraction, given `btime`, which the kernel cuts to whole seconds (SYRD-1331).
+
+    Cut off, it makes every process look up to a second older than it is. Always within the second `btime` names,
+    so that second can be had back from it; `btime` itself when the clocks here do not describe that boot.
+    """
+    global _kept_boot
+    try:
+        measured = _measured_boot_time()
+    except (AttributeError, OSError):
+        return whole
+    if not whole - 0.01 <= measured < whole + 1.01:
+        return whole
+    measured = min(max(measured, whole), whole + 0.999999)
+    kept_whole, kept = _kept_boot
+    if kept_whole == whole and abs(kept - measured) < SAME_BOOT_SECONDS:
+        return kept
+    _kept_boot = (whole, measured)
+    return measured
+
+
+def kernel_identity(started_at: float, boot: float) -> tuple[int, int]:
+    """`(start ticks, whole second)` of a start time worked out from `boot`; zeros when either is unknown.
+
+    The second is the one `pid@second` keys have always been made of, from the kernel's whole-second boot time:
+    the boot time's fraction must not rename a process that already has a lease (SYRD-1331).
+    """
+    hz = _ticks_per_second()
+    if boot <= 0 or hz <= 0 or started_at < boot:
+        return 0, 0
+    ticks = round((started_at - boot) * hz)
+    return ticks, int(math.floor(boot) + ticks / hz)
+
+
+def kernel_start(started_at: float, proc_root: Path) -> float:
+    """A start time as `btime + ticks / hz`: for a value the board keeps only to see whether it changes.
+
+    It is what was stored before the boot time had its fraction, so what is open at the upgrade still matches, and
+    it does not move with a reading of the boot time. Compare moments with `started_at` itself (SYRD-1331).
+    """
+    from . import notify_listener as listener
+
+    boot = listener._boot_time_epoch_seconds(proc_root)
+    ticks, second = kernel_identity(started_at, boot)
+    return math.floor(boot) + ticks / _ticks_per_second() if second else started_at
 
 
 def _ticks_per_second() -> float:

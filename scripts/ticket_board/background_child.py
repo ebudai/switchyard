@@ -70,6 +70,10 @@ class Holder:
     #: Whether it never ends by itself, as judged on the raw command line -- kept for a holder read back from a
     #: record, which holds only the summary.
     endless: bool | None = None
+    #: Its start in the kernel's own ticks since boot, and the whole second its key is made of; 0 when not known.
+    #: Neither moves with a reading of the boot time, as `started_at` can (SYRD-1331).
+    ticks: int = 0
+    second: int = 0
 
     @property
     def summary(self) -> str:
@@ -81,7 +85,7 @@ class Holder:
     @property
     def key(self) -> str:
         """The child, never a reused number: its process group and when it started."""
-        return f"{self.pgid or self.pid}@{int(self.started_at)}"
+        return f"{self.pgid or self.pid}@{self.second or int(self.started_at)}"
 
     def candidate_tickets(self) -> list[str]:
         """Ticket ids of the worktrees this child is in, or names: its directory's first, then its command's."""
@@ -134,7 +138,8 @@ class Holder:
             endless = raw.get("endless")
             return cls(int(raw["session"]), int(raw["pgid"]), int(raw["pid"]), float(raw["started_at"]),
                        str(raw.get("command") or ""), str(raw.get("cwd") or ""), bool(raw.get("finished_turn")),
-                       bool(raw.get("detached", True)), endless=endless if isinstance(endless, bool) else None)
+                       bool(raw.get("detached", True)), endless=endless if isinstance(endless, bool) else None,
+                       ticks=int(raw.get("ticks") or 0), second=int(raw.get("second") or 0))
         except (KeyError, TypeError, ValueError):
             return None
 
@@ -231,8 +236,12 @@ def describe(sample: Any, pids: Iterable[int], finished: Iterable[int], *, proc_
     `sample` is the gate's `ChildWorkSample`; `finished` the pids it judged a
     finished turn's.
     """
+    from . import proc_table
+    from .pane_activity_gate import _boot_time_epoch_seconds
+
     session_of = dict(getattr(sample, "sessions", ()) or ())
     started = dict(sample.starts)
+    boot = _boot_time_epoch_seconds(proc_root)
     finished = frozenset(finished)
     groups: dict[tuple[str, int], list[int]] = {}
     for pid in sorted(set(pids)):
@@ -246,9 +255,11 @@ def describe(sample: Any, pids: Iterable[int], finished: Iterable[int], *, proc_
         known = [pid for pid in members if started.get(pid, 0.0) > 0]
         root = ident if kind == "session" and ident in members else min(
             known or members, key=lambda pid: (started.get(pid, 0.0), pid))
+        started_at = min((started[pid] for pid in known), default=0.0)
+        ticks, second = proc_table.kernel_identity(started_at, boot)
         holders.append(Holder(
             session=session_of.get(root, 0), pgid=_process_group(proc_root, root), pid=root,
-            started_at=min((started[pid] for pid in known), default=0.0),
+            started_at=started_at, ticks=ticks, second=second,
             command=" ".join(argv := _argv(proc_root, root)), cwd=_cwd(proc_root, root),
             finished_turn=bool(set(members) & finished), detached=kind == "session", argv=argv))
     return tuple(holders)
